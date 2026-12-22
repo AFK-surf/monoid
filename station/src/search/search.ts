@@ -14,7 +14,11 @@ import { wall } from "../ops/fibers.ts";
 import { type Asker, type Group, terms } from "./match.ts";
 import type { FileSearch } from "./files.ts";
 /// What a looker is told, and what it answers.
-export type Told = { type: "query"; id: number; query: string; asker: Asker; kinds?: string[]; limit?: number; offset?: number; archived?: boolean; cancel?: SharedArrayBuffer };
+/// `budgetMs`: the time the search may take, answered with what it read by then, newest chats, messages and jobs first
+/// (the more it left unread said as `more`); none: it reads everything, oldest first.
+export type Told = { type: "query"; id: number; query: string; asker: Asker; kinds?: string[]; limit?: number; offset?: number; archived?: boolean; budgetMs?: number; cancel?: SharedArrayBuffer };
+/// What a search is asked with.
+export type QueryOptions = { kinds?: string[]; limit?: number; offset?: number; archived?: boolean; budgetMs?: number };
 export type Answered = { id: number; groups?: Group[]; error?: string; cpuMs?: number } | { scopePending: true } | { sessionListPending: true };
 import { SearchScopeBuilder } from "./scope-builder.ts";
 import { SessionListBuilder } from "../read/session-list-builder.ts";
@@ -119,7 +123,7 @@ export class Search {
     return this.#spawnWith(looker);
   }
 
-  #looked(query: string, asker: Asker, options: { kinds?: string[]; limit?: number; offset?: number; archived?: boolean }): Promise<Found> {
+  #looked(query: string, asker: Asker, options: QueryOptions): Promise<Found> {
     if (this.#closed) return Promise.reject(new Error("the search is stopped"));
     if (this.#looker !== null) return this.#ask(this.#looker, query, asker, options);
     if (this.#reference !== undefined) return this.#ask(this.#spawnWith(this.#reference(this.#data)), query, asker, options);
@@ -171,13 +175,13 @@ export class Search {
 
   /// What `query` finds for `asker`: by kind, at most `limit` of each (those of `kinds` only, when given; the execution
   /// history only when asked for by name), the machine's files beside the rest.
-  async query(query: string, asker: Asker, options: { kinds?: string[]; limit?: number; offset?: number; archived?: boolean } = {}): Promise<Found> {
+  async query(query: string, asker: Asker, options: QueryOptions = {}): Promise<Found> {
     const files = this.#files;
     const wantsFiles = files !== null && (!options.kinds || options.kinds.length === 0 || options.kinds.includes("file")) && (options.offset ?? 0) === 0;
     const rest = options.kinds?.filter((k) => k !== "file");
     const [looked, found] = await Promise.all([
       options.kinds && options.kinds.length > 0 && rest!.length === 0 ? Promise.resolve({ groups: [], building: false }) : this.#looked(query, asker, options),
-      wantsFiles ? files.query(terms(query), asker, Math.max(1, Math.min(options.limit ?? 8, 200))).catch(() => null) : Promise.resolve(null),
+      wantsFiles ? files.query(terms(query), asker, Math.max(1, Math.min(options.limit ?? 8, 200)), options.budgetMs).catch(() => null) : Promise.resolve(null),
     ]);
     return found === null ? looked : { ...looked, groups: [...looked.groups, found] };
   }
@@ -201,7 +205,7 @@ export class Search {
     }).finally(() => { if (this.#preparingSessions === pending) this.#preparingSessions = null; });
   }
 
-  #ask(looker: Looker | null, query: string, asker: Asker, options: { kinds?: string[]; limit?: number; offset?: number; archived?: boolean }): Promise<Found> {
+  #ask(looker: Looker | null, query: string, asker: Asker, options: QueryOptions): Promise<Found> {
     if (!looker) return Promise.reject(new Error("the search is stopped"));
     this.#idle?.();
     this.#idle = null;

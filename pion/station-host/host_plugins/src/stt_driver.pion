@@ -114,13 +114,14 @@ pub fn SttInbox::put(self : SttInbox, it : SttItem) -> Bool {
     _ => false
   }
   let n = item_bytes(it)
-  let q = self.items.lock()
-  let ok = self.closed.load() == 0 && (must || (q.length() < STT_INBOX_MOST && self.bytes.load() + n <= STT_INBOX_BYTES))
-  if ok {
-    q.push(it)
-    self.bytes.store(self.bytes.load() + n)
-  }
-  self.items.unlock()
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && (must || (q.length() < STT_INBOX_MOST && self.bytes.load() + n <= STT_INBOX_BYTES))
+    if ok {
+      q.push(it)
+      self.bytes.store(self.bytes.load() + n)
+    }
+    ok
+  })
   if ok {
     self.wake.notify()
   }
@@ -146,19 +147,20 @@ pub fn SttInbox::nudge(self : SttInbox) -> Unit {
 }
 
 pub fn SttInbox::close(self : SttInbox) -> Unit {
-  let q = self.items.lock()
-  self.closed.store(1)
-  q.clear()
-  self.items.unlock()
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    q.clear()
+  })
   self.wake.close()
 }
 
 pub fn SttInbox::waiting(self : SttInbox) -> Array[SttItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.bytes.store(0)
-  self.items.unlock()
+  let out : Array[SttItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+    self.bytes.store(0)
+  })
   out
 }
 
@@ -183,6 +185,7 @@ pub struct SttDriver {
   device : String
   pub mode : String
   given : Array[String]
+  conn_urls : Map[Int64, proto::ParsedUrl]
   conns : Array[Int64]
   timers : Array[SttTimer]
   mut seq : Int64
@@ -208,7 +211,7 @@ pub fn SttDriver::new(tools : PluginTools, ws : String, id : String, session : S
     Some(st) => st.mode
     None => "stream"
   }
-  SttDriver::{ tools, ws, id, session, m, sha, wasm, wire, env, emit, sub, device, mode, given: [], conns: [], timers: [], seq: 0L, state: "", phase: 0, began: 0L, heard: 0L, flush_until: -1L, next_seq: 0L, encoding: "", batch: StringBuilder::new(), batch_bytes: 0, said: 0, quarantined: false }
+  SttDriver::{ tools, ws, id, session, m, sha, wasm, wire, env, emit, sub, device, mode, given: [], conn_urls: Map::new(), conns: [], timers: [], seq: 0L, state: "", phase: 0, began: 0L, heard: 0L, flush_until: -1L, next_seq: 0L, encoding: "", batch: StringBuilder::new(), batch_bytes: 0, said: 0, quarantined: false }
 }
 
 fn SttDriver::now(self : SttDriver) -> Int64 {
@@ -266,6 +269,7 @@ fn SttDriver::finish(self : SttDriver, reason : String, code : String, message :
     (self.wire.close)(c)
   }
   self.conns.clear()
+  self.conn_urls.clear()
   self.batch.reset()
   self.batch_bytes = 0
   (self.emit)(SttEvent::{ ..self.event("ended"), reason, code, message: proto::redact_secrets(self.given, message) })
@@ -321,6 +325,10 @@ fn SttDriver::perform(self : SttDriver, e : proto::Effect) -> proto::AsyncResult
       if self.conns.length() >= STT_CONNS_MOST {
         return failed(id, "ws_limit", "a session holds at most " + STT_CONNS_MOST.to_string() + " sockets")
       }
+      let conn_url = match proto::check_outbound(self.m, proto::NetKind::Ws, url) {
+        Ok(u) => u
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
       let own : Array[String] = []
       let opened = (self.wire.open)(self.m, url, secret_ref, own, self.now() + WS_OPEN_MS)
       for v in own {
@@ -330,15 +338,46 @@ fn SttDriver::perform(self : SttDriver, e : proto::Effect) -> proto::AsyncResult
       }
       match opened {
         Ok(conn) => {
+          self.conn_urls.set(conn, conn_url)
           self.conns.push(conn)
           proto::AsyncResult::WsOpened(id, conn)
         }
         Err(pe) => failed(id, pe.code, pe.message)
       }
     }
-    proto::Effect::WsSend(id, conn, payload, binary) =>
+    proto::Effect::WsSend(id, conn, payload, binary, secret_ref) =>
     if !self.conns.contains(conn) {
       failed(id, "ws_unknown", "no such connection")
+    } else if secret_ref.length() > 0 {
+      let conn_url = match self.conn_urls.get(conn) {
+        Some(u) => u
+        None => return failed(id, "ws_unknown", "no such connection")
+      }
+      let plan = match proto::check_ws_send_secret(self.m, secret_ref, conn_url, payload, binary) {
+        Ok(p) => p
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      let s = match (self.env.secret)(self.id, plan.secret_key, conn_url.host) {
+        Ok(s) => s
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      match proto::check_secret_value(s.value) {
+        Ok(_) => ()
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      for form in proto::ws_secret_echo_forms(s.value) {
+        if !self.given.contains(form) {
+          self.given.push(form)
+        }
+      }
+      let (out, _) = match proto::apply_ws_send_secret(payload, s.value) {
+        Ok(pair) => pair
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      match (self.wire.send)(conn, out, false) {
+        Ok(_) => proto::AsyncResult::Ack(id)
+        Err(why) => failed(id, "ws_closed", why)
+      }
     } else {
       match (self.wire.send)(conn, payload, binary) {
         Ok(_) => proto::AsyncResult::Ack(id)
@@ -379,6 +418,7 @@ fn SttDriver::perform(self : SttDriver, e : proto::Effect) -> proto::AsyncResult
 }
 
 fn SttDriver::forget(self : SttDriver, conn : Int64) -> Unit {
+  let _ = self.conn_urls.remove(conn)
   let kept = self.conns.copy()
   self.conns.clear()
   for c in kept {
@@ -447,6 +487,7 @@ pub fn SttDriver::start(self : SttDriver, ask : SttAsk) -> Result[String, (Strin
         (self.wire.close)(c)
       }
       self.conns.clear()
+      self.conn_urls.clear()
       Err((code, proto::redact_secrets(self.given, msg)))
     }
   }

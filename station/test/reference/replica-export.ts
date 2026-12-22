@@ -401,7 +401,7 @@ CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NO
 CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_hash ON files (hash);
-CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
@@ -437,7 +437,7 @@ export const READS = {
 } as const;
 
 /// The small tables read whole as the exporter starts, a page at a time by rowid.
-export const SMALL = ["sessions", "threads", "thread_sessions", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "shown_chats"] as const;
+export const SMALL = ["sessions", "threads", "thread_sessions", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "opened_chats", "shown_chats"] as const;
 export const pageOf = (table: string) => `SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`;
 /// A viewer's marks of one thread (or pins of one session): the table's viewers one by one (a few), each its row by key.
 export const marksOf = (table: string, column: string) => `WITH RECURSIVE viewers(viewer) AS (
@@ -447,7 +447,7 @@ export const marksOf = (table: string, column: string) => `WITH RECURSIVE viewer
 export const byKey = (table: string, cols: readonly string[]) => `SELECT * FROM ${table} WHERE ${cols.map((c) => `${c} = ?`).join(" AND ")}`;
 
 /// The marks a viewer keeps of a thread, and of a session.
-const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "shown_chats"];
+const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "shown_chats"];
 
 const digest = (row: Row) => createHash("sha1").update(JSON.stringify(row)).digest("hex").slice(0, 16);
 const strip = (row: Row): Row => {
@@ -487,7 +487,11 @@ const parseMetaNum = (v: string, fallback: number): number => {
 /// A workspace's generation as it is being written: its head and what this pass adds to it, as record lines (`bytes`
 /// of them), the files they name, whether one deletes a session or a thread (folded whole at once), and how many said
 /// what a whole fold would let go of but need not at once (`deferred`: `COMPACT_AFTER_MS`).
-type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
+// Mirror drive/thumbs and drive/posters without loading media generation in the 24 MiB reference worker.
+const idOf = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
+const image = (path: string) => /\.(png|jpg|jpeg|webp)$/i.test(path);
+const video = (path: string) => /\.(mp4|m4v|3gp|3g2|mov|webm|ogv|mkv|avi)$/i.test(path);
+type Out = { light: Record<string, number>; head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
 
 export type ExporterOptions = {
   /// stillfail.db, read only.
@@ -561,6 +565,9 @@ export class Exporter {
   /// Sessions told of (`Told.transcriptSessions`) while a sweep was under way or the logs came first: looked at alone
   /// once it is over (what they wrote may lie behind its cursor), never a second sweep.
   readonly #pendingTr = new Set<string>();
+  /// Sessions told while a look at the sessions told goes on from where it was cut short (`#trSessionsResume`): looked
+  /// at once it is over, so what is told each pass never begins it again and the files past its cursor are reached.
+  readonly #pendingTrNext = new Set<string>();
   /// The workspace a sweep was cut short in (by its budget, or its `tr_del`s), as its sessions were found to have: the
   /// passes going on with it begin at its cursor, without finding every session's transcripts again. One at most.
   #sweepWsCache: { ws: string; st: WsFound } | null = null;
@@ -612,7 +619,7 @@ export class Exporter {
     this.#db = o.open ? o.open(o.db) : new DatabaseSync(o.db, { readOnly: true, timeout: 5000 });
     mkdirSync(o.replica, { recursive: true }); // sync: in the export's own thread (worker.ts)
     this.#state = new DatabaseSync(join(o.replica, "export.db"), { timeout: EXPORT_STATE_WAIT_MS });
-    this.#state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    this.#state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;");
     this.#state.exec(STATE);
     // A database rolled back under its exporter (a backup put back): what it says now was never exported as it is.
     const at = this.#meta("entries");
@@ -638,20 +645,23 @@ export class Exporter {
     return s;
   }
 
+  #metaStmt: ReturnType<DatabaseSync["prepare"]> | null = null;
+  #setMetaStmt: ReturnType<DatabaseSync["prepare"]> | null = null;
   #meta(k: string): string | null {
-    return (this.#state.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: string } | undefined)?.v ?? null;
+    return ((this.#metaStmt ??= this.#state.prepare("SELECT v FROM meta WHERE k = ?")).get(k) as { v: string } | undefined)?.v ?? null;
   }
   #setMeta(k: string, v: string): void {
-    this.#state.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v);
+    (this.#setMetaStmt ??= this.#state.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v")).run(k, v);
   }
 
   /// Everything exported is forgotten: the next pass writes it all again, in new generations.
   #forget(): void {
-    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
+    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM pending_thumbs; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
     this.#known = false;
     this.#transcriptsPending = false;
     this.#forgetSweep();
     this.#pendingTr.clear();
+    this.#pendingTrNext.clear();
     this.#seenHead.clear();
     this.#tfCache.clear();
     this.#manifestCache.clear();
@@ -707,6 +717,7 @@ export class Exporter {
     // (what was written of this workspace before belongs to another generation)
     this.#state.prepare("DELETE FROM digests WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM threads WHERE ws = ?").run(ws);
+    this.#state.prepare("DELETE FROM pending_thumbs WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM sent WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM entering WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM replaying WHERE ws = ?").run(ws);
@@ -748,6 +759,7 @@ export class Exporter {
     const pending = this.#transcriptsPending;
     const noTranscripts = this.#noTranscripts;
     const pendingTr = [...this.#pendingTr];
+    const pendingTrNext = [...this.#pendingTrNext];
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -767,12 +779,15 @@ export class Exporter {
       this.#noTranscripts = noTranscripts;
       this.#pendingTr.clear();
       for (const k of pendingTr) this.#pendingTr.add(k);
+      // (the look they waited for is dropped with the sweep: looked at with the rest)
+      for (const k of pendingTrNext) this.#pendingTr.add(k);
+      this.#pendingTrNext.clear();
       throw e;
     }
   }
 
   #hasWsProgress(ws: string): boolean {
-    for (const t of ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]) {
+    for (const t of ["digests", "threads", "pending_thumbs", "sent", "entering", "replaying", "transcript_files"]) {
       if (this.#state.prepare(`SELECT 1 FROM ${t} WHERE ws = ? LIMIT 1`).get(ws) !== undefined) return true;
     }
     return false;
@@ -828,7 +843,7 @@ export class Exporter {
       }
       this.#seenHead.set(ws, { gen, to: curTo });
       const head: Head = check.kind === "use" ? check.head : freshHead(ws, gen);
-      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
+      outs.set(ws, { head, lines: [], bytes: 0, files: {}, light: {}, gone: false, deferred: 0, messages: 0 });
     }
     if (rebuildLegacy) {
       const oldAfter = Number(this.#meta("after") ?? 0);
@@ -846,7 +861,7 @@ export class Exporter {
       for (const ws of names.keys()) {
         const gen = this.#genOf(ws);
         this.#seenHead.set(ws, { gen, to: -1 });
-        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
+        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, light: {}, gone: false, deferred: 0, messages: 0 });
       }
     }
     if (this.#meta("entries") === null) {
@@ -1283,6 +1298,26 @@ export class Exporter {
     } finally {
       this.#db.exec("COMMIT");
     }
+    const previewOf = (ws: string, path: string, again: boolean) => {
+      const light = outs.get(ws)!.light;
+      for (const ext of image(path) ? ["jpg", "png"] : video(path) ? ["poster.jpg"] : []) {
+        const id = idOf(path);
+        const cached = (key: string) => this.#hashed(join(this.#o.dataDir, "thumbs", key + "." + ext), again);
+        const thumb = cached(id) ?? (video(path) ? cached(id.slice(0, 16)) : null);
+        if (!thumb) continue;
+        light[thumb.hash] = thumb.size;
+        say(ws, { thumb: thumb.hash, size: thumb.size, path, ext });
+        return true;
+      }
+      return false;
+    };
+    const forget = this.#state.prepare("DELETE FROM pending_thumbs WHERE ws=? AND path=?");
+    for (const ws of outs.keys()) {
+      for (const row of this.#state.prepare("SELECT path FROM pending_thumbs WHERE ws=?").all(ws)) {
+        const path = String(row.path);
+        if (previewOf(ws, path, false) || !existsSync(path)) forget.run(ws, path);
+      }
+    }
     // A fold can drop a file that this generation sent before the chat left.
     for (const [ws, paths] of filesSaid) {
       const sent = this.#state.prepare("SELECT 1 FROM sent WHERE ws = ? AND path = ?");
@@ -1293,6 +1328,13 @@ export class Exporter {
         if (f === null) continue;
         this.#state.prepare("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)").run(ws, path);
         say(ws, { file: f.hash, size: f.size, path });
+        const light = outs.get(ws)!.light;
+        const preview = previewOf(ws, path, again);
+        if (image(path) || video(path)) {
+          if (preview) forget.run(ws, path);
+          else this.#state.prepare("INSERT OR IGNORE INTO pending_thumbs VALUES (?, ?)").run(ws, path);
+        }
+        if (!preview && !video(path) && f.size <= 256 * 1024) light[f.hash] = f.size;
       }
     }
     let sweepCompleted = false;
@@ -1333,11 +1375,23 @@ export class Exporter {
       }
     }
     // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
-    const toldTr = told.transcriptSessions ?? [];
+    const toldNow = told.transcriptSessions ?? [];
+    // A look cut short going on this pass keeps on with the sessions it had: those told meanwhile wait for it to end (else
+    // a session told every pass begins it again each time, and the files past its cursor are never reached).
+    const lookGoesOn = this.#trSessionsResume !== null && !this.#noTranscripts && !scanTranscripts && this.#pendingTr.size > 0;
+    let toldTr: string[];
+    if (lookGoesOn) {
+      for (const k of toldNow) this.#pendingTrNext.add(k);
+      toldTr = [];
+    } else {
+      toldTr = [...this.#pendingTrNext, ...toldNow];
+      this.#pendingTrNext.clear();
+    }
     // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
     if (toldTr.length > 0) this.#trSessionsResume = null;
     if (this.#noTranscripts) {
       this.#pendingTr.clear();
+      this.#pendingTrNext.clear();
       this.#trSessionsResume = null;
     } else if (scanTranscripts) {
       if (sweptBefore) for (const k of toldTr) this.#pendingTr.add(k);
@@ -1351,6 +1405,12 @@ export class Exporter {
           more = true;
           // (cut short by the budget: the next pass looks again, finding what was packed unchanged)
           if (!this.#transcriptsPending) for (const k of keys) this.#pendingTr.add(k);
+        }
+        // (the look over, the sessions told while it went on are looked at the next pass)
+        if (this.#trSessionsResume === null && this.#pendingTrNext.size > 0) {
+          for (const k of this.#pendingTrNext) this.#pendingTr.add(k);
+          this.#pendingTrNext.clear();
+          more = true;
         }
       }
     }
@@ -1508,6 +1568,7 @@ export class Exporter {
     }
     const next: Head = {
       ...head, made, to: n, batches: [...head.batches, ...names], runs: runs.slice(-RUNS_KEPT), files: { ...head.files, ...out.files },
+      ...(Object.keys(out.light).length ? { lightFiles: { ...head.lightFiles, ...out.light } } : {}),
       chats: (this.#state.prepare("SELECT COUNT(*) AS n FROM threads WHERE ws = ?").get(ws) as { n: number }).n,
       messages: head.messages + out.messages,
     };
@@ -1573,7 +1634,14 @@ export class Exporter {
           names.push(name);
         }
         const files: Record<string, number> = {};
-        if (whole) for (const f of folded.namedFiles()) files[f.hash] = f.size;
+        const lightFiles: Record<string, number> = {};
+        if (whole) for (const f of folded.namedFiles()) {
+          files[f.hash] = f.size;
+          const thumb = folded.thumb(f.path);
+          if (thumb) lightFiles[thumb.hash] = thumb.size;
+          else if (!video(f.path) && f.size <= 256 * 1024) lightFiles[f.hash] = f.size;
+        }
+        if (whole && (h.lightFiles || Object.keys(lightFiles).length)) h = { ...h, lightFiles };
         const counts = whole ? folded.counts() : { chats: h.chats, messages: h.messages };
         h = { ...h, batches: [...bs.slice(0, bs.length - take.length), ...names], files: whole ? files : h.files, ...counts };
         writeWhole(headFile(dir), JSON.stringify(this.#diskHead(h), null, 1));
@@ -1973,6 +2041,9 @@ export class Exporter {
         existingByPath.set(row.path, { room: row.room, size: row.size, mtime: row.mtime });
       }
       const active = new Set<string>();
+      // The size and whole-ms mtime each file of `active` was found unchanged or packed at (`#dbStillAsFound`); one
+      // behind the cursor as its row says.
+      const foundAs = new Map<string, { size: number; mtime: number }>();
       let wsTruncated = false;
       const scanDone = this.#transcriptScanDone.has(ws);
       const cursor = this.#transcriptCursor.get(ws);
@@ -1998,6 +2069,7 @@ export class Exporter {
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
+          foundAs.set(path, { size, mtime });
           continue;
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
@@ -2013,6 +2085,7 @@ export class Exporter {
           continue;
         }
         active.add(path);
+        foundAs.set(path, { size, mtime });
         doneFiles++;
         doneBytes += packed;
       }
@@ -2126,6 +2199,24 @@ export class Exporter {
               }
             }
           }
+          let inPlace = this.#transcriptKeptInPlace(oldPath, active, packFailed);
+          // A `.db-wal` gone beside a database a session of the workspace names: kept while that database cannot be
+          // read, and in place only while it is as found and packed (a checkpoint landing after it was found leaves the
+          // copy's database the one before, the row kept until a pass packs it as it is now). One whose database is
+          // gone, or that no session names any more, is deleted as any other file.
+          if (!this.#noTranscripts && oldPath.endsWith(".db-wal") && !isPrunedBrainPath(this.#o.dataDir, oldPath)) {
+            const db = oldPath.slice(0, -"-wal".length);
+            if (!foundMap.has(db)) {
+              inPlace = false;
+            } else if (unreadablePaths.has(db) || packFailed.has(db)) {
+              continue;
+            } else if (active.has(db)) {
+              if (this.#dbStillAsFound(db, foundAs.get(db) ?? existingByPath.get(db)) !== true) continue;
+              inPlace = true;
+            } else {
+              inPlace = false;
+            }
+          }
           if (doneDeletes >= maxDeletes) {
             truncated = true;
             deletesCut = true;
@@ -2133,7 +2224,7 @@ export class Exporter {
           }
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
-          say(ws, { tr_del: oldPath }, !this.#transcriptKeptInPlace(oldPath, active, packFailed));
+          say(ws, { tr_del: oldPath }, !inPlace);
           doneDeletes++;
         }
         if (deletedInWs) {
@@ -2230,6 +2321,21 @@ export class Exporter {
     }
   }
 
+  /// Whether a `.db-wal`'s database is now the file found at `found` (size, whole-ms mtime) and packed or taken as packed:
+  /// SQLite checkpointing the `.db-wal` into it after it was looked at changes it, and the copy's database is then the
+  /// one before. Null where it is no longer a file or cannot be looked at.
+  #dbStillAsFound(db: string, found: { size: number; mtime: number } | undefined): boolean | null {
+    let lst;
+    try {
+      lst = this.#lstatPath(db);
+    } catch {
+      return null;
+    }
+    if (!lst.isFile()) return null;
+    if (found === undefined) return false;
+    return found.size === Number(lst.size) && found.mtime === Number(lst.mtimeNs / 1_000_000n);
+  }
+
   /// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `packFailed`):
   /// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
   /// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`#walCheckpointed`). A twin only on
@@ -2249,7 +2355,8 @@ export class Exporter {
   /// their runtime sessions read by key, their files found as a sweep finds them (`#findSessionTranscripts`), the rows
   /// of those paths read by path, the new or changed ones packed within a pass's budget, and a `.db-wal` SQLite
   /// checkpointed away beside its database let go of (`#walCheckpointed`: no fold whole). Nothing else is deleted and
-  /// the sweep's cursor stays: the next whole sweep reconciles the rest. True when the budget cut it short.
+  /// the sweep's cursor stays: the next whole sweep reconciles the rest. True when there is more: the budget cut it
+  /// short, or a `.db-wal` gone waits for its database to be packed as it is now.
   #exportTranscriptSessions(
     keys: string[],
     outs: Map<string, Out>,
@@ -2292,6 +2399,9 @@ export class Exporter {
     // (taken once: kept again only where this look is cut short too)
     const resume = this.#trSessionsResume;
     this.#trSessionsResume = null;
+    // A `.db-wal` gone beside a database a pass before reached (behind where this look went on from), or checkpointed into
+    // after this look found it: looked at again from the start, its database packed as it is now before the row goes.
+    let recheckWal = false;
     // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
     const doneWs = resume?.doneWs ?? new Set<string>();
     for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
@@ -2331,6 +2441,8 @@ export class Exporter {
         }
       }
       const active = new Set<string>();
+      // The size and whole-ms mtime each file of `active` was found unchanged or packed at (`#dbStillAsFound`).
+      const activeMeta = new Map<string, { size: number; mtime: number }>();
       for (let pi = start; pi < paths.length; pi++) {
         const path = paths[pi]!;
         let lst;
@@ -2348,6 +2460,7 @@ export class Exporter {
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
+          activeMeta.set(path, { size, mtime });
           continue;
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
@@ -2362,12 +2475,15 @@ export class Exporter {
           continue;
         }
         active.add(path);
+        activeMeta.set(path, { size, mtime });
         doneFiles++;
         doneBytes += packed;
       }
-      // The `.db-wal`s checkpointed away: a row of one no longer there beside its database still a file.
+      // The `.db-wal`s checkpointed away: a row of one no longer there beside its database, packed by this look as it is
+      // now. One whose database this look did not pack or find as its row says keeps its row.
+      let wsRecheckWal = false;
       let deletedInWs = false;
-      for (const [, wal] of agy) {
+      for (const [db, wal] of agy) {
         if (!existingByPath.has(wal) || active.has(wal) || unreadablePaths.has(wal)) continue;
         try {
           this.#lstatPath(wal);
@@ -2375,7 +2491,23 @@ export class Exporter {
         } catch (e) {
           if (!isMissingError(e)) continue;
         }
+        if (!active.has(db)) {
+          // (reached by a pass before this look went on from: looked at again from the start, once)
+          if (!truncated && resume !== null && resume.ws === ws && !unreadablePaths.has(db) && this.#walCheckpointed(wal, active)) {
+            wsRecheckWal = true;
+            recheckWal = true;
+          }
+          continue;
+        }
         if (!this.#walCheckpointed(wal, active)) continue;
+        const still = this.#dbStillAsFound(db, activeMeta.get(db));
+        if (still !== true) {
+          if (still === false && !truncated) {
+            wsRecheckWal = true;
+            recheckWal = true;
+          }
+          continue;
+        }
         this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, wal);
         existingByPath.delete(wal);
         deletedInWs = true;
@@ -2385,9 +2517,9 @@ export class Exporter {
         this.#tfCache.delete(ws);
         this.#manifestCache.delete(ws);
       }
-      if (!truncated) doneWs.add(ws);
+      if (!truncated && !wsRecheckWal) doneWs.add(ws);
     }
-    return truncated;
+    return truncated || recheckWal;
   }
 
   #transcriptFilesMap(ws: string): Record<string, number> {

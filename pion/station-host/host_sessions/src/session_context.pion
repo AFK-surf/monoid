@@ -162,7 +162,7 @@ fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
     Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => {
       // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
       owner.notices.serial += 1L
-      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note })
+      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note, run: "" })
       if run.steer_direct(user_line(steer_text), now_ms, try_only=true) {
         return true
       }
@@ -503,12 +503,24 @@ fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Dou
 }
 
 fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
+  maybe_clear_cold_context_with(Some(w),db,owner,row,key,now)
+}
+
+// `w_opt`: none in a test block, its notices said in English. A config.json that cannot be read or parsed clears
+// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults.
+fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
-  let settings = context_view(config_now(w,owner.data))
+  let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
+  let words = fn() -> host_upkeep::Words {
+    match w_opt {
+      Some(w) => host_upkeep::config_lang(w,owner.data)
+      None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+    }
+  }
   let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
   if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
-    let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCompactions",[])
+    let said = words().tr("station.notice.afreshCompactions",[])
     let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
       recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
     })?
@@ -523,7 +535,7 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
-  let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCold",[])
+  let said = words().tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models,said)
   })?
@@ -578,8 +590,10 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
 
 // `keep_waiting`: its wait and jobs kept for the new conversation (a person's afresh).
 fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
+  cancel_model_switch(owner,key)
   if !keep_waiting {
-    cancel_waiting(owner,key)
+    abandon_waiting(owner,key)
+    let _ = owner.failover.overloaded_retries.remove(key)
     let _ = stop_wait_in_db(db,key)
   }
   let _ = owner.nudging.remove(key)
@@ -622,11 +636,12 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   // start is told to read back, turns.pion `turn_afresh_plan`)
   match turn_afresh_plan(db,owner,row,key,false) { (Some(_),_,_) => return Ok(()); _ => () }
   runtime_session_opening(db,key,row,owner.wall_ms(w))
-  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row))?
+  let mcp_mounts = claude_mcp_servers_for(w,db,owner,row)
+  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row),console_only=is_console_only_mode(owner.borrow.share))?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
-  match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true}) {
+  let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
+  match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true},mcp_mounts=mcp_mounts) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
       match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }

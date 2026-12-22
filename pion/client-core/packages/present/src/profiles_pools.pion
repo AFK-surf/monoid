@@ -672,7 +672,7 @@ fn ov_spend_of_tuples(raw : Array[base_codec::Json]) -> Map[String, OvSpend] {
 }
 
 /// `hoursOf`: an account's hours, its members' together.
-fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> OvHours {
+fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None, sources : Option[Map[String, PaceRaw]] = None) -> OvHours {
   let mut snaps : Array[OvSnap] = []
   let mut spend_single : Option[Map[String, OvSpend]] = None
   let mut spend_merged : Option[Map[String, OvSpend]] = None
@@ -680,40 +680,53 @@ fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, mem
   for m in cj_arr(item, "members") {
     let st = ov_str(m, "station")
     let pid = ov_str(m, "profileId")
-    let station_said = pace(st)
-    let compact = ov_pace_compact(station_said)
-    let said = cj_at(cj_at(station_said, "profiles"), pid)
-    // (a `compact=1` pace's profile is its `[quotas, spend]`, each of tuples)
-    let (quotas_json, raw_json) = if compact {
-      match said {
-        base_codec::Json::Arr(pair) if pair.length() == 2 => (pair[0], pair[1])
-        _ => continue
+    let source = match sources { Some(m) => m.get(st); None => None }
+    let part = match source {
+      Some(raw) => {
+        let (qs, spent) = match raw.parsed.get(pid) { Some(v) => v; None => continue }
+        if qs.length() > most {
+          most = qs.length()
+          snaps = qs
+        }
+        spent
       }
-    } else {
-      if !cj_is_obj(said) {
-        continue
+      None => {
+        let station_said = pace(st)
+        let compact = ov_pace_compact(station_said)
+        let said = cj_at(cj_at(station_said, "profiles"), pid)
+        // (a `compact=1` pace's profile is its `[quotas, spend]`, each of tuples)
+        let (quotas_json, raw_json) = if compact {
+          match said {
+            base_codec::Json::Arr(pair) if pair.length() == 2 => (pair[0], pair[1])
+            _ => continue
+          }
+        } else {
+          if !cj_is_obj(said) {
+            continue
+          }
+          (cj_at(said, "quotas"), cj_at(said, "spend"))
+        }
+        let bucket = match memo {
+          Some(pm) => Some(pm.bucket(st, station_said))
+          None => None
+        }
+        let quotas = match quotas_json { base_codec::Json::Arr(xs) => xs; _ => [] }
+        if quotas.length() > most {
+          most = quotas.length()
+          snaps = match (memo, bucket) {
+            (Some(pm), Some(b)) => pm.snaps_of(b, pid, quotas_json, quotas, compact)
+            _ => if compact { ov_snaps_of_tuples(quotas) } else { ov_snaps_of(quotas) }
+          }
+        }
+        let raw = match raw_json { base_codec::Json::Arr(xs) => xs; _ => [] }
+        if raw.length() == 0 {
+          continue
+        }
+        match (memo, bucket) {
+          (Some(pm), Some(b)) => pm.spend_of(b, pid, raw_json, raw, compact)
+          _ => if compact { ov_spend_of_tuples(raw) } else { ov_spend_of(raw) }
+        }
       }
-      (cj_at(said, "quotas"), cj_at(said, "spend"))
-    }
-    let bucket = match memo {
-      Some(pm) => Some(pm.bucket(st, station_said))
-      None => None
-    }
-    let quotas = match quotas_json { base_codec::Json::Arr(xs) => xs; _ => [] }
-    if quotas.length() > most {
-      most = quotas.length()
-      snaps = match (memo, bucket) {
-        (Some(pm), Some(b)) => pm.snaps_of(b, pid, quotas_json, quotas, compact)
-        _ => if compact { ov_snaps_of_tuples(quotas) } else { ov_snaps_of(quotas) }
-      }
-    }
-    let raw = match raw_json { base_codec::Json::Arr(xs) => xs; _ => [] }
-    if raw.length() == 0 {
-      continue
-    }
-    let part = match (memo, bucket) {
-      (Some(pm), Some(b)) => pm.spend_of(b, pid, raw_json, raw, compact)
-      _ => if compact { ov_spend_of_tuples(raw) } else { ov_spend_of(raw) }
     }
     if part.length() == 0 {
       continue
@@ -1103,7 +1116,7 @@ fn ov_fable_window(ws : Array[OvWin]) -> Option[OvWin] {
 }
 
 /// `hoursOf` as `profilesOverview` reads it, once of each account per pass.
-fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> (base_codec::Json) -> OvHours {
+fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None, sources : Option[Map[String, PaceRaw]] = None) -> (base_codec::Json) -> OvHours {
   let held : Map[String, OvHours] = Map::new()
   fn(i : base_codec::Json) -> OvHours {
     let sb = StringBuilder::new()
@@ -1117,7 +1130,7 @@ fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = 
     match held.get(key) {
       Some(hours) => hours
       None => {
-        let hours = ov_hours_of(i, pace, memo=memo)
+        let hours = ov_hours_of(i, pace, memo=memo, sources~)
         held.set(key, hours)
         hours
       }
@@ -1187,37 +1200,27 @@ fn ov_aggregate(list : base_codec::Json, memo : Option[OvPaceMemo] = None, compa
       Some(pm) => match pm.speed_pool_of(model) { Some(p) => p; None => continue }
       None => match ov_speed_pool(model) { Some(p) => p; None => continue }
     }
-    let mut took : Option[OvTook] = None
-    for p in out {
-      if p.0 == pool {
-        took = Some(p.1)
-      }
-    }
-    let t = match took {
-      Some(t) => t
-      None => {
-        let made = OvTook::{ by: Map::new() }
-        out.push((pool, made))
-        made
-      }
-    }
-    t.add(at, output, ms)
+    ov_add_speed(out, pool, at, output, ms)
   }
   out
 }
 
-/// `speedsOf`: each pool's quarters and hours, of the stations its accounts are on, merged in their order.
-pub fn ov_speeds_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook, OvTook)] {
-  let stations : Array[String] = []
-  for i in items {
-    for m in cj_arr(i, "members") {
-      let st = ov_str(m, "station")
-      if !stations.contains(st) {
-        stations.push(st)
-      }
+fn ov_add_speed(out : Array[(String, OvTook)], pool : String, at : Double, output : Double, ms : Double) -> Unit {
+  let mut took : Option[OvTook] = None
+  for p in out {
+    if p.0 == pool {
+      took = Some(p.1)
     }
   }
-  ov_speeds_of_stations(stations, pace, memo=memo)
+  let t = match took {
+    Some(t) => t
+    None => {
+      let made = OvTook::{ by: Map::new() }
+      out.push((pool, made))
+      made
+    }
+  }
+  t.add(at, output, ms)
 }
 
 /// `sliding`: each window's tokens a second (to a tenth), the windows `width` long ending at each of `ends`.

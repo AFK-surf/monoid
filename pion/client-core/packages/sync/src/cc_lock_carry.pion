@@ -244,6 +244,26 @@ fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, may : () 
         }
         self.keep_pinned(ws, genesis, [id])
         self.tell_lock_view_changed(ws)
+        if !self.moved_return_held(ws).contains(id) {
+          let after = held.seq.to_string()
+          self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + after, Bytes::new(0), fn(said : StationSaid) -> Unit {
+            if !self.lock_read_stands(rf) || p.ends != ends || self.held_genesis_of(ws) != Some(genesis) || p.read_nos.get(id) != read_no {
+              return
+            }
+            match mv_ok(said) {
+              Some(j) => match classify_station_lock_reply(j) {
+                StationLockReply::Head(h) => match lock_head_said_of(h) {
+                  Some(x) if x.genesis == genesis => {
+                    let _ = self.record_station_lock_serves(ws, id, j)
+                  }
+                  _ => ()
+                }
+                _ => ()
+              }
+              None => ()
+            }
+          }, may=Some(fn() -> Bool { self.lock_read_stands(rf) && p.ends == ends && self.held_genesis_of(ws) == Some(genesis) && p.read_nos.get(id) == read_no }))
+        }
       } else {
         p.carried.remove(at)
       }

@@ -21,6 +21,7 @@ export type Own = {
   /// The viewer's list visibility; absent when the station predates this mark.
   hidden?: ReadonlySet<number>;
   muted?: ReadonlySet<number>;
+  mentioned?: ReadonlyMap<number, number>;
   /// When the viewer pinned each agent's row, by its key.
   pins: ReadonlyMap<string, number>;
 };
@@ -125,6 +126,12 @@ export function reprojectChatRow(row: J, sidecar: SharedSidecar, own: Own, words
   if (thread !== null) {
     out.archiveReminderDismissed = own.kept.has(thread);
     if (own.muted !== undefined) out.muted = own.muted.has(thread);
+    if (own.mentioned !== undefined) {
+      const mn = own.mentioned.get(thread) ?? 0;
+      const rn = own.reads.get(thread) ?? 0;
+      if (mn > 0 && mn > rn) out.mentionedSeq = mn;
+      else delete out.mentionedSeq;
+    }
     for (const k of ["card", "need"] as const) {
       const c = out[k];
       if (c && typeof c === "object") {
@@ -163,6 +170,12 @@ export function rowFor(shared: J, own: Own, words?: Words): J {
   if (thread !== null) {
     row.archiveReminderDismissed = own.kept.has(thread);
     if (own.muted !== undefined) row.muted = own.muted.has(thread);
+    if (own.mentioned !== undefined) {
+      const mn = own.mentioned.get(thread) ?? 0;
+      const rn = own.reads.get(thread) ?? 0;
+      if (mn > 0 && mn > rn) row.mentionedSeq = mn;
+      else delete row.mentionedSeq;
+    }
     for (const k of ["card", "need"] as const) {
       const c = row[k];
       if (c && typeof c === "object" && own.dismissed.has(`${thread}:${c.seq}`)) row[k] = { ...c, dismissed: true };

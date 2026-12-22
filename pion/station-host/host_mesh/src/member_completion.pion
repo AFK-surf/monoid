@@ -31,9 +31,9 @@ pub fn MemberAsk::follow_up(self : MemberAsk) -> Option[MemberCompletion] {
 }
 
 fn MemberCompletion::start(self : MemberCompletion) -> MemberCompletion {
-  let m = self.counts.lock()
-  for k in self.keys { m.set(k,m.get(k).unwrap_or(0) + 1) }
-  self.counts.unlock()
+  self.counts.with_lock(fn(m) {
+    for k in self.keys { m.set(k,m.get(k).unwrap_or(0) + 1) }
+  })
   self
 }
 
@@ -46,22 +46,22 @@ pub fn MemberCompletion::finish(self : MemberCompletion) -> Unit {
   if c.done.fetch_add(1) != 0 { return }
   let ready : Array[Channel[Bool]] = []
   // Same lock order as registration. Never send under either lock.
-  let waits = c.waiters.lock()
-  let m = c.counts.lock()
-  for i in 0..<c.keys.length() {
-    let k = c.keys[i]
-    let left = m.get(k).unwrap_or(1) - 1
-    if left > 0 { m.set(k, left); continue }
-    let _ = m.remove(k)
-    match waits.get(k) {
-      Some(xs) => {
-        for item in xs { ready.push(item.1) }
-        let _ = waits.remove(k)
+  c.waiters.with_lock(fn(waits) {
+    c.counts.with_lock(fn(m) {
+      for i in 0..<c.keys.length() {
+        let k = c.keys[i]
+        let left = m.get(k).unwrap_or(1) - 1
+        if left > 0 { m.set(k, left); continue }
+        let _ = m.remove(k)
+        match waits.get(k) {
+          Some(xs) => {
+            for item in xs { ready.push(item.1) }
+            let _ = waits.remove(k)
+          }
+          None => ()
+        }
       }
-      None => ()
-    }
-  }
-  c.counts.unlock()
-  c.waiters.unlock()
+    })
+  })
   for ch in ready { let _ = ch.send(true) }
 }

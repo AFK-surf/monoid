@@ -4,7 +4,7 @@ import "base_codec"
 import "sql"
 
 /// Version of the compact Pion chat row cached beside its record.
-pub let LISTED_CHAT_KEY_PREFIX : String = "pion/3/"
+pub let LISTED_CHAT_KEY_PREFIX : String = "pion/4/"
 
 struct KeptDecl {
   table : String
@@ -14,19 +14,26 @@ struct KeptDecl {
   owner : String
   changed : String
   version : String
+  /// A table of the source's items beside it (`station_profile`, a station's profiles kept once): any write of its
+  /// rows drops the owner's kept row too, made only where it stands.
+  items : String
 }
 
 fn kept_declarations() -> Array[KeptDecl] {
   [
-    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "6"},
-    KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1"},
+    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "7", items: ""},
+    KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1", items: ""},
     // (the rows' text last, after what a read of them asks first: the content digest of the rows (`profiled`), the
     // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
-    // (`meta`), so a read that holds the rows asks none of their pages)
-    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "10"},
-    KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
+    // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
+    // slim saying none of its profiles)
+    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "12", items: "station_profile"},
+    // A slot write drops only its prepared row. Drop all slots if the profiles column changes or the count
+    // changes or is invalid. Other station metadata affects only profile_row.
+    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
+    KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
-    KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
+    KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
   ]
 }
 
@@ -35,6 +42,7 @@ fn kept_declarations() -> Array[KeptDecl] {
 fn kept_key_index(table : String) -> Option[(String, String)] {
   match table {
     "chat_row" | "profile_row" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    "profile_item" => Some(("profile_item_key", "CREATE INDEX profile_item_key ON profile_item (key, address, ord, digest)"))
     _ => None
   }
 }
@@ -53,6 +61,21 @@ pub fn kept_key_indexes() -> Array[(String, String, String)] {
   out
 }
 
+/// Every kept table, trigger and key index by name, as `ensure_kept_rows` makes them (what an open asks SQLite whether
+/// each is kept as made, `schema_objects_sql`).
+fn kept_open_defs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for d in kept_declarations() {
+    out.push((d.table, "CREATE TABLE " + d.table + " " + d.columns))
+    for t in d.triggers() { out.push(t) }
+    match kept_key_index(d.table) {
+      Some(k) => out.push(k)
+      None => ()
+    }
+  }
+  out
+}
+
 fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   let drop = fn(row : String) -> String {
     let id = if self.source == "chat" { " AND id = " + row + ".id" } else { "" }
@@ -65,13 +88,27 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     ("put", "AFTER INSERT ON " + self.source + only("new") + " BEGIN " + drop("new") + " END"),
     ("drop", "AFTER DELETE ON " + self.source + only("old") + " BEGIN " + drop("old") + " END"),
   ]
-  let update = if self.changed == "" {
+  let update = if self.table == "profile_item" {
+    let count = fn(row : String) -> String {
+      "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
+    }
+    "AFTER UPDATE OF profiles, profiled ON " + self.source +
+    " WHEN old.profiles IS NOT new.profiles OR " + count("new") + " IS NULL OR " + count("old") + " IS NOT " + count("new") +
+    " BEGIN " + drop("new") + " END"
+  } else if self.changed == "" {
     "AFTER UPDATE ON " + self.source + " BEGIN " + drop("old") + " " + drop("new") + " END"
   } else {
     let when = if only("new") == "" { " WHEN " } else { only("new") + " AND " }
     "AFTER UPDATE OF " + self.changed + " ON " + self.source + when + "old." + self.changed + " IS NOT new." + self.changed + " BEGIN " + drop("new") + " END"
   }
   events.push(("set", update))
+  if self.items != "" {
+    // (`profile_item`: the slot's own row alone)
+    let slot = fn(row : String) -> String { if self.table == "profile_item" { "DELETE FROM profile_item WHERE address = " + row + ".address AND ord = " + row + ".ord;" } else { drop(row) } }
+    events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + slot("new") + " END"))
+    events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + slot("old") + " " + slot("new") + " END"))
+    events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + slot("old") + " END"))
+  }
   let result : Array[(String, String)] = []
   for pair in events {
     let name = self.table + "_" + pair.0
@@ -92,6 +129,8 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     }
     let mut invalidated = false
     for t in d.triggers() {
+      // (its items' triggers only where their table stands: an older database's read-only handle has none)
+      if d.items != "" && t.1.contains(" ON " + d.items + " ") && !db.verified_tables.contains(d.items) { continue }
       let prior = snapshot.get(t.0).unwrap_or("")
       if spaced(prior) == t.1 { continue }
       if prior != "" { statements.push("DROP TRIGGER " + t.0) }
@@ -127,7 +166,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       for s in statements {
         match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
+      b.run_typed(sql_meta_put(), [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
     })
     match result { sql::SqlResult::Ok(_) => db.verified_tables.set(d.table, true); _ => () }
   }
@@ -151,11 +190,11 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
   } else {
     ("", [sql::SqlParam::Text(OVERVIEW_FIT_KEY)])
   }
-  let stmt = "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN s.json ELSE " +
+  let stmt = "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN " + overview_source(db) + " ELSE " +
   "json_set((SELECT json_group_object(o.key, " + value + ") FROM json_each(s.json) o " +
   "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
   "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
-  "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
+  " FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
   let projected = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> StationDocRow {
     StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
   }) {
@@ -171,7 +210,7 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   if db.is_read_only() { return }
   let checked = "kept language/" + lang
   if db.verified_tables.contains(checked) { return }
-  for table in ["chat_row", "profile_row", "station_fit"] {
+  for table in ["chat_row", "profile_row", "profile_item", "station_fit"] {
     if !db.verified_tables.contains(table) { continue }
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
@@ -229,42 +268,56 @@ fn json_str_array(items : Array[String]) -> String {
   sb.to_string()
 }
 
-/// Batch-read kept usage rollup JSON rows (7-day or 30-day, by `key`) for `addresses` without touching `station.json`.
-pub fn get_usage_rollups_batch(db : sql::Sql, addresses : Array[String], key : String) -> sql::SqlResult[Map[String, String]] {
-  let out : Map[String, String] = Map::new()
-  let table = usage_rollup_table(key)
-  if !db.verified_tables.contains(table) || addresses.length() == 0 {
-    return sql::SqlResult::Ok(out)
+// Only a single workspace has one contiguous address range. Its rows can include
+// stations outside the requested set, so filter every hit before returning it.
+fn ws_prefix_bounds(ws : String, addresses : Array[String]) -> Option[(String, String)] {
+  if ws.length() == 0 || addresses.length() == 0 { return None }
+  let lo = ws + "/"
+  for address in addresses {
+    if !address.starts_with(lo) { return None }
   }
-  match db.query_each(
-    "SELECT address, json FROM " + table + " WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
-    [sql::SqlParam::Text(key), sql::SqlParam::Text(json_str_array(addresses))],
-    fn(r : sql::SqlRow) -> Bool {
-      out.set(r.col_text(0), r.col_text(1))
-      true
-    },
-  ) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
-  }
+  Some((lo, ws + "0"))
 }
 
-/// Lightweight existence check for `station(kind = 'usage')` rows without reading any `json` bytes.
-pub fn stations_with_usage(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, Bool]] {
-  let out : Map[String, Bool] = Map::new()
-  if addresses.length() == 0 {
-    return sql::SqlResult::Ok(out)
+fn usage_allowed(addresses : Array[String]) -> Map[String, Bool] {
+  let allowed : Map[String, Bool] = Map::new()
+  for address in addresses { allowed.set(address, true) }
+  allowed
+}
+
+/// Rollups are derived from the station's usage row and invalidated by its triggers.
+/// Drive both lookups from the requested addresses, even when only a few stations
+/// missed memory. A local source without a matching rollup needs backfill.
+pub fn usage_rollups_with_local_batch(
+  db : sql::Sql,
+  addresses : Array[String],
+  key : String,
+  check_local : Bool,
+) -> sql::SqlResult[(Map[String, String], Map[String, Bool])] {
+  let rollups : Map[String, String] = Map::new()
+  let local : Map[String, Bool] = Map::new()
+  let table = usage_rollup_table(key)
+  let verified = db.verified_tables.contains(table)
+  if addresses.length() == 0 || (!verified && !check_local) {
+    return sql::SqlResult::Ok((rollups, local))
   }
-  match db.query_each(
-    "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
-    [sql::SqlParam::Text(json_str_array(addresses))],
-    fn(r : sql::SqlRow) -> Bool {
-      out.set(r.col_text(0), true)
-      true
-    },
-  ) {
+  let args = [sql::SqlParam::Text(json_str_array(addresses))]
+  let stmt = if verified {
+    args.push(sql::SqlParam::Text(key))
+    "SELECT s.address, r.json FROM json_each(?) AS k CROSS JOIN station AS s LEFT JOIN " + table + " AS r ON r.address = s.address AND r.key = ? WHERE s.address = k.value AND s.kind = 'usage'"
+  } else {
+    "SELECT s.address FROM json_each(?) AS k CROSS JOIN station AS s WHERE s.address = k.value AND s.kind = 'usage'"
+  }
+  match db.query_each(stmt, args, fn(row : sql::SqlRow) -> Bool {
+    if verified && !row.col_is_null(1) {
+      rollups.set(row.col_text(0), row.col_text(1))
+    } else if check_local {
+      local.set(row.col_text(0), true)
+    }
+    true
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((rollups, local))
   }
 }
 

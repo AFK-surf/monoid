@@ -1040,10 +1040,9 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
 }
 
 /// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature
-/// holding by the key it names, and hanging off the chain pinned or another such entry (`below`, the hashes it may go
-/// on from). Anything else is not taken.
-fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool]) -> Bool {
-  let c = native_lock_crypto()
+/// holding by the key it names under a person's lock's rules (`c`: the core's `verified_person_crypto`), and hanging
+/// off the chain pinned or another such entry (`below`, the hashes it may go on from). Anything else is not taken.
+fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool], c : lock::Crypto) -> Bool {
   if form_str(e, "ws") != Some(lock::person_ws(sub)) || lock_entry_seq(e) <= 0 {
     return false
   }
@@ -1079,6 +1078,7 @@ fn ClientCore::personal_take_kept(
   let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
+  let vc = self.verified_person_crypto()
   let pinned = self.personal_pinned()
   // (one on the chain now, written before the chain was, is not aside; one that does not hold is not taken)
   match aside {
@@ -1101,7 +1101,7 @@ fn ClientCore::personal_take_kept(
       let kept : Array[base_codec::Json] = []
       for i in 0..<cand.length() {
         let h = lock_entry_hash(cand[i], c)
-        if h.length() > 0 && !on.contains(h) && personal_aside_holds(cand[i], sub, below) {
+        if h.length() > 0 && !on.contains(h) && personal_aside_holds(cand[i], sub, below, vc) {
           below.set(h, true)
           kept.push(form_to_codec(cand[i]))
         }

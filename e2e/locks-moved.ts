@@ -18,8 +18,8 @@
 //     started anew let in by both.
 //   22 alice's new app N after P went: refused by both, its page joining her own log, no admin named; it asks from the
 //     page that waits, A shows the code, nothing asked on N; given A's vault, nothing done on A.
-//   23 ivy, carried with no log of her own: set up at round 19's start while A says a release under MOVED_FROM_BUILD
-//     (the chain held unmoved), her app J one that never says the key of a lock of one's own (no sealer) approved
+//   23 ivy, carried with no log of her own: set up at round 19's start while A holds the chain (device.ts `holds`:
+//     unmoved), her app J one that never says the key of a lock of one's own (no sealer) approved
 //     by A, then I, which can, by J, and I begins no log while J stands unsaid (views/lock.ts `ownLockOnce`'s `waiting`)
 //     and J holds no move back (it says no build, taken as able): the commonest member at a move, a stale second app
 //     in their list (the lead, 2026-11-14). A comes back on a release that moves the chain, and it moves with nobody
@@ -53,14 +53,19 @@ import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD } from "../shared/moved-from.ts";
+import { OLDEST_CORE } from "../station/src/api/oldest.ts";
 import { check, Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 const auto = process.env.E2E_HANDOVER !== "call";
 const short = (s: J) => JSON.stringify({ state: s.state, cause: s.cause, old: s.old, message: s.message });
 
 // alice's two apps and her web page; frank, an admin, and gina, a member, an app each
-// (A says a release under MOVED_FROM_BUILD until ivy is set up, round 19's start: the chain held unmoved meanwhile)
-const vDev = new Device("A", "alice", { build: "0.1.9000" });
+// The release an app says to be answered and to read `~root` out: the stations tell every release under OLDEST_CORE to
+// update (426) before anything else, whatever the lock's floors are.
+const SUPPORTED_BUILD = Math.max(ROOT_OUT_FROM_BUILD, OLDEST_CORE);
+// (A holds the chain until ivy is set up, round 19's start: unmoved meanwhile. A release under MOVED_FROM_BUILD held it
+// so until the stations told every release under OLDEST_CORE to update)
+const vDev = new Device("A", "alice", { holds: true });
 const pDev = new Device("P");
 const xDev = new Device("X", "alice", { page: true });
 const qDev = new Device("Q", "frank");
@@ -159,7 +164,7 @@ try {
     await vDev.lock(three, (l) => l.locked && l.signs);
     await vDev.personal((p) => p.standing === "member", 90_000);
   });
-  // ── round 23's setup: ivy, before the chain moves (A on a release under MOVED_FROM_BUILD) ──
+  // ── round 23's setup: ivy, before the chain moves (A holding it) ──
   const memberAt = (said: string, who: string) => said.match(new RegExp(`^MEMBER ${who} (\\S+)`, "m"))?.[1] ?? null;
   const personAt = (said: string, who: string) => new RegExp(`^PERSON ${who} `, "m").test(said);
   const firstSays = () => threeSays("fifth").split("\n").filter((x) => !x.startsWith("DEVICE")).join("; ");
@@ -198,7 +203,8 @@ try {
   });
   await must("A back on a release that moves it: the chain moves by itself, nobody asked; ivy carried, bound to no log; I still in", async () => {
     const from = [vDev, iDev].map((x) => [x, x.asked()] as const);
-    vDev.build = "0.1.9170";
+    vDev.holds = false;
+    vDev.build = `0.1.${SUPPORTED_BUILD}`;
     await vDev.restart();
     await whenChanged([fifthData], () => /^MOVED \S+ on /m.test(threeSays("fifth")) && memberAt(threeSays("fifth"), iDev.sub) === "member" && !personAt(threeSays("fifth"), iDev.sub), 120_000, () => `the first: ${firstSays()}`);
     for (const [x, n] of from) if (x.asked() !== n) throw new Error(`${x.name} asked the person: ${x.askedWhat(n).join("; ")}`);
@@ -858,7 +864,7 @@ try {
   });
   // (A on a release that reads `~root` out, whatever ROOT_OUT_FROM_BUILD is set to at push: refused for the lock)
   await check("A, of alice's old log, started again on a release that reads her out: refused by both for the lock", async () => {
-    vDev.build = `0.1.${ROOT_OUT_FROM_BUILD}`;
+    vDev.build = `0.1.${SUPPORTED_BUILD}`;
     await vDev.restart();
     for (const id of both()) log(`  A sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(vDev, id, (s) => s.state !== "online" && s.state !== "connecting" && s.cause === "lock"))}`);
     // (as locks.ts round 5's A installed anew before it joins: no vault)
@@ -869,7 +875,7 @@ try {
   // A may remember the third station as a keeper of the old log. N joined after it was taken out,
   // so both of N's keepers can report the new log and N must show the replacement warning.
   await check("N, also on alice's old log, learns her lock was replaced from both keepers", async () => {
-    nDev.build = `0.1.${ROOT_OUT_FROM_BUILD}`;
+    nDev.build = `0.1.${SUPPORTED_BUILD}`;
     await nDev.restart();
     try {
       for (const id of both()) await inThree(nDev, id, (s) => s.state !== "online" && s.state !== "connecting" && s.cause === "lock");
@@ -886,7 +892,7 @@ try {
     sDev.build = `0.1.${MOVED_FROM_BUILD}`;
     await sDev.restart();
     for (const id of both()) log(`  S sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(sDev, id, (s) => s.state === "error" && s.old === "app"))}`);
-    sDev.build = `0.1.${ROOT_OUT_FROM_BUILD}`;
+    sDev.build = `0.1.${SUPPORTED_BUILD}`;
     await sDev.restart();
     for (const id of both()) await inThree(sDev, id, (s) => s.state === "online");
   });

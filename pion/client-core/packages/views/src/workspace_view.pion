@@ -82,7 +82,74 @@ fn project_workspace_summary_item(
   push_opt_str(item, "emoji", emoji)
   push_opt_str(item, "icon", icon)
   push_opt_bool(item, "locked", locked)
+  let org = match base_codec::json_get(primary, "org") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "org")
+      None => None
+    }
+  }
+  if org is Some(o) {
+    let id = j_str(o, "id")
+    let org_name = j_str(o, "name")
+    if id != "" && org_name != "" {
+      let of : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("name", base_codec::json_str(org_name))]
+      // (what the org's guardrails let the workspace do now, said only where a cloud says them: one from before says
+      // none, and the app takes each as allowed)
+      push_opt_bool(of, "allow_guests", j_opt_bool(o, "allow_guests"))
+      push_opt_bool(of, "allow_byod_station", j_opt_bool(o, "allow_byod_station"))
+      push_opt_bool(of, "allow_external_xshare", j_opt_bool(o, "allow_external_xshare"))
+      item.push(("org", base_codec::json_obj(of)))
+    }
+  }
+  // (what the operator turned off of its app, only where a switch this core knows is on: a workspace of none says
+  // nothing, as before there was any)
+  let ui_config = match base_codec::json_get(primary, "ui_config") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "ui_config")
+      None => None
+    }
+  }
+  // (`chats_mine_only` holds members alone: an owner's or admin's row a cloud from before told it keeps it, unsaid;
+  // `hidden` holds everyone it is said to, an org's policy turning a feature off for its admins too)
+  let is_manager = role_s == "owner" || role_s == "admin"
+  if ui_config is Some(c) {
+    let uc : Array[(String, base_codec::Json)] = []
+    if !is_manager && base_codec::json_get(c, "chats_mine_only") is Some(base_codec::Json::Bool(true)) {
+      uc.push(("chats_mine_only", base_codec::json_bool(true)))
+    }
+    let hidden = ui_config_hidden_of(c)
+    if hidden.length() > 0 {
+      let hs : Array[base_codec::Json] = []
+      for k in hidden {
+        hs.push(base_codec::json_str(k))
+      }
+      uc.push(("hidden", base_codec::json_arr(hs)))
+    }
+    if uc.length() > 0 {
+      item.push(("ui_config", base_codec::json_obj(uc)))
+    }
+  }
   base_codec::json_obj(item)
+}
+
+/// The features a workspace's `ui_config` says are hidden from the reader (`hidden`), each a non-empty string once in the
+/// order said; anything else in it is let go of, as a cloud from after may say more.
+pub fn ui_config_hidden_of(c : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(c, "hidden") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(k) if k.length() > 0 && !out.contains(k) => out.push(k)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
 }
 
 fn project_me_invitations(me_doc : base_codec::Json) -> Array[base_codec::Json] {
@@ -569,6 +636,8 @@ pub fn project_stations(
       sf.push(("osIcon", base_codec::json_bool(true)))
     }
     push_opt_str(sf, "face", j_opt_str(j, "face"))
+    // (`org` where the workspace's org owns it, as the cloud's roster says: the app offers no way to rename or take it out)
+    push_opt_str(sf, "managed", j_opt_str(j, "managed"))
     push_opt_str(sf, "line", if incompatible { Some(summary) } else { j_opt_str(j, "line") })
     push_opt_str(sf, "blocked", j_opt_str(j, "blocked"))
     push_opt_bool(sf, "protect", j_opt_bool(j, "protect"))
@@ -604,7 +673,7 @@ pub fn project_stations(
 }
 
 /// Project `accounts` topic from `account_doc` as a JSON array `[{ sub, email, name, picture }]`
-/// matching `apps/mbui/src/sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
+/// matching `sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
 pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   let raw_accounts = match store::get_account_doc(db, "accounts") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

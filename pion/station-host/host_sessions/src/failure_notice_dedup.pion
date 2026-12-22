@@ -1,0 +1,31 @@
+import "base_codec"
+import "sessions_core"
+import "sql_db"
+import "station_store"
+
+fn failure_notice_key(raw : String) -> String {
+  match base_codec::json_parse(raw) { Ok(v) => field(v, "key"); Err(_) => "" }
+}
+
+// Only the immediately preceding ended turn can lend its notice to this retry.
+fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice) -> Result[Bool,sql_db::SqlError] {
+  let tid = sql_db::row_val(row, "thread")
+  let args = [base_codec::json_str(key),base_codec::json_str(turn),tid]
+  let prev = match db.first("SELECT e.n,e.ts,e.text,e.notice FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND id!=?2 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?3 AND e.n>0 AND e.author_kind='station'", args)? {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  let before = text_column(prev,"text")
+  let current_key = failure_notice_key(code.notice.unwrap_or(""))
+  let old_key = failure_notice_key(text_column(prev,"notice"))
+  if !sessions_core::same_failure_notice(text,current_key,before,old_key) { return Ok(false) }
+  let n = sql_db::row_val(prev,"n")
+  if text_column(row,"kind") == "message" && db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
+  let _ = db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[tid,n,sql_db::row_val(prev,"ts"),args[1],args[0]], key)?
+  Ok(true)
+}
+
+fn post_failure_notice_at(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice, now : Int64, owner : Option[TurnOwner], world : Option[World], data : String) -> Result[Unit,sql_db::SqlError] {
+  if rebind_failure_notice(db, key, turn, row, text, code)? { return Ok(()) }
+  turn_notice_at(db, key, turn, text, now, notice=Some(code), owner=owner, w_opt=world, data=data)
+}

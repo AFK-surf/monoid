@@ -1238,11 +1238,11 @@ test "用量: workload scrub over Today future unobserved bucket shows em-dash i
     ("job", codec::Json::Number(0.0, Option::None)),
     ("task", codec::Json::Number(0.0, Option::None)),
   ]))
-  let multi = wl_station_scrub_display(future_bucket, 0, sv, false)
+  let multi = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, false)
   if !(multi == ("—", "—", false, "—", false)) {
     panic("multi-station future bucket must display em-dash, got " + multi.0 + " / " + multi.1)
   }
-  let single = wl_station_scrub_display(future_bucket, 0, sv, true)
+  let single = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, true)
   if !(single == ("—", "—", false, "—", false)) {
     panic("single-station future bucket must display em-dash, got " + single.0 + " / " + single.1)
   }
@@ -1254,7 +1254,7 @@ test "用量: workload scrub over Today future unobserved bucket shows em-dash i
     ("task", codec::Json::Number(0.0, Option::None)),
     ("peak", codec::Json::Number(0.0, Option::None)),
   ]))
-  let quiet_single = wl_station_scrub_display(observed_quiet, 0, sv, true)
+  let quiet_single = wl_station_scrub_display(sfbase::workload_bucket_of_json(observed_quiet), 0, sv, true)
   if !(quiet_single.0 == sf::t("core-views.usage.workload.avg") + " 0") {
     panic("observed quiet single-station bucket must keep avg 0, got " + quiet_single.0)
   }

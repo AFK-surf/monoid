@@ -131,8 +131,10 @@ fn ActorsHost::notify_exit_listeners_once(self : ActorsHost, code : Int) -> Unit
     Some(cb) => cb(code)
     None => ()
   }
-  for i in 0..<self.worker_exit_listeners.length() {
-    (self.worker_exit_listeners[i])(code)
+  // A listener may close or kill, which clears the list: walk a copy.
+  let listeners = self.worker_exit_listeners.copy()
+  for i in 0..<listeners.length() {
+    (listeners[i])(code)
   }
 }
 
@@ -285,8 +287,16 @@ fn ActorsHost::post_actors(
     for i in 0..<owners_to_prune.length() {
       self.maybe_prune_retired(owners_to_prune[i])
     }
-    for i in 0..<self.db_epoch_listeners.length() {
-      (self.db_epoch_listeners[i])(self.db_epoch)
+    // A listener may close this host, which clears the list: walk a copy and post nothing once closed.
+    let listeners = self.db_epoch_listeners.copy()
+    for i in 0..<listeners.length() {
+      if self.closed {
+        break
+      }
+      (listeners[i])(self.db_epoch)
+    }
+    if self.closed {
+      return false
     }
   }
   self.sent = self.sent + 1

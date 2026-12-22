@@ -106,6 +106,7 @@ pub struct SttHost {
   clock : () -> Int64
   config : proto::Json
   given : Array[String]
+  conn_urls : Map[Int64, proto::ParsedUrl]
   conns : Array[Int64]
   timers : Array[SttHostTimer]
   queue : Array[SttHostOp]
@@ -229,7 +230,7 @@ pub fn SttHost::open(session : String, m : proto::Manifest, bytes : Bytes, net :
     None => "stream"
   }
   Ok(SttHost::{
-    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, busy: false,
+    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, busy: false,
     fuel_left: 0L, steps: 0L, flush_until: -1L, next_seq: 0L, batch: StringBuilder::new(), batch_bytes: 0, refused: [], waiting_state: "", results: [],
     out: 0, performing: false, began: -1L, encoding: "",
   })
@@ -340,6 +341,7 @@ fn SttHost::finish(self : SttHost, code : String, message : String, reason : Str
     (self.net.ws_close)(c)
   }
   self.conns.clear()
+  self.conn_urls.clear()
   self.batch.reset()
   self.batch_bytes = 0
   self.inst.release_memory() |> ignore
@@ -656,6 +658,7 @@ fn SttHost::op_done(self : SttHost, op : Int) -> Unit {
 
 ///|
 fn SttHost::forget(self : SttHost, conn : Int64) -> Unit {
+  let _ = self.conn_urls.remove(conn)
   let kept = self.conns.copy()
   self.conns.clear()
   for c in kept {
@@ -866,6 +869,7 @@ fn SttHost::perform(self : SttHost, op : Int, e : proto::Effect) -> Unit {
                 if self.phase == 3 {
                   (self.net.ws_close)(conn)
                 } else {
+                  self.conn_urls.set(conn, u)
                   self.conns.push(conn)
                 }
                 self.came(op, proto::AsyncResult::WsOpened(id, conn))
@@ -876,9 +880,39 @@ fn SttHost::perform(self : SttHost, op : Int, e : proto::Effect) -> Unit {
         }
       })
     }
-    proto::Effect::WsSend(_, conn, payload, binary) =>
+    proto::Effect::WsSend(_, conn, payload, binary, secret_ref) =>
     if !self.conns.contains(conn) {
       failed("ws_unknown", "no such connection")
+    } else if secret_ref.length() > 0 {
+      let conn_url = match self.conn_urls.get(conn) {
+        Some(u) => u
+        None => return failed("ws_unknown", "no such connection")
+      }
+      let plan = match proto::check_ws_send_secret(self.m, secret_ref, conn_url, payload, binary) {
+        Ok(p) => p
+        Err(pe) => return failed(pe.code, pe.message)
+      }
+      let v = match (self.secret)(plan.secret_key, conn_url.host) {
+        Some(v) => v
+        None => return failed("secret_unset", "no secret `" + secret_ref + "` on this device")
+      }
+      match proto::check_secret_value(v) {
+        Ok(_) => ()
+        Err(pe) => return failed(pe.code, pe.message)
+      }
+      for form in proto::ws_secret_echo_forms(v) {
+        if !self.given.contains(form) {
+          self.given.push(form)
+        }
+      }
+      let (out, _) = match proto::apply_ws_send_secret(payload, v) {
+        Ok(pair) => pair
+        Err(pe) => return failed(pe.code, pe.message)
+      }
+      match (self.net.ws_send)(conn, out, false) {
+        Ok(_) => self.results.push(proto::AsyncResult::Ack(id))
+        Err(why) => failed("ws_closed", why)
+      }
     } else {
       let bytes = if binary {
         match proto::b64_decode(payload) {

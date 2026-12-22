@@ -332,7 +332,7 @@ test "chat move: chat.ref, chat.outsideRefs and chat.outsideShare: a chat of ano
   xs_must(err_code(xs_answer_of(core, 41)) == "chat_moving" && sb1.count("PUT", "/sessions/s-b/xshare") == 0, "outside share uses the same gate")
   let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(foreign), base_codec::json_str("{}")])
   let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(OPS_WS + "/st1"), base_codec::json_str(moving)])
-  let _ = xs_call(core, 5, "chat.outsideShare", text)
+  let _ = xs_call(core, 5, "chat.outsideShare", "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"see " + mark + "\",\"draftKey\":\"old\",\"draftId\":\"old\",\"contentRev\":17}")
   let _ = rt.run_ready()
   match sb1.body_of("PUT", "/sessions/s-b/xshare") {
     // (one workspace more: the rest as its station keeps them, never as the row said)

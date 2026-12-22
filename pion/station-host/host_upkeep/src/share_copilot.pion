@@ -408,7 +408,7 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
   let pgen = self.pool_c.pool_gen.get(share_id).unwrap_or(0)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.copilotLease")),
-    ("caps", MODEL_POLICY_CAPS),
+    ("caps", model_policy_caps()),
     ("policyFingerprint", base_codec::json_str(policy_fingerprint(p))),
     ("id", base_codec::json_str(share_id)),
   ]

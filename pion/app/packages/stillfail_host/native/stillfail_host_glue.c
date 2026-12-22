@@ -7,7 +7,7 @@
  *     Hermes): `pion/client-core` (`core_runtime` + `core_pion.c` + `shell_pion.c` + Rust `libstillfail_shell`),
  *     `pion_mbc_attach_pion_core`.
  *   - `invar/packages/host` (`mb_post`, `mb_post_drop`, and routed media/auth hooks).
- *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as `apps/mbui`).
+ *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as the MoonBit app had none).
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -23,6 +23,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -32,6 +33,8 @@
 #endif
 
 #include "pion_core_engine.h"
+/* (the environment's old names carried to their new ones as the host starts) */
+#include "../../../../client-core/packages/core_runtime/native/env_renamed.h"
 
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
@@ -207,8 +210,8 @@ static void host_mkdir_p(const char *path) {
     free(buf);
 }
 
-/* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
- * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
+/* Linux and other POSIX desktops: where `host/linux_core.c` keeps the TypeScript core's files
+ * (`$STILLFAIL_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
  * databases and keyring items the app kept. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
@@ -247,14 +250,14 @@ static void host_posix_init_env(void) {
         }
         tag[n] = '\0';
         if (n > 0) {
-            (void)setenv("MBUI_LOCALE", tag, 0);
+            (void)setenv("STILLFAIL_LOCALE", tag, 0);
         }
     }
     char host[256];
     if (gethostname(host, sizeof(host)) == 0) {
         host[sizeof(host) - 1] = '\0';
         if (host[0] != '\0') {
-            (void)setenv("MBUI_DEVICE_NAME", host, 0);
+            (void)setenv("STILLFAIL_DEVICE_NAME", host, 0);
         }
     }
 }
@@ -264,7 +267,7 @@ static void host_posix_init_env(void) {
 #include <shlobj.h>
 #include "stillfail_host_win_dir.h"
 
-/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA MBUI_ENV
+/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA INVAR_ENV
  * over the process's), as the Hermes core's `win_core.c` read them. */
 extern const wchar_t *mb_win_app_id(void);
 extern const wchar_t *mb_win_app_name(void);
@@ -311,8 +314,8 @@ static const char *host_win_data_dir(void) {
     if (cached != NULL) {
         return cached;
     }
-    char *core_data = host_win_utf8(_wgetenv(L"MBUI_CORE_DATA"));
-    char *own = host_win_utf8(mb_win_env(L"MBUI_OWN"));
+    char *core_data = host_win_utf8(_wgetenv(L"STILLFAIL_CORE_DATA"));
+    char *own = host_win_utf8(mb_win_env(L"INVAR_OWN"));
     char *name = host_win_utf8(mb_win_app_name());
     char *id = host_win_utf8(mb_win_app_id());
     char *roaming = host_win_known_folder(&host_win_roaming);
@@ -350,9 +353,9 @@ static const char *host_win_data_dir(void) {
 static void host_win_init_env(void) {
     WCHAR name[256];
     DWORD n = 256;
-    if (!_wgetenv(L"MBUI_DEVICE_NAME") &&
+    if (!_wgetenv(L"STILLFAIL_DEVICE_NAME") &&
         GetComputerNameExW(ComputerNamePhysicalDnsHostname, name, &n) && n > 0) {
-        (void)_wputenv_s(L"MBUI_DEVICE_NAME", name);
+        (void)_wputenv_s(L"STILLFAIL_DEVICE_NAME", name);
     }
 }
 #endif
@@ -371,10 +374,12 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
- * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
+ * `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
+ * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `INVAR_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
+    pion_env_renamed_carry();
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
 #elif defined(_WIN32)
@@ -397,6 +402,59 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 extern void stillfail_speech_calls_use(void);
 #endif
 
+/* Exported by `sfnoel_threep` (`recap_player_async.pion`). */
+extern void pion_sfnoel_recap_worker_entry(void);
+
+#ifdef _WIN32
+static DWORD WINAPI pion_sfnoel_recap_worker_trampoline(LPVOID arg) {
+    (void)arg;
+    pion_sfnoel_recap_worker_entry();
+    return 0;
+}
+#else
+static void *pion_sfnoel_recap_worker_trampoline(void *arg) {
+    (void)arg;
+    pion_sfnoel_recap_worker_entry();
+    return NULL;
+}
+#endif
+
+/* macOS's alone (stillfail_browser_mac.m): elsewhere no page is taken from the framework (src/person_browser.pion). */
+#if !defined(__APPLE__) || TARGET_OS_IPHONE
+int32_t pion_sf_open_past_hidden_browser(const char *url, int64_t n) {
+    (void)url;
+    (void)n;
+    return 0;
+}
+#endif
+
+/* Lazily spawns the dedicated background GPU worker thread for the Christmas recap scene.
+ * Detached and lives until process exit (reused across recap sessions, sleeping on its channel
+ * while idle) so the UI thread never blocks on teardown; 8 MiB stack avoids iOS/macOS 512 KiB
+ * secondary-thread stack limits during shader compilation and scene setup. */
+int64_t pion_sfnoel_spawn_recap_worker(void) {
+    pion_enter_mt();
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 8u * 1024u * 1024u, pion_sfnoel_recap_worker_trampoline, NULL, 0, NULL);
+    if (th == NULL) {
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+#else
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        return 0;
+    }
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    (void)pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
+    pthread_t th;
+    int rc = pthread_create(&th, &attr, pion_sfnoel_recap_worker_trampoline, NULL);
+    (void)pthread_attr_destroy(&attr);
+    return rc == 0 ? 1 : 0;
+#endif
+}
+
 void pion_stillfail_host_attach(void) {
 #if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
     stillfail_speech_calls_use();
@@ -408,6 +466,7 @@ void pion_stillfail_host_attach(void) {
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
 #if defined(_WIN32)
+    pion_env_renamed_carry();
     host_win_init_env();
 #endif
 #endif

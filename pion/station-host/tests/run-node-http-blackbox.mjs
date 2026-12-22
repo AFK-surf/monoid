@@ -2,8 +2,8 @@
 // Deterministic black-box HTTP/member-door runner against a compiled `stillfail-station-pion` binary.
 // Resolves STILLFAIL_MB_STATION_BIN, STILLFAIL_MESH_NATIVE and STILLFAIL_RUNNER, runs the black-box
 // HTTP suites under `pion/station-host/tests/e2e/blackbox-http-*.test.ts` with optional sharding and
-// bounded concurrency, and prints a PASS/FAIL summary. `--json` is the evidence `parity_audit.py
-// --blackbox-results` reads: the tree (`git_sha`, `git_dirty`), the binary's and the manifest's SHA-256, and each
+// bounded concurrency, and prints a PASS/FAIL summary. `--json` emits structured shard evidence:
+// the tree (`git_sha`, `git_dirty`), the binary's and the manifest's SHA-256, and each
 // passed case named with the Node test file (and cases) the manifest says it stands for.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,106 +18,145 @@ const defaultManifestPath = join(repoRoot, "pion/station-host/e2e/blackbox-suite
 const SUITE_TIMEOUT_MS = 90_000;
 const FAILURE_TAP_MAX_LINES = 120;
 
-// Linux x64 suite times in ms, mean of pion-station-main runs 49287878777 and 49284687285 (three shards, eight workers each).
-// LPT assigns the longest suites first and balances the total time across shards.
-export const BLACKBOX_DEFAULT_WEIGHT_MS = 4105;
+// Elapsed ms from Linux x64 merge group 50566775935 (eight workers per shard).
+// For new suites, use the median of the 35 suite means that previously used the default.
+export const BLACKBOX_DEFAULT_WEIGHT_MS = 4038;
 export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
-  "blackbox-http-load.test.ts": 57204,
-  "blackbox-http-slack-routes.test.ts": 43196,
-  "blackbox-http-selection-intent.test.ts": 42200,
-  "blackbox-http-preview-ops.test.ts": 42074,
-  "blackbox-http-search-scope-lifecycle.test.ts": 40410,
-  "blackbox-http-accounts-quota.test.ts": 40358,
-  "blackbox-http-events.test.ts": 39616,
-  "blackbox-http-rig-requests.test.ts": 37702,
-  "blackbox-http-chat-list-index.test.ts": 36672,
-  "blackbox-http-conversation-archive.test.ts": 36179,
-  "blackbox-http-local-status.test.ts": 36002,
-  "blackbox-http-log-export.test.ts": 34090,
-  "blackbox-http-agent-env.test.ts": 32772,
-  "blackbox-http-vault-asks-bounded.test.ts": 31880,
-  "blackbox-http-chat-create-opener.test.ts": 31524,
-  "blackbox-http-managed-mcp.test.ts": 31387,
-  "blackbox-http-legacy-decision-session-dropped.test.ts": 30874,
-  "blackbox-http-projects-classification.test.ts": 30836,
-  "blackbox-http-accounts-routes.test.ts": 28848,
-  "blackbox-http-vault-elsewhere.test.ts": 28676,
-  "blackbox-http-core.test.ts": 24392,
-  "blackbox-http-card-outcomes-no-history.test.ts": 22985,
-  "blackbox-http-vault-joins-bounded.test.ts": 22956,
-  "blackbox-http-vault-cross-workspace.test.ts": 22318,
-  "blackbox-http-vault-save.test.ts": 19251,
-  "blackbox-http-codex-renew.test.ts": 19242,
-  "blackbox-http-vault-elsewhere-back.test.ts": 18484,
-  "blackbox-http-model-tiers.test.ts": 18218,
-  "blackbox-http-host-info.test.ts": 17786,
-  "blackbox-http-settings.test.ts": 17206,
-  "blackbox-http-updates-routes.test.ts": 16981,
-  "blackbox-http-accounts-check.test.ts": 16332,
-  "blackbox-http-egress.test.ts": 16043,
-  "blackbox-http-door.test.ts": 15822,
-  "blackbox-http-notices-thread.test.ts": 15374,
-  "blackbox-http-event-log.test.ts": 15128,
-  "blackbox-http-usage-retire.test.ts": 14735,
-  "blackbox-http-jobs-logs.test.ts": 14061,
-  "blackbox-http-devices.test.ts": 13536,
-  "blackbox-http-cold-files.test.ts": 13142,
-  "blackbox-http-memory-report-ws.test.ts": 12833,
-  "blackbox-http-connects-slack.test.ts": 12431,
-  "blackbox-http-regenerate-title.test.ts": 12282,
-  "blackbox-http-vault-uses-title-bounded.test.ts": 12281,
-  "blackbox-http-drive-vault.test.ts": 12222,
-  "blackbox-http-vault-elsewhere-isolation.test.ts": 12203,
-  "blackbox-http-model-catalog.test.ts": 11534,
-  "blackbox-http-lock-routes.test.ts": 11520,
-  "blackbox-http-connect-directory.test.ts": 11515,
-  "blackbox-http-terminals.test.ts": 11419,
-  "blackbox-http-machine-sessions.test.ts": 11349,
-  "blackbox-http-accounts-login.test.ts": 11266,
-  "blackbox-http-android-tv.test.ts": 11180,
-  "blackbox-http-signed.test.ts": 10732,
-  "blackbox-http-presets-clones.test.ts": 10577,
-  "blackbox-http-marks-drafts.test.ts": 10482,
-  "blackbox-http-vault-personal-lock.test.ts": 10250,
-  "blackbox-http-slack-apps.test.ts": 10202,
-  "blackbox-http-resources-watch.test.ts": 9636,
-  "blackbox-http-hub.test.ts": 9573,
-  "blackbox-http-multi-workspace.test.ts": 9436,
-  "blackbox-http-session-chat-index.test.ts": 9356,
-  "blackbox-http-features.test.ts": 9146,
-  "blackbox-http-refusals.test.ts": 9143,
-  "blackbox-http-copies-move-retire.test.ts": 9040,
-  "blackbox-http-chat-history-pending-card.test.ts": 8909,
-  "blackbox-http-workspace-connects.test.ts": 8773,
-  "blackbox-http-search-bounded.test.ts": 8542,
-  "blackbox-http-sessions-jobs.test.ts": 8508,
-  "blackbox-http-search.test.ts": 8254,
-  "blackbox-http-override-replace.test.ts": 8240,
-  "blackbox-http-host-resources.test.ts": 8112,
-  "blackbox-http-accounts-config.test.ts": 8108,
-  "blackbox-http-adb.test.ts": 7973,
-  "blackbox-http-runtime-compat.test.ts": 7914,
-  "blackbox-http-android-screen.test.ts": 7898,
-  "blackbox-http-default-visibility.test.ts": 7845,
-  "blackbox-http-runtime-uninstall.test.ts": 7754,
-  "blackbox-http-memory-lock.test.ts": 7550,
-  "blackbox-http-device-builds.test.ts": 7150,
-  "blackbox-http-move-reads-bounded.test.ts": 7102,
-  "blackbox-http-handover-kept-sends.test.ts": 6857,
-  "blackbox-http-workspace-settings-tools.test.ts": 6788,
-  "blackbox-http-reader-cancel.test.ts": 6600,
-  "blackbox-http-ways.test.ts": 6320,
-  "blackbox-http-vault-elsewhere-peers.test.ts": 6150,
-  "blackbox-http-mcp-servers.test.ts": 6122,
-  "blackbox-http-policy-decisions-scope.test.ts": 6100,
-  "blackbox-http-git-identities.test.ts": 6066,
-  "blackbox-http-parts.test.ts": 5942,
-  "blackbox-http-hub-routes.test.ts": 5913,
-  "blackbox-http-drive-transfers.test.ts": 5902,
-  "blackbox-http-weixin.test.ts": 5867,
-  "blackbox-http-group-connect.test.ts": 5555,
-  "blackbox-http-telegram.test.ts": 5448,
-  "blackbox-http-agents-door.test.ts": 5335,
+  "blackbox-http-accounts-check.test.ts": 22082,
+  "blackbox-http-accounts-config.test.ts": 6206,
+  "blackbox-http-accounts-login.test.ts": 9630,
+  "blackbox-http-accounts-quota.test.ts": 46942,
+  "blackbox-http-accounts-routes.test.ts": 45539,
+  "blackbox-http-adb.test.ts": 10012,
+  "blackbox-http-agent-env.test.ts": 21100,
+  "blackbox-http-agents-door.test.ts": 4281,
+  "blackbox-http-android-screen.test.ts": 6282,
+  "blackbox-http-android-tv.test.ts": 16355,
+  "blackbox-http-browser.test.ts": 4154,
+  "blackbox-http-card-outcomes-no-history.test.ts": 14581,
+  "blackbox-http-cc.test.ts": 3602,
+  "blackbox-http-changed.test.ts": 3270,
+  "blackbox-http-chat-create-opener.test.ts": 21827,
+  "blackbox-http-chat-history-pending-card.test.ts": 7649,
+  "blackbox-http-chat-list-index.test.ts": 32349,
+  "blackbox-http-claude-setup-token.test.ts": 3102,
+  "blackbox-http-codex-renew.test.ts": 15336,
+  "blackbox-http-cold-files.test.ts": 10799,
+  "blackbox-http-comma.test.ts": 3258,
+  "blackbox-http-compress.test.ts": 4027,
+  "blackbox-http-connect-directory.test.ts": 7100,
+  "blackbox-http-connects-slack.test.ts": 11304,
+  "blackbox-http-control-plane.test.ts": 3576,
+  "blackbox-http-conversation-archive.test.ts": 33575,
+  "blackbox-http-copies-move-retire.test.ts": 11856,
+  "blackbox-http-core.test.ts": 16276,
+  "blackbox-http-default-visibility.test.ts": 5917,
+  "blackbox-http-device-builds.test.ts": 6368,
+  "blackbox-http-devices.test.ts": 17902,
+  "blackbox-http-door.test.ts": 14722,
+  "blackbox-http-drive-helper.test.ts": 3110,
+  "blackbox-http-drive-transfers.test.ts": 4962,
+  "blackbox-http-drive-vault.test.ts": 8731,
+  "blackbox-http-drive-watch.test.ts": 3356,
+  "blackbox-http-egress.test.ts": 11737,
+  "blackbox-http-event-log.test.ts": 15990,
+  "blackbox-http-events.test.ts": 34934,
+  "blackbox-http-features.test.ts": 9244,
+  "blackbox-http-feedback-notice.test.ts": 3182,
+  "blackbox-http-git-identities.test.ts": 4034,
+  "blackbox-http-group-connect.test.ts": 8105,
+  "blackbox-http-handover-kept-sends.test.ts": 5107,
+  "blackbox-http-host-info.test.ts": 14830,
+  "blackbox-http-host-resources.test.ts": 6273,
+  "blackbox-http-hub-routes.test.ts": 3805,
+  "blackbox-http-hub.test.ts": 7284,
+  "blackbox-http-infer-routes.test.ts": 2616,
+  "blackbox-http-jobs-logs.test.ts": 12367,
+  "blackbox-http-jobs.test.ts": 3228,
+  "blackbox-http-link-preview.test.ts": 3948,
+  "blackbox-http-load.test.ts": 52167,
+  "blackbox-http-local-status.test.ts": 44612,
+  "blackbox-http-lock-routes.test.ts": 10972,
+  "blackbox-http-log-export.test.ts": 17861,
+  "blackbox-http-logins.test.ts": 2329,
+  "blackbox-http-machine-sessions.test.ts": 9647,
+  "blackbox-http-managed-mcp.test.ts": 33210,
+  "blackbox-http-marks-drafts.test.ts": 8763,
+  "blackbox-http-mcp-servers.test.ts": 6728,
+  "blackbox-http-memory-lock.test.ts": 6360,
+  "blackbox-http-memory-report-ws.test.ts": 7920,
+  "blackbox-http-mesh-lines.test.ts": 2519,
+  "blackbox-http-model-catalog.test.ts": 10521,
+  "blackbox-http-model-servers.test.ts": 3735,
+  "blackbox-http-model-tiers.test.ts": 19936,
+  "blackbox-http-move-reads-bounded.test.ts": 7282,
+  "blackbox-http-multi-workspace.test.ts": 9348,
+  "blackbox-http-notices-thread.test.ts": 15679,
+  "blackbox-http-notify-code.test.ts": 5517,
+  "blackbox-http-override-replace.test.ts": 9003,
+  "blackbox-http-parts.test.ts": 4952,
+  "blackbox-http-passwords.test.ts": 4337,
+  "blackbox-http-peer-http.test.ts": 3240,
+  "blackbox-http-permissions.test.ts": 4093,
+  "blackbox-http-preset-projects.test.ts": 3614,
+  "blackbox-http-presets-clones.test.ts": 8239,
+  "blackbox-http-preview-ops.test.ts": 41308,
+  "blackbox-http-preview-redirect.test.ts": 2746,
+  "blackbox-http-profile-quota-hours.test.ts": 3311,
+  "blackbox-http-profiles-service.test.ts": 3812,
+  "blackbox-http-projects-classification.test.ts": 44148,
+  "blackbox-http-projects-presets.test.ts": 3346,
+  "blackbox-http-reader-cancel.test.ts": 6124,
+  "blackbox-http-refusals.test.ts": 6879,
+  "blackbox-http-regenerate-title.test.ts": 11071,
+  "blackbox-http-relay.test.ts": 5901,
+  "blackbox-http-remote-task-workspace.test.ts": 4465,
+  "blackbox-http-renewal-role.test.ts": 10843,
+  "blackbox-http-replica-retire.test.ts": 2781,
+  "blackbox-http-resources-watch.test.ts": 11086,
+  "blackbox-http-rig-requests.test.ts": 33191,
+  "blackbox-http-runtime-compat.test.ts": 6920,
+  "blackbox-http-runtime-uninstall.test.ts": 5150,
+  "blackbox-http-screen-service.test.ts": 4221,
+  "blackbox-http-screens.test.ts": 3295,
+  "blackbox-http-search-bounded.test.ts": 9586,
+  "blackbox-http-search-scope-lifecycle.test.ts": 29618,
+  "blackbox-http-search.test.ts": 12718,
+  "blackbox-http-selection-intent.test.ts": 53055,
+  "blackbox-http-session-actions-extra.test.ts": 2344,
+  "blackbox-http-session-counts.test.ts": 3506,
+  "blackbox-http-session-details.test.ts": 3742,
+  "blackbox-http-sessions-jobs.test.ts": 6406,
+  "blackbox-http-settings.test.ts": 18435,
+  "blackbox-http-signed.test.ts": 11916,
+  "blackbox-http-skills-list.test.ts": 4046,
+  "blackbox-http-slack-apps.test.ts": 8169,
+  "blackbox-http-slack-routes.test.ts": 31869,
+  "blackbox-http-station-bundle-builders.test.ts": 4264,
+  "blackbox-http-telegram.test.ts": 7121,
+  "blackbox-http-terminals.test.ts": 12234,
+  "blackbox-http-updates-routes.test.ts": 22467,
+  "blackbox-http-upload-waits.test.ts": 2982,
+  "blackbox-http-usage-counter.test.ts": 2230,
+  "blackbox-http-usage-retire.test.ts": 13862,
+  "blackbox-http-usage-workload.test.ts": 2200,
+  "blackbox-http-vault-asks-bounded.test.ts": 22485,
+  "blackbox-http-vault-box-version-race.test.ts": 1929,
+  "blackbox-http-vault-cross-workspace.test.ts": 26346,
+  "blackbox-http-vault-elsewhere-back.test.ts": 21742,
+  "blackbox-http-vault-elsewhere-isolation.test.ts": 8131,
+  "blackbox-http-vault-elsewhere-peers.test.ts": 8274,
+  "blackbox-http-vault-elsewhere.test.ts": 21796,
+  "blackbox-http-vault-joins-bounded.test.ts": 18267,
+  "blackbox-http-vault-personal-lock.test.ts": 7406,
+  "blackbox-http-vault-save.test.ts": 22798,
+  "blackbox-http-vault-uses-title-bounded.test.ts": 9251,
+  "blackbox-http-vault.test.ts": 4202,
+  "blackbox-http-ways.test.ts": 4173,
+  "blackbox-http-weixin.test.ts": 3433,
+  "blackbox-http-workspace-connects.test.ts": 9352,
+  "blackbox-http-workspace-settings-tools.test.ts": 5808,
+  "blackbox-http-xshare.test.ts": 6255,
 });
 
 function suiteWeightMs(suitePath, weights) {
@@ -155,6 +194,9 @@ export function selectBlackboxShard(allSuites, shard, weights = BLACKBOX_HEAVY_W
 export function verifyBlackboxManifestResults(results, opts = {}) {
   const manifestPath = opts.manifestPath ?? defaultManifestPath;
   const checkAll = opts.checkAll === true;
+  const discoveredSet = opts.discovered
+    ? new Set(Array.from(opts.discovered, (p) => posix.normalize(String(p || "").replace(/\\/g, "/"))))
+    : null;
   if (!existsSync(manifestPath)) {
     return { ok: true, checkedSuites: 0, checkedTests: 0, errors: [] };
   }
@@ -224,7 +266,9 @@ export function verifyBlackboxManifestResults(results, opts = {}) {
 
     const res = resultsBySuite.get(sf);
     if (!res) {
-      if (checkAll) {
+      if (discoveredSet && !discoveredSet.has(sf)) {
+        errors.push(`blackbox manifest (${tsFile}): suite_file ${sf} does not exist among discovered blackbox suites`);
+      } else if (checkAll) {
         errors.push(`blackbox manifest (${tsFile}): suite_file ${sf} was not executed in full blackbox run`);
       }
       continue;
@@ -429,7 +473,7 @@ function runSuite(suite, childEnv, activeChildren) {
 
     const child = spawn(
       process.execPath,
-      ["--import", join(repoRoot, "station/test/setup-env.mjs"), "--test", "--test-reporter=tap", suite],
+      ["--import", join(repoRoot, "station/test/setup-env.mjs"), "--test", "--test-isolation=none", "--test-reporter=tap", suite],
       {
         cwd: repoRoot,
         env: childEnv,
@@ -525,8 +569,12 @@ export function buildBlackboxChildEnv(baseEnv, { stationBin, meshNative, runnerB
   // `blackbox-http-cold-files.test.ts` invoke `stationBin --builder packed`) and eliminates the 24-47 s serial
   // `native.ts path pion-reader` fallback build on the CI critical path whenever reader sources change.
   const pionReaderBin = baseEnv.STILLFAIL_PION_READER?.trim() || stationBin;
+  // Each suite has its own Node test runner. Let setup-env create and remove a separate directory under TMPDIR.
+  const env = { ...baseEnv };
+  delete env.STILLFAIL_TEST_TMP;
   return {
-    ...baseEnv,
+    ...env,
+    STILLFAIL_TEST_BATCH: "1",
     STILLFAIL_MB_STATION_BIN: stationBin,
     STILLFAIL_MESH_NATIVE: meshNative,
     STILLFAIL_RUNNER: runnerBin,
@@ -545,11 +593,11 @@ async function main() {
   const meshNative = process.env.STILLFAIL_MESH_NATIVE || resolveNativePath("mesh", "mesh.node");
   const runnerBin = process.env.STILLFAIL_RUNNER || resolveNativePath("runner", "stillfail-runner");
 
-  const allSuites = readdirSync(e2eDir)
+  const allDiskSuites = readdirSync(e2eDir)
     .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
-    .filter((f) => !filter || f.includes(filter))
     .sort()
     .map((f) => join(e2eDir, f));
+  const allSuites = filter ? allDiskSuites.filter((f) => basename(f).includes(filter)) : allDiskSuites;
 
   const suites = selectBlackboxShard(allSuites, shard);
 
@@ -611,7 +659,11 @@ async function main() {
     if (!r.ok) anyFail = true;
   }
 
-  const manifestCheck = verifyBlackboxManifestResults(results, { checkAll: !shard && !filter });
+  const discoveredOnDisk = allDiskSuites.map((f) => posix.normalize(f.slice(repoRoot.length + 1).replace(/\\/g, "/")));
+  const manifestCheck = verifyBlackboxManifestResults(results, {
+    checkAll: !shard && !filter,
+    discovered: discoveredOnDisk,
+  });
   const ok =
     !anyFail &&
     results.length > 0 &&
@@ -633,8 +685,7 @@ async function main() {
         filter: filter || null,
         concurrency,
         totalDiscovered: allSuites.length,
-        // Every suite the shards split among them: `parity_audit.py --gate` checks each ported_new entry's suite is
-        // one of them, so a shard proving all of its own share proves its part of the whole.
+        // Every suite the shards split among them.
         discovered: allSuites.map((f) => f.slice(repoRoot.length + 1)),
         suites: results.length,
         passed: totalPass,

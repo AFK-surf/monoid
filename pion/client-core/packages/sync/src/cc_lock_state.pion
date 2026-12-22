@@ -124,6 +124,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   drop_safe : Bool = false,
   kept : Option[MovedKept] = None,
   clear_pending : Bool = false,
+  tx_auth_epoch : Int64 = 0L,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -139,7 +140,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe || kept.is_some() || clear_pending {
+  let wrote = if drop_safe || kept.is_some() || clear_pending || tx_auth_epoch > 0L {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match store::put_workspace_pref_in_burst(b, target_ws, "lock", raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -175,6 +176,12 @@ fn ClientCore::persist_lock_state_for_workspace(
           _ => ()
         }
       }
+      if tx_auth_epoch > 0L {
+        match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       if !drop_safe {
         return sql::SqlResult::Ok(())
       }
@@ -188,6 +195,9 @@ fn ClientCore::persist_lock_state_for_workspace(
   }
   match wrote {
     sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
       Ok(())
     }
@@ -308,7 +318,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   for i in 0..<kept_aside.length() {
     all.push(kept_aside[i])
   }
-  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None) {
+  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None, c=self.verified_lock_crypto()) {
     Ok(v) => {
       if v.state.ws != target_ws || v.state.genesis != root {
         mark_corrupt("persisted chain workspace/genesis mismatch")
@@ -574,7 +584,7 @@ fn ClientCore::load_person_lock_json_inner(
     match init_opt {
       None => return (false, false)
       Some(validated) => {
-        self.person_lock_entries = validated
+        self.person_lock_entries = clone_codec_json_array(validated)
         self.person_lock_aside = []
         self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
@@ -738,7 +748,7 @@ pub fn ClientCore::load_person_lock_json(
 
 /// Return the validated personal lock chain entries kept for `hello.lock.person`.
 pub fn ClientCore::person_lock_kept_entries(self : ClientCore) -> Array[base_codec::Json] {
-  self.person_lock_entries
+  clone_codec_json_array(self.person_lock_entries)
 }
 
 /// Verify and apply a workspace lock chain natively via `pion/rules` (0 JSON boundary),

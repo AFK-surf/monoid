@@ -1,5 +1,8 @@
 import "codec"
 import "collections"
+import "comma_icons"
+import "comma_tokens"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "motion"
@@ -28,9 +31,11 @@ import "view"
 /// at of them, -1 none; None not marked), the passage `lit` says lit where they have it (passage_marks: a quote's that
 /// led here, as it flashes); each link's card while a mouse rests on it where `cards` says
 /// them (drawn in its layer: a chat's link_peeks, message_link_card). The words' node.
-fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), src? : sfbase::Source, on_primary? : Bool, on_primary_now? : () -> Bool) -> view::View {
+fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), src? : sfbase::Source, on_primary? : Bool, on_primary_now? : () -> Bool, chat? : sfbase::ChatRef) -> view::View {
   let on_primary = match on_primary { Some(x) => x, None => false }
   let on_primary_fn = match on_primary_now { Some(f) => f, Option::None => fn() { on_primary } }
+  // (on the person's own bubble's brand ground: Comma's look alone draws them there)
+  let on_p = fn() { on_primary_fn() && sf::comma_look() }
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -39,20 +44,24 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
     Some(s) => fn(to : sf::LinkTo) { sfbase::service_inline_of(s, to) }
     Option::None => fn(_ : sf::LinkTo) { Option::None }
   }
+  let station_mark = match src {
+    Some(s) => fn(st : String) { sfbase::station_mark_for(s, st) }
+    Option::None => fn(st : String) { ("", "", st != "" && st == sfbase::this_machine()) }
+  }
   // (worked out once as what they are worked out of changes, what reads them many times over reading that)
   let runs_now = signals::computed(fn(_) {
     let now = m()
     let p = sf::theme().p
-    let on_p = on_primary_fn() && sf::comma_look()
+    let on_p = on_p()
     let ref_ink = if on_p { p.on_primary } else { p.accent }
-    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), chat_agents=linked_agents_of(now), service_inline=service_inline, on_primary=on_p), found())
+    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), chat_agents=linked_agents_of(now), station_mark=station_mark, service_inline=service_inline, on_primary=on_p), found())
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
   let found_now = fn() {
     match found_at() {
       Some(at) => {
-        let line = if on_primary_fn() && sf::comma_look() { Some(sf::theme().p.on_primary) } else { Option::None }
+        let line = if on_p() { Some(sf::theme().p.on_primary) } else { Option::None }
         sf::found_marks(runs(), found(), at, line?=line)
       }
       Option::None => []
@@ -71,7 +80,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       []
     } else {
       let now = runs()
-      let on_p = on_primary_fn() && sf::comma_look()
+      let on_p = on_p()
       let tint_on_primary = fn(c : Int64) -> Int64 {
         if on_p && (c & 0xFFL) != 0L {
           (sf::theme().p.on_primary & 0xFFFFFF00L) | (c & 0xFFL)
@@ -100,23 +109,22 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       } else {
         view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls }
       }
-      let on_p = on_primary_fn() && sf::comma_look()
-      let rlook = view::RunsLook::{
-        ..view::runs_plain,
-        link: if on_p { t.p.on_primary } else { t.p.blue },
-        pressed: if on_p { sf::alpha(t.p.on_primary, 0.30) } else { view::runs_plain.pressed },
-        code_ink: if on_p { t.p.on_primary } else { view::runs_plain.code_ink },
-        code_ground: if on_p { 0x00000024L } else { view::runs_plain.code_ground },
-        words: true,
+      let on_p = on_p()
+      // (on the brand's ground Comma's own bubble's: comma_ui::chat_runs_look, pressed as the selection is lit)
+      let rlook = if on_p {
+        // (code at the size every message's is set at, as chat_rich_prewarm lays it out ahead)
+        view::RunsLook::{ ..comma_ui::chat_runs_look(on_primary=true), pressed: sf::alpha(t.p.on_primary, 0.30), code_scale: view::runs_plain.code_scale, words: true, cjk: view::runs_plain.cjk, code_cjk: view::runs_plain.code_cjk }
+      } else {
+        view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }
       }
       (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) }, if on_p { sf::alpha(t.p.on_primary, 0.30) } else { 0L })
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail").runs_picked_ink(.Is(s.3), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
     |> ignore
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   // (its links pressed, each held for its menu, and their cards where `cards` says them: made once it has a link)
-  sf::words_links_node(v, words, runs, fn(h) { sfbase::open_link(h) }, hold=Some(fn(href, at) {
+  sf::words_links_node(v, words, runs, fn(h) { sfbase::open_link(h, chat?=chat) }, hold=Some(fn(href, at) {
     let now = signals::untracked(m)
-    message_link_held_for(href, at, link_to_in(now)(href), src?=src, chat_title=chat_link_title_of(now, href))
+    message_link_held_for(href, at, link_to_in(now)(href), src?=src, chat_title=chat_link_title_of(now, href), chat?=chat)
   }), cards=cards, loc="src/sfpages/message_words_node.pion@stillfail")
   words
 }
@@ -125,8 +133,8 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
 /// A link of a message held or right clicked: per-type menu at `at` (service: open service, open in new window when
 /// supported, open in browser, copy link; chat: open chat, open in browser, copy link; external web: open in browser,
 /// copy link). A chat's link is copied with its `chat_title` as HTML beside it (sfbase::chat_link_html), for rich
-/// editors; the others as the link alone.
-fn message_link_held_for(href : String, at : (Double, Double, Double, Double), to : sf::LinkTo, src? : sfbase::Source, chat_title~ : String = "") -> Unit {
+/// editors; the others as the link alone. `chat`: the chat it is in, where known (sfbase's open_link).
+fn message_link_held_for(href : String, at : (Double, Double, Double, Double), to : sf::LinkTo, src? : sfbase::Source, chat_title~ : String = "", chat? : sfbase::ChatRef) -> Unit {
   sf::menu_held_node()
   let from : sf::Beside = .At(at.0, at.1, at.2, at.3)
   let before : Array[Option[sf::MenuItem]] = []
@@ -158,12 +166,19 @@ fn message_link_held_for(href : String, at : (Double, Double, Double, Double), t
   // sites the system's alone; never a link web_link refuses)
   let inside = sfbase::web_browser_here() && sfbase::web_link(href) is sfbase::WebLink::Inside(_)
   let external_web = inside && !to.chat && to.card != "service"
-  if external_web {
+  // (an address of the station's own machine: the page there first; this device's browser after, for one that is up here;
+  // the app's own browser never, which would look for it on this device too)
+  // (offered whether or not the app has a browser of its own: the page is the station's service)
+  let local = !to.chat && to.card != "service" && sfbase::local_page_link(href)
+  if local {
+    before.push(Some(sf::menu_item_of(sf::t("common.link.openService"), fn() { sfbase::open_link(href, chat?=chat) }, icon="web")))
+    before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { sfbase::open_in_system(href) }, icon="external")))
+  } else if external_web {
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { sfbase::open_in_system(href) }, icon="external")))
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInApp"), fn() { sfbase::open_link_in_app(href) }, icon="web")))
   }
   let open_words = if inside { sf::t("web-pages.webPage.openInSystem") } else { "" }
-  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!external_web && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() {
+  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!external_web && !local && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() {
     if to.chat && to.card != "service" {
       sfbase::copy_html_out(href, sfbase::chat_link_html(chat_title, href), said=sf::t("common.link.copied"))
     } else {
@@ -193,14 +208,11 @@ fn mine_most_of(pane : Double) -> Double {
 
 let comma_tail_w : Double = 16.0
 let comma_tail_h : Double = 10.0
-let comma_tail_inset : Double = 8.0
+let comma_tail_inset : Double = comma_tokens::space_md
 let comma_tail_hang : Double = 7.0
-let comma_tail_vw : Double = 24.0
-let comma_tail_vh : Double = 14.0
-let comma_tail_d : String = "M21.8078 0C20.0078 1 19.7594 6.40089 23.4997 12.4998C24.2565 13.7338 23.6023 13.9471 21.4402 13.7338C13.9997 12.9998 9.00268 3.99981 0 3.99981C0.00810194 3.99979 13.0078 0.499757 13.0078 0.499757C15.5075 1.01693 21.8078 0 21.8078 0Z"
 
 ///|
-/// The tail's outline (comma_tail_d, scaled into its comma_tail_w × comma_tail_h box) at `pixel_scale`: worked out once a
+/// The tail's outline (comma_icons::chat_message_tail, scaled into its comma_tail_w × comma_tail_h box) at `pixel_scale`: worked out once a
 /// scale, never again each time its shapes are drawn (one static path, the same at every frame of a flight).
 // moved to 00_init_order.pion: comma_tail_kept
 fn comma_tail_outlines_for(pixel_scale : Double) -> Array[(Array[Double], Bool)] {
@@ -208,10 +220,11 @@ fn comma_tail_outlines_for(pixel_scale : Double) -> Array[(Array[Double], Bool)]
   if at == pixel_scale && kept.length() > 0 {
     return kept
   }
-  let sx = comma_tail_w / comma_tail_vw
-  let sy = comma_tail_h / comma_tail_vh
+  let (vw, vh, d) = comma_icons::chat_message_tail
+  let sx = comma_tail_w / vw
+  let sy = comma_tail_h / vh
   let outlines : Array[(Array[Double], Bool)] = []
-  for sub in pixels::svg_path(comma_tail_d, sy * pixel_scale) {
+  for sub in pixels::svg_path(d, sy * pixel_scale) {
     let (pts, closed) = sub
     let out : Array[Double] = []
     let mut j = 0
@@ -340,7 +353,7 @@ let comma_send_material_ms : Double = 150.0
 ///|
 /// The corners of Comma's outgoing bubble at rest: its own, and the box drawing its ground on its flight (which keeps
 /// them too, so a frame that draws the flight's ground as laid is as round as the bubble that lands).
-let comma_bubble_radius : Double = 20.0
+let comma_bubble_radius : Double = comma_tokens::radius_3xl
 
 ///|
 /// How long the ✕ a card had in the composer takes to fade out as the card is sent (sent_file_fly's `ghost`).
@@ -557,7 +570,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   v.box(fn(b) {
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     let comma_bubble = sf::comma_look_now()
-    let comma_bubble_ground = fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }
+    // (read only where comma_bubble: the tree is made again as the look changes. Comma's primary button blue in both
+    // themes: comma_ui::chat_bubble_ground(.Mine) is Comma's dark `bg_brand_solid`, as its spec has it, which puts a
+    // white mention chip's words on it under 3:1)
+    let comma_bubble_ground = fn() { comma_ui::colors().button_primary_bg }
     let comma_bubble_max_w = fn() { Some(sf::dmin(500.0, mine_most_of((here.width)()))) }
     // (Comma outgoing bubble flight: damped spring morph from the composer shell — width, curved J-path position,
     // height, staged shrink-then-expand scale around right-bottom, 0..150 ms material crossfade, 120 ms text color
@@ -656,7 +672,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     if !embedded_at_start {
       if comma_bubble {
         b
-        .padding(.Is((13.0, 10.0, 13.0, 10.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+        .padding(.Is((13.0, comma_bubble_in_y, 13.0, comma_bubble_in_y)), loc="src/sfpages/message_words_node.pion@stillfail")
         .min_width(.Is(Some(50.0)), loc="src/sfpages/message_words_node.pion@stillfail")
         .max_width(.By(comma_bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
         .radius(.Is(comma_bubble_radius), loc="src/sfpages/message_words_node.pion@stillfail")
@@ -712,7 +728,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               } else {
                 (raw_sy, raw_sh)
               }
-              let raw_r = if sh <= 56.0 { sh / 2.0 } else { sf::comma_composer_corner }
+              let raw_r = if sh <= 56.0 { sh / 2.0 } else { sf::composer_box_corner(sf::card_corner) }
               let sr = sf::dmin(raw_r, sf::dmin(sw / 2.0, sh / 2.0))
               let dx = (sx + sw) - (to.0 + to.2)
               let dy = (sy + sh) - (to.1 + to.3)
@@ -1111,6 +1127,21 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     stack: if sf::comma_look_now() { Some(sent_stack_new()) } else { Option::None },
   }
   message_row_frame_node(v, key, side, top, fn(r) {
+    let has_comma_side_time = sf::comma_look_now()
+    // The row includes both margins. Links and cards with their own menus take precedence.
+    if has_comma_side_time || share is Some(_) {
+      r.points(.Is(true)).as_ground() |> ignore
+    }
+    match share {
+      Some(s) =>
+      r.on_menu(fn(e) {
+        if said() {
+          sfbase::share_offer(e.wx, e.wy, s.go, signals::untracked(s.link), signals::untracked(s.words), (s.key)())
+        }
+      })
+      |> ignore
+      Option::None => ()
+    }
     r.box(fn(col) {
       sf::style_node(col, fn() { mine_column() }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (what it quotes ahead of its files and words, in the order the composer held them: mine_message's; its place
@@ -1128,18 +1159,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (sent from here a moment ago: each of its files flying from where it stood in the composer, as its words do:
       // sfbase's sent_part_take, by its row's key)
       let flies_of = fn(part : String) { sfbase::sent_part_take(signals::untracked(key), part) }
-      // (a right click on any of it offered once it is the chat's, by the message it is then: its words' bubble, and
-      // where it has none, its pictures, files or film alone; what of it offers its own (a file's card) its own)
-      match share {
-        Some(s) =>
-        col.on_menu(fn(e) {
-          if said() {
-            sfbase::share_offer(e.wx, e.wy, s.go, signals::untracked(s.link), signals::untracked(s.words), (s.key)())
-          }
-        })
-        |> ignore
-        Option::None => ()
-      }
       let is_followed = fn() {
         match out() {
           Some(o) => o.followed
@@ -1216,11 +1235,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => mine_under(m())
         }
       }
-      let has_comma_side_time = sf::comma_look_now()
-      // (its bubble, what is said beside it and what is said under it, as they are made: what a pointer over them reads)
-      let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      let under_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       // (whether the column leaves room at the left of its widest bubble for what is said beside it (等待智能体接收 with
       // its spinner, 正在发送, its time): by the widest bubble the column takes, not this one's, so a bubble growing
       // never moves it from one place to the other; counted in from the pane's left alone, what is said there free to
@@ -1230,7 +1244,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let comma_side_fits = fn() { comma_side_fits_at((here.width)(), side()) }
       // (which one thing at its foot what is said of it stands beside, where it stands beside one at all: comma_side_slot)
       let comma_side = fn() -> CommaSideSlot {
-        if !(has_comma_side_time && sf::comma_look() && comma_side_fits()) {
+        if !(has_comma_side_time && comma_side_fits()) {
           return .SideNone
         }
         comma_side_slot(m(), collections::opt_map_or(out(), 0, fn(o) { o.uploads.length() }))
@@ -1258,11 +1272,11 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // ApartAfterMine, its foot): a picture of the chat (here.picture: a share's preview) has none, so there it is said
       // in the column, under the bubble, before what follows)
       let comma_allows_under_overlay = here.picture is Option::None
-      let comma_out_of_flow = fn() { has_comma_side_time && sf::comma_look() && comma_transient_under() && (comma_side_time() || comma_allows_under_overlay) }
+      let comma_out_of_flow = fn() { has_comma_side_time && comma_transient_under() && (comma_side_time() || comma_allows_under_overlay) }
       // (said under it, off the flow, where it is not said beside one thing of it: a phone's column, a narrow pane's,
       // what ends in more than one picture or file side by side; nothing while what follows it goes close under it.
       // Never both: comma_side's place or this one's)
-      let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && sf::comma_look() && !comma_side_time() && !is_followed() && comma_transient_under() }
+      let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && !comma_side_time() && !is_followed() && comma_transient_under() }
       // (its words, or what leads it, on their way here from the composer: nothing said of it beside or under them
       // till they land)
       let flying_now = fn() {
@@ -1270,25 +1284,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Some(lv) => lv.flying_now()
           Option::None => false
         }
-      }
-      // (a mouse over any of it: its bubble, else what of it takes the pointer (its pictures, its film, its quotes'
-      // tiles, its files, those going up), never the column's room beside them; or over what is said of it while
-      // that is seen)
-      let pointed_on_message = fn() {
-        guard ui::pointing() is .Mouse else { return false }
-        let on_bubble = match bubble_box_ref.v {
-          Some(bb) if bb.alive() => bb.pointed_in()
-          _ => false
-        }
-        let on_time = match time_box_ref.v {
-          Some(tb) if tb.alive() => tb.pointed_in()
-          _ => false
-        }
-        let on_under = match under_box_ref.v {
-          Some(ub) if ub.alive() => ub.pointed_in()
-          _ => false
-        }
-        on_bubble || col.pointed_in() && !col.pointed() || on_time || on_under
       }
       let side_alpha = fn() {
         if !comma_side_time() || flying_now() {
@@ -1299,7 +1294,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           // follows it close under it says its own, never one spinner over another down the column)
           MineWaiting => if is_followed() { 0.0 } else { 1.0 }
           MineSending => if non_held_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
-          MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
+          MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
           _ => 0.0
         }
       }
@@ -1325,13 +1320,12 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           |> ignore
           anchor.show(at_once=true, fn() { comma_side() == slot && last() }, fn(s) {
             s.box(fn(t_wrap) {
-              time_box_ref.v = Some(t_wrap)
               t_wrap
               .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
               .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
               .alpha(.By(side_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
-              // (unseen, it takes no pointer: the pointer passing over where it would be is the row's, its time not
-              // shown by it; seen, the pointer going from the message onto it keeps it shown for its tip)
+              // (unseen, it takes no pointer: the row handles the pointer and shows the time.
+              // Once seen, the pointer going from the message onto it keeps it shown for its tip)
               .points(.By(fn() { side_alpha() > 0.01 }))
               |> ignore
               comma_status_pick_node(t_wrap, here.tips, under, late, out, status_of)
@@ -1404,7 +1398,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
           comma_side_node(b, .SideBubble, fn() { true }, false)
           b.box(fn(bb) {
-            bubble_box_ref.v = Some(bb)
             bb.shrink(.Is(1.0), loc="src/sfpages/message_words_node.pion@stillfail").points(.Is(true)).as_ground() |> ignore
             make_bubble(bb)
           }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1525,7 +1518,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             if (now == MineUnsent || before == .MineUnsent) &&
             now != before &&
             !view::answering_now() &&
-            signals::untracked(ui::app_visible) {
+            signals::untracked(ui::this_window_visible) {
               view::transition(within=n.transitions_root(), fn() { })
             }
           })
@@ -1578,12 +1571,11 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             match under() {
               MineWaiting => 1.0
               MineSending => if non_held_sending() && late() { 1.0 } else { 0.0 }
-              MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
+              MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
               _ => 0.0
             }
           }
           under_anchor.box(fn(u_wrap) {
-            under_box_ref.v = Some(u_wrap)
             u_wrap
             .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc="src/sfpages/message_words_node.pion@stillfail")
             // (clear of the tail hanging under the bubble where it has one, by the column's gap as the default look's
@@ -1745,7 +1737,7 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         // (and what is picked of it is of its key, its words alone, not its head line: quoted by it, all of them
         // taken by 全选, chat_quote_node)
         picked_of_by(w, key)
-        person_words_node(w, m, found=found, found_at=found_at, lit=lit, cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), src=src)
+        person_words_node(w, m, found=found, found_at=found_at, lit=lit, cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), src=src, chat=sfbase::chat_ref(here.station, here.session))
         |> ignore
       }, loc="src/sfpages/message_words_node.pion@stillfail")
       message_files_node(b, src, here.tips, message_files_at(here, fn() { m().said }, share=fn() { share }), fn() {
@@ -1776,7 +1768,12 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
         let now = m()
         if now.mine { comma_lifted_message(now).text } else { now.text }
       },
-      go: fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) },
+      // (多选 to share it as a picture none where its workspace's org hid sharing from the person)
+      go: if sfbase::chat_share_allowed_at(here.station) {
+        fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) }
+      } else {
+        sfbase::message_pick_none
+      },
     })
     None => Option::None
   }
@@ -1940,7 +1937,7 @@ fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Dou
 
 ///|
 /// Part `part` of what was sent (SentFly's keys) made as `v`, flying from the composer's that was shared by `id` as one
-/// box (mbui's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
+/// box (Invar's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
 /// as long as its place is far (sent_far), led by its lead, its rise sent_up_late late.
 fn SentFly::shares(self : SentFly, v : view::View, part : String, id : String, particle? : Bool) -> Unit {
   let comma_on = sf::comma_look_now()

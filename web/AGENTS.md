@@ -1,6 +1,6 @@
 # Working on the web (for agents)
 
-- The web runs the app: `mbui.html` and `src/mbui/` are the web host drawing the pure-Pion app (`pion/app`, built into
+- The web runs the app: `app.html` and `src/app/` are the web host drawing the pure-Pion app (`pion/app`, built into
   public/mbui by `pion/app/scripts/web-app.sh`) on a canvas, over the
   core in the tab's worker (`src/core/worker.ts`). A page people use is made in the app, once for every screen, never
   here. What is left of the web's own is light and loads no app (`src/main.tsx`: signing in, Slack's way back, a
@@ -19,12 +19,12 @@
   hand; `scripts/tokens.ts` holds every ink on its grounds to a contrast floor.
 - `scripts/check.sh` holds the styles' rules (type sizes, weights, corners, hovers, margins, motion reduced read from
   the root, colours mixed in sRGB, no hand-written prefixes); its message says the way to write it.
-- The page never goes to the desktop app's URL scheme by itself (`src/mbui/link-handoff.ts`): a browser cannot tell
+- The page never goes to the desktop app's URL scheme by itself (`src/app/link-handoff.ts`): a browser cannot tell
   whether that app is installed, and a scheme nothing takes shows the person an error. The app offers it (or, signed
   out, the page's own handoff card does), and only a browser whose person took the offer hands later links over at once.
-- `mbui.html` decides before it fetches the app (`src/mbui/boot-gate.ts`): a link handed to the desktop app, and the
+- `app.html` decides before it fetches the app (`src/app/boot-gate.ts`): a link handed to the desktop app, and the
   sign-in page for a browser nobody is signed in on, load no worker, wasm, font or app script. Its sign-in probe
-  (`src/mbui/auth-probe.ts`) only reads, never makes the core's database, and fails open to the app, so a signed-in
+  (`src/app/auth-probe.ts`) only reads, never makes the core's database, and fails open to the app, so a signed-in
   person is never sent to sign in again.
 - Whatever opens a database of the core's OPFS pool sets `locking_mode = EXCLUSIVE` before anything reads the file
   (`src/core/wasm-sql.ts` `WASM_PRAGMAS`): the pool has no shared memory, so a database left in WAL opens only so, and

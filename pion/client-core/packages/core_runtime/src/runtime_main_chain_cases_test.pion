@@ -180,10 +180,10 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
     open_live_k: None,
     open_k: fn(_p, _h, _on_headers, _on_chunk, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no events on the mesh here"))) },
   }
-  let wrapped = sync::HubWrappedStation::new(hub_client_pool(dev), ws, st, fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+  let endpoint = sync::Transport::new(hub_client_pool(dev), ws, st, fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
     k(effect::Exit::Succeeded("cred-u-a-mesh"))
   }, mesh_tr, mesh_streams, mesh_events)
-  dev.core.attach_station_transport(addr, wrapped.transport(), workspace=ws, streams=Some(wrapped.streams()), event_stream=Some(wrapped.event_stream()), hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }))
+  dev.core.attach_station_transport(addr, endpoint.transport(), workspace=ws, streams=Some(endpoint.streams()), event_stream=Some(endpoint.event_stream()), hub_alive=Some(fn() -> Bool { endpoint.hub_alive() }))
   x.run_ready()
   x.settle_all(2)
   // (the new chat's own page open before it is asked for, as the page that starts one shows it: its pending key the

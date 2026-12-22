@@ -53,7 +53,8 @@ fn v13uc_cleanup(path : String) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty when unlocked and never blocks a hot handover" {
+test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty when unlocked and never blocks a hot handover" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   let t0 = 1795860000000L
 
@@ -75,7 +76,7 @@ test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty wh
   v13uc_seed(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
-  debug_assert(open_schema_db(path2, t0).is_ok(), "open_schema_db neither blocks nor fails under the write lock")
+  debug_assert(open_schema_db(path2, t0, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db neither blocks nor fails under the write lock")
   debug_assert(v13uc_cols(lock2) == 0L, "nothing upgraded while the lock is held")
   let _ = lock2.exec("ROLLBACK")
   lock2.close()

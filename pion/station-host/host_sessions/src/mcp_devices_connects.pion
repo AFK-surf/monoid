@@ -62,6 +62,20 @@ fn handed_back_words(released : String) -> String {
   "Handed back: " + gone.join(", ") + ". What this chat ran there is stopped."
 }
 
+fn org_station_use(roster : base_codec::Json, target : String, device : Option[String], done : Bool) -> Option[base_codec::Json] {
+  let id = match resolve_station_use_from_roster(roster, target) { Ok(Some((id, _, _, _))) => id; _ => return None }
+  for r in values(prop(roster, "rigs")) {
+    if field(r, "id") != id || field(r, "managed") != "org" { continue }
+    if done { return Some(text_result("Organization access needs no personal release.", false)) }
+    // A compute node of a pool this workspace is bound to serves its tasks, files, devices and forwards one way.
+    if device.is_some() {
+      return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
+    }
+    return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
+  }
+  None
+}
+
 fn resolve_station_use_from_roster(
   roster : base_codec::Json,
   target : String,
@@ -117,14 +131,14 @@ fn resolve_station_use_from_roster(
 
 // What station_use answers its agent, once the notice its request left for the chat's external thread was posted there
 // as the chat's own (rigs/requests.ts `#post`'s `postCard`), by the post every chat_post to a connect takes: waited for
-// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. A notice not
-// posted is the answer, as Node's `ask` throws what `postCard` threw (the request stays asked, its card where it went),
-// and is logged.
+// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. When the notice
+// cannot be posted, the request is already created so `asked.said` (including its `rq_...` id) is preserved with the
+// notice failure appended, `isError` stays `true`, and the failure is logged.
 fn said_with_rig_notice(w : World, stop : host_runtime::CancelToken, pool : Option[WaitPool], poster : ConnectPoster, db : Option[sql_db::Db], plane : Option[host_mesh::PlaneInbox], session : String, ws : String, asked : host_devices::StationUseSaid) -> base_codec::Json {
   let (to, text) = match asked.notice { Some(n) => n; None => return text_result(asked.said, false) }
   let failed = fn(why : String) -> base_codec::Json {
     io_eprintln(w, "rigs: the notice of " + session + "'s request was not posted to " + to + ": " + why)
-    text_result(why, true)
+    text_result(asked.said + "\n\nNotice could not be posted to " + to + ": " + why, true)
   }
   let read = match db { Some(d) => d; None => match sql_db::Db::attach(poster.data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed(e.message) } }
   let answer : Channel[host_http::Reply] = Channel::new(1)
@@ -205,7 +219,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=comma_sink(owner.comma_bridge))))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -263,6 +277,7 @@ fn call_devices_or_connects_tool(
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
         let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+          // non-ui: tool text an agent reads (the app's setting name)
           ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
         } else {
           ""
@@ -277,7 +292,7 @@ fn call_devices_or_connects_tool(
         let for_chat = field(args, "chat").trim()
         // (tool.ts: a station named, unless one is handed back)
         if !is_done && target == "" { return Some(Some(text_result("station is required (its name from station_list)", true))) }
-        let delegated_child : Option[(String, String, String, String, Array[(String, String, String)])] = if for_chat != "" {
+        let delegated_child : Option[(String, String, String, String, ImmArray[(String, String, String)])] = if for_chat != "" {
           if !is_done && is_session_led_by_opener(db, session) {
             return Some(Some(text_result("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to request this station instead", true)))
           }
@@ -285,7 +300,7 @@ fn call_devices_or_connects_tool(
             Err(e) => return Some(Some(text_result(e, true)))
             Ok(ch) => {
               let open_rows = if is_done && ch.child_station != "" { query_open_delegated_rig_rows(db, ch.child, ch.child_station) } else { [] }
-              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows))
+              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows.to_imm()))
             }
           }
         } else {
@@ -308,8 +323,9 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match move delegated_child {
-                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows)
+                let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
+                if org_reply is Some(out) { out } else { match move delegated_child {
+                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
                       Ok(None)
@@ -342,7 +358,7 @@ fn call_devices_or_connects_tool(
                       }
                     }
                   }
-                }
+                } }
               }
               let rpc = RpcResult::{
                 jsonrpc: "2.0",
@@ -439,6 +455,10 @@ fn call_devices_or_connects_tool(
           save_files: save_files,
           method_arg: method_arg,
           params_raw: base_codec::json_stringify(params_obj),
+          file_path: if is_slack { "" } else { field(args, "file_path").trim() },
+          file_field: if is_slack { "" } else { field(args, "file_field") },
+          file_name: if is_slack { "" } else { field(args, "file_name") },
+          mime: if is_slack { "" } else { field(args, "mime") },
           slack_channel: slack_ch,
           slack_thread_ts: slack_tts,
           identity: identity,
@@ -496,10 +516,9 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_ro
     )?
     for r in rows {
       moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
-      let _ = t.run(
+      let _ = t.run_thread_entry_json(
         "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
-      )?
+        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)], sql_db::row_val(r, "thread"))?
       closed = closed + 1
     }
     Ok(())

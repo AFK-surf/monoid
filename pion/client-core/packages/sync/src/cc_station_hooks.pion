@@ -55,21 +55,21 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
+  events.woke.archive_outbox = Some(local_outbox)
   events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
-    if db.is_read_only() { return }
+    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
     // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
     if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
     history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed, writes=events.last_entry_write_stmts)
     if reads.entry_runs.length() == 0 || after <= before { return }
     // A thread deleted whole holds no run, whatever was put of it in the same burst.
     for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
-    // Only a complete, ordered run can carry this prefix across the commit. The
-    // following on_entries_committed also handles deletes and unnumbered writes.
+    // Only ordered runs carry over. on_entries_committed covers deletes and unnumbered writes.
     for pair in numbers {
       let key = station + "\u{1}" + pair.0.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if c.db_id == db.id && (c.entry_gen == before || c.entry_gen == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
+        Some(c) if c.usable(db) && (c.entry_gen == before || c.entry_gen == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
           c.entry_gen = after
           c.through = pair.1
           match c.span {
@@ -83,17 +83,19 @@ fn ClientCore::wire_station_hooks(
     }
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if after == before || db.is_read_only() || reads.entry_runs.length() == 0 { return }
+    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
+    if after > before && threads.length() > 0 { store::entry_answer_gen_written(db, before, after, station, threads) }
+    if after == before || reads.entry_runs.length() == 0 { return }
     for th in threads {
       let key = station + "\u{1}" + th.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if after > before && c.db_id == db.id && c.entry_gen == after => ()
+        Some(c) if after > before && c.usable(db) && c.entry_gen == after => ()
         _ => reads.entry_runs.remove(key)
       }
     }
     for key in reads.entry_runs.keys() {
       match reads.entry_runs.get(key) {
-        Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
+        Some(c) if c.usable(db) && c.entry_gen == before => c.entry_gen = after
         _ => ()
       }
     }
@@ -124,6 +126,14 @@ fn ClientCore::wire_station_hooks(
   events.woke.on_live_entries = Some(fn(th : Int, seqs : Array[Int]) -> Unit {
     self.note_live_thread_entries(station, th, seqs)
   })
+  events.on_sse_md = fn(texts : Array[(Int, String)], scans : Array[Int], removed : Array[Int]) -> Unit {
+    for th in removed {
+      self.md_ahead_cancel_chat(station, th)
+    }
+    if texts.length() > 0 || scans.length() > 0 {
+      self.md_ahead_on_sse_entries(station, texts, scans)
+    }
+  }
   events.woke.cloud_down_getter = Some(fn() -> Bool {
     self.cloud_down()
   })
@@ -175,62 +185,7 @@ fn ClientCore::wire_station_hooks(
       local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
     },
     fn() -> Unit {
-      local_outbox.set_online(true)
-      let resumed = events.last_stream_resumed()
-      let can_resume = resumed &&
-      self.is_station_admitted_for_pending(station) &&
-      !self.membership.has_pending_auth_confirm(target_ws) &&
-      !events.heard_needs_refresh()
-      if can_resume {
-        let was_restored = events.take_restored()
-        // (the same three `StationEvents::marks_read_cause` says, in its order, on the stream's span)
-        if was_restored || events.shared_viewer.is_none() || events.marks_pending {
-          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-        }
-        if was_restored {
-          self.read_shared_list(sync, events.heard_epoch())
-        }
-        // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
-        // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
-        if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
-          sync.schedule_lock_refresh(rt)
-        }
-        local_outbox.flush_station_offline(rt, station)
-        self.retry_failed_chat_peeks_for_station(station)
-        self.station_stream_opened(station, resumed=true, restored=was_restored)
-        self.client_reports.fresh.opening.remove(station)
-        if self.live {
-          self.fresh_link(station, resumed=Some(true))
-        }
-        return
-      }
-      // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
-      self.client_reports.begin_station_read(station)
-      let heard_epoch = events.heard_reading()
-      if self.is_station_admitted_for_pending(station) {
-        if self.membership.has_pending_auth_confirm(target_ws) {
-          self.ensure_confirmed_station_refresh(station, "chats:" + station)
-        } else {
-          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-          self.read_shared_list(sync, heard_epoch)
-          // (its overview read as a first round reads it, `sync.ts` `#first`: a stream opened afresh is told no overview
-          // until it changes; one kept is read again by its tag)
-          events.read_overview_again()
-        }
-      } else {
-        events.heard_list_read("chats", heard_epoch, false)
-        events.heard_list_read("marks", heard_epoch, false)
-      }
-      if self.workspace_lock_read_wanted(target_ws, station) {
-        sync.schedule_lock_refresh(rt)
-      }
-      local_outbox.flush_station_offline(rt, station)
-      self.retry_failed_chat_peeks_for_station(station)
-      self.station_stream_opened(station)
-      self.client_reports.fresh.opening.remove(station)
-      if self.live {
-        self.fresh_link(station, resumed=Some(false))
-      }
+      self.on_station_connected(station, target_ws, sync, events)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
       if self.lock_event_settled(target_ws, lock_payload) {
@@ -269,9 +224,12 @@ fn ClientCore::wire_station_hooks(
     if self.workspace_lock_read_wanted(target_ws, station) {
       sync.schedule_lock_refresh(rt)
     }
-    // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
-    self.history_stream_opened(station)
+    // (its stream missed what changed: read afresh, its lists, its history and its person's inbox as a stream opening reads them)
+    self.station_stream_missed(station)
   })
+  events.handoff.on_link_recovered = fn() -> Unit {
+    self.recover_station_link(station, target_ws, sync, events)
+  }
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],
     threads : Array[Int],
@@ -290,6 +248,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+    if is_removal { self.linked_meta_asks.note_dropped(station) }
     if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
   })
   events.set_marks_applied_hook(fn(
@@ -302,6 +261,10 @@ fn ClientCore::wire_station_hooks(
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
+    if ev_name == "pin" {
+      if let Some(sess) = j_opt_str(payload,"session") { self.viewer_marks.set_pin(station,sess,j_opt_int64(payload,"at")) }
+      return
+    }
     if ev_name == "chat-changed" {
       let thread = proto_int(payload, "thread")
       if thread is Some(th) && th > 0 { self.revision_due(events, th, true) }
@@ -380,9 +343,7 @@ fn ClientCore::wire_station_hooks(
     self.account_epoch
   })
   sync.set_on_resource_confirmed(fn(res_key : String, read_gen : Int64, admitted_ep : Int64) -> Unit {
-    if self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep) && res_key == "chats:" + station {
-      self.history_stream_opened(station)
-    }
+    let _ = self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep)
   })
   events.set_account_epoch_getter(fn() -> Int64 {
     self.account_epoch
@@ -446,39 +407,42 @@ fn ClientCore::wire_station_hooks(
   // A workspace reset can replace the memo while the stream stays open.
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
-  events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
+  events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
+  events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit { self.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates) }
+  events.on_opened_table_written = fn(st : String, keys : Array[String], before : Int64, after : Int64) -> Unit { self.advance_opened_table(st, keys, before, after) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
-    self.rows_memo.count_commit(Some(span), rows_complete=!archived.touched)
+    let arch_all = archived.touched && (archived.all || archived.keys.length() == 0)
+    self.rows_memo.count_commit(Some(span), rows_complete=!arch_all, touched_station=if arch_all { Some(st) } else { None })
+    if archived.touched && !arch_all {
+      for k in archived.keys { self.rows_memo.touch_row(st, k) }
+    }
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
-    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop)
   }
-  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]], observed : Option[(Int64, Int64)]) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
-    self.rows_memo.count_commit(span, rows_complete=false)
-    self.rows_memo.invalidate_station(st)
+    self.advance_arc_over_untracked(st, span)
+    self.rows_memo.count_commit(span, rows_complete=false, touched_station=Some(st))
+    self.rows_memo.invalidate_station(st, keep_row_span=true)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
     // where the rest changed only their `unread` and `tone`)
     match span {
       Some(db_span) => {
-        let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
-        let agent = self.db.table_generation("chat_agent")
-        self.job_chats_memo.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, agent, agent, rows=named.unwrap_or([]), drop_station_all=named.is_none())
-        self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
-        match observed {
-          Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0)
-          None => ()
-        }
+        // (the chats kept read in each inbox: of this station's, those the told rows and read threads name, or all of
+        // them where its writes name none; the other stations' and workspaces' stand)
+        let named = self.advance_kept_over_untracked(st, db_span, unread, events.untracked_kept_told)
+        self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed)
       }
       None => ()
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
     told.unsure = true
-    self.rows_memo.invalidate_openers()
+    self.rows_memo.invalidate_openers(keep_row_span=true)
     self.rows_memo.forget_fleet_archive(st)
     if projects_changed { self.rows_memo.archive_filters.invalidate_projects(st) }
     if tags_changed { self.rows_memo.archive_filters.invalidate_tags(st) }
@@ -519,15 +483,21 @@ fn ClientCore::wire_station_hooks(
     local_outbox.rollback_staged_pending()
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String], commit : RowCommit) -> Unit {
+    let marks_noop = events.woke.committed_marks_noop
+    events.woke.committed_marks_noop = false
     let known = told.take(ids)
     let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
     let drawn_seq = self.drawn_named_seq.n
-    self.workspace_marks_changed(st, ids)
+    if marks_noop && known.is_some() { self.workspace_marks_changed_unmarked(st, ids) } else { self.workspace_marks_changed(st, ids) }
+    if self.folder_scopes.contains(choose_scope_of(st)) {
+      self.push_subs_where(fn(t : protocol::Topic) { t.name == "folder" && topic_text(t,"scope") == choose_scope_of(st) })
+    }
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
     // (what was classified from here: by the rows of its own chat alone)
     self.classify_rows_changed(st, changed_threads=Some(batch_threads))
+    self.tag_rows_committed(st)
     let batch_sessions : Map[String, Bool] = Map::new()
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()
@@ -608,11 +578,12 @@ fn ClientCore::wire_station_hooks(
     self.moves_asked_confirmed(st, seq)
   })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
+    if self.folder_scopes.contains(choose_scope_of(st)) && !self.folder_lanes.contains(st) && self.sidebar_lanes.contains(st) && self.folders_enabled(st) { self.folders_opened(st) }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
-    self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
+    self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta), delta=delta, stale_gpus=changed.contains("profiles"))
     for p in events.burst_rows_writes {
-      self.rows_account_step(st, p.0, p.1)
+      self.rows_account_step(st, p.0, p.1, delta=delta)
     }
     events.burst_rows_writes.clear()
     self.forget_drawn_stations(ws)
@@ -674,6 +645,19 @@ fn ClientCore::wire_station_hooks(
     self.queue_view_refresh(include)
     self.push_subs_changed_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
+}
+
+/// `table` written by station `st`'s burst alone, from `before` to `after` (`StationReadings::on_written_alone`): what
+/// every other station's live bursts hold of it (their `chat` rows, their viewer's marks) carried over it.
+fn ClientCore::carry_other_stations(self : ClientCore, st : String, table : String, before : Int64, after : Int64) -> Unit {
+  let all = [self.events]
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) { Some(ev) => all.push(ev); None => () }
+  }
+  for ev in all {
+    if ev.station == st { continue }
+    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) } else if table == "session" || table == "list" { ev.rd.hot_sessions.advance_other_station(self.db, table, before, after) }
+  }
 }
 
 fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {
@@ -902,8 +886,13 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
           Some((made_sk, made_th)) => sc.batch_sessions.get(made_sk).is_some() || (made_th > 0 && sc.batch_threads.get(made_th).is_some())
           None => true
         }
+      } else if sk.length() == 0 || sc.batch_sessions.get(sk).is_some() {
+        true
+      } else if sc.batch_sessions.length() > 0 {
+        let conv = views::conversation_of_session(self.db, res_st, sk)
+        conv != sk && sc.batch_sessions.get(conv).is_some()
       } else {
-        sk.length() == 0 || sc.batch_sessions.get(sk).is_some()
+        false
       }
     }
     None => eff_tst == sc.canon_st
@@ -968,18 +957,6 @@ fn push_unique_int_cc(xs : Array[Int], v : Int) -> Unit {
     }
   }
   xs.push(v)
-}
-
-fn str_arrays_equal_cc(a : Array[String], b : Array[String]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
 }
 
 /// Coalesce concurrent `marksDirty` / `missed` requests per station into a single in-flight
@@ -1103,9 +1080,10 @@ fn ClientCore::drain_marks_wanted(
     // `marks_follow_focus`; sync.ts `#marksAsk`)
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
-    let fence = sync.shared_read_fence()
+    let live_epoch = ev.live_epoch()
     let retry_stands = fn() -> Bool {
-      !mw.gone && ev.marks_pending && fence == sync.shared_read_fence() &&
+      !mw.gone && ev.marks_pending && !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch &&
+      self.is_station_admitted_for_pending(station) && self.can_read_station(station) &&
       ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
     }
     if want_whole {
@@ -1118,11 +1096,16 @@ fn ClientCore::drain_marks_wanted(
         if want_whole && !mw.gone {
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
         }
-        if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
-        attempt < 5 && retry_stands() {
+        let delay = match ex {
+          effect::Exit::Failed(effect::EffectError::IoError(_)) => 2000 << attempt
+          effect::Exit::Failed(err) if retryable_shared_fence_error(err) => 100 << attempt
+          effect::Exit::Interrupted => 100 << attempt
+          _ => 0
+        }
+        if want_whole && delay > 0 && attempt < 5 && retry_stands() {
           ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
-            effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
+            effect::sleep_k(delay, fn(slept : effect::Exit[Unit]) -> Unit {
               if slept is effect::Exit::Succeeded(_) {
                 ev.marks_retry = None
                 if retry_stands() && !mw.whole {
@@ -1194,7 +1177,7 @@ fn ClientCore::clear_dirty_rows(self : ClientCore) -> Unit {
 
 fn ClientCore::mark_row_dirty(self : ClientCore, station : String, chat_id : String) -> Unit {
   if chat_id.length() == 0 { return }
-  self.rows_memo.invalidate_station(station)
+  self.rows_memo.invalidate_marks(station)
   let rows = self.pending_dirty_rows
   if rows.length() < DIRTY_LINEAR {
     for row in rows {
@@ -1252,12 +1235,12 @@ fn ClientCore::sync_viewer_marks_from_payload(
 ) -> Unit {
   let prefix = station + ":"
   let marks = self.viewer_marks
-  let before : Map[Int, (Option[Int], Bool, Bool, Bool)] = Map::new()
+  let before : Map[Int, (Option[Int], Bool, Bool, Bool, Option[Int])] = Map::new()
   let pins : Map[String, Option[Int64]] = Map::new()
   let order : Array[ViewerMarkTarget] = []
-  let value = fn(tid : Int) -> (Option[Int], Bool, Bool, Bool) {
+  let value = fn(tid : Int) -> (Option[Int], Bool, Bool, Bool, Option[Int]) {
     let key = prefix + tid.to_string()
-    (marks.reads.get(key), marks.kept.contains(key), marks.hidden.contains(key), marks.muted.contains(key))
+    (marks.reads.get(key), marks.kept.contains(key), marks.hidden.contains(key), marks.muted.contains(key), marks.mentioned.get(key))
   }
   let remember = fn(tid : Int) -> Unit {
     if !before.contains(tid) { before.set(tid, value(tid)) }
@@ -1301,7 +1284,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
   let flags = [("kept", marks.kept), ("hidden", marks.hidden), ("muted", marks.muted)]
   if is_whole {
     // Every writer keys thread marks by prefix + tid.to_string().
-    for keys in [marks.reads.keys(), marks.kept.keys(), marks.hidden.keys(), marks.muted.keys()] {
+    for keys in [marks.reads.keys(), marks.kept.keys(), marks.hidden.keys(), marks.muted.keys(), marks.mentioned.keys()] {
       for k in keys {
         if k.starts_with(prefix) && base_codec::parse_int64_str(k.slice(prefix.length(), k.length())) is Some(tid) {
           remember(tid.to_int())
@@ -1313,10 +1296,12 @@ fn ClientCore::sync_viewer_marks_from_payload(
     }
   }
   self.note_confirmed_marks_payload(station, payload, is_whole, scoped_threads)
+  let mentioned_known = base_codec::json_get(payload, "mentioned") is Some(base_codec::Json::Obj(_))
   if is_whole {
     for tid in before.keys() {
       let key = prefix + tid.to_string()
       marks.reads.remove(key)
+      if mentioned_known { marks.mentioned.remove(key) }
       for field in flags { field.1.remove(key) }
     }
     for id in pins.keys() { marks.pins.remove(prefix + id) }
@@ -1367,6 +1352,22 @@ fn ClientCore::sync_viewer_marks_from_payload(
   for row in overlays {
     touch(row.0)
     marks.set_read(station, row.0, row.1)
+  }
+  match base_codec::json_get(payload, "mentioned") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (th_s, val_j) = fs[i]
+        match (base_codec::parse_int64_str(th_s), val_j) {
+          (Some(th_i64), base_codec::Json::Num(n, _)) => {
+            let tid = th_i64.to_int()
+            touch(tid)
+            marks.set_mentioned(station, tid, n.to_int())
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
   }
   match base_codec::json_get(payload, "pins") {
     Some(base_codec::Json::Obj(fs)) => {
@@ -1447,28 +1448,15 @@ fn ClientCore::sync_viewer_marks_from_payload(
     }
     _ => ()
   }
-  // Keep first-touch order across threads and pins. A whole replacement
-  // may also remove keys that never occur in this payload.
-  let flush_thread = fn(tid : Int) -> Unit {
-    if before.get(tid) is Some(old) {
-      before.remove(tid)
-      if old != value(tid) { self.mark_thread_rows_dirty(station, tid) }
+  if pins.length() == 0 && before.length() <= 1 {
+    // A single thread needs no ordering or batch buffer, even if several flags touched it.
+    if before.length() == 1 {
+      let tid = before.keys()[0]
+      if before.get(tid) is Some(old) && old != value(tid) { self.mark_thread_rows_dirty(station, tid) }
     }
+  } else {
+    self.flush_viewer_mark_changes(station, order, before, value, pins, marks.pins, prefix)
   }
-  let flush_pin = fn(id : String) -> Unit {
-    if pins.get(id) is Some(old) {
-      pins.remove(id)
-      if old != marks.pins.get(prefix + id) { self.mark_row_dirty(station, id) }
-    }
-  }
-  for target in order {
-    match target {
-      ViewerMarkTarget::Thread(tid) => flush_thread(tid)
-      ViewerMarkTarget::Pin(id) => flush_pin(id)
-    }
-  }
-  for tid in before.keys() { flush_thread(tid) }
-  for id in pins.keys() { flush_pin(id) }
   for i in 0..<affected.length() {
     let tag = affected[i]
     if !tag.starts_with("thread:") && !tag.starts_with("dismissed:") {
@@ -1497,4 +1485,8 @@ fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
   } else {
     effect::priority_background()
   }
+}
+
+fn chat_agent_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_agent")
 }

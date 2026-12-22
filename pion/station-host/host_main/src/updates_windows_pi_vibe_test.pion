@@ -1,0 +1,30 @@
+import "host_upkeep"
+import "station_sys"
+
+fn expect_win_command(plan : Plan, program : String, args : Array[String]) -> Unit {
+  debug_assert(match plan { Plan::Do(h) => h.program == program && h.args.to_array() == args; _ => false }, program + " " + args.join(" "))
+}
+
+test "Windows pi uses its npm prefix or its standalone updater and vibe finds uv on PATH" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pi-vibe-" + station_sys::random_hex(8).unwrap_or("0")
+  let pkg = "@earendil-works/pi-coding-agent"
+  let prefix = root + "/npm"
+  let npm = prefix + "/npm.cmd"
+  let shim = prefix + "/pi.cmd"
+  let exe = root + "/bin/pi.exe"
+  let uv = root + "/tools/uv.exe"
+  let path = root + "/bin;" + root + "/tools"
+  debug_assert(station_sys::mkdir_p(prefix + "/node_modules/" + pkg), "npm package")
+  for file in [npm, shim, exe, uv] { um_make_exec(file, "stub") }
+  let pi = Found::{ on_path: shim, real: shim }
+  expect_win_command(how_to_update_for_os(path, "", "pi", pi, "win32"), npm, ["install", "-g", pkg + "@latest", "--prefix", prefix])
+  expect_win_command(how_to_uninstall_for_os(path, "", "", "pi", pi, "win32"), npm, ["uninstall", "-g", pkg, "--prefix", prefix])
+  let standalone = Found::{ on_path: exe, real: exe }
+  expect_win_command(how_to_update_for_os(path, "", "pi", standalone, "win32"), exe, ["update"])
+  debug_assert(match how_to_uninstall_for_os(path, "", "", "pi", standalone, "win32") { Plan::Unable("station.updates.uninstallPi", _) => true; _ => false }, "standalone uninstall")
+  let vibe = Found::{ on_path: root + "/bin/vibe.exe", real: root + "/bin/vibe.exe" }
+  expect_win_command(how_to_update_for_os(path, "", "vibe", vibe, "win32"), uv, ["tool", "upgrade", "mistral-vibe"])
+  expect_win_command(how_to_uninstall_for_os(path, "", "", "vibe", vibe, "win32"), uv, ["tool", "uninstall", "mistral-vibe"])
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

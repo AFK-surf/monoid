@@ -377,7 +377,7 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
       let (pad, corner) = list_card_in(outer)
       let ends = pad
       let comma_made = comma_look_set.untracked()
-      outer.radius(.Is(page_list_corner(outer, corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
+      outer.radius(.Is(page_list_corner(outer, corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(card_fill_by(comma_made)), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
       if comma_made {
         outer
         .edge(.By(fn() { surface_outline() }), loc="src/controls/data_table_node.pion@ui")

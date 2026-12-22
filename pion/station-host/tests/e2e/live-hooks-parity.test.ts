@@ -169,7 +169,7 @@ async function launch(data: string, app: string, env: Record<string, string>): P
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
+    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
   });
   children.push(child);
   mcp.close();
@@ -279,7 +279,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // ── the event streams told the overview again as config.json and cloud.json change ──
   const stream = events(door, "/admin-api/events");
   assert.equal(await stream.opened, 200);
-  const overviews = () => stream.text().split("event: overview\n").length - 1;
+  const overviews = () => stream.text().match(/^event: overview(?:-patch)?\n/gm)?.length ?? 0;
   const seen = { n: overviews() + 1 };
   // config.json edited by another program: a connect added (the overview's `connects`)
   writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);

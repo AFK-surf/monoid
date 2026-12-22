@@ -299,12 +299,8 @@ fn test_wave10b_traces_mcp_http_e2e(w : World, base : String) -> Result[Unit, St
         if server_stop.load() != 0 { tcp_close(w, cfd); break }
         let (method, target, head, body) = w7b_http_read(w, cfd)
         if method == "POST" && target == "/v1/telemetry/traces" {
-          let g = received_bodies.lock()
-          g.push(body)
-          received_bodies.unlock()
-          let hs = received_sig.lock()
-          hs.push(head)
-          received_sig.unlock()
+          received_bodies.with_lock(fn(g) { g.push(body) })
+          received_sig.with_lock(fn(hs) { hs.push(head) })
           w7b_http_send(w, cfd, 200, "{\"ok\":true}")
           let _ = got_otlp.send(true)
         } else {
@@ -368,10 +364,11 @@ fn test_wave10b_traces_mcp_http_e2e(w : World, base : String) -> Result[Unit, St
   })
 
   match outcome { Err(e) => return Err(e); Ok(_) => () }
-  let g = received_bodies.lock()
-  let all = g.join("\n")
-  let n_posts = g.length()
-  received_bodies.unlock()
+  let (all, n_posts) = received_bodies.with_lock(fn(g) {
+    let all = g.join("\n")
+    let n_posts = g.length()
+    (all, n_posts)
+  })
   if n_posts < 1 { return Err("expected at least 1 OTLP HTTP POST to /v1/telemetry/traces, got 0") }
   if !all.contains("\"stillfail-mesh\"") || !all.contains("\"st-trace-1\"") {
     return Err("OTLP missing resource attributes: " + all)
@@ -396,6 +393,7 @@ fn test_wave10b_ways_live_plane_relays_add(w : World, base : String) -> Result[U
   if !station_sys::write_file_atomic(data + "/mesh/secret.key", seed) { return Err("write ways secret.key") }
   let key = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(e) => return Err("station key: " + e) }
   let station_id = key.id
+  let presence_seed = seed.to_imm()
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let cloud_json = "{\"origin\":\"http://127.0.0.1:1\",\"station\":\"" + station_id + "\",\"workspace\":\"" + ws +
   "\",\"workspaceName\":\"Team\",\"name\":\"st-ways\",\"relayUrl\":\"https://app.still.fail\",\"relayUrls\":[\"https://app.still.fail\"],\"peers\":[],\"revocations\":[]}"
@@ -471,7 +469,8 @@ fn test_wave10b_ways_live_plane_relays_add(w : World, base : String) -> Result[U
     let data_p = data
     let plane_p = plane
     spawn(s, fn() -> Unit {
-      host_mesh::run_presence(w, data_p, "0.1.0", host_native::cloud_files(w), move key, plane_p)
+      let presence_key = station_cloud::StationKey::{ seed: presence_seed.to_bytes(), id: station_id }
+      host_mesh::run_presence(w, data_p, "0.1.0", host_native::cloud_files(w), presence_key, plane_p)
     })
     let data_s = data
     let plane_s = plane

@@ -1,20 +1,61 @@
 import "base_codec"
 import "protocol"
 import "sql"
+import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 import "sync"
 
+fn read_refresh_fixture_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match open_checked_account_db(s.sh, name) {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+}
+
+fn refresh_seed(s : sqlite_shell::SqliteShell, name : String, image : sqlite_ffi::Db) -> Unit {
+  rlh_must(!s.has(name), "seed only a new account")
+  let dst = match s.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+  match dst.backup_from(image) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
+}
+
+// Keep the source open only for this test. Each mode gets its own keeper and opens its own connection.
+fn refresh_check_image(s : sqlite_shell::SqliteShell, fresh : sql::Sql, image : sqlite_ffi::Db) -> Unit {
+  let rows = fn(db : sql::Sql, q : String) -> String {
+    let all : Array[base_codec::Json] = []
+    match db.all(q) {
+      sql::SqlResult::Ok(rs) => { for r in rs { all.push(base_codec::json_arr(r)) } }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    base_codec::json_stringify(base_codec::json_arr(all))
+  }
+  refresh_seed(s, "copy", image)
+  let copy = read_refresh_fixture_open(s, "copy")
+  for q in ["SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version", "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA recursive_triggers"] {
+    rlh_must(rows(fresh, q) == rows(copy, q), "empty account differs for " + q)
+  }
+  let probe = "SELECT value FROM meta WHERE key='only-here'"
+  rlh_must(copy.exec("INSERT INTO meta (key,value) VALUES ('only-here','1')") is sql::SqlResult::Ok(_), "write to copy")
+  refresh_seed(s, "next", image)
+  let next = read_refresh_fixture_open(s, "next")
+  rlh_must(rows(copy, probe) != "[]" && rows(next, probe) == "[]" && rows(fresh, probe) == "[]", "independent accounts")
+  copy.close()
+  next.close()
+}
+
 // Keep the calls adjacent. A forced refresh here would hide the row update the next call must send.
 test "read refresh: repeated reads preserve replies, kept chats and rows after rollback or attend" {
+  let builder = sqlite_shell::SqliteShell::new(Harness::new().rt, install_waiting=false)
+  let fresh = read_refresh_fixture_open(builder, ":memory:")
+  let image = match builder.db_of(fresh.id) { Some(d) => d; None => panic("missing account") }
+  refresh_check_image(builder, fresh, image)
   for mode in ["keep", "drop", "zero", "default", "move", "offline", "attend", "refused", "sql", "advance", "pending", "revoked", "bad", "invalid"] {
     let base = Harness::new()
     let sqlite = sqlite_shell::SqliteShell::new(base.rt)
     let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
-    let db = match open_checked_account_db(h.sh, "account-u-a") {
-      Ok((db, false)) => db
-      _ => panic("writable account")
-    }
+    if mode != "sql" { refresh_seed(sqlite, "account-u-a", image) }
+    let db = read_refresh_fixture_open(sqlite, "account-u-a")
     let sess = signed_in_db(h, db, false)
     set_current_session(Some(sess))
     sess.live_sync_enabled = true
@@ -122,6 +163,8 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
     set_current_session(None)
     sqlite.dispose()
   }
+  fresh.close()
+  builder.dispose()
 }
 
 // A keyed read pass never covers another key, a continuation, or a different set of readers.

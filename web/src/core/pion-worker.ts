@@ -11,14 +11,14 @@ import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
-import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../mbui/boot-fetch.ts";
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
 export interface PionWebCore {
-  connect(): number;
+  connect(rejoinId?: string): number;
   disconnect(client: number): void;
-  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void;
+  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void;
   stop(): Promise<void>;
 }
 
@@ -138,6 +138,28 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
   const clientPicked = new Map<number, Map<number, number>>();
   let lastAuth: unknown = null;
+  const pendingRejoin = new Map<number, string>();
+  const authDelivered = new Set<number>();
+
+  function isFullAuthSnapshot(frame: unknown): frame is { auth: Record<string, unknown> } {
+    if (!frame || typeof frame !== "object" || !("auth" in frame)) return false;
+    const auth = frame.auth;
+    return !!auth && typeof auth === "object" && !Array.isArray(auth) && "scopes" in auth && "vaults" in auth;
+  }
+
+  // Only the joining page gets its correlation id, once. The cached broadcast stays shared.
+  function emitAuthForClient(client: number, frame: unknown) {
+    if (isFullAuthSnapshot(frame)) {
+      authDelivered.add(client);
+      const rejoinId = pendingRejoin.get(client);
+      if (rejoinId) {
+        pendingRejoin.delete(client);
+        emit(client, { ...frame, auth: { ...frame.auth, rejoinId } });
+        return;
+      }
+    }
+    emit(client, frame);
+  }
   let closed = false;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   let shellShutdown: (() => void) | undefined;
@@ -193,8 +215,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (closed || typeof frame !== "object" || frame === null) return;
     const msg = frame as Record<string, unknown>;
     if ("auth" in msg && (msg.id === 0 || msg.id === undefined)) {
-      lastAuth = frame;
-      for (const client of connected) emit(client, frame);
+      if (isFullAuthSnapshot(frame)) lastAuth = frame;
+      for (const client of connected) emitAuthForClient(client, frame);
       return;
     }
     if (typeof msg.id === "number") {
@@ -362,9 +384,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     throw error;
   }
 
-  function sendToCore(payload: unknown, bytes?: Uint8Array) {
+  function sendToCore(payload: unknown, bytes?: Uint8Array, sentAt?: number) {
     if (closed) return;
-    void core.send(JSON.stringify(payload), bytes).then(() => runWake(), failed);
+    void core.send(JSON.stringify(payload), bytes, sentAt).then(() => runWake(), failed);
   }
 
   function registerPicked(client: number, composerOwned: boolean, pickedFiles?: ReadonlyArray<PickedFileEntry>): number[] {
@@ -431,15 +453,20 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   return {
-    connect(): number {
+    connect(rejoinId?: string): number {
       const client = ++nextClient;
       connected.add(client);
       subMux.connect(client);
-      if (lastAuth !== null) queueMicrotask(() => { if (!closed && connected.has(client)) emit(client, lastAuth) });
+      if (rejoinId) pendingRejoin.set(client, rejoinId);
+      if (lastAuth !== null) queueMicrotask(() => {
+        if (!closed && connected.has(client) && !authDelivered.has(client) && lastAuth !== null) emitAuthForClient(client, lastAuth);
+      });
       return client;
     },
     disconnect(client: number): void {
       if (!connected.delete(client)) return;
+      pendingRejoin.delete(client);
+      authDelivered.delete(client);
       const byClient = clientPicked.get(client);
       if (byClient) {
         for (const workerId of byClient.values()) {
@@ -453,10 +480,10 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         sendToCore({ id: subMux.allocate(), call: "client.focus", params: { window: coreWin, closed: true } });
       }
     },
-    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void {
+    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void {
       if (closed || !connected.has(client)) return;
       if (typeof message !== "object" || message === null) {
-        sendToCore(message, bytes);
+        sendToCore(message, bytes, sentAt);
         return;
       }
       const rawMsg = message as Record<string, unknown>;
@@ -467,12 +494,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
       const msg = focusMux.rewrite(client, rewritten.msg);
       if (typeof msg.id !== "number") {
-        sendToCore(msg, bytes);
+        sendToCore(msg, bytes, sentAt);
         return;
       }
       const out = subMux.inbound(client, msg, rewritten.composerPickedIds);
-      // (the message itself, last, carries the bytes; a replaced subscription let go of before it does not)
-      out.forEach((payload, i) => sendToCore(payload, i === out.length - 1 ? bytes : undefined));
+      // Only the final request carries the bytes and timestamp. Count any prior unsubscribe in its wait.
+      out.forEach((payload, i) => i === out.length - 1 ? sendToCore(payload, bytes, sentAt) : sendToCore(payload));
     },
     stop,
   };

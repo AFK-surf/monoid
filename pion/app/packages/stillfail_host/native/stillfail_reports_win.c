@@ -202,7 +202,7 @@ static const char *sf_rjson_read_str(const char *p, char *out, size_t cap) {
 
 static void sf_win_parse_reports_json(const char *text, int *reporting, int *comma_look) {
   if (reporting) *reporting = 1;
-  if (comma_look) *comma_look = 0;
+  if (comma_look) *comma_look = 1;
   if (!text) return;
   const char *p = sf_rjson_ws(text);
   if (*p != '{') return;
@@ -222,9 +222,12 @@ static void sf_win_parse_reports_json(const char *text, int *reporting, int *com
         if (reporting) *reporting = 0;
       }
     } else if (strcmp(key, "commaLook") == 0) {
-      // (Comma's look as the prefs last said it, kept so the next run's first frame is made in it)
+      // (Comma's look as the prefs last said it, kept so the next run's first frame is made in it: on by default,
+      // off only where false is kept)
       if (strncmp(p, "true", 4) == 0 && (p[4] == '\0' || p[4] == ',' || p[4] == '}' || sf_is_ws(p[4]))) {
         if (comma_look) *comma_look = 1;
+      } else if (strncmp(p, "false", 5) == 0 && (p[5] == '\0' || p[5] == ',' || p[5] == '}' || sf_is_ws(p[5]))) {
+        if (comma_look) *comma_look = 0;
       }
     }
     p = sf_rjson_skip_val(p);
@@ -236,7 +239,8 @@ static void sf_win_parse_reports_json(const char *text, int *reporting, int *com
 }
 
 static const char *sf_win_format_reports_json(int reporting, int comma_look) {
-  if (comma_look) return reporting ? "{\"reporting\":true,\"commaLook\":true}" : "{\"reporting\":false,\"commaLook\":true}";
+  // (Comma's look on by default: only its off is kept)
+  if (!comma_look) return reporting ? "{\"reporting\":true,\"commaLook\":false}" : "{\"reporting\":false,\"commaLook\":false}";
   return reporting ? "{\"reporting\":true}" : "{\"reporting\":false}";
 }
 
@@ -1381,7 +1385,7 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
 #include <knownfolders.h>
 
 // `invar/packages/host` (`native/win_life.h`; `native/win.h` declares them beside MoonBit-ABI calls): NAME as the
-// process's environment, else the program's own RCDATA "MBUI_ENV", has it (NULL: neither); the app's id ("": none)
+// process's environment, else the program's own RCDATA "INVAR_ENV", has it (NULL: neither); the app's id ("": none)
 // and its name.
 const wchar_t *mb_win_env(const wchar_t *name);
 const wchar_t *mb_win_app_id(void);
@@ -1405,7 +1409,7 @@ void sf_win_pion_set_panic_hook_none(sf_pion_panic_hook_fn hook) { (void)hook; }
 static SRWLOCK sf_state_lock = SRWLOCK_INIT;
 static int sf_state_loaded = 0;
 static volatile LONG sf_reporting_on = 1;
-static volatile LONG sf_comma_look_on = 0;
+static volatile LONG sf_comma_look_on = 1;
 
 static volatile LONG sf_monitor_installed = 0;
 static volatile LONG sf_in_crash = 0;
@@ -1424,10 +1428,10 @@ static char sf_detail_hang_at[25];
 static char sf_crash_json_static[8192];
 static char sf_wd_json_static[8192];
 
-// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (MBUI_OWN=1),
+// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (INVAR_OWN=1),
 // else NULL.
 static WCHAR *sf_win_desktop_app_data(void) {
-  const wchar_t *own = mb_win_env(L"MBUI_OWN"), *name = mb_win_app_name();
+  const wchar_t *own = mb_win_env(L"INVAR_OWN"), *name = mb_win_app_name();
   if (!own || wcscmp(own, L"1") != 0 || !name || !*name) return NULL;
   PWSTR roaming = NULL;
   if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &roaming) != S_OK) return NULL;
@@ -1438,7 +1442,7 @@ static WCHAR *sf_win_desktop_app_data(void) {
   return dir;
 }
 
-// App data directory beside `core/`: `sf_win_desktop_app_data()` when MBUI_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
+// App data directory beside `core/`: `sf_win_desktop_app_data()` when INVAR_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
 static WCHAR *sf_win_reports_dir(void) {
   WCHAR *d = sf_win_desktop_app_data();
   if (d) return d;
@@ -1457,7 +1461,7 @@ static void sf_win_state_load_locked(void) {
   if (sf_state_loaded) return;
   sf_state_loaded = 1;
   sf_reporting_on = 1;
-  sf_comma_look_on = 0;
+  sf_comma_look_on = 1;
   WCHAR *dir = sf_win_reports_dir();
   if (!dir) return;
   size_t pn = wcslen(dir) + 16;
@@ -1478,7 +1482,7 @@ static void sf_win_state_load_locked(void) {
       DWORD got = 0;
       if (ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL)) {
         buf[got] = '\0';
-        int rep = 1, comma = 0;
+        int rep = 1, comma = 1;
         sf_win_parse_reports_json(buf, &rep, &comma);
         sf_reporting_on = rep ? 1 : 0;
         sf_comma_look_on = comma ? 1 : 0;
@@ -1864,7 +1868,7 @@ int64_t pion_sf_win_tell(
     ReleaseSRWLockExclusive(&sf_state_lock);
     return 1;
   }
-  // Comma's look kept: 1 on, 0 off or none kept
+  // Comma's look kept: 1 on or none kept (it is on by default), 0 off
   if (strcmp(what, "comma_look") == 0) {
     free(what);
     AcquireSRWLockExclusive(&sf_state_lock);

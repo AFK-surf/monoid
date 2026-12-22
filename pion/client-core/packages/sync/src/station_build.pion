@@ -18,11 +18,16 @@ pub let RUNTIMES_HEADER : String = "stillfail-runtimes"
 /// Advertises support for `access.kind: "service"` profiles (`requests.ts:238`, `runtime-compat.ts`).
 pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"
 
+/// Advertises support for slim shared chat rows on whole reads, deltas, and `event: chat-shared`.
+pub let SHARED_SLIM_HEADER : String = "stillfail-shared-slim"
+
 /// The viewer's current UI language (`requests.ts:52` `LANG_HEADER`).
 pub let LANG_HEADER : String = "stillfail-lang"
 
-/// The oldest station build talked to (`oldest.ts` `OLDEST_STATION`); 0: any.
-pub let OLDEST_STATION : Int = 9129
+/// The oldest station build talked to (`oldest.ts` `OLDEST_STATION`); 0: any. 10157 says in its overview it changes a
+/// chat's and a connect's runtime, runs a chat on a subset of accounts, at a model's speeds and in Claude's terminal mode
+/// (`sessionRuntimeChange`, `connectRuntimeChange`, `accountSubsets`, `modelSpeeds`, `claudeTui`): the core asks none of them since.
+pub let OLDEST_STATION : Int = 10157
 
 /// A build under this is no release's count of commits and is held to no floor (`oldest.ts` `COUNTED_FROM`).
 pub let BUILD_COUNTED_FROM : Int = 1000
@@ -170,9 +175,10 @@ pub fn with_build_header(headers : Array[(String, String)], build : String) -> A
 /// Attach standard client station headers 1:1 with `client/core-ts/src/station/requests.ts` (`#head`):
 /// - `stillfail-build` (always, replacing any prior value, default `0.1.0`);
 /// - `stillfail-lang` (when `lang` is non-empty and not already supplied by caller);
-/// - `stillfail-runtimes` and `stillfail-profile-services: 1` on every non-`/preview/` route
+/// - `stillfail-runtimes`, `stillfail-profile-services: 1`, and `stillfail-shared-slim: 1` on every non-`/preview/` route
 ///   (unless already supplied by caller), so stations never downgrade this core to pre-Hermes `LEGACY`
-///   and rewrite `agy`/`hermes`/`pi`/`copilot`/`kiro` `event: session` frames into `session-removed`.
+///   and rewrite `agy`/`hermes`/`pi`/`copilot`/`kiro` `event: session` frames into `session-removed`,
+///   and so `GET /events` live/replay `chat-shared` digests stay aligned with slim shared list/delta reads.
 pub fn with_station_headers(
   headers : Array[(String, String)],
   path : String,
@@ -189,6 +195,9 @@ pub fn with_station_headers(
     }
     if header_said(out, PROFILE_SERVICES_HEADER).is_none() {
       out.push((PROFILE_SERVICES_HEADER, "1"))
+    }
+    if header_said(out, SHARED_SLIM_HEADER).is_none() {
+      out.push((SHARED_SLIM_HEADER, "1"))
     }
   }
   out

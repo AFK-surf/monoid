@@ -44,6 +44,8 @@
 // (`paused`: this station does not use the copy, `hostOff`: its host disabled it; accounts/index.ts putProfile);
 // (made and removed only here). Shared skills are config.json `sharedSkills: {name: {id, allow}}`.
 import { find as findSource } from "../agents/providers.ts";
+import { accountRestricted } from "../agents/runtime.ts";
+import { blocked as quotaBlocked } from "../accounts/quota.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, watch } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rm, stat, unlink } from "node:fs/promises";
@@ -61,6 +63,7 @@ import { accountEmailSoon } from "../accounts/index.ts";
 import { codexIdentityIn } from "../accounts/machine.ts";
 import { DEFAULT_SERVICES, defaultServiceShareRefusal, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
+import { vibeAuthMechanismFile, vibeAuthMechanismJson, vibeExpiryIn, vibeHome, vibeLeaseUntil, vibeLentFile, vibeLentTokens, vibeRenew, vibeThresholds, vibeTokensFile, vibeTokensIn } from "../agents/vibe.ts";
 import { claudeTokenLoginIn, LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { platform } from "../platform/index.ts";
 import { devinData } from "../agents/devin.ts";
@@ -75,16 +78,16 @@ import { FollowedTree } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
 import { link } from "../ops/links.ts";
 import { joinPath, portableName } from "../ops/paths.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { clearAllLoginEgressOverrides, profileFetch, pruneSyncedLoginEgressOverrides, withProfileEgress } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolProfileOp, type ProfileMode, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
-import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
+import { POOL_LOGIN_SLOTS, POOL_LOGINS_FILE, type PoolLoginDeps, type PoolLoginDirective, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
 
 type Json = any;
@@ -100,6 +103,8 @@ const CODEX_MIN_MS = 3600_000;
 /// process opens with 40 minutes left (agents/agy.ts AGY_LENT_RENEW_MS), so what is lent lasts longer than that.
 const AGY_LEND_MS = 50 * 60_000;
 const AGY_MIN_MS = 42 * 60_000;
+/// A host lends a Mistral Vibe OIDC sign-in using dynamic thresholds from `vibeThresholds()` (derived from
+/// `id_token` JWT `exp - iat`; 15 min default -> 12 min renew / 10 min min / 2 min keep).
 /// A login lent before is used again while its host does not answer, if it still has this long.
 const KEEP_LENT_MS = 3600_000;
 /// How often a pool station looks at its own subscriptions' sign-ins while nothing asks for them (share/pool.ts): each
@@ -109,7 +114,7 @@ const POOL_KEEP_MS = 30 * 60_000;
 /// The longest a sign-in lent to an account pool's target may still last as it is lent: what a lent login lasts by its
 /// provider (Claude's and the Antigravity CLI's hours, Copilot's minutes; Codex's access token days, renewed here before
 /// CODEX_LEND_MS), never a login good for a year (`claude setup-token`) that a lease taken back could not end.
-const POOL_LEND_MOST_MS: Record<string, number> = { claude: 24 * 3600_000, agy: 24 * 3600_000, copilot: 24 * 3600_000, codex: 11 * 86_400_000 };
+const POOL_LEND_MOST_MS: Record<string, number> = { claude: 24 * 3600_000, agy: 24 * 3600_000, vibe: 24 * 3600_000, copilot: 24 * 3600_000, codex: 11 * 86_400_000 };
 const POOL_TOKEN_LOGIN = "a Claude token from claude setup-token is good for a year and is not lent to an account pool";
 const POOL_SELECTOR = "a profile lent by a selector is not lent to an account pool";
 const POOL_TOO_LONG = "a sign-in lasting longer than its provider's own is not lent to an account pool";
@@ -180,7 +185,8 @@ export type SharingDeps = {
   /// A profile's check and allowance as this station has them, its allowance asked again when old (for the stations
   /// borrowing it). `recheck`: a borrower was refused on it, so its login is asked of its provider again first.
   /// `restricted`: a borrower hit a provider account-restriction error (e.g. Anthropic Verification Portal, FB-68).
-  status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
+  /// `verifyRestricted`: an outside account-pool borrower reported a restriction; the host self-verifies via probe.
+  status: (profileId: string, recheck?: boolean, restricted?: string, verifyRestricted?: boolean) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
   /// A borrowed profile's host said its login is over (LOGIN_OVER): its check here says to sign in again at once.
   loginExpired?: (id: string) => void;
   /// Called when a borrowed profile could not be lent by its host and no cached token remains (`notRenewed`: its host
@@ -188,6 +194,8 @@ export type SharingDeps = {
   borrowUnavailable?: (id: string, notRenewed?: boolean) => void;
   /// Something the overview shows changed.
   changed: () => void;
+  /// `profile_mode` transitioned (e.g. entered or left `console_only`): retire or refresh sessions against the new filter.
+  profileModeChanged?: () => void;
   /// A host that had not answered answers again: what is borrowed from it is checked again (`host`: that host's alone).
   recheck?: (host?: string) => void;
   /// A shared profile was newly copied onto this station.
@@ -226,9 +234,11 @@ export type SharingDeps = {
   onSlotFreed?: () => void;
   /// A profile's check and allowance as the accounts last found them, never asked anew (the account pool's state,
   /// share/pool.ts).
-  poolHealth?: (profileId: string) => { check: Json; quota: Json };
+  poolHealth?: (profileId: string) => { check: Json; quota: Json; authRevoked?: boolean };
   /// The accounts' sign-ins a pool station's console drives (pool-login.ts; none: no pool sign-in here).
   poolLogins?: Omit<PoolLoginDeps, "isPool" | "now" | "profile" | "file">;
+  /// Applies a console `profile_ops` patch (name / enabled) to a local owned non-machine profile via Accounts.
+  applyPoolProfileOp?: (profileId: string, patch: { name?: string; enabled?: boolean }) => Promise<void>;
 };
 
 /// `dir`: of a skill, its directory's device and inode (`dev:ino`), by which it is found again once renamed.
@@ -247,6 +257,17 @@ type Borrowed = { version: number; hash: string; kind: ShareKind; name: string; 
 
 /// The workspaces of this station's an account pool's copy is lent to (`Borrowed.ases`, a copy of before: its `as`).
 const poolAses = (had: Borrowed): string[] => (Array.isArray(had.ases) ? had.ases : typeof had.as === "string" ? [had.as] : []);
+
+/// Whether a pool station skips keeping local subscription profile `p` signed in: turned off (`enabled === false`),
+/// signed out (`login`, `authRevoked`, `codexRevoked`), or provider-blocked (`blocked`, including `restricted`).
+function poolKeepSkipped(p: Json, health: { check: Json; quota: Json; authRevoked?: boolean } | undefined): boolean {
+  if (p.enabled === false) return true;
+  if (health === undefined) return false;
+  if (health.authRevoked === true) return true;
+  if (isObject(health.check) && (health.check.state === "login" || health.check.codexRevoked === true)) return true;
+  if (isObject(health.quota) && health.quota.state === "blocked") return true;
+  return false;
+}
 /// A share of this station's: what it is, who may use it, its content's hash (null: unreadable now, `unread` why).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` the stations that makes now (autoAllow).
 /// `pool`: lent only to an account pool's targets (share/pool.ts), to no station of this one's workspaces.
@@ -318,7 +339,7 @@ const overHere = (e: unknown) => {
   if ((e as NodeJS.ErrnoException | null)?.code === "ENOENT") return true;
   const said = e instanceof Error ? e.message : String(e);
   return (["zh", "en"] as const).some((lang) => said === tr(lang, "station.claudeAuth.noCredentials")) ||
-    /no refresh token|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b|\brenewal was refused\b/i.test(said);
+    /no refresh token|has nothing to renew it with|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b|\brenewal was refused\b/i.test(said);
 };
 /// Whether a host answered that its login of the profile runs out soon and could not be renewed for now (its renewal
 /// failed for now: the provider in trouble, the host's network), Codex's, the Antigravity CLI's and (a Pion host's)
@@ -359,6 +380,7 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
       else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
       else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
       else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+      else if (r === "vibe") out.push("vibe/home/oidc_tokens.json", "vibe/home/auth_mechanism.json");
     }
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
@@ -373,7 +395,7 @@ const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-a
 export function portable(p: Json, moving = false): Json {
   if (p?.runtime === "acp" || p?.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
   const out: Json = {};
-  for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "modelPolicy", "allowedModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
+  for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "modelPolicy", "allowedModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
   if (isObject(out.access) && !keyed(out.access.kind)) delete out.access.key;
   // A proxy is this machine's, not the profile's: the other station has its own way out, or none.
   if (isObject(out.env)) for (const k of Object.keys(out.env)) if (machineProxy(k)) delete out.env[k];
@@ -444,7 +466,23 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
   const paused = before.paused || next.paused;
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";
-  return { revision: before.revision, role, leases, hosts: hostsOf({ role, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+  const profile_mode: ProfileMode = role !== "pool" && (before.profile_mode === "console_only" || next.profile_mode === "console_only") ? "console_only" : "standard";
+  const egressStrict = before.egress_strict === true || next.egress_strict === true;
+  let accountEgress: PoolKept["account_egress"];
+  if (before.account_egress !== undefined && next.account_egress !== undefined) {
+    const both: NonNullable<PoolKept["account_egress"]> = {};
+    for (const [pid, b] of Object.entries(before.account_egress)) {
+      const n = next.account_egress[pid];
+      const bh = b.hosts ?? [];
+      const nh = n?.hosts ?? [];
+      const sameHosts = bh.length === nh.length && bh.every((h, i) => h === nh[i]);
+      if (n !== undefined && n.proxy_url === b.proxy_url && n.source_ip === b.source_ip && n.dns_server === b.dns_server && sameHosts) {
+        both[pid] = { ...b, ...(b.hosts !== undefined ? { hosts: [...b.hosts] } : {}) };
+      }
+    }
+    if (Object.keys(both).length > 0) accountEgress = both;
+  }
+  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -646,6 +684,8 @@ export class Sharing {
   private slotUnsupportedHosts = new Set<string>();
   /// The account pool across workspaces (share/pool.ts): pool.json as kept, read as the station starts.
   private pool: PoolKept = emptyPool();
+  /// Non-null when `<data>/share/pool.json` existed on startup but was unreadable/corrupted (never silently degrades to open egress).
+  private poolReadError: string | null = null;
   private poolFile: PrivateFile | null = null;
   /// Telling the pool's targets (one pass at a time, `again` when asked meanwhile).
   private poolTelling: { run: Promise<void>; again: boolean } | null = null;
@@ -1019,10 +1059,26 @@ export class Sharing {
     });
   }
 
+  /// Current profile management mode ("standard" or "console_only").
+  profileMode(): ProfileMode {
+    return this.pool.profile_mode === "console_only" ? "console_only" : "standard";
+  }
+
+  /// Whether this station is locked to Monoid Console-managed pool profiles only.
+  isConsoleOnly(): boolean {
+    return this.profileMode() === "console_only";
+  }
+
+  /// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+  hasConsolePoolConfig(): boolean {
+    return this.pool.revision > 0;
+  }
+
   /// What this station shares now, by id: what it is and who may use it, as configured (nothing of it read).
   private shares(): Map<string, Shared> {
     const out = new Map<string, Shared>();
-    const profiles = this.profiles();
+    const consoleOnly = this.isConsoleOnly();
+    const profiles = consoleOnly ? [] : this.profiles();
     for (const p of profiles) {
       if (!isObject(p.share) || p.share.borrowed === true || typeof p.share.id !== "string") continue;
       const auto = p.share.allowAuto === true;
@@ -1031,7 +1087,7 @@ export class Sharing {
     for (const [name, { id, allow }] of Object.entries(this.sharedSkills())) out.set(id, { kind: "skill", name, allow, skill: name });
     // A profile an account pool lends and that is shared with no station of this one's workspaces: lent to the
     // pool's targets alone (`externalAllowed`), to none of them (`allow: []`).
-    if (this.pool.role === "pool") {
+    if (!consoleOnly && this.pool.role === "pool") {
       const byId = new Map(profiles.filter((x) => typeof x?.id === "string").map((x) => [x.id as string, x]));
       for (const lease of this.pool.leases) {
         if (out.has(lease.share_id)) continue;
@@ -1288,6 +1344,13 @@ export class Sharing {
       if (moved.tell.length === 0) delete state.moved[id];
     }
     this.poolLegacy();
+    if (this.isConsoleOnly()) {
+      await this.dropPeerBorrowedProfiles();
+      for (const [id, had] of Object.entries(state.borrowed)) {
+        if (had.pool === true || had.kind === "skill") continue;
+        delete state.borrowed[id];
+      }
+    }
     await this.dropUntrustedPool();
     if (rosters !== null) {
       for (const [id, had] of Object.entries(state.borrowed)) {
@@ -1923,6 +1986,8 @@ export class Sharing {
     await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
     await rm(join(home, "auth.json"), { force: true }).catch(() => {});
     await rm(agyToken(home), { force: true }).catch(() => {});
+    await rm(vibeTokensFile(home), { force: true }).catch(() => {});
+    await rm(vibeAuthMechanismFile(home), { force: true }).catch(() => {});
   }
 
   /// The copied skills' links made and taken away one at a time (`linkBorrowedSkills`, `drop`, `unlinkSkill`), so that
@@ -2104,11 +2169,15 @@ export class Sharing {
       if (moving !== undefined) await moving;
       return this.heard(peer, id, request, workspace ?? this.deps.cloud.home());
     }
+    if (this.isConsoleOnly() && method.startsWith("share.take")) {
+      throw new Error("this station's profiles are managed by Monoid Console");
+    }
     if (method === "share.take" || method === "share.takeModelPolicy") {
       if (allowlistProfile(request.profile) && method !== "share.takeModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
       return this.take(peer, request);
     }
     if (method === "share.borrow" || method === "share.borrowModelPolicy") {
+      if (this.isConsoleOnly()) throw new Error("this station's profiles are managed by Monoid Console");
       if (allowlistProfile(request.profile) && method !== "share.borrowModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
       return this.borrow(peer, id, request);
     }
@@ -2239,9 +2308,16 @@ export class Sharing {
     }
     if (method === "share.status") {
       // (what an account pool's target says it was refused never marks the pool's account for every target: the pool
-      // finds that out by its own check, which the target may ask for)
+      // verifies it by its own check and probe, never trusting the target's wording)
       const restricted = as === null && typeof request.restricted === "string" && request.restricted !== "" ? request.restricted : undefined;
-      return this.deps.status(p.id, request.recheck === true, restricted);
+      const verifyRestricted =
+        as !== null &&
+        typeof request.restricted === "string" &&
+        request.restricted.trim() !== "" &&
+        (accountRestricted(request.restricted) || quotaBlocked(request.restricted));
+      return verifyRestricted
+        ? this.deps.status(p.id, true, undefined, true)
+        : this.deps.status(p.id, request.recheck === true, restricted);
     }
     if (method === "share.quotaReset") {
       const key = typeof request.key === "string" ? request.key : "";
@@ -2268,6 +2344,10 @@ export class Sharing {
     if (!/^sh-[0-9a-z]{10,40}$/.test(id)) throw new Error("bad share id");
     const state = this.readState();
     const had = state.borrowed[id];
+    const isSkill = request.kind === "skill" && (!had || had.kind === "skill");
+    if (this.isConsoleOnly() && request.gone !== true && !isSkill) {
+      return { heard: true, refused: "console_only" };
+    }
     // From another station than the one it was had from: that one handed it over (its word on where may come later).
     if (had && had.host !== peer && request.gone !== true && typeof request.host !== "string") {
       this.bumpHostChange(had.host);
@@ -2331,7 +2411,7 @@ export class Sharing {
       return s !== undefined ? ((await this.services.get(s)?.identity(home)) ?? null) : null;
     }
     // (read again only once its file changed: accounts/index.ts emailKept)
-    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy" || p.runtime === "kiro" || p.runtime === "pi" || p.runtime === "fx") return accountEmailSoon(p.runtime, home);
+    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy" || p.runtime === "kiro" || p.runtime === "pi" || p.runtime === "fx" || p.runtime === "vibe") return accountEmailSoon(p.runtime, home);
     if (p.runtime === "codex") {
       try {
         const auth = JSON.parse(await readFile(join(home, "auth.json"), "utf8"));
@@ -2385,8 +2465,10 @@ export class Sharing {
   /// A short-lived access token of a shared subscription, renewed here when needed. Its login over here, it is checked
   /// again (its borrowers, older ones too, read that in `share.status`) and the borrower told so (LOGIN_OVER).
   private async lend(p: Json, rejected?: string): Promise<Json> {
+    const pid = typeof p?.id === "string" ? p.id : "";
+    const run = () => this.lendOf(p, rejected);
     try {
-      return await this.lendOf(p, rejected);
+      return await (pid !== "" ? withProfileEgress(pid, run) : run());
     } catch (e) {
       if (!overHere(e)) throw e;
       void this.deps.status(p.id, true).catch(() => {});
@@ -2401,6 +2483,7 @@ export class Sharing {
       return { runtime: "claude", token: t.token, expiresAt: t.expiresAt };
     }
     if (p.runtime === "agy") return this.lendAgyHere(p);
+    if (p.runtime === "vibe") return this.lendVibeHere(p);
     if (p.runtime === "copilot") throw new Error("Update the borrowing station to request a Copilot API credential");
     const file = this.codexFile(p);
     let auth = JSON.parse(await readFile(file, "utf8"));
@@ -2451,7 +2534,8 @@ export class Sharing {
     if (expiresAt - startedAt < AGY_LEND_MS) {
       const renewed = this.renewOnce(p, "Antigravity CLI", expiresAt, () => {
         if (!this.deps.agyRenew) throw new Error("this station renews no Antigravity CLI sign-in");
-        return this.deps.agyRenew(this.home(p));
+        const pid = typeof p?.id === "string" ? p.id : "";
+        return pid !== "" ? withProfileEgress(pid, () => this.deps.agyRenew!(this.home(p))) : this.deps.agyRenew(this.home(p));
       });
       bounded = expiresAt - startedAt >= AGY_MIN_MS;
       over = bounded ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
@@ -2469,6 +2553,39 @@ export class Sharing {
     // agyLentFile); the fields beside it for borrowers from before.
     const { token: __, ...rest } = had;
     return { runtime: "agy", token, email: typeof had.id_token_email === "string" ? had.id_token_email : null, auth_method: typeof had.auth_method === "string" ? had.auth_method : null, stored: rest, expiresAt };
+  }
+
+  /// A Mistral Vibe OIDC sign-in's tokens, renewed first when remaining lease is below `vibeThresholds().lendMs`.
+  /// Its refresh token stays on this host and is never sent to borrowers.
+  private async lendVibeHere(p: Json): Promise<Json> {
+    const home = this.home(p);
+    const file = vibeTokensFile(home);
+    let text = await readFile(file, "utf8");
+    let inner = vibeTokensIn(text);
+    let expiresAt = vibeLeaseUntil(inner);
+    let { lendMs, minMs } = vibeThresholds(inner);
+    let over: Error | null = null;
+    const startedAt = this.time.now();
+    let bounded = false;
+    if (expiresAt - startedAt < lendMs) {
+      const renewed = this.renewOnce(p, "Mistral Vibe", expiresAt, () => vibeRenew(home, { now: () => this.time.now(), minValidMs: lendMs }));
+      bounded = expiresAt - startedAt >= minMs;
+      over = bounded ? await this.withinBound(p, "Mistral Vibe", expiresAt, renewed) : await renewed;
+      text = await readFile(file, "utf8");
+      inner = vibeTokensIn(text);
+      expiresAt = vibeLeaseUntil(inner);
+      ({ lendMs, minMs } = vibeThresholds(inner));
+    }
+    const now = this.time.now();
+    if (expiresAt - now < minMs && over !== null) throw over;
+    const refNow = bounded ? startedAt : now;
+    if (expiresAt - refNow < minMs || expiresAt <= now) {
+      throw new Error("the Mistral Vibe sign-in here runs out soon and cannot be renewed now");
+    }
+    if (!inner || typeof inner.access_token !== "string" || inner.access_token === "") {
+      throw new Error("the Mistral Vibe sign-in here has no access token");
+    }
+    return { runtime: "vibe", tokens: vibeLentTokens(inner), expiresAt };
   }
 
   /// `renewed` waited for LEND_BOUND_MS at most: past it, what is lent is the login as it is, which is said. What came of
@@ -3185,7 +3302,7 @@ export class Sharing {
     const home = this.home(profile);
     const grant = this.borrowedSubscription(profile)
       ? { expiresAt: await this.lendCodex(profile), tokens: JSON.parse(await readFile(join(home, "auth.json"), "utf8")).tokens }
-      : await this.lendOf(profile);
+      : await withProfileEgress(profile.id, () => this.lendOf(profile));
     if (!this.poolStands(profile, gen) || typeof grant.tokens?.access_token !== "string" || !(grant.expiresAt > this.time.now())) throw this.notLent(profile);
     await writeMarCodexAccess(home, grant.tokens.access_token);
     if (!this.poolStands(profile, gen)) {
@@ -3285,6 +3402,58 @@ export class Sharing {
       throw this.notLent(profile);
     }
     if (typeof got.email === "string" && got.email !== "") await writePrivateSoon(agyAccountFile(this.home(profile)), `${JSON.stringify({ email: got.email })}\n`);
+    return Number(got.expiresAt ?? 0);
+  }
+
+  /// A borrowed Mistral Vibe subscription: writes `VIBE_HOME/oidc_tokens.json` with `refresh_token: null`
+  /// and `VIBE_HOME/auth_mechanism.json` so Vibe uses the lent access token and never attempts local refresh.
+  async lendVibe(profile: Json, rejected = false): Promise<number> {
+    const host = this.hostOf(profile);
+    const home = this.home(profile);
+    const file = vibeTokensFile(home);
+    const mech = vibeAuthMechanismFile(home);
+    const keptInfo = async () => {
+      const raw = await readFile(file, "utf8").catch(() => "");
+      const inner = vibeTokensIn(raw);
+      return { until: vibeLeaseUntil(inner), keepMs: vibeThresholds(inner).keepMs };
+    };
+    const kept = async () => (await keptInfo()).until;
+    const curKept = await keptInfo();
+    if (curKept.until - this.time.now() < curKept.keepMs) await this.rosterSaid();
+    const gen = this.poolGenOf(profile);
+    let got: Json;
+    try {
+      got = await this.askHost(host, null, { method: "share.lend", id: profile.share.id });
+      this.reachable(host);
+    } catch (e) {
+      if (loginOver(e)) throw this.overThere(profile, e);
+      const ours = !notOurs(e) && !hostDisabled(e);
+      if (ours) {
+        this.answeredOrNot(host, e);
+      } else {
+        await rm(file, { force: true }).catch(() => {});
+        await rm(mech, { force: true }).catch(() => {});
+        this.askAgain(profile.share.id);
+      }
+      this.deps.changed();
+      const { until, keepMs } = ours ? await keptInfo() : { until: 0, keepMs: 0 };
+      if (ours && !rejected && until - this.time.now() >= keepMs) {
+        log.warn("share", "the host did not lend a new sign-in; the one lent before is used", { profile: profile.id, error: (e as Error).message });
+        return until;
+      }
+      log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
+      throw this.notLent(profile, e);
+    }
+    if (got?.runtime !== "vibe" || typeof got?.tokens?.access_token !== "string") throw this.notLent(profile);
+    if (!this.poolStands(profile, gen)) throw this.notLent(profile);
+    await mkdir(vibeHome(home), { recursive: true, mode: 0o700 });
+    await writePrivateSoon(file, vibeLentFile(got));
+    await writePrivateSoon(mech, vibeAuthMechanismJson());
+    if (!this.poolStands(profile, gen)) {
+      await rm(file, { force: true }).catch(() => {});
+      await rm(mech, { force: true }).catch(() => {});
+      throw this.notLent(profile);
+    }
     return Number(got.expiresAt ?? 0);
   }
 
@@ -3953,10 +4122,31 @@ export class Sharing {
   // ── the account pool across workspaces (share/pool.ts) ──
 
   private readPool() {
+    let raw: string;
     try {
-      this.pool = readPoolKept(JSON.parse(readFileSync(join(this.root, "pool.json"), "utf8"))); // sync: read once, before the station serves
-    } catch {
+      raw = readFileSync(join(this.root, "pool.json"), "utf8"); // sync: read once, before the station serves
+    } catch (err) {
       this.pool = emptyPool();
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        this.poolReadError = null;
+      } else {
+        this.poolReadError = `pool.json is unreadable: ${(err as Error)?.message ?? String(err)}`;
+        log.warn("share", "pool.json could not be read; failing closed on pool egress until valid pool config is pushed", { error: this.poolReadError });
+      }
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("expected JSON object");
+      }
+      this.pool = readPoolKept(parsed);
+      this.poolReadError = null;
+    } catch (err) {
+      this.pool = emptyPool();
+      this.poolReadError = `pool.json is corrupted: ${(err as Error)?.message ?? String(err)}`;
+      log.warn("share", "pool.json is corrupted; failing closed on pool egress until valid pool config is pushed", { error: this.poolReadError });
+      return;
     }
     // (a pool.json from before `local`: the hosts its machine's agent put are this machine's own)
     if (this.pool.local.length === 0 && Object.keys(this.pool.records).length === 0) this.pool.local = this.pool.hosts.filter((h) => h.source === "local");
@@ -3989,6 +4179,8 @@ export class Sharing {
 
   /// pool.json written through (0600), the latest only.
   private writePool(): Promise<void> {
+    // Never overwrite a corrupted pool.json on disk with an empty in-memory pool until a valid config is explicitly applied.
+    if (this.poolReadError !== null) return Promise.resolve();
     // (what the pool is as its turn comes, after any config or host put before it: never an older one over theirs)
     return this.poolSerial(() => this.keepPool(this.pool)).catch((error) => {
       log.warn("share", "the account pool's state not written", { error: (error as Error).message });
@@ -3996,9 +4188,9 @@ export class Sharing {
   }
 
   /// pool.json made `pool` (throws if it is not written). Only in a turn of `poolSerial`.
-  private keepPool(pool: PoolKept): Promise<void> {
+  private async keepPool(pool: PoolKept): Promise<void> {
     this.poolFile ??= new PrivateFile(join(this.root, "pool.json"));
-    return this.poolFile.write(JSON.stringify(pool, null, 2));
+    await this.poolFile.write(JSON.stringify(pool, null, 2));
   }
 
   /// The account pool's config puts, its hosts' changes and its writes, one at a time in the order asked: each looks at
@@ -4435,6 +4627,22 @@ export class Sharing {
     return { heard: true };
   }
 
+  /// Non-pool (peer) borrowed profiles dropped when entering `console_only` mode.
+  private async dropPeerBorrowedProfiles(): Promise<boolean> {
+    const state = this.readState();
+    let dropped = false;
+    for (const [id, had] of Object.entries(state.borrowed)) {
+      if (had.pool === true || had.kind === "skill") continue;
+      log.info("share", "dropping peer-borrowed profile in console_only mode", { id, host: had.host.slice(0, 8) });
+      await this.drop(id, had);
+      const after = this.readState();
+      delete after.borrowed[id];
+      this.writeState(after);
+      dropped = true;
+    }
+    return dropped;
+  }
+
   /// Copies an account pool lent whose host is no longer kept here: taken away at once, with what was lent.
   private async dropUntrustedPool(): Promise<boolean> {
     const state = this.readState();
@@ -4604,19 +4812,19 @@ export class Sharing {
   async putPoolConfig(given: PoolConfig): Promise<Json> {
     if (given.role === "pool") await this.notePoolLogins();
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
-    let login: PoolConfig["login"];
+    let logins: PoolLoginDirective[] | undefined;
     let gen: number | undefined;
     let pool: boolean | undefined;
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
         await this.putPoolConfigNow(given);
-        if (!stale) login = given.login;
+        if (!stale) logins = given.logins ?? (given.login !== undefined ? [given.login] : undefined);
         gen = this.poolLeftGen;
         pool = this.pool.role === "pool";
       });
     } finally {
-      await this.poolLogins?.configured(login, gen, pool);
+      await this.poolLogins?.configured(logins, gen, pool);
     }
     return this.poolState();
   }
@@ -4706,31 +4914,116 @@ export class Sharing {
     // workspace's), it borrows from none of its workspace's consoles' record, the other stations going on.
     const local: PoolHost[] = given.role === "consumer" ? given.trusted_hosts.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name ?? "", source: "local" as const, ...(h.consumer_workspace !== undefined ? { consumerWorkspace: h.consumer_workspace } : {}) })) : [];
     const paused = given.revision > 0 && given.role === "none" && given.workspace_trusted_hosts === undefined;
-    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: hostsOf({ role: given.role, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+    const prevApplied = Array.isArray(before.applied_profile_ops) ? before.applied_profile_ops : [];
+    const appliedSet = new Set(prevApplied);
+    const pendingOps: PoolProfileOp[] = [];
+    if (given.role === "pool" && Array.isArray(given.profile_ops)) {
+      for (const op of given.profile_ops) {
+        if (!appliedSet.has(op.id)) {
+          appliedSet.add(op.id);
+          pendingOps.push(op);
+        }
+      }
+    }
+    const profileMode: ProfileMode = given.profile_mode ?? "standard";
+    const accountEgress = given.account_egress !== undefined && Object.keys(given.account_egress).length > 0 ? structuredClone(given.account_egress) : undefined;
+    const egressStrict = given.egress_strict === true;
+    const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
     try {
       await this.keepPool(next);
+      this.poolReadError = null;
     } catch (error) {
       kept = false;
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (this.pool.role !== "pool") {
+      clearAllLoginEgressOverrides();
+    } else if (this.pool.account_egress !== undefined) {
+      pruneSyncedLoginEgressOverrides(this.pool.account_egress);
+    }
+    if (kept && pendingOps.length > 0) {
+      const settled: string[] = [];
+      for (const op of pendingOps) {
+        if (await this.applyPoolProfileOpOnce(op)) settled.push(op.id);
+      }
+      if (settled.length > 0) {
+        const nextApplied = [...prevApplied, ...settled].slice(-POOL_PROFILE_OPS_KEPT);
+        const updated: PoolKept = { ...this.pool, applied_profile_ops: nextApplied };
+        try {
+          await this.keepPool(updated);
+          this.pool = updated;
+        } catch (error) {
+          log.warn("share", "the account pool's applied_profile_ops not written", { error: (error as Error).message });
+        }
+      }
+    }
     if (before.role === "pool" && this.pool.role !== "pool") {
       this.poolLeftGen++;
       this.poolLogins?.roleLost();
     }
+    const enteredConsoleOnly = before.profile_mode !== "console_only" && this.pool.profile_mode === "console_only";
+    const modeChanged = before.profile_mode !== this.pool.profile_mode;
     if (kept) this.poolHostsChanged(recorded);
-    // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
-    // once, whatever changed of their records)
-    if (kept && ((before.paused && !next.paused) || (before.role === "pool" && next.role !== "pool") || before.borrowBlocked === true)) this.poolListSoon();
+    // (no longer paused, no longer a pool, entered console_only, or a config written after one that was not: its
+    // workspace's pools asked at once, whatever changed of their records)
+    if (kept && ((before.paused && !next.paused) || (before.role === "pool" && next.role !== "pool") || before.borrowBlocked === true || enteredConsoleOnly)) this.poolListSoon();
     this.armPoolKeep();
     for (const r of revoked) this.dropHostedSlots(r.id, r.station, r.workspace);
-    if (await this.dropUntrustedPool()) this.deps.changed();
+    const droppedPeer = enteredConsoleOnly ? await this.dropPeerBorrowedProfiles() : false;
+    const droppedPool = await this.dropUntrustedPool();
+    if (droppedPeer || droppedPool || modeChanged) this.deps.changed();
+    if (modeChanged) this.deps.profileModeChanged?.();
     log.info("share", "the account pool's config put", { revision: given.revision, role: given.role, leases: leases.length, hosts: local.length, revoked: revoked.length, kept });
     void this.reconcile();
     if (!kept) throw new PoolNotKept();
+  }
+
+  private async applyPoolProfileOpOnce(op: PoolProfileOp): Promise<boolean> {
+    const p = this.profiles().find((x) => isObject(x) && x.id === op.profile_id);
+    if (!isObject(p)) {
+      log.warn("share", "ignoring pool profile_op for unknown profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    if (isObject(p.share) && p.share.borrowed === true) {
+      log.warn("share", "ignoring pool profile_op for borrowed profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    if (p.machine === true) {
+      log.warn("share", "ignoring pool profile_op for machine profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    const patch: { name?: string; enabled?: boolean } = {};
+    if (op.name !== undefined) patch.name = op.name;
+    if (op.enabled !== undefined) patch.enabled = op.enabled;
+    try {
+      if (this.deps.applyPoolProfileOp !== undefined) {
+        await this.deps.applyPoolProfileOp(op.profile_id, patch);
+      } else {
+        await this.deps.config.updateSoon((raw) => {
+          const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+          const target = list.find((x) => isObject(x) && x.id === op.profile_id);
+          if (!isObject(target) || (isObject(target.share) && target.share.borrowed === true) || target.machine === true) return;
+          const wasEnabled = target.enabled !== false;
+          if (patch.name !== undefined) target.name = patch.name;
+          if (patch.enabled === false) {
+            target.enabled = false;
+            delete target.withheld;
+          } else if (patch.enabled === true) {
+            delete target.enabled;
+            if (!wasEnabled) delete target.withheld;
+          }
+          raw.profiles = list;
+        });
+      }
+      return true;
+    } catch (error) {
+      log.warn("share", "pool profile_op failed", { op: op.id, profile: op.profile_id, error: (error as Error).message });
+      return false;
+    }
   }
 
   /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS while it is, none otherwise.
@@ -4747,17 +5040,19 @@ export class Sharing {
     this.time.spawn(() => this.keepPoolSignedIn());
   }
 
-  /// Every subscription of this pool station's own (lent or not, paused or not) kept signed in: renewed as a lend would
-  /// renew it, only when near its end, through the one renewal of each login there is (`lendOf`: Claude's lock,
-  /// `renewOnce` for Codex and the Antigravity CLI), so it never races a lend or a session's own renewal. What is got is
-  /// dropped here; a login found over is checked again (`lend`), so the pool's state says it needs signing in.
+  /// Every enabled, unblocked signed-in subscription of this pool station's own (lent or not) kept signed in: renewed
+  /// as a lend would renew it, only when near its end, through the one renewal of each login there is (`lendOf`:
+  /// Claude's lock, `renewOnce` for Codex and the Antigravity CLI), so it never races a lend or a session's own
+  /// renewal. Disabled profiles and those in a terminal signed-out or blocked state are skipped. What is got is dropped
+  /// here; a login found over is checked again (`lend`), so the pool's state says it needs signing in.
   keepPoolSignedIn(): Promise<void> {
     if (this.poolKeeping !== null) return this.poolKeeping;
     const run = (async () => {
       for (const p of this.profiles()) {
         if (this.closed || this.pool.role !== "pool") return;
         if (!isObject(p) || p.access?.kind !== "subscription" || (isObject(p.share) && p.share.borrowed === true)) continue;
-        if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy") continue;
+        if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy" && p.runtime !== "vibe") continue;
+        if (poolKeepSkipped(p, this.deps.poolHealth?.(p.id))) continue;
         try {
           await this.lend(p);
         } catch (e) {
@@ -4871,26 +5166,43 @@ export class Sharing {
     const c = this.deps.cloud.state;
     const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
     const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
+    const stId = typeof c?.station === "string" && c.station !== "" ? c.station : null;
+    const stName = stId && c?.removed_at === undefined && typeof c?.name === "string" ? c.name.trim() : "";
+    const loginsList = this.poolLogins?.saidAll() ?? [];
     const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
-      ...(this.pool.role === "pool" ? { browser_supported: true } : {}),
+      profile_mode_supported: true,
+      egress_bind_supported: true,
+      consumer_egress_bind_supported: true,
+      egress_proxy_supported: true,
+      login_env_supported: true,
+      cgroup_egress_supported: platform.os === "linux" && await stat("/sys/fs/cgroup/cgroup.controllers").then(() => true, () => false),
+      profile_mode: this.profileMode(),
+      ...(this.pool.role === "pool" ? {
+        browser_supported: true,
+        account_ops_supported: true,
+        applied_profile_ops: (this.pool.applied_profile_ops ?? []).slice(-POOL_APPLIED_OPS_STATE_MOST),
+        ...(this.poolLogins !== null ? { login_slots: POOL_LOGIN_SLOTS } : {}),
+      } : {}),
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
       workspace,
       ...(name ? { workspace_name: unitsCut(name, 200) } : {}),
+      ...(stName && stName !== stId ? { station_name: unitsCut(stName, 200) } : {}),
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
       ...(cappedRevocations.length > 0 ? { pending_revocations: cappedRevocations } : {}),
       error: null,
-      // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
-      login: this.poolLogins?.said() ?? null,
+      // (the console's sign-ins on this pool station, as pool-login.ts says them: never a credential)
+      login: loginsList[0] ?? null,
+      logins: loginsList,
     };
     // (within POOL_STATE_BUDGET, every account and count kept: pool.ts `poolStateWithin`)
     poolStateWithin(out, zoneSaid);
@@ -4900,6 +5212,18 @@ export class Sharing {
   /// Whether lease `lease` names target `t` itself.
   private poolNamedIn(lease: PoolKept["leases"][number], t: PoolTarget): boolean {
     return lease.targets.some((x) => !isZone(x) && x.workspace === t.workspace && x.station === t.station);
+  }
+
+  /// Current pool egress configuration (role, account_egress, egress_strict) for outbound profile requests.
+  poolEgressConfig(): { role: PoolKept["role"]; account_egress?: PoolKept["account_egress"]; egress_strict?: boolean; corrupt_reason?: string } {
+    if (this.poolReadError !== null) {
+      return { role: "pool", egress_strict: true, corrupt_reason: this.poolReadError };
+    }
+    return {
+      role: this.pool.role,
+      ...(this.pool.account_egress !== undefined ? { account_egress: this.pool.account_egress } : {}),
+      ...(this.pool.egress_strict === true ? { egress_strict: true } : {}),
+    };
   }
 
   /// GET /pool/hosts: the pool stations workspace `as` of this station's takes leases from (both sources).
@@ -4921,6 +5245,7 @@ export class Sharing {
     const home = this.deps.cloud.home();
     // (kept before it is taken: one not written is not trusted, and the error says so)
     await this.poolSerial(async () => {
+      if (this.poolReadError !== null) throw new PoolNotKept();
       const local = this.pool.hosts.find((h) => h.source === "local" && h.station === station && (h.consumerWorkspace ?? home) === as);
       if (local !== undefined) throw new PoolHostManaged();
       const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
@@ -4946,6 +5271,7 @@ export class Sharing {
     // back and asks again)
     let error: unknown = null;
     await this.poolSerial(async () => {
+      if (this.poolReadError !== null) throw new PoolNotKept();
       if (this.pool.hosts.some((h) => mine(h) && h.source === "local")) throw new PoolHostManaged();
       const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
       this.pool = this.withMemberHosts(as, was.filter((h) => h.station !== station));
@@ -5038,6 +5364,7 @@ export class Sharing {
     // ahead of this station's clock; a console's this machine's own keeps, never)
     const writer = (r: PoolHostRecord) => (r.station === this.me() || this.rosters()?.get(r.station)?.includes(ws) === true) && r.at <= wall.now() + POOL_RECORD_AHEAD_MS;
     const changed = await this.poolSerial(async () => {
+      if (this.poolReadError !== null) return false;
       const records = structuredClone(this.poolRecords(this.pool));
       const owned = this.pool.owned[ws] ?? [];
       let took = false;
@@ -5179,6 +5506,7 @@ export class Sharing {
   /// What a consumer shows an account pool with each ask: the cloud's word of the workspaces it is in (its membership
   /// token, while unexpired) and whether it takes automatically assigned chats (share/pool.ts).
   private poolProof(): Json {
+    if (this.isConsoleOnly()) return {};
     const m = this.deps.cloud.membershipToken ?? null;
     const self = this.autoSelf();
     return { ...(m !== null && m.expiresAt * 1000 > wall.now() ? { proof: m.token } : {}), accept_auto_chats: self !== null && self.acceptAutoChats && !self.tasksOnly };

@@ -3,7 +3,8 @@ import "host_runtime"
 import "host_shim"
 import "station_sys"
 
-test "member_events handover: drain_shared_for_handover drains in-flight SessionsOfJob so events.json preserves session event" {
+test "member_events handover: drain_shared_for_handover drains in-flight SessionsOfJob so events.json preserves session event" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-sessions-drain")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
@@ -42,7 +43,8 @@ test "member_events handover: drain_shared_for_handover drains in-flight Session
   db.close()
 }
 
-test "member_events handover: failed or refused SessionsOfJob resets shared state and discards events.json" {
+test "member_events handover: failed or refused SessionsOfJob resets shared state and discards events.json" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-sessions-drain-fail")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
@@ -68,7 +70,8 @@ test "member_events handover: failed or refused SessionsOfJob resets shared stat
   db.close()
 }
 
-test "member_events handover updates only changed shared rows from an older row version" {
+test "member_events handover updates only changed shared rows from an older row version" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-row-version")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
@@ -99,7 +102,7 @@ test "member_events handover updates only changed shared rows from an older row 
   debug_assert(job.whole && !job.is_baseline, "compare the whole list")
   let corrected = "{\"id\":\"1\",\"ws\":\"w1\",\"lastActiveAt\":10}"
   let body = "{\"rows\":[" + stable + "," + corrected + "],\"scope\":null}"
-  ev.shared_read_done(SharedOfDone::{ seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
   let delta = ev.log.after(heard)
   debug_assert(delta.length() == 1 && delta[0].text.contains(corrected), "only the corrected row replays")
   ev.hand_over()
@@ -108,5 +111,68 @@ test "member_events handover updates only changed shared rows from an older row 
   next.drain_shared_for_handover()
   next.hand_over()
   debug_assert(station_sys::read_file_strict(dir + "/run/events.json").is_ok(), "current rows can pass on without a pool")
+  db.close()
+}
+
+// A handed-over log holding `screens` events as the process before kept them (events.ts `takeUp`): the one of
+// `ids` (`browser:<id>`) each `n` says, with `of` and `to` as it gives them.
+fn handed_screens(dir : String, events : Array[(String, Option[String], base_codec::Json)]) -> Unit {
+  let at = events_now()
+  let kept : Array[base_codec::Json] = []
+  for i in 0..<events.length() {
+    let (id, of, to) = events[i]
+    let n = (i + 1).to_int64()
+    let text = "id: abcd1234." + n.to_string() + "\nevent: screens\ndata: {\"screens\":[{\"id\":\"browser:" + id + "\"}]}\n\n"
+    let f = [("n", base_codec::json_int64(n)), ("to", to), ("text", base_codec::json_str(text)), ("at", base_codec::json_int64(at))]
+    match of { Some(o) => f.push(("of", base_codec::json_str(o))); None => () }
+    kept.push(base_codec::json_obj(f))
+  }
+  let log = base_codec::json_obj([
+    ("run", base_codec::json_str("abcd1234")),
+    ("seq", base_codec::json_int64(events.length().to_int64())),
+    ("forgotten", base_codec::json_int64(0L)),
+    ("events", base_codec::json_arr(kept)),
+  ])
+  let handed = base_codec::json_obj([("pid", base_codec::json_int(1)), ("at", base_codec::json_int64(at)), ("log", log), ("overviews", base_codec::json_arr([]))])
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "write events.json")
+}
+
+fn screens_to(lang : String, ws : Option[String]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("lang", base_codec::json_str(lang)),
+    ("sees", base_codec::json_obj([("ws", match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() })])),
+  ])
+}
+
+test "member_events handover: a screens event kept under a key of no workspace (screens\\0<lang>) is dropped as it is taken up, each workspace's kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("events-screens-old-key")
+  let db = events_db(dir)
+  handed_screens(dir, [
+    ("oldKey", Some("screens\u{0}en"), screens_to("en", Some("ws-b"))),
+    ("homeA", Some("screens\u{0}en\u{0}home"), screens_to("en", None)),
+    ("joinedB", Some("screens\u{0}en\u{0}ws-b"), screens_to("en", Some("ws-b"))),
+  ])
+  let ev = open_member_events(dir, db, None)
+  let kept = base_codec::json_stringify(ev.log.kept_json())
+  debug_assert(!kept.contains("browser:oldKey"), "the old key is not taken up: " + kept)
+  debug_assert(kept.contains("browser:homeA") && kept.contains("browser:joinedB"), "each workspace's own taken up: " + kept)
+  db.close()
+}
+
+test "member_events handover: a screens event told with no workspace (no workspace, no sees) is dropped as it is taken up, each workspace's kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("events-screens-unscoped")
+  let db = events_db(dir)
+  handed_screens(dir, [
+    ("unscoped", Some("screens\u{0}en\u{0}home"), base_codec::json_obj([("lang", base_codec::json_str("en"))])),
+    ("homeA", Some("screens\u{0}en\u{0}home"), screens_to("en", None)),
+    ("joinedB", Some("screens\u{0}en\u{0}ws-b"), screens_to("en", Some("ws-b"))),
+  ])
+  let ev = open_member_events(dir, db, None)
+  let kept = base_codec::json_stringify(ev.log.kept_json())
+  debug_assert(!kept.contains("browser:unscoped"), "the unscoped event is not taken up: " + kept)
+  debug_assert(kept.contains("browser:homeA") && kept.contains("browser:joinedB"), "each workspace's own taken up: " + kept)
   db.close()
 }

@@ -107,6 +107,13 @@ fn is_non_neg_json_int(n : Double, repr : String) -> Bool {
   n.to_int64().to_double() == n
 }
 
+pub fn json_non_neg_int64(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, repr) if is_non_neg_json_int(n, repr) && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+}
+
 fn check_opt_str_field(obj : base_codec::Json, key : String, idx : Int) -> Result[Unit, String] {
   match base_codec::json_get(obj, key) {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => Ok(())
@@ -127,6 +134,36 @@ fn check_opt_str_array_field(obj : base_codec::Json, key : String, idx : Int) ->
       Ok(())
     }
     _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "]." + key + " must be string array")
+  }
+}
+
+/// A workspace's `ui_config` (cloud `WorkspaceUiConfig`) in `obj`, said in errors as of `ctx`: absent, null or an
+/// object; a switch a later cloud adds is let through, but one this core knows must be a boolean or null, and
+/// `hidden` (the features hidden from the reader) an array of strings or null.
+fn check_opt_ui_config(obj : base_codec::Json, ctx : String) -> Result[Unit, String] {
+  match base_codec::json_get(obj, "ui_config") {
+    None | Some(base_codec::Json::Null) => Ok(())
+    Some(base_codec::Json::Obj(fs)) => {
+      let c = base_codec::json_obj(fs)
+      match base_codec::json_get(c, "chats_mine_only") {
+        None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => ()
+        _ => return Err(ctx + ".ui_config.chats_mine_only must be boolean or null")
+      }
+      match base_codec::json_get(c, "hidden") {
+        None | Some(base_codec::Json::Null) => Ok(())
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Str(_) => ()
+              _ => return Err(ctx + ".ui_config.hidden must be string array or null")
+            }
+          }
+          Ok(())
+        }
+        _ => Err(ctx + ".ui_config.hidden must be string array or null")
+      }
+    }
+    _ => Err(ctx + ".ui_config must be object or null")
   }
 }
 
@@ -213,6 +250,19 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       }
       _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].members must be non-negative integer")
     }
+    match base_codec::json_get(w, "rigs") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Num(n, repr)) => if !is_non_neg_json_int(n, repr) {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+      }
+      _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+    }
+    match base_codec::json_get(w, "rev") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(v) => if json_non_neg_int64(v).is_none() {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rev must be non-negative integer")
+      }
+    }
     match check_opt_str_field(w, "emoji", i) {
       Err(e) => return Err(e)
       Ok(_) => ()
@@ -226,6 +276,10 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       Ok(_) => ()
     }
     match check_opt_str_array_field(w, "ways_off", i) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    match check_opt_ui_config(w, "malformed /v1/me: workspaces[" + i.to_string() + "]") {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
@@ -304,6 +358,10 @@ pub fn parse_cloud_workspace_strict(
     _ => return Err("malformed workspace: name must be string")
   }
   let rev = j_int(j, "rev")
+  match check_opt_ui_config(j, "malformed workspace") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   let members : Array[CloudMember] = []
   match base_codec::json_get(j, "members") {
     None | Some(base_codec::Json::Null) => ()
@@ -617,16 +675,17 @@ pub fn fetch_me_k(
         }
         let raw_json = base_codec::json_stringify(j)
         let now_ms = sh.rt.now()
+        // (one kept as it came is not written again)
+        match store::get_account_doc(db, "me") {
+          sql::SqlResult::Ok(Some(kept)) if kept == raw_json && !db.is_read_only() && !db.is_closed() => {
+            k(effect::Exit::Succeeded(me))
+            return
+          }
+          _ => ()
+        }
         let burst = sql::Burst::new(db)
         match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          match b.run(sql_account_doc_put(), params=[
-            base_codec::json_str("me"),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
+          store::put_account_doc_in_burst(b, "me", raw_json, confirmed=Some(now_ms))
         }) {
           sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
           sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(me))
@@ -677,18 +736,19 @@ pub fn fetch_workspace_k(
         }
         let raw_json = base_codec::json_stringify(j)
         let now_ms = sh.rt.now()
+        // (one kept confirmed as it came is not written again)
+        match store::get_workspace(db, ws.id) {
+          sql::SqlResult::Ok(Some(r)) if r.confirmed.is_some() && r.json == raw_json && !db.is_read_only() && !db.is_closed() => {
+            k(effect::Exit::Succeeded(ws))
+            return
+          }
+          _ => ()
+        }
         let burst = sql::Burst::new(db)
         match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           // Cloud MUST NEVER overwrite station-owned `station(address, "overview")` rows;
           // full Cloud workspace metadata (including station roster) lives strictly in `workspace.json`.
-          match b.run(sql_workspace_put(), params=[
-            base_codec::json_str(ws.id),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
+          store::upsert_workspace_in_burst(b, ws.id, raw_json, confirmed=Some(now_ms))
         }) {
           sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
           sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(ws))

@@ -48,10 +48,10 @@ fn station_head_facts(s : Option[codec::Json]) -> String {
 ///|
 fn station_env_summary(env : Array[codec::Json]) -> String {
   if env.length() == 0 {
-    return "未设置"
+    return sf::t("web-pages.stations.agentEnvNone")
   }
   let keys = collections::arr_filter(collections::arr_map(env, fn(e) { settings::text(Some(e), "key") }), fn(k) { k != "" })
-  settings::join(keys, ", ") + " · " + env.length().to_string() + " 个变量"
+  settings::join(keys, ", ") + " · " + sf::t("web-pages.stations.agentEnvCount", args=[("n", env.length().to_string())])
 }
 
 ///|
@@ -105,17 +105,46 @@ fn station_rename_ask(core : settings::Core, here : settings::Here, id : String,
 }
 
 ///|
-/// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, its things moved to another station
-/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first).
-fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
+/// Whether station `s`'s ⋯ holds anything at all (station_menu_items'): its button shown only then.
+fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[codec::Json], manager~ : Bool = true) -> Bool {
+  collections::arr_iter(station_menu_items(core, here, s, manager=manager)).any(fn(x) { x is Some(_) })
+}
+
+///|
+/// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, batch switch & unlock for
+/// native chats (any workspace member, non-tasks online station), its things moved to another station
+/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first); of
+/// one its workspace's org owns, restarting and batch switching/unlocking alone. Non-managers see only batch switch.
+fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json], manager~ : Bool = true) -> Array[Option[sf::MenuItem]] {
   let address = settings::text(s, "station")
+  let online = settings::flag(s, "online")
+  let is_tasks = settings::text(s, "mode") == "tasks"
+  let batch_item = fn() -> sf::MenuItem {
+    sf::menu_item_of(sf::t("web-main.station.batchChats.menu"), icon="move", further=true, fn() {
+      open_station_chats_batch_panel(core, address)
+    })
+  }
+  if !manager {
+    return if online && !is_tasks { [Some(batch_item())] } else { [] }
+  }
   let remove = fn() { station_remove_ask(core, here, s) }
+  // (one its workspace's org owns is named, run, retired and taken out from the org's console: only what uses it here)
+  let org = settings::text(s, "managed") == "org" || settings::station_org_managed(core, here, settings::text(s, "id"))
   // (what is done with it, those it offers now; a line; then what takes it away)
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))]
-  if settings::flag(s, "online") {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", fn() {
+  let items : Array[Option[sf::MenuItem]] = if org { [] } else { [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))] }
+  if online {
+    // (not again while one is on its way: its ring by the ⋯, station_node.pion's)
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", disabled=settings::is_doing(core, ["station.restart"], [("station", address)]), fn() {
       settings::act(core, sf::t("web-pages.settings.stations.restartWhat"), "station.restart", settings::obj([("station", settings::str(address))]), done=sf::t("web-pages.settings.stations.restarting"))
     })))
+    // (available to all workspace members on non-tasks stations, before the org-managed early return)
+    if !is_tasks {
+      items.push(Some(batch_item()))
+    }
+  }
+  // (one its org owns: restarting it alone; switching, moving, draining, retiring and removing it are the console's)
+  if org {
+    return items
   }
   // made one that only runs tasks by who added it or a workspace owner or admin, whose rig it then is (`mine`: the
   // core says, false for a plain member's view of a station another added; asked first, with how many chats it holds

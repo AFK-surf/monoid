@@ -473,6 +473,39 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
 }
 
 ///|
+test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, run, and waiting" {
+  let tone : signals::Signal[String] = signals::signal("run")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=40.0, platform=0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    subchats_summary_mark_node(root, fn() { tone.get() })
+  })
+  t.frame_at(0.0)
+  let icon_pics = fn() { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 }) }
+  let mut err = ""
+  for st in ["run", "need", "fail", "waiting"] {
+    tone.set(st)
+    t.draw()
+    if icon_pics().length() != 1 || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
+      err = "comma subchat summary \{st} expected 1 static 12pt icon (pics=\{icon_pics().length()}, lines=\{t.drawn_lines().length()})"
+      break
+    }
+  }
+  if err == "" {
+    tone.set("")
+    t.draw()
+    if !icon_pics().is_empty() || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
+      err = "comma subchat summary empty should draw nothing"
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+}
+
+///|
 test "a sub-chat at work's clock: how long its turn has run, nothing where that is not known" {
   let m = 60000.0
   let now = 500.0 * m
@@ -555,5 +588,96 @@ test "scroll popover and side panel: 展开其余 stays at top without jumping o
     if !(list_faults(t) == []) {
       panic("assertion failed: \{mode}: unexpected list faults after fold cycle")
     }
+  }
+}
+
+///|
+test "Comma look: archived sub-chat rows use single-line height and 10pt corner while unarchived done rows stay 54pt and 12pt" {
+  let done = subchat_told("done-one", lead="done", state_text=sf::t("core-views.present.done"))
+  let arch = subchat_of("arch-one", archived=true)
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([done, arch])
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=800.0, platform=0, loc="src/sfpages/subchats_node_wbtest_test.pion:563@stillfail")
+  sf::set_comma_look(true)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(h) {
+      h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest_test.pion:568@stillfail") |> ignore
+      subchats_list_node(h, fn() { opened.get() })
+    }, loc="src/sfpages/subchats_node_wbtest_test.pion:567@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    sf::set_comma_look(false)
+    t.dispose()
+    panic("assertion failed: expected Comma look to be active")
+  }
+  t.click(.Button, label=archived_label())
+  t.run_for(ui::move_most_ms)
+  let done_node = collections::opt_unwrap(t.query(.Button, label="子会话 done-one"))
+  let arch_node = collections::opt_unwrap(t.query(.Button, label="子会话 arch-one"))
+  let arch_h = arch_node.rect.3
+  let done_h = done_node.rect.3
+  let max_r = fn(rect : (Double, Double, Double, Double)) -> Double {
+    let (x, y, w, h) = rect
+    let mut best = -1.0
+    for l in t.boxes_held() {
+      if (l.x - x).abs() < 0.5 && (l.y - y).abs() < 0.5 && (l.w - w).abs() < 0.5 && (l.h - h).abs() < 0.5 && l.radius > best {
+        best = l.radius
+      }
+    }
+    best
+  }
+  let done_r = max_r(done_node.rect)
+  let arch_r = max_r(arch_node.rect)
+  let want_done_r = sf::side_item_corner()
+  let want_arch_r = sf::side_compact_corner()
+  let faults = list_faults(t)
+  sf::set_comma_look(false)
+  t.dispose()
+  if !(done_h >= 50.0) {
+    panic("assertion failed: unarchived done row must stay two-line height, got \{done_h}")
+  }
+  if !(arch_h > 28.0 && arch_h <= 36.0) {
+    panic("assertion failed: archived row must use compact single-line height (~34pt), got \{arch_h}")
+  }
+  if !((done_r - want_done_r).abs() < 0.01) {
+    panic("assertion failed: unarchived done row corner must be \{want_done_r}, got \{done_r}")
+  }
+  if !((arch_r - want_arch_r).abs() < 0.01) {
+    panic("assertion failed: archived row corner must be \{want_arch_r}, got \{arch_r}")
+  }
+  if !(faults == []) {
+    panic("assertion failed: list faults in Comma look archived sub-chats: " + faults.join("; "))
+  }
+}
+
+///|
+test "subchat_row_body_node reads injected now instead of global sfbase::src_now" {
+  sf::set_words(sfbase::fill)
+  let prev = sfbase::src_now.v
+  sfbase::src_now.v = fn() { 0.0 }
+  let base_now = 1_000_000.0
+  let o = sfbase::OpenedChat::{
+    ..subchat_of("run-clock", mark="run"),
+    since: Some(base_now - 130_000.0),
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=120.0, platform=2)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    subchat_row_body_node(root, fn() { Some(o) }, .Side, now=fn() { base_now })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let want = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130_000.0))])
+  let zero = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(0.0))])
+  let has_want = t.find(want) is Some(_)
+  let has_zero = t.find(zero) is Some(_)
+  t.dispose()
+  sfbase::src_now.v = prev
+  if want == zero || !has_want || has_zero {
+    panic("expected running clock '\{want}' (not '\{zero}'), got has_want=\{has_want} has_zero=\{has_zero}")
   }
 }

@@ -2,6 +2,7 @@
 // a turn's notice offers (#9842 among them), folding, `reportable`, a runtime not installed, a software failure.
 
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
 
@@ -327,12 +328,12 @@ test "a turn paused at its account's cap is queued, its session kept in the stat
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  nc_must(session_status(s) == "queued", "paused at its cap: queued")
+  nc_must(session_state::session_status(session_state::raw_session(s)) == "queued", "paused at its cap: queued")
   let other = match base_codec::json_parse("{\"key\":\"k\",\"lastTurn\":" + nc_turn("failed", "other: boom") + "}") {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  nc_must(session_status(other) == "failed", "another failure: failed")
+  nc_must(session_state::session_status(session_state::raw_session(other)) == "failed", "another failure: failed")
 }
 
 test "a runtime install notice shows the update state and only the action allowed" {
@@ -524,10 +525,10 @@ test "an agent is queued from a card reply until its next turn starts" {
     ("running", old, [card], [pending("sending", quote)], "running", "an existing running turn keeps its status"),
   ] {
     let (status, raw, messages, outbox, expected, why) = scenario
-    let agent = parse_json_or_null("{\"session\":{\"key\":\"k\"},\"status\":\"" + status + "\"}")
+    let agent = shown_chat_agent(parse_json_or_null("{\"session\":{\"key\":\"k\"},\"status\":\"" + status + "\"}"))
     let agents = [agent]
-    chat_agents_answered(agents, [raw], messages, outbox)
-    nc_must(j_str(agents[0], "status") == expected, why)
+    chat_agents_answered(agents, [session_state::raw_session(raw)], messages, outbox)
+    nc_must(agents[0].status() == expected, why)
   }
 }
 
@@ -592,4 +593,12 @@ test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ li
   nc_must(!base_codec::json_stringify(parse_md_ast("[bad](" + bad_link + ")")).contains("\"chat\":true"), "bad md omits chat:true")
   let words = base_codec::json_stringify(drawn_words(words_units("[D1](" + bad_link + ") [c](" + cloud_link + ")"), false))
   nc_must(words.contains("\"text\":\"[D1](\"") && words.contains("\"text\":\"c\"") && words.contains("\"ref\":true"), "bad ref falls back to plain while cloud ref folds")
+}
+
+test "borrow retry: the waiting notice can be cancelled and cannot be reported" {
+  let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ 本轮出错：boom", 2)]
+  let turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
+  let messages = nc_messages(nc_chat(entries, nc_agent(turn), "{\"feedback\":true}"))
+  nc_must(j_opt_str(nc_notice(messages[1]), "retrySession") == Some("k"), "cancel the current retry")
+  nc_must(!j_bool(messages[1], "reportable"), "do not report loan failures")
 }

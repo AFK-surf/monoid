@@ -71,3 +71,36 @@ test "a wide table's bar keeps to the table: from its left edge where its start'
     panic("scrolled to its end, the bar's thumb ends at \{x1 + w1}, not at the table's right edge \{right}")
   }
 }
+
+///|
+test "dragging across the last row of a wide table selects text while its thumb is active" {
+  let (text, tree) = tw_table(
+    ["Name", "Location", "Position", "Department", "Description"],
+    [["First", "San Francisco", "Software engineer", "Development", "Builds desktop applications"], ["Last", "Los Angeles", "Product designer", "Design", "Designs desktop applications"]],
+  )
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    ui::words_picked(root)
+    table_node(root, fn() { text }, tree=fn() { Some(tree) }, loc="table_bar_clear_wbtest_test.pion@ui")
+  }, w=360.0, h=300.0, platform=0, pointing=ui::Pointing::Mouse, native=ui::Pointing::Mouse, loc="table_bar_clear_wbtest_test.pion:81@ui")
+  t.draw()
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let thumb = tr.thumbs_now()[0]
+  let bar = collections::opt_unwrap(collections::arr_iter(tr.drawn()).find_first(fn(d) { d.id == thumb }))
+  let x = bar.x + bar.w / 2.0
+  let y = bar.y + bar.h / 2.0
+  t.move_to(x, y)
+  t.draw()
+  if !(tr.target_at(x, y) == view::Target::Dragged(thumb)) { panic("the table thumb is not active") }
+  let last = collections::opt_unwrap(collections::arr_iter(tr.drawn()).find_first(fn(d) { d.words == "Last" }))
+  let cell = collections::opt_unwrap(tr.view_of(last.id))
+  let scroll = collections::opt_unwrap(cell.scroll_holding(across=true))
+  let mid = last.y + last.h / 2.0
+  t.drag(last.x + 3.0, mid, last.x + last.w - 1.0, mid, steps=4)
+  let picked = t.ctx().selected_text()
+  if !(picked == "Last") { panic("picked '\{picked}' in the last row at offset \{scroll.at(tr)}") }
+  if !(scroll.at(tr) == 0.0) { panic("selecting text scrolled the table") }
+  t.drag(x, y, x + 40.0, y, steps=4)
+  if !(scroll.at(tr) > 0.0) { panic("dragging the thumb did not scroll the table") }
+  t.dispose()
+}

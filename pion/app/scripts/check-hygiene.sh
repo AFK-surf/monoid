@@ -306,7 +306,11 @@ for pkg in pkgs:
             continue
         rel = os.path.relpath(path, root)
         with open(path, "r", encoding="utf-8") as f:
-            toks = tokenize_pion(f.read())
+            text = f.read()
+        # (a call is an identifier token, words of the text as they stand: a file naming neither calls neither)
+        if "css_kept" not in text and "style_kept" not in text:
+            continue
+        toks = tokenize_pion(text)
         cur_fn = None
         brace_depth = 0
         ntoks = len(toks)
@@ -596,7 +600,12 @@ def offenders(root):
                     continue
                 path = os.path.join(dirpath, name)
                 with open(path, encoding="utf-8") as f:
-                    code = without_comments(f.read())
+                    text = f.read()
+                # (taking a comment out to its line's end joins nothing across it: KEY, one line, is in what is left only
+                # where it stands in the file as it is)
+                if KEY not in text:
+                    continue
+                code = without_comments(text)
                 if KEY in code:
                     line = code[: code.index(KEY)].count("\n") + 1
                     found.append((os.path.relpath(path, os.path.dirname(os.path.dirname(os.path.dirname(root)))), line))
@@ -621,6 +630,67 @@ if errors:
 PY
 }
 
+# Linux and Windows builds look up the icons by the hash of the entire Swift source.
+gate_mac_icon_assets() {
+python3 - "$ROOT" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+
+script = Path("pion/app/scripts/mac-icon.swift")
+formats = (("linux", "png"), ("windows", "ico"))
+
+def errors(root):
+    source = root / script
+    if not source.is_file():
+        return [f"Restore the missing icon generator {script}."]
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+    issues = []
+    for platform, ext in formats:
+        directory = Path("pion/app") / platform
+        icon = directory / f"AppIcon-{digest}.{ext}"
+        target = root / icon
+        if not target.is_file() or target.stat().st_size == 0:
+            issues.append(f"Missing or empty {icon}. On a Mac, run: swift {script} --{ext} {icon}")
+        for old in sorted((root / directory).glob(f"AppIcon-*.{ext}")):
+            if old.name != icon.name:
+                issues.append(f"Remove the stale icon {directory / old.name}.")
+    return issues
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root / script
+    source.parent.mkdir(parents=True)
+    assert errors(root)
+    source.write_bytes(b"abc")
+    icons = [root / "pion/app" / platform / f"AppIcon-ba7816bf8f01.{ext}" for platform, ext in formats]
+    for icon in icons:
+        icon.parent.mkdir()
+        icon.write_bytes(b"icon")
+    assert not errors(root)
+    source.write_bytes(b"abcd")
+    assert errors(root)
+    source.write_bytes(b"abc")
+    for icon in icons:
+        icon.unlink()
+        assert errors(root)
+        icon.touch()
+        assert errors(root)
+        icon.write_bytes(b"icon")
+        stale = icon.with_name("AppIcon-000000000000" + icon.suffix)
+        stale.write_bytes(b"old")
+        assert errors(root)
+        stale.unlink()
+    assert not errors(root)
+
+issues = errors(Path(sys.argv[1]))
+for issue in issues:
+    print(f"::error::{issue}", file=sys.stderr)
+sys.exit(bool(issues))
+PY
+}
+
 run_gate 02_glass_liquid gate_glass_liquid
 run_gate 03_pion_mbc_test gate_pion_mbc_test
 run_gate 04_debug_assert gate_debug_assert
@@ -631,6 +701,7 @@ run_gate 08_sidebar_hygiene gate_sidebar_hygiene
 run_gate 09a_window_globals_self_test python3 "$ROOT/pion/app/scripts/check-window-globals.py" --self-test
 run_gate 09b_window_globals python3 "$ROOT/pion/app/scripts/check-window-globals.py" "$ROOT"
 run_gate 10_new_chat_key gate_new_chat_key
+run_gate 11_mac_icon_assets gate_mac_icon_assets
 
 wait_gates
-echo "OK: check-hygiene.sh passed all 10 static hygiene gates"
+echo "OK: check-hygiene.sh passed all 11 static hygiene gates"

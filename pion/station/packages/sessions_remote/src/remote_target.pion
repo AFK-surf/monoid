@@ -232,6 +232,17 @@ fn sort_strings_js(arr : Array[String]) -> Unit {
   }
 }
 
+// Only the target knows the prepared spec and which inputs have landed.
+fn low_disk_task(meta : base_codec::Json) -> Bool {
+  let spec = sessions_core::field_of(meta, "spec")
+  if !(sessions_core::field_of(spec, "small") is Bool(true)) || (sessions_core::field_of(spec, "screen") is Bool(true)) { return false }
+  if !(sessions_core::field_of(meta, "mirror") is Null) || sessions_core::truthy(sessions_core::field_of(meta, "uploadsInvalidated")) { return false }
+  for obj in [spec, meta] {
+    match sessions_core::field_of(obj, "dir") { Null | Str("") => (); _ => return false }
+  }
+  match sessions_core::field_of(meta, "uploads") { Null => true; Obj(entries) => entries.length() == 0; _ => false }
+}
+
 /// Main target request dispatcher (`remote_target.mbt:20-441`).
 pub fn RemoteCtx::task_k(
   self : RemoteCtx,
@@ -590,6 +601,11 @@ pub fn RemoteCtx::task_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(_) => k(effect::Exit::Failed(refusal("unknown task")))
       effect::Exit::Succeeded(meta) => {
+        let reason = sessions_core::text_of(request, "diskLowRefusal")
+        if method == "task.start" && reason != "" && !low_disk_task(meta) {
+          k(effect::Exit::Failed(refusal(reason)))
+          return
+        }
         self.rstore_k("getJob", [sessions_core::jstr(job_id)], fn(jex : effect::Exit[base_codec::Json]) -> Unit {
           bind_k(jex, k, fn(job) {
             let resolve_work = fn(wk : (effect::Exit[String]) -> Unit) -> Unit {
@@ -647,7 +663,8 @@ fn RemoteCtx::task_prepare_k(
   request : base_codec::Json,
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  let spec = sessions_core::field_of(request, "spec")
+  let raw_spec = sessions_core::field_of(request, "spec")
+  let spec = if sessions_core::field_of(raw_spec, "dir") is Str("") { without_field(raw_spec, "dir") } else { raw_spec }
   if js_json::trim_js(sessions_core::text_of(spec, "command")) == "" { k(effect::Exit::Failed(refusal("command is required"))); return }
   match sessions_core::field_of(spec, "small") {
     base_codec::Json::Null => ()
@@ -2554,6 +2571,7 @@ pub fn RemoteCtx::drop_mirror_k(
   mirror : String,
   why : String,
   k : (effect::Exit[Bool]) -> Unit,
+  upkeep~ : Bool = false,
 ) -> Unit {
   let room = self.room(workspace, peer, session)
   let on_err = fn(e : effect::EffectError) -> Unit {
@@ -2612,7 +2630,9 @@ pub fn RemoteCtx::drop_mirror_k(
               effect::Exit::Succeeded(_) => {
                 let tree = self.rjoin([room, "work", mirror])
                 let after_over = fn() -> Unit {
-                  self.rnode_k("removeMirror", [sessions_core::jstr(tree)], fn(rmex) {
+                  let args = [sessions_core::jstr(tree)]
+                  if upkeep { args.push(base_codec::json_bool(true)) }
+                  self.rnode_k("removeMirror", args, fn(rmex) {
                     match rmex {
                       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                       effect::Exit::Failed(e) => on_err(e)
@@ -2869,7 +2889,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
           }
           if is_gone_room(name) {
             let dir = self.rjoin([sessions, name])
-            self.rnode_k("removeTask", [sessions_core::jstr(dir)], fn(rex : effect::Exit[base_codec::Json]) -> Unit {
+            self.rnode_k("removeTask", [sessions_core::jstr(dir), base_codec::json_bool(true)], fn(rex : effect::Exit[base_codec::Json]) -> Unit {
               match rex {
                 effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
                 effect::Exit::Succeeded(_) => nk(effect::Exit::Succeeded(()))
@@ -2918,7 +2938,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                       if !m.busy && now - m.used >= MIRROR_IDLE_MS {
                                         self.drop_mirror_k(workspace, peer, session, m.name, "unused", fn(dex) {
                                           bind_k(dex, mk, fn(_) { mk(effect::Exit::Succeeded(())) })
-                                        })
+                                        }, upkeep=true)
                                       } else { remaining.push(m); mk(effect::Exit::Succeeded(())) }
                                     }, fn(fex) {
                                       bind_k(fex, lk, fn(_) {
@@ -3063,7 +3083,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                 return
                               }
                               let tdir = self.rjoin([tombstones, tname])
-                              self.rnode_k("removeTask", [sessions_core::jstr(tdir)], fn(rmex : effect::Exit[base_codec::Json]) -> Unit {
+                              self.rnode_k("removeTask", [sessions_core::jstr(tdir), base_codec::json_bool(true)], fn(rmex : effect::Exit[base_codec::Json]) -> Unit {
                                 match rmex {
                                   effect::Exit::Interrupted => tnk(effect::Exit::Interrupted)
                                   effect::Exit::Succeeded(_) => tnk(effect::Exit::Succeeded(()))
@@ -3109,7 +3129,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
 
 // `RemoteCtx::relieve_k` / `relieve_with_k` live in `remote_evict.pion`.
 
-pub fn RemoteCtx::rooms_k(self : RemoteCtx, k : (effect::Exit[Array[RoomUse]]) -> Unit) -> Unit {
+pub fn RemoteCtx::rooms_k(self : RemoteCtx, k : (effect::Exit[Array[RoomUse]]) -> Unit, upkeep~ : Bool = false, current~ : () -> Bool = fn() { true }) -> Unit {
   let sessions = self.rjoin([self.state.root, "sessions"])
   self.readdir_names_k(sessions, fn(rex : effect::Exit[Array[String]]) -> Unit {
     bind_k(rex, k, fn(names) {
@@ -3117,6 +3137,7 @@ pub fn RemoteCtx::rooms_k(self : RemoteCtx, k : (effect::Exit[Array[RoomUse]]) -
       for_each_k(
         names,
         fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          if !current() { nk(effect::Exit::Interrupted); return }
           if self.state.stopped {
             nk(effect::Exit::Succeeded(()))
             return
@@ -3134,7 +3155,9 @@ pub fn RemoteCtx::rooms_k(self : RemoteCtx, k : (effect::Exit[Array[RoomUse]]) -
                   effect::Exit::Succeeded(v) => v
                   _ => base_codec::json_null()
                 }
-                self.rnode_k("roomInfo", [sessions_core::jstr(dir)], fn(iex : effect::Exit[base_codec::Json]) -> Unit {
+                let args = [sessions_core::jstr(dir)]
+                if upkeep { args.push(base_codec::json_bool(true)) }
+                self.rnode_k("roomInfo", args, fn(iex : effect::Exit[base_codec::Json]) -> Unit {
                   bind_k(iex, nk, fn(info) {
                     let recorded = match sessions_core::field_of(meta, "seen") {
                       base_codec::Json::Num(n, _) => n
@@ -3290,7 +3313,7 @@ pub fn RemoteCtx::budget_k(self : RemoteCtx, now : Double, budget : Double, k : 
                               bind_k(cex, lk, fn(moved) {
                                 match sessions_core::field_of(moved, "room") {
                                   base_codec::Json::Str(gone) => {
-                                    self.rnode_k("removeTask", [sessions_core::jstr(gone)], fn(rmex) {
+                                    self.rnode_k("removeTask", [sessions_core::jstr(gone), base_codec::json_bool(true)], fn(rmex) {
                                       match rmex {
                                         effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
                                         effect::Exit::Succeeded(_) => {
@@ -3335,11 +3358,11 @@ pub fn RemoteCtx::budget_k(self : RemoteCtx, now : Double, budget : Double, k : 
                 })
               })
             })
-          })
+          }, upkeep=true)
         })
       })
     })
-  })
+  }, upkeep=true)
 }
 
 pub fn RemoteCtx::expire_k(self : RemoteCtx, now : Double, k : (effect::Exit[Int]) -> Unit) -> Unit {
@@ -3357,7 +3380,10 @@ pub fn RemoteCtx::expire_k(self : RemoteCtx, now : Double, k : (effect::Exit[Int
       }
       let incoming = self.rjoin([self.state.root, "incoming"])
       self.readdir_names_k(incoming, fn(irex : effect::Exit[Array[String]]) -> Unit {
-        bind_k(irex, k, fn(names) {
+        bind_k(irex, k, fn(listed) {
+          // (asked in `job_ends`' key order across the batches, as `remote_<name>` sorts as `name` does)
+          let names = listed.copy()
+          names.sort()
           let mut offset = 0
           sessions_core::iter_sync_k(
             fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {

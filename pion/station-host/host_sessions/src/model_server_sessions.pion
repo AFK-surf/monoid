@@ -275,7 +275,7 @@ fn handle_model_server_ready_with(
                 base_codec::json_arr([base_codec::json_bool(false), th, nn]),
                 base_codec::json_int64(0L),
               ]))
-              owner.failed_input.set(key, newest)
+              fail_input(owner, key, newest)
             }
             _ => ()
           }
@@ -374,13 +374,13 @@ fn profile_serving_view_json(p : base_codec::Json, lang : String) -> Option[base
 
 /// Builds `ProfileWork` for `POST /profiles/:id/check`, preserving `byPerson` so pressing Check
 /// starts or retries a station-served model server (`station/src/accounts/index.ts` `askedCheck`).
-fn profile_check_work_from_body(id : String, p : base_codec::Json, body : base_codec::Json, ticket : Int64, prev_check_json~ : String = "") -> ProfileWork {
+fn profile_check_work_from_body(id : String, p : base_codec::Json, body : base_codec::Json, ticket : Int64, prev_check_json~ : String = "", rediscover_decision~ : Bool = false) -> ProfileWork {
   let recheck = prop(body, "recheck") is Bool(true)
   let by_person = prop(body, "byPerson") is Bool(true)
   if by_person {
-    CheckAnyByPerson(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json)
+    CheckAnyByPerson(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json, rediscover_decision)
   } else {
-    CheckAny(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json)
+    CheckAny(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json, rediscover_decision)
   }
 }
 
@@ -432,7 +432,8 @@ fn check_profile_with_quota_person(
       }
     },
     fn() -> (base_codec::Json, Option[base_codec::Json]) {
-      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
+      let refresh = recheck || (by_person && field(prof, "runtime") == "acp")
+      check_profile_with_quota(w, stop, data, prof, refresh, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
     },
   )
 }

@@ -107,6 +107,12 @@ pub fn local_station_said() -> String {
 }
 
 ///|
+/// What the host said of this machine's station as last heard, parsed (null where it is none).
+pub fn local_station_now() -> Option[codec::Json] {
+  Some(local_station_parsed(local_said().get()))
+}
+
+///|
 /// The id of the station this machine is (its host's, the same in every workspace it is in), "" where it is none.
 fn local_station_id() -> String {
   if !local_station_managed() {
@@ -116,15 +122,6 @@ fn local_station_id() -> String {
   let ws = field(s, "workspace")
   // (not one taken away from here, its data kept: 已卸载)
   if flag(s, "uninstalled") || flag(ws, "removed") || flag(ws, "rig") { "" } else { text(ws, "station") }
-}
-
-///|
-fn add_here_note(pc : Bool) -> String {
-  if text(local_station_json(), "data") != "" {
-    tr(if pc { "android-settings.station.addHereExistingPc" } else { "android-settings.station.addHereExisting" })
-  } else {
-    tr(if pc { "android-settings.station.addHerePc" } else { "android-settings.station.addHere" })
-  }
 }
 
 ///|
@@ -204,8 +201,9 @@ fn press_add_here(core : Core, here : Here, join_station : Option[String], close
 /// station): the viewer manages it (only they are given a token) and this machine can be added to it, its home's
 /// safe mode not keeping it out (that one is said, with why, on the stations' page, where 添加 station leads).
 pub fn add_here_offered(core : Core, here : Here) -> Bool {
-  // (nothing of the core read where the app adds no station here: a phone's, a page's)
-  if !local_station_managed() {
+  // (nothing of the core read where the app adds no station here: a phone's, a page's; nor where the workspace's org
+  // binds its stations itself)
+  if !local_station_managed() || !station_byod_here(core, here) {
     return false
   }
   match station_ids(core, here) {
@@ -251,14 +249,10 @@ pub fn add_here_error() -> String {
 }
 
 ///|
-/// Where the first station is better added on another machine (a phone, a page in a browser) and how: 1 a phone or a
-/// tablet (no terminal at hand: the desktop app on a computer, its link sent there), 2 a page on a Mac or a PC (the
-/// desktop app adds the machine it is on in one click, over a command), 0 neither (the app adds this machine itself,
-/// or a page on Linux: its command).
+/// 1 for phones and tablets, 2 for desktop browsers that can offer the installer, 0 elsewhere.
 pub fn station_relay() -> Int {
   match ui::platform() {
     1 | 2 => 1
-    // (a page on a phone, as the phone's app: the desktop app on a computer first)
     4 => if ui::keys_system() == 1 || ui::keys_system() == 2 { 1 } else if ui::keys_system() == 0 || ui::keys_system() == 3 { 2 } else { 0 }
     _ => 0
   }
@@ -295,15 +289,6 @@ pub fn local_enroll_said(words : String) -> Unit {
 // kept across runs: a value (no field of it changes)
 /// 添加这台 Mac's words over its button.
 // moved to 00_init_order.pion: here_column
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: here_words
-
-///|
-// kept across runs: a value (no field of it changes)
-/// 添加这台 Mac in 添加 station's sheet: in from its sides as its words are, apart from the steps under it.
-// moved to 00_init_order.pion: here_room
 
 ///|
 /// This machine called as the person would call it: a Mac, else a computer (Windows', Linux's: 这台电脑).

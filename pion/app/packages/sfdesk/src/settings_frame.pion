@@ -15,13 +15,24 @@ import "view"
 // package's, once.
 
 ///|
-/// A dialog a fixture's mode puts up over its page (MBUI_FIXTURE=settings-policy-text, settings-security-join, …:
+/// Wires `settings_fixture` into the desktop frame for tests and fixture tools (kept out of production paths so
+/// `settings_fixture` and its `settings/src/fixture.pion` callees are dead-code-eliminated from shipped builds).
+pub fn register_settings_fixture() -> Unit {
+  wide.on_settings_fixture = settings_fixture
+}
+
+///|
+/// Runs the registered settings fixture hook (a no-op in production builds where no fixture is registered).
+pub fn run_settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
+  (wide.on_settings_fixture)(src, core)
+}
+
+///|
+/// A dialog a fixture's mode puts up over its page (STILLFAIL_FIXTURE=settings-security-join, settings-local-fonts, …:
 /// @settings.fixture_desk), once the page is drawn with what it needs; before it is made where a frame makes it once
 /// (pane_made, tape_made, the narrow frame's).
 pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
   match settings::fixture_desk() {
-    "policy-text" => sfpages::fx_policy_up.v = "text"
-    "policy-option" => sfpages::fx_policy_up.v = "option"
     "lock-join" => settings::join_dialog(core, "ws1", "st2", "Maple")
     "lock-off" => sfpages::turn_off_dialog(core, "ws1", "星火工作室")
     "local-fonts" => sfpages::fx_local_up.v = true
@@ -44,6 +55,11 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     d if d.starts_with("hub-new:") => sfpages::hub_new_fixture(src, core, settings::here_of(core, "ws1", "星火工作室"), d)
     "vault-add" => sfpages::fx_vault_add_up.v = true
     "l4es" => sfpages::ws_l4es_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
+    "garden" => sfpages::ws_garden_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored) // non-ui: fixture data
+    "garden-pending" => {
+      let here = settings::here_of(core, "ws1", "星火工作室") // non-ui: fixture data
+      sfpages::ws_garden_panel(core, here, .Unanchored, initial_pending=("WXYZ-4829", "https://monoid.garden/device?user_code=WXYZ-4829"))
+    }
     "provision-keys" => sfpages::ws_provision_keys_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-new" => sfpages::open_new_serverless(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-remove-only" => {
@@ -80,6 +96,15 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     match settings::items(settings::fixture_copies(), "offers") {
       xs if xs.length() >= 1 && (match xs[0] { copy => true, _ => false }) => match xs[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
       _ => ()
+    }
+    "copies-s3-form-partial" => {
+      let backup = settings::field(settings::fixture_copies(), "backup")
+      let editing = settings::items(backup, "s3")[0]
+      if editing is codec::Json::Object(fields) {
+        let partial = fields.copy()
+        partial.set("includeAttachments", codec::Json::False)
+        sfpages::copies_s3_form_dialog(core, "ws1/st1", backup, Some(codec::Json::Object(partial)))
+      }
     }
     "copies-s3-form" =>
     sfpages::copies_s3_form_dialog(core, "ws1/st1", settings::field(settings::fixture_copies(), "backup"), Option::None)
@@ -169,19 +194,24 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         // (on the tape, keep the row clear of the panel's 42pt top-right corner; beside the page, the list's own row)
         let tape = list_at is sf::ListAt::Tape
         sf::style_node(b, fn() {
-          if tape {
+          if comma {
+            // (in Comma's look the chats' band's own room (side_node's), so 返回会话 stands where 新建对话 stood)
+            if tape { band_new_tape(at=band_at()) } else { band_new_pane(at=band_at()) }
+          } else if tape {
             band_new_tape(at=band_at()).then(settings_back_band())
           } else {
             sf::side_list().then(settings_back_band())
           }
         }, loc="src/sfdesk/settings_frame.pion@stillfail")
         if comma {
+          // (返回会话 a band's action and 搜索设置 a key beside it, the band's gap (nav_new's) and its control corner, as
+          // 新建对话 and 搜索 stand in the chats' band: side_node)
           b.row(.Is(true), loc="src/sfdesk/settings_frame.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           b.box(fn(back) {
             back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-            settings_back_node(src, back, tape, list_at)
+            settings_back_node(src, back, true, list_at)
           }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-          sfpages::settings_search_button_node(b)
+          sfpages::settings_search_button_node(b, radius=fn() { sf::comma_control_corner })
         } else if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
@@ -212,7 +242,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       sfpages::settings_search_node(k, at=list_at, page=false, focus_on_open=comma, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
     }
     if comma {
-      q.show(at_once=true, fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
+      q.show(fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
     } else {
       q.box(field, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     }
@@ -224,7 +254,9 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       from.box(fn(l) {
         sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-        l.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
+        let scroll = view::Scroll::list()
+        l.reacts(sfpages::settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+        l.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
           col.box(fn(back) {
             back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {
@@ -296,7 +328,7 @@ fn settings_back_node(src : sfbase::Source, parent : view::View, band : Bool, at
   }
   let back = settings_return
   let body = fn(r : view::View) {
-    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(band_icon_ink(r, fn() { false })), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.pion@stillfail")
   }
   if band {

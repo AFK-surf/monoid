@@ -41,6 +41,8 @@ export interface JobChat {
 	archived?: boolean;
 	/** The station the chat is on, when not the job's: a task another station's chat runs there. */
 	station?: string;
+	/** Among the open ones (`longJobs`): its chat's agent at work now (true alone). */
+	working?: boolean;
 }
 
 /** How one of the open ones that is not a job is stopped (`Job.stop`). */
@@ -52,6 +54,68 @@ export interface JobStop {
 	view?: string;
 	/** What its button says: 关闭, 断开, 结束. */
 	word: string;
+}
+
+/** A run of a job: a time it woke its agent and what came of it (`Job.runs`). */
+export interface JobRun {
+	id: string;
+	/** notify (`stillfail-job notify` woke its agent) or report (said outright). */
+	triggerKind: string;
+	at: number;
+	endedAt?: number;
+	/** running | changed | ok | noop | failed */
+	outcome: string;
+	/** What came of it in a line: its agent's post's first sentence, its all_done, a report, why it failed. */
+	summary: string;
+	turnId?: string;
+	historyEntry?: number;
+	/** Where its agent posted of it in the chat. */
+	messageSeq?: number;
+	exitCode?: number;
+	/** When it began, as a notice's: 12:05, 12/16 22:05. */
+	clock?: string;
+	ago?: string;
+	/** How long it took (`42 s`), once over. */
+	durationText?: string;
+}
+
+/** A job's own schedule as the station keeps it (`schedule_json`), with whether paused and its next run. */
+export interface JobSchedule {
+	/** cron | interval | once */
+	type: string;
+	/** A cron line (`cron`). */
+	expr?: string;
+	/** Seconds between runs (`interval`). */
+	everySec?: number;
+	/** When it runs (`once`), or its intervals count from (`interval`). */
+	atMs?: number;
+	tz: string;
+	/** wake (its agent woken with its prompt) | command (its command run) */
+	mode: string;
+	paused?: boolean;
+	nextRunAt?: number;
+}
+
+/** A schedule as people read it (`Job.scheduleView`). */
+export interface JobScheduleView {
+	/** How often: Every 2 h, Daily 09:00, Once 12/20 09:00. */
+	cadenceText: string;
+	paused: boolean;
+	tz: string;
+	mode: string;
+	modeText: string;
+	nextAt?: number;
+	/** Next 14:05 */
+	nextText?: string;
+	/** in 58 min: told again as it changes. */
+	nextInText?: string;
+	/** scheduled | paused | lastFailed */
+	status?: string;
+	statusText?: string;
+	/** live | off | fail */
+	statusTone?: string;
+	/** 13 runs */
+	runsText?: string;
 }
 
 /**
@@ -88,6 +152,12 @@ export interface Job {
 	detail?: string;
 	/** When its output last grew, in words: 最后输出 · 3 分钟前. */
 	outputSaid?: string;
+	/** When its output last grew, how long ago alone (3 min ago). */
+	outputAgo?: string;
+	/** How long since its output last grew (3 hr). */
+	outputSpan?: string;
+	/** Running, its output still for half an hour or more: true alone. */
+	outputStale?: boolean;
 	/** How long it has been up: 3 小时. */
 	age?: string;
 	/**
@@ -100,6 +170,22 @@ export interface Job {
 	whereText?: string;
 	/** Among the open ones (`longJobs`), a simulator or a view of a screen in a job's shape: how it is stopped, in place of `job.stop`. */
 	stop?: JobStop;
+	/** What it is: service (it has a port), watch (it keeps watch), task (once); the station's, else so worked out. */
+	kind?: string;
+	/** What it is for, in a line for people (`job_start` summary, `job_manage` update). */
+	summary?: string;
+	/** Its last 20 runs' outcomes, oldest first, a letter each: c changed, o ok, n noop, f failed, r running. */
+	pulse?: string;
+	/** Its runs, newest first (at most 20): what came of each time it woke its agent. */
+	runs?: JobRun[];
+	/** How many runs it had in all (those in `runs` its newest alone). */
+	runCount?: number;
+	/** A job on its own schedule: what the station keeps of it (no prompt). */
+	schedule?: JobSchedule;
+	/** Its schedule as people read it. */
+	scheduleView?: JobScheduleView;
+	/** What a schedule wakes its agent with: in its own read (`GET /jobs/:id`) alone. */
+	prompt?: string;
 }
 
 /** How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project. */
@@ -128,9 +214,6 @@ export interface BoardDraft {
 /** What a workspace's chat list shows: all, the viewer's (我参与的), the watching ones (监控中), the viewer's hidden chats (已隐藏), or archived chats (已归档). */
 export type ListFilter = "all" | "mine" | "watching" | "hidden" | "archive";
 
-/** How a workspace's chat list is grouped on this device: by project (`project`), or none (default `time`). */
-export type ListGroup = "project";
-
 /**
  * Whose pictures lead a chat's row: by how many people the scope has (the default), or always the agents', or the
  * people's.
@@ -155,6 +238,13 @@ export interface KeptTabs {
 	tabs: string[];
 	active?: string;
 	closed?: ClosedTabBatch[];
+}
+
+/** A workspace window on this desktop, with the account that opened it and the app's page description. */
+export interface LoneWindow {
+	workspace: string;
+	owner: string;
+	what: string;
 }
 
 /** What the badge counts (`prefs.set {badgeKinds}`, always whole): each kind of chat that wants them, on or off. */
@@ -332,7 +422,7 @@ export interface KeyGroup {
 }
 
 /** An action keys do (keymap.ts ACTIONS). */
-export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "attention.open" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "composer.recall.older" | "composer.recall.newer" | "chat.archive" | "attention.read" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
+export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "attention.open" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "composer.recall.older" | "composer.recall.newer" | "chat.archive" | "attention.read" | "attention.snooze" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
 
 /**
  * Whether an action works with the cursor in a text field: always (a binding with ⌘ or ⌥ does nothing there),
@@ -484,8 +574,6 @@ export interface PrefsView {
 	 * (one filter for all, as devices kept it before).
 	 */
 	listFilter?: Record<string, ListFilter>;
-	/** How a workspace's chat list is grouped on this device, by workspace (`project`; none: default `time`). */
-	listGroups?: Record<string, ListGroup>;
 	/**
 	 * The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON
 	 * `{"p"?:project,"c"?:true,"t"?:tag,"r"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list).
@@ -502,6 +590,16 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Comma on this device: default, light, signal-light, dark, signal-dark or custom. Absent follows appearance with the original palette. */
+	commaTheme?: string;
+	/** Theme Studio hue in degrees, a decimal from 0 to 360. */
+	commaCustomHue?: string;
+	/** Theme Studio peak chroma gain, a decimal from 0 to 0.16. */
+	commaCustomChroma?: string;
+	/** Theme Studio sample lightness, a decimal from 0.36 to 0.64. */
+	commaCustomLightness?: string;
+	/** Theme Studio appearance on this device: system, light or dark. */
+	commaCustomScheme?: string;
 	/** Group the profile table by provider on this device unless set to off. */
 	profileProviderGroups?: string;
 	/**
@@ -513,6 +611,8 @@ export interface PrefsView {
 	noticeWindow?: string;
 	/** On this device, keep new chat windows opened from desktop notifications on top by default unless set to `off`. */
 	noticeWindowOnTop?: string;
+	/** How long an inbox row is put off for at one press on this device, as last chosen: `1h`, `3h` or `tomorrow`; none means `1h`. */
+	snoozeFor?: string;
 	/** The window's content size on this device, as a percentage; none means 100%. */
 	windowZoom?: string;
 	/** The remote terminal's font zoom on this device, as a percentage; none means 100%. */
@@ -524,8 +624,6 @@ export interface PrefsView {
 	motion?: string;
 	/** What glass surfaces are made of on this device: `frosted`, `solid`, or none for liquid glass. */
 	glass?: string;
-	/** Glass frost an older app set on this device, 0 to 100; replaced by `glass` (read in its stead only while `glass` is none). */
-	glassFrost?: string;
 	/**
 	 * Haptics on this device: `off`, or none for on (a long press taken, a card answered, what is copied, a
 	 * chat open in front coming to need the viewer).
@@ -626,6 +724,8 @@ export interface PrefsView {
 	 * again as the app starts; one no longer a membership is left out.
 	 */
 	workspaceWindows?: string[];
+	/** Standalone content windows to reopen on this desktop, in opening order. */
+	loneWindows?: LoneWindow[];
 	/**
 	 * Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).
 	 * This leaves the station's existing pinned folders and access rules unchanged.
@@ -671,9 +771,9 @@ export interface PrefsView {
 	/** Device trace preference: `off`, or absent for on. */
 	reports?: string;
 	/**
-	 * When a done chat is offered to archive (drawn faded): `off`, never;
-	 * `reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it
-	 * (where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says.
+	 * When a done chat is offered to archive (drawn faded): `off`, never; (none) `done`, whenever nothing is
+	 * left in it (`reviewed`, which a device from before kept, is read as `done`). Archiving with one tap is there whatever
+	 * this says.
 	 */
 	archiveHint?: string;
 	/**
@@ -794,6 +894,8 @@ export interface PrefsView {
 	monoidHintDismissed?: boolean;
 	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
 	monoidMixedDismissed?: boolean;
+	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
+	christmasRecapSeen?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**
@@ -838,6 +940,10 @@ export interface PrefsView {
 	features?: Record<string, boolean>;
 	/** Experimental features visible in 设置 › 实验性功能 on this channel, in registry order. */
 	experimentalItems?: ExperimentalItem[];
+	/** Classic mode switches turned on for the primary account (Settings > Classic Mode), by switch id; omitted when all are off. */
+	classic?: Record<string, boolean>;
+	/** Per-account classic mode switches keyed by signed-in account sub; each signed-in account maps to its currently enabled switches (`{}` when all are off); omitted when signed out. */
+	classicByAccount?: Record<string, Record<string, boolean>>;
 }
 
 /** A moment in words, fresh each minute: 3 分钟前 (`ago`), 9/20 14:05:09 (`full`), 3 小时后 (`until`), whether it has come. */

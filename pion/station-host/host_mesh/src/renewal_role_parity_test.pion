@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/renewal-role.test.ts:147-170`:
 // virtual-clock `credential_expired` close timing verifying exact hello vs renewed expiry timer swap
 // through production `Plane::member_line`, `Plane::member_gone`, and `mesh_door::DoorConn`.
@@ -52,7 +53,8 @@ fn rr_has_expired_close(actions : Array[mesh_door::DoorAction]) -> Bool {
   false
 }
 
-test "parity(renewal-role): refused renewal preserves hello expiry and closes at hello exp with credential_expired" {
+test "parity(renewal-role): refused renewal preserves hello expiry and closes at hello exp with credential_expired" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(41)
   let jwk = ml_jwk(sk, "k1")
   let ws_a = "01HAAAAAAAAAAAAAAAAAAAAAAA"
@@ -105,7 +107,8 @@ test "parity(renewal-role): refused renewal preserves hello expiry and closes at
   }
 }
 
-test "parity(renewal-role): admitted renewal swaps role and expiry timer, survives hello expiry, and closes at renewed expiry" {
+test "parity(renewal-role): admitted renewal swaps role and expiry timer, survives hello expiry, and closes at renewed expiry" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(42)
   let jwk = ml_jwk(sk, "k1")
   let ws_a = "01HAAAAAAAAAAAAAAAAAAAAAAA"

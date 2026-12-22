@@ -66,11 +66,11 @@ fn failed(error: impl std::fmt::Display) -> napi::Error {
     napi::Error::from_reason(error.to_string())
 }
 
-/// How often each path of a connection is kept alive, and how long one may hear nothing before it is given up: its
-/// packets go on on another path meanwhile (another relay, direct), and a relay's is opened again as it comes back.
-/// iroh's own (5 s, 15 s; 30 s for a relay's) held a connection on a way that was gone that long (a relay down, a path
-/// punched through that stopped answering), every stream on it waiting.
-const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);
+/// How often each primary (`Available`) path of a connection is kept alive, and how long one may hear nothing before
+/// it is given up: 2 s / 6 s cuts primary idle PING+ACK packets 2x vs 1 s / 6 s, tolerates two consecutive lost
+/// keep-alives, and preserves ~6 s blackhole failover onto another open path (another relay, direct).
+/// Backup paths may be slowed further via `backup_path_timing` (15 s / 45 s).
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
 const PATH_IDLE: Duration = Duration::from_secs(6);
 /// How long a connection may hear nothing before it is given up: with iroh's 30 s, a phone's app frozen in the background
 /// that long came back to every link timed out and dialled each anew (2026-11-08). The peers take the lower of theirs.
@@ -1136,7 +1136,8 @@ impl Stream {
     }
 
     /// `read` of a view's stream that sends media datagrams: reads client frames from the stream and injects
-    /// unreliable datagram ACKs (`KIND_ACK`) at frame boundaries without splitting any stream frame.
+    /// unreliable datagram ACKs (`KIND_ACK`) and hover pointers (`KIND_POINTER`) at frame boundaries without splitting
+    /// any stream frame.
     async fn read_with_acks(&self, acks: &mut screen_dgram::AckRx, mut reset: tokio::sync::watch::Receiver<bool>) -> napi::Result<Option<Buffer>> {
         let mut buf = vec![0u8; 64 * 1024];
         let mut out = std::mem::take(&mut *self.pending.lock().unwrap());
@@ -1161,7 +1162,10 @@ impl Stream {
                             None => out.extend_from_slice(chunk),
                         }
                     }
-                    None => return Ok(None),
+                    None => {
+                        acks.on_stream_close();
+                        return Ok(None);
+                    }
                 },
                 d = acks.next() => acks.take_waiting(d),
                 _ = reset.changed() => {
@@ -1192,7 +1196,7 @@ impl Stream {
                 });
             }
             let mut recv = self.recv.lock().await;
-            let deadline = media.media.deadline();
+            let deadline = media.deadline();
             tokio::select! {
                 read = recv.read(&mut buf) => match read.map_err(failed)? {
                     Some(n) => {
@@ -1209,7 +1213,7 @@ impl Stream {
                     None => return Ok(None),
                 },
                 d = media.next() => media.take_waiting(d, Now::now()),
-                _ = screen_dgram::until(deadline) => media.media.tick(Now::now()),
+                _ = screen_dgram::until(deadline) => media.tick(Now::now()),
                 _ = reset.changed() => {
                     *self.pending.lock().unwrap() = out;
                     return Ok(None);
@@ -1270,11 +1274,39 @@ impl Stream {
 
     #[napi]
     pub async fn write(&self, bytes: Buffer) -> napi::Result<()> {
-        let mut send = self.send.lock().await;
-        match self.media_out.lock().await.as_mut() {
-            Some(media) => media.write(&mut *send, &bytes).await.map_err(failed),
-            None => send.write_all(&bytes).await.map_err(failed),
+        let prepared = {
+            let mut media = self.media_out.lock().await;
+            media.as_mut().map(|m| m.prepare(&bytes))
+        };
+        let Some(prepared) = prepared else {
+            return self.send.lock().await.write_all(&bytes).await.map_err(failed);
+        };
+        let data: &[u8] = prepared.owned.as_deref().unwrap_or(&bytes);
+        for step in prepared.steps {
+            match step {
+                screen_dgram::OutStep::Stream(range) => {
+                    self.send.lock().await.write_all(&data[range]).await.map_err(failed)?;
+                }
+                screen_dgram::OutStep::MediaStream { range, ticket } => {
+                    ticket.wait().await;
+                    self.send.lock().await.write_all(&data[range]).await.map_err(failed)?;
+                    drop(ticket);
+                }
+                screen_dgram::OutStep::Datagrams { batch, ticket } => {
+                    ticket.wait().await;
+                    let video = batch.video;
+                    let fallback = batch.fallback.clone();
+                    if !screen_dgram::send_datagrams(batch).await.map_err(failed)? {
+                        if let Some(media) = self.media_out.lock().await.as_mut() {
+                            media.mark_off(video);
+                        }
+                        self.send.lock().await.write_all(&data[fallback]).await.map_err(failed)?;
+                    }
+                    drop(ticket);
+                }
+            }
         }
+        Ok(())
     }
 
     /// A remote screen's view this end sends (a station's): its video and audio frames sent from now on as datagrams
@@ -2112,5 +2144,439 @@ mod tests {
             closed.is_ok(),
             "endpoint.close() hung after an oversized UDP datagram",
         );
+    }
+
+    /// While `Stream::write` is sleeping in datagram pacing (`tokio::time::sleep_until`), both `self.send` and
+    /// `self.media_out` locks must be released so concurrent control writes on the same stream proceed immediately.
+    #[tokio::test]
+    async fn pacing_sleep_releases_send_and_media_out_locks() {
+        let ep_a = IrohEndpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let ep_b = IrohEndpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![b"stillfail-pace-test".to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let addr_b = ep_b.addr();
+        let accept = tokio::spawn(async move {
+            let incoming = ep_b.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            let (_s, mut recv) = conn.accept_bi().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(Some(n)) = recv.read(&mut buf).await {
+                got.extend_from_slice(&buf[..n]);
+                // Head line (3 bytes) + config frame (6 bytes) + control frame (9 bytes) = 18 bytes
+                if got.len() >= 18 {
+                    break;
+                }
+            }
+            (conn, ep_b, got)
+        });
+        let conn_a = ep_a.connect(addr_b, b"stillfail-pace-test").await.unwrap();
+        let (send, recv) = conn_a.open_bi().await.unwrap();
+        let stream = Arc::new(Stream {
+            send: Arc::new(Mutex::new(send)),
+            recv: Arc::new(Mutex::new(recv)),
+            reset: tokio::sync::watch::channel(false).0,
+            conn: conn_a.clone(),
+            demux: Arc::default(),
+            media_out: Arc::default(),
+            media_in: Arc::default(),
+            ack_in: Arc::default(),
+            ack_ready: tokio::sync::watch::channel(false).0,
+            pending: Arc::default(),
+        });
+        assert!(stream.media_datagrams(42).await);
+
+        // Head line + video config frame so video datagrams are active.
+        let mut init = b"ok\n".to_vec();
+        init.push(1); // FRAME_CONFIG
+        init.extend_from_slice(&1u32.to_be_bytes());
+        init.push(0);
+        stream.write(init.into()).await.unwrap();
+
+        // Pause tokio time right before writing a large keyframe (> PACE_SMALL shards) that enters `sleep_until`.
+        tokio::time::pause();
+
+        let mut video_frame = Vec::with_capacity(5 + 120_000);
+        video_frame.push(2); // FRAME_VIDEO
+        video_frame.extend_from_slice(&(120_000u32).to_be_bytes());
+        video_frame.push(1); // keyframe flag
+        video_frame.resize(5 + 120_000, 0x5Au8);
+
+        let s_video = Arc::clone(&stream);
+        let video_task = tokio::spawn(async move {
+            s_video.write(video_frame.into()).await.unwrap();
+        });
+
+        // Drive the spawned task until it hits its first `sleep_until` pacing point.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!video_task.is_finished(), "large video frame should be mid-pacing while time is paused");
+
+        // Both locks must be immediately acquirable while the video write is sleeping in pacing.
+        assert!(stream.send.try_lock().is_ok(), "self.send lock was held across pacing sleep");
+        assert!(stream.media_out.try_lock().is_ok(), "self.media_out lock was held across pacing sleep");
+
+        // A concurrent control frame write on the same Stream must complete immediately without waiting for pacing.
+        let mut ctrl = vec![4u8]; // non-media frame kind
+        ctrl.extend_from_slice(&4u32.to_be_bytes());
+        ctrl.extend_from_slice(b"ping");
+        stream.write(ctrl.into()).await.unwrap();
+
+        // Now advance virtual time so the paced video write finishes cleanly.
+        tokio::time::advance(Duration::from_millis(50)).await;
+        video_task.await.unwrap();
+
+        tokio::time::resume();
+        let (conn_b, ep_b, got) = accept.await.unwrap();
+        assert!(got.ends_with(b"ping"), "control frame must arrive on the stream");
+        conn_a.close(0u32.into(), b"done");
+        conn_b.close(0u32.into(), b"done");
+        ep_a.close().await;
+        ep_b.close().await;
+    }
+
+    /// Reproduces concurrent video fallback: video A (120 KB) paused mid-pacing, concurrent oversized video B
+    /// (14 MB > 255 blocks, triggers `mark_off` fallback), and concurrent control frame C.
+    /// Control frame C must arrive immediately without waiting on pacing, and once time advances, the reliable
+    /// stream must receive the video fallback frames strictly in `A -> B` order.
+    #[tokio::test]
+    async fn concurrent_media_fallback_preserves_order_while_control_writes_proceed() {
+        let ep_a = IrohEndpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let ep_b = IrohEndpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![b"stillfail-order-test".to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let addr_b = ep_b.addr();
+
+        let (ctrl_seen_tx, ctrl_seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let accept = tokio::spawn(async move {
+            let incoming = ep_b.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            let (_s, mut recv) = conn.accept_bi().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut ctrl_seen_tx = Some(ctrl_seen_tx);
+            let mut received_frames: Vec<(u8, usize, u8)> = Vec::new();
+            let mut cursor = 0usize;
+            let mut line_skipped = false;
+            loop {
+                match recv.read(&mut buf).await.unwrap() {
+                    Some(n) => {
+                        got.extend_from_slice(&buf[..n]);
+                        if !line_skipped {
+                            if let Some(pos) = got.iter().position(|&b| b == b'\n') {
+                                cursor = pos + 1;
+                                line_skipped = true;
+                            }
+                        }
+                        if line_skipped {
+                            while got.len() - cursor >= 5 {
+                                let kind = got[cursor];
+                                let len = u32::from_be_bytes([
+                                    got[cursor + 1],
+                                    got[cursor + 2],
+                                    got[cursor + 3],
+                                    got[cursor + 4],
+                                ]) as usize;
+                                if got.len() - cursor < 5 + len {
+                                    break;
+                                }
+                                let marker = if len > 9 { got[cursor + 5 + 9] } else if len > 0 { got[cursor + 5] } else { 0 };
+                                received_frames.push((kind, len, marker));
+                                if kind == 4 {
+                                    if let Some(tx) = ctrl_seen_tx.take() {
+                                        let _ = tx.send(());
+                                    }
+                                }
+                                cursor += 5 + len;
+                            }
+                            if cursor > 0 {
+                                got.drain(..cursor);
+                                cursor = 0;
+                            }
+                        }
+                        if received_frames.iter().filter(|(k, _, _)| *k == 2).count() >= 2 {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            (conn, ep_b, received_frames)
+        });
+
+        let conn_a = ep_a.connect(addr_b, b"stillfail-order-test").await.unwrap();
+        let (send, recv) = conn_a.open_bi().await.unwrap();
+        let stream = Arc::new(Stream {
+            send: Arc::new(Mutex::new(send)),
+            recv: Arc::new(Mutex::new(recv)),
+            reset: tokio::sync::watch::channel(false).0,
+            conn: conn_a.clone(),
+            demux: Arc::default(),
+            media_out: Arc::default(),
+            media_in: Arc::default(),
+            ack_in: Arc::default(),
+            ack_ready: tokio::sync::watch::channel(false).0,
+            pending: Arc::default(),
+        });
+        assert!(stream.media_datagrams(43).await);
+
+        let mut init = b"ok\n".to_vec();
+        init.push(1); // FRAME_CONFIG
+        init.extend_from_slice(&1u32.to_be_bytes());
+        init.push(0);
+        stream.write(init.into()).await.unwrap();
+
+        tokio::time::pause();
+
+        // Video A: 120 KB keyframe (enters pacing sleep_until), marker byte 0xAA.
+        let len_a = 120_000usize;
+        let mut frame_a = Vec::with_capacity(5 + len_a);
+        frame_a.push(2);
+        frame_a.extend_from_slice(&(len_a as u32).to_be_bytes());
+        frame_a.push(1);
+        frame_a.extend_from_slice(&[0u8; 8]);
+        frame_a.resize(5 + len_a, 0xAAu8);
+
+        // Video B: 14 MB (> 255 blocks -> prepare_media calls mark_off and routes to MediaStream), marker byte 0xBB.
+        let len_b = 14 * 1024 * 1024usize;
+        let mut frame_b = Vec::with_capacity(5 + len_b);
+        frame_b.push(2);
+        frame_b.extend_from_slice(&(len_b as u32).to_be_bytes());
+        frame_b.push(0);
+        frame_b.extend_from_slice(&[0u8; 8]);
+        frame_b.resize(5 + len_b, 0xBBu8);
+
+        let s_a = Arc::clone(&stream);
+        let task_a = tokio::spawn(async move {
+            s_a.write(frame_a.into()).await.unwrap();
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task_a.is_finished(), "video A should be paused mid-pacing");
+
+        let s_b = Arc::clone(&stream);
+        let task_b = tokio::spawn(async move {
+            s_b.write(frame_b.into()).await.unwrap();
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task_b.is_finished(), "video B fallback must wait behind video A in FIFO chain");
+
+        // Control frame C must write immediately without waiting on video A or B.
+        let mut ctrl = vec![4u8];
+        ctrl.extend_from_slice(&4u32.to_be_bytes());
+        ctrl.extend_from_slice(b"ctrl");
+        stream.write(ctrl.into()).await.unwrap();
+        tokio::time::resume();
+        ctrl_seen_rx.await.expect("control frame C must arrive immediately while video A/B finish");
+
+        task_a.await.unwrap();
+        task_b.await.unwrap();
+
+        let (conn_b, ep_b, frames) = accept.await.unwrap();
+        let video_frames: Vec<(usize, u8)> = frames.iter().filter(|(k, _, _)| *k == 2).map(|(_, l, m)| (*l, *m)).collect();
+        assert_eq!(video_frames, vec![(len_a, 0xAA), (len_b, 0xBB)], "video fallback frames must arrive strictly A -> B");
+        conn_a.close(0u32.into(), b"done");
+        conn_b.close(0u32.into(), b"done");
+        ep_a.close().await;
+        ep_b.close().await;
+    }
+
+    /// Reproduces 3-frame ordering `A (120 KB pacing) -> B (100 B datagram) -> C (14 MiB fallback)` plus
+    /// immediate control frame delivery, and separately verifies that cancelling intermediate task `B` while `A`
+    /// is still pacing never lets `C` overtake `A`.
+    #[tokio::test]
+    async fn media_lane_preserves_three_frame_order_and_survives_mid_task_cancel() {
+        for cancel_b in [false, true] {
+            let ep_a = IrohEndpoint::builder(Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap();
+            let ep_b = IrohEndpoint::builder(Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![b"stillfail-lane3-test".to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let addr_b = ep_b.addr();
+
+            let expected_videos = if cancel_b { 2usize } else { 3usize };
+            let (ctrl_seen_tx, ctrl_seen_rx) = tokio::sync::oneshot::channel::<()>();
+            let accept = tokio::spawn(async move {
+                let incoming = ep_b.accept().await.unwrap();
+                let conn = incoming.await.unwrap();
+                let (_s, mut recv) = conn.accept_bi().await.unwrap();
+                let mut got = Vec::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut ctrl_seen_tx = Some(ctrl_seen_tx);
+                let mut received_frames: Vec<(u8, usize, u8)> = Vec::new();
+                let mut cursor = 0usize;
+                let mut line_skipped = false;
+                loop {
+                    match recv.read(&mut buf).await.unwrap() {
+                        Some(n) => {
+                            got.extend_from_slice(&buf[..n]);
+                            if !line_skipped {
+                                if let Some(pos) = got.iter().position(|&b| b == b'\n') {
+                                    cursor = pos + 1;
+                                    line_skipped = true;
+                                }
+                            }
+                            if line_skipped {
+                                while got.len() - cursor >= 5 {
+                                    let kind = got[cursor];
+                                    let len = u32::from_be_bytes([
+                                        got[cursor + 1],
+                                        got[cursor + 2],
+                                        got[cursor + 3],
+                                        got[cursor + 4],
+                                    ]) as usize;
+                                    if got.len() - cursor < 5 + len {
+                                        break;
+                                    }
+                                    let marker = if len > 9 { got[cursor + 5 + 9] } else if len > 0 { got[cursor + 5] } else { 0 };
+                                    received_frames.push((kind, len, marker));
+                                    if kind == 4 {
+                                        if let Some(tx) = ctrl_seen_tx.take() {
+                                            let _ = tx.send(());
+                                        }
+                                    }
+                                    cursor += 5 + len;
+                                }
+                                if cursor > 0 {
+                                    got.drain(..cursor);
+                                    cursor = 0;
+                                }
+                            }
+                            if received_frames.iter().filter(|(k, _, _)| *k == 2).count() >= expected_videos {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                (conn, ep_b, received_frames)
+            });
+
+            let conn_a = ep_a.connect(addr_b, b"stillfail-lane3-test").await.unwrap();
+            let (send, recv) = conn_a.open_bi().await.unwrap();
+            let stream = Arc::new(Stream {
+                send: Arc::new(Mutex::new(send)),
+                recv: Arc::new(Mutex::new(recv)),
+                reset: tokio::sync::watch::channel(false).0,
+                conn: conn_a.clone(),
+                demux: Arc::default(),
+                media_out: Arc::default(),
+                media_in: Arc::default(),
+                ack_in: Arc::default(),
+                ack_ready: tokio::sync::watch::channel(false).0,
+                pending: Arc::default(),
+            });
+            assert!(stream.media_datagrams(44).await);
+
+            let mut init = b"ok\n".to_vec();
+            init.push(1);
+            init.extend_from_slice(&1u32.to_be_bytes());
+            init.push(0);
+            stream.write(init.into()).await.unwrap();
+
+            tokio::time::pause();
+
+            let make_video = |len: usize, key: u8, marker: u8| {
+                let mut f = Vec::with_capacity(5 + len);
+                f.push(2);
+                f.extend_from_slice(&(len as u32).to_be_bytes());
+                f.push(key);
+                f.extend_from_slice(&[0u8; 8]);
+                f.resize(5 + len, marker);
+                f
+            };
+
+            let len_a = 120_000usize;
+            let len_b = 100usize;
+            let len_c = 14 * 1024 * 1024usize;
+
+            let s_a = Arc::clone(&stream);
+            let task_a = tokio::spawn(async move {
+                s_a.write(make_video(len_a, 1, 0xAA).into()).await.unwrap();
+            });
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!task_a.is_finished(), "A must be paused mid-pacing");
+
+            let s_b = Arc::clone(&stream);
+            let mut task_b = Some(tokio::spawn(async move {
+                s_b.write(make_video(len_b, 0, 0xBB).into()).await.unwrap();
+            }));
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!task_b.as_ref().unwrap().is_finished(), "B must wait on ticket behind A");
+
+            let s_c = Arc::clone(&stream);
+            let task_c = tokio::spawn(async move {
+                s_c.write(make_video(len_c, 0, 0xCC).into()).await.unwrap();
+            });
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!task_c.is_finished(), "C must wait on ticket behind A and B");
+
+            if cancel_b {
+                let b = task_b.take().unwrap();
+                b.abort();
+                let _ = b.await;
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!task_c.is_finished(), "cancelling B while A is in flight must not let C overtake A");
+            }
+
+            // Control frame D bypasses MediaLane and arrives immediately.
+            let mut ctrl = vec![4u8];
+            ctrl.extend_from_slice(&4u32.to_be_bytes());
+            ctrl.extend_from_slice(b"ctrl");
+            stream.write(ctrl.into()).await.unwrap();
+
+            tokio::time::resume();
+            ctrl_seen_rx.await.expect("control frame must arrive immediately");
+
+            task_a.await.unwrap();
+            if let Some(b) = task_b {
+                b.await.unwrap();
+            }
+            task_c.await.unwrap();
+
+            let (conn_b, ep_b, frames) = accept.await.unwrap();
+            let video_frames: Vec<(usize, u8)> = frames.iter().filter(|(k, _, _)| *k == 2).map(|(_, l, m)| (*l, *m)).collect();
+            if cancel_b {
+                assert_eq!(video_frames, vec![(len_a, 0xAA), (len_c, 0xCC)], "cancel_b=true must preserve A -> C");
+            } else {
+                assert_eq!(video_frames, vec![(len_a, 0xAA), (len_b, 0xBB), (len_c, 0xCC)], "cancel_b=false must preserve A -> B -> C");
+            }
+            conn_a.close(0u32.into(), b"done");
+            conn_b.close(0u32.into(), b"done");
+            ep_a.close().await;
+            ep_b.close().await;
+        }
     }
 }

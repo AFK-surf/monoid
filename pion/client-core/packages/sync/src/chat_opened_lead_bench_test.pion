@@ -112,6 +112,7 @@ test "opened bench: a lead of 450 sub-chats, 20 moves kept: cold, one archived, 
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-opened-bench"
+  s.seed_empty_account(name)
   let setup = opb_core(rt, s, name)
   let _ = store::upsert_workspace(setup.db, CO_WS, co_workspace(), confirmed=Some(1000L))
   let rows : Array[base_codec::Json] = []
@@ -161,6 +162,7 @@ test "opened bench: unread writes on a lead of 450 sub-chats" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-opened-bench"
+  s.seed_empty_account(name)
   let setup = opb_core(rt, s, name)
   let _ = store::upsert_workspace(setup.db, CO_WS, co_workspace(), confirmed=Some(1000L))
   let rows : Array[base_codec::Json] = []

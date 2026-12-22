@@ -18,7 +18,6 @@ import "base_codec"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// A rename asked: its call, the operation and who sends it, what it shows (`None` a field taken away), its number and
 /// authorization, and where it stands (0 asked or on its way; 1 answered; 2 its answer never came).
@@ -202,7 +201,7 @@ fn ClientCore::call_workspace_rename(self : ClientCore, id : Int64, params : bas
   }
   let ws = present::cj_text(params, "workspace").unwrap_or("")
   // (another account's workspace, one not read here, or no cloud to send it to: as any cloud operation)
-  if self.cloud_op_exec.is_none() || ws.length() == 0 || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) || self.membership.has_pending_auth_confirm(ws) {
+  if self.cloud_op_exec.is_none() || ws.length() == 0 || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) || self.workspace_cloud_confirm_pending(ws) {
     return None
   }
   self.ws_renames.seq += 1
@@ -343,12 +342,8 @@ fn ClientCore::ws_renames_known(self : ClientCore, ws : String) -> Unit {
     Some(xs) => xs
     None => return
   }
-  let said = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) => v
-      _ => base_codec::Json::Null
-    }
+  let said = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) => v
     _ => base_codec::Json::Null
   }
   let gen = self.auth.workspace_auth_gen(ws)

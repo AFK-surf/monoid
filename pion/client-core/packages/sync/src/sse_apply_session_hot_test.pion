@@ -37,7 +37,8 @@ fn ssh_removed(key : String) -> wire::Event {
 fn ssh_dump(db : sql::Sql) -> String {
   let out : Array[String] = []
   for q in [
-    "SELECT station, key, listed, ord, last_active, process, connect, archived_at, turns, summary FROM session ORDER BY station, key",
+    "SELECT station, key, listed, ord, last_active, process, connect, archived_at, turns, summary, detail FROM session ORDER BY station, key",
+    "SELECT station, key, detail FROM session_detail ORDER BY station, key",
     "SELECT station, list FROM list ORDER BY station, list",
   ] {
     for r in mt_rows(db, q) {
@@ -47,27 +48,39 @@ fn ssh_dump(db : sql::Sql) -> String {
   out.join("\n")
 }
 
+fn ssh_opt_i(v : Option[Int64]) -> String {
+  match v { Some(n) => n.to_string(); None => "-" }
+}
+
+fn ssh_opt_s(v : Option[String]) -> String {
+  match v { Some(t) => "'" + t; None => "-" }
+}
+
 /// What the hot core holds, each against SQLite as it is: the rows held as `put_summary_in_burst` reads them alone,
 /// whether listed as `sessions_is_listed` says, the least place as `min(ord)` says. The rows it checked.
 fn ssh_audit(core : ClientCore, step : String) -> Int {
   let db = core.db
   let hot = core.events.rd.hot_sessions
-  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.list_gen == db.table_generation("list") && hot.losses == db.soon_rollback_count()) {
+  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.losses == db.soon_rollback_count()) {
     return 0
   }
   ssh_must(hot.order.length() <= HOT_SESSION_ROWS_MAX && hot.rows.length() == hot.order.length(), step + ": within room")
   let mut n = 0
   for key in hot.order {
     let held = match hot.rows.get(key) { Some(h) => h; None => panic("sse apply session hot: " + step + ": " + key + " in order alone") }
-    let rows = mt_rows_p(db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [base_codec::json_str(TS_ST), base_codec::json_str(key)])
-    let kept = if rows.length() == 1 { Some((sql::col_double(rows[0], 0), sql::col_text(rows[0], 1), sql::col_int(rows[0], 2))) } else { None }
-    let said = fn(r : Option[(Double, String, Int)]) -> String {
-      match r { Some((o, s, l)) => o.to_string() + "|" + s + "|" + l.to_string(); None => "none" }
+    let rows = mt_rows_p(db, HOT_SESSION_ONE, [base_codec::json_str(TS_ST), base_codec::json_str(key)])
+    let kept = if rows.length() == 1 { Some(HotSessionRow::of(sql::SqlRow::of_json(rows[0]), 0)) } else { None }
+    let said = fn(r : Option[HotSessionRow]) -> String {
+      match r {
+        Some(h) => [h.ord.to_string(), h.summary, h.listed.to_string(), ssh_opt_i(h.last_active), ssh_opt_s(h.process), ssh_opt_s(h.connect), ssh_opt_i(h.archived_at), ssh_opt_i(h.turns), h.exact.to_string()].join("|")
+        None => "none"
+      }
     }
     ssh_must(said(held) == said(kept), step + ": " + key + " held as " + said(held) + " but kept as " + said(kept))
     n += 1
   }
   match hot.list_known {
+    Some(_) if hot.list_gen != db.table_generation("list") => ()
     Some(v) => match store::sessions_is_listed(db, TS_ST) {
       sql::SqlResult::Ok(listed) => ssh_must(v == listed, step + ": listed held " + v.to_string())
       sql::SqlResult::Err(e) => panic(e.message)
@@ -98,7 +111,7 @@ struct SshPair {
 }
 
 fn ssh_read(s : String) -> Bool {
-  s.starts_with("SELECT ord, summary, listed FROM session") || s.starts_with("SELECT key, ord, summary, listed FROM session")
+  s == HOT_SESSION_ONE || s == HOT_SESSION_MANY
 }
 
 fn ssh_write(s : String) -> Bool {
@@ -115,6 +128,7 @@ fn ssh_count(sh : sqlite_shell::SqliteShell, from : Int, f : (String) -> Bool) -
 
 fn SshPair::step(self : SshPair, name : String, f : (ClientCore) -> String) -> Unit {
   self.cold.events.rd.clear_hot()
+  self.cold.db.row_caches.remove(LIST_MARKS_SESSIONS)
   let cold_from = self.sh.ran.length()
   let said_cold = f(self.cold)
   let cold_counts = (ssh_count(self.sh, cold_from, ssh_read), ssh_count(self.sh, cold_from, ssh_write))
@@ -287,5 +301,394 @@ test "sse apply session hot: what is held across bursts reads as SQLite, and ans
     }
   }
   ssh_must(hot_reads * 2 < cold_reads, "reads " + hot_reads.to_string() + " held, " + cold_reads.to_string() + " not")
+  sh.dispose()
+}
+
+fn ssh_audit_station(db : sql::Sql, st : String, hot : HotSessionRows, step : String) -> Int {
+  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.losses == db.soon_rollback_count()) {
+    return 0
+  }
+  ssh_must(hot.order.length() <= HOT_SESSION_ROWS_MAX && hot.rows.length() == hot.order.length(), step + " (" + st + "): within room")
+  let mut n = 0
+  for key in hot.order {
+    let held = match hot.rows.get(key) { Some(h) => h; None => panic("sse apply session hot: " + step + ": " + key + " in order alone") }
+    let rows = mt_rows_p(db, HOT_SESSION_ONE, [base_codec::json_str(st), base_codec::json_str(key)])
+    let kept = if rows.length() == 1 { Some(HotSessionRow::of(sql::SqlRow::of_json(rows[0]), 0)) } else { None }
+    let said = fn(r : Option[HotSessionRow]) -> String {
+      match r {
+        Some(h) => [h.ord.to_string(), h.summary, h.listed.to_string(), ssh_opt_i(h.last_active), ssh_opt_s(h.process), ssh_opt_s(h.connect), ssh_opt_i(h.archived_at), ssh_opt_i(h.turns), h.exact.to_string()].join("|")
+        None => "none"
+      }
+    }
+    ssh_must(said(held) == said(kept), step + " (" + st + "): " + key + " held as " + said(held) + " but kept as " + said(kept))
+    n += 1
+  }
+  match hot.list_known {
+    Some(_) if hot.list_gen != db.table_generation("list") => ()
+    Some(v) => match store::sessions_is_listed(db, st) {
+      sql::SqlResult::Ok(listed) => ssh_must(v == listed, step + " (" + st + "): listed held " + v.to_string())
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    None => ()
+  }
+  match hot.least {
+    Some(v) => {
+      let rows = mt_rows_p(db, "SELECT min(ord) FROM session WHERE station = ? AND listed = 1", [base_codec::json_str(st)])
+      let least = match rows[0][0] { base_codec::Json::Null => 1.0; _ => sql::col_double(rows[0], 0) }
+      ssh_must(v == least, step + " (" + st + "): least held " + v.to_string() + " but " + least.to_string())
+    }
+    None => ()
+  }
+  n
+}
+
+struct SshTwoPair {
+  hot : ClientCore
+  cold : ClientCore
+  hot_told : Array[String]
+  cold_told : Array[String]
+  sh : sqlite_shell::SqliteShell
+  // (HOT_SESSION_ONE, HOT_SESSION_MANY, list_known, min_ord)
+  reads : Map[String, (Int, Int, Int, Int)]
+}
+
+fn ssh_two_pair(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> SshTwoPair {
+  let hot_told : Array[String] = []
+  let cold_told : Array[String] = []
+  SshTwoPair::{
+    hot: oct_core(rt, sh, name + "-hot", hot_told),
+    cold: oct_core(rt, sh, name + "-cold", cold_told),
+    hot_told,
+    cold_told,
+    sh,
+    reads: Map::new(),
+  }
+}
+
+fn ssh_is_list_known(s : String) -> Bool {
+  s == "SELECT 1 FROM list WHERE station = ? AND list = 'sessions'"
+}
+
+fn ssh_is_min_ord(s : String) -> Bool {
+  s == "SELECT min(ord) FROM session WHERE station = ? AND listed = 1"
+}
+
+fn SshTwoPair::step(self : SshTwoPair, name : String, f : (ClientCore) -> String) -> Unit {
+  self.cold.events.rd.clear_hot()
+  self.cold.db.row_caches.remove(LIST_MARKS_SESSIONS)
+  oct_b(self.cold).rd.clear_hot()
+  let said_cold = f(self.cold)
+  let wire_cold = self.cold.drain_pending_wire_events().length()
+  let hot_from = self.sh.ran.length()
+  let said_hot = f(self.hot)
+  let hot_reads = (
+    ssh_count(self.sh, hot_from, fn(s : String) -> Bool { s == HOT_SESSION_ONE }),
+    ssh_count(self.sh, hot_from, fn(s : String) -> Bool { s == HOT_SESSION_MANY }),
+    ssh_count(self.sh, hot_from, ssh_is_list_known),
+    ssh_count(self.sh, hot_from, ssh_is_min_ord),
+  )
+  let wire_hot = self.hot.drain_pending_wire_events().length()
+  ssh_must(said_hot == said_cold, name + ": said " + said_hot + " held, " + said_cold + " not")
+  ssh_must(wire_hot == wire_cold, name + ": told " + wire_hot.to_string() + " held, " + wire_cold.to_string() + " not")
+  let told_hot = self.hot_told.join("\n")
+  let told_cold = self.cold_told.join("\n")
+  ssh_must(told_hot == told_cold, name + ": told\n" + told_hot + "\nheld, but\n" + told_cold)
+  self.hot_told.clear()
+  self.cold_told.clear()
+  let kept_hot = ssh_dump(self.hot.db)
+  let kept_cold = ssh_dump(self.cold.db)
+  ssh_must(kept_hot == kept_cold, name + ": kept\n" + kept_hot + "\nheld, but\n" + kept_cold)
+  let _ = ssh_audit_station(self.hot.db, TS_ST, self.hot.events.rd.hot_sessions, name)
+  let _ = ssh_audit_station(self.hot.db, OCT_B, oct_b(self.hot).rd.hot_sessions, name)
+  self.reads.set(name, hot_reads)
+}
+
+fn SshTwoPair::expect_reads(self : SshTwoPair, name : String, one : Int, many : Int, list_k : Int, min_o : Int) -> Unit {
+  match self.reads.get(name) {
+    Some((o, m, l, mo)) =>
+    ssh_must(
+      o == one && m == many && l == list_k && mo == min_o,
+      name + ": expected (" + one.to_string() + "," + many.to_string() + "," + list_k.to_string() + "," + min_o.to_string() + ") got (" + o.to_string() + "," + m.to_string() + "," + l.to_string() + "," + mo.to_string() + ")",
+    )
+    None => panic("sse apply session hot: no step " + name)
+  }
+}
+
+test "sse apply session hot: T1 cross-station session/pending/removed bursts keep HotSessionRows alive" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t1")
+  p.step("seed lists", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions'), ('" + OCT_B + "', 'sessions')"))
+  // Warm ws/a with listed s1, archived s2, and newly listed s3 (sets list_known + least).
+  p.step("a warm", ssh_burst([
+    ssh_session("s1", 1, "running"),
+    ssh_session("s2", 2, "idle", more=",\"archivedAt\":1797200002000"),
+    ssh_session("s3", 3, "running"),
+  ]))
+  p.step("a pending warm", ssh_burst([ssh_pending("s1", 1)]))
+  ssh_must(p.hot.events.rd.hot_sessions.held && p.hot.events.rd.hot_sessions.list_known == Some(true) && p.hot.events.rd.hot_sessions.least.is_some(), "a hot warmed")
+  // Trigger session, session-pending, session-removed bursts on ws/b.
+  p.step("b session", oct_burst_b([ssh_session("b1", 10, "running"), ssh_session("b2", 11, "idle")]))
+  p.step("b pending", oct_burst_b([ssh_pending("b1", 3)]))
+  p.step("b removed", oct_burst_b([ssh_removed("b2")]))
+  // Subsequent ws/a session + session-pending + unarchive s2 must hit 0 HOT_SESSION_ONE, 0 list_known, 0 MIN(ord).
+  p.step("a after b", ssh_burst([ssh_session("s1", 12, "idle"), ssh_pending("s1", 2)]))
+  p.expect_reads("a after b", 0, 0, 0, 0)
+  p.step("a unarchive s2", ssh_burst([ssh_session("s2", 13, "running")]))
+  p.expect_reads("a unarchive s2", 0, 0, 0, 0)
+  sh.dispose()
+}
+
+test "sse apply session hot: T2 cross-station joint list and session mirror_in_tx advances both generations" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t2")
+  p.step("seed a list", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions')"))
+  // Seed a listed session on ws/b without a list row so sessions_list_known_in_burst writes list('sessions').
+  p.step("seed b legacy", ssh_raw("INSERT INTO session (station, key, listed, ord, last_active, process, summary) VALUES ('" + OCT_B + "', 'b0', 1, 0, 100, 'idle', '" + ssh_summary("b0", 100, "idle") + "')"))
+  p.step("a warm", ssh_burst([
+    ssh_session("s1", 1, "running"),
+    ssh_session("s2", 2, "idle", more=",\"archivedAt\":1797200002000"),
+  ]))
+  let a_sess_before = p.hot.events.rd.hot_sessions.session_gen
+  let a_list_before = p.hot.events.rd.hot_sessions.list_gen
+  // ws/b writes both `list` ('chats' + 'sessions') and `session` inside one mirror_in_tx.
+  p.step("b joint list+session", fn(core : ClientCore) -> String {
+    let ev_b = oct_b(core)
+    match ev_b.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match ev_b.mark_chats_listed_in_burst(b, true) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match ev_b.put_summary_in_burst(b, cue_json(ssh_summary("b1", 20, "running")), hot=true) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "joint ok"
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  })
+  ssh_must(p.hot.events.rd.hot_sessions.session_gen > a_sess_before, "a session_gen advanced")
+  ssh_must(p.hot.events.rd.hot_sessions.list_gen > a_list_before, "a list_gen advanced")
+  p.step("a after joint", ssh_burst([ssh_session("s1", 21, "idle"), ssh_pending("s1", 4), ssh_session("s2", 22, "running")]))
+  p.expect_reads("a after joint", 0, 0, 0, 0)
+  sh.dispose()
+}
+
+test "sse apply session hot: T3 same-station non-hot mirror_in_tx write fails closed while other station stays warm" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t3")
+  p.step("seed lists", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions'), ('" + OCT_B + "', 'sessions')"))
+  p.step("a warm", ssh_burst([ssh_session("a1", 1, "running")]))
+  p.step("b warm", oct_burst_b([ssh_session("b1", 1, "running")]))
+  let a_gen_before = p.hot.events.rd.hot_sessions.session_gen
+  let b_gen_before = oct_b(p.hot).rd.hot_sessions.session_gen
+  // ws/a writes its own session in mirror_in_tx bypassing hot_session_settle (hot=false).
+  p.step("a non-hot write", fn(core : ClientCore) -> String {
+    match core.events.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match core.events.put_summary_in_burst(b, cue_json(ssh_summary("a1", 50, "idle")), hot=false) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "non-hot ok"
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  })
+  // ws/a must NOT self-advance; ws/b MUST advance.
+  ssh_must(p.hot.events.rd.hot_sessions.session_gen == a_gen_before, "a did not self-advance")
+  ssh_must(oct_b(p.hot).rd.hot_sessions.session_gen > b_gen_before, "b carried over a write")
+  // ws/a must re-read from SQLite on next burst; ws/b must have 0 reads.
+  p.step("a rereads", ssh_burst([ssh_pending("a1", 5)]))
+  p.expect_reads("a rereads", 1, 0, 0, 0)
+  p.step("b stays warm", oct_burst_b([ssh_session("b1", 51, "idle"), ssh_pending("b1", 2)]))
+  p.expect_reads("b stays warm", 0, 0, 0, 0)
+  sh.dispose()
+}
+
+test "sse apply session hot: T4 untracked raw sql and rollback fail closed even after subsequent other-station bursts" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t4")
+  p.step("seed lists", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions'), ('" + OCT_B + "', 'sessions')"))
+  // Part A: untracked UPDATE session between bursts must not be bridged by a later ws/b burst.
+  p.step("a warm 1", ssh_burst([ssh_session("a1", 1, "running")]))
+  p.step("raw update session", ssh_raw("UPDATE session SET summary = json_set(summary, '$.pending', 7) WHERE station = '" + TS_ST + "' AND key = 'a1'"))
+  p.step("b burst after raw session", oct_burst_b([ssh_session("b1", 10, "running")]))
+  p.step("a after raw session", ssh_burst([ssh_pending("a1", 7)]))
+  p.expect_reads("a after raw session", 1, 0, 0, 0)
+  // Part B: untracked INSERT OR REPLACE INTO list must not be bridged by a later ws/b list+session burst.
+  p.step("a warm 2", ssh_burst([ssh_session("a1", 2, "running")]))
+  p.step("raw replace list", ssh_raw("INSERT OR REPLACE INTO list (station, list) VALUES ('" + TS_ST + "', 'sessions')"))
+  p.step("b list+session after raw list", fn(core : ClientCore) -> String {
+    let ev_b = oct_b(core)
+    match ev_b.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match ev_b.mark_chats_listed_in_burst(b, true) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match ev_b.put_summary_in_burst(b, cue_json(ssh_summary("b1", 11, "idle")), hot=true) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "b joint ok"
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  })
+  p.step("a after raw list", ssh_burst([ssh_session("a1", 3, "idle")]))
+  p.expect_reads("a after raw list", 0, 0, 1, 0)
+  // Part B2: a deleted mark must be read and backfilled from the listed row.
+  ssh_must(list_sessions_held(p.hot.db, TS_ST), "a mark held before delete")
+  p.step("raw delete", ssh_raw("DELETE FROM list WHERE station = '" + TS_ST + "' AND list = 'sessions'"))
+  ssh_must(!list_sessions_held(p.hot.db, TS_ST), "a mark lost after delete")
+  p.step("a after delete", ssh_burst([ssh_session("a1", 4, "idle")]))
+  p.expect_reads("a after delete", 0, 0, 1, 0)
+  ssh_must(list_sessions_held(p.hot.db, TS_ST), "a backfill held")
+  // Part C: rollback in ws/b mirror_in_tx must not be bridged by a later ws/b burst.
+  p.step("a warm 3", ssh_burst([ssh_session("a1", 4, "running")]))
+  p.step("b rollback", fn(core : ClientCore) -> String {
+    let ev_b = oct_b(core)
+    match ev_b.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match ev_b.put_summary_in_burst(b, cue_json(ssh_summary("b1", 12, "lost")), hot=true) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "written"
+      sql::SqlResult::Err(e) => "rolled back " + e.message
+    }
+  })
+  p.step("b burst after rollback", oct_burst_b([ssh_session("b1", 13, "running")]))
+  p.step("a after rollback", ssh_burst([ssh_session("a1", 5, "idle")]))
+  p.expect_reads("a after rollback", 1, 0, 1, 0)
+  sh.dispose()
+}
+
+fn SshTwoPair::warm_sessions(self : SshTwoPair) -> Unit {
+  self.step("marks", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions'), ('" + OCT_B + "', 'sessions')"))
+  self.step("a warm", ssh_burst([ssh_session("a", 1, "running")]))
+  self.step("b warm", oct_burst_b([ssh_session("b", 1, "running")]))
+  ssh_must(list_sessions_held(self.hot.db, TS_ST) && list_sessions_held(self.hot.db, OCT_B), "both marks held")
+}
+
+fn SshTwoPair::warm_after(self : SshTwoPair, name : String, at : Int, both : Bool) -> Unit {
+  self.step(name + " a", ssh_burst([ssh_session("a", at, "idle"), ssh_pending("a", at)]))
+  self.expect_reads(name + " a", 0, 0, 0, 0)
+  ssh_must(self.hot.events.rd.hot_sessions.least.is_some(), name + " a least")
+  self.step(name + " b", oct_burst_b([ssh_session("b", at, "idle"), ssh_pending("b", at)]))
+  self.expect_reads(name + " b", if both { 0 } else { 1 }, 0, 0, 0)
+  if both { ssh_must(oct_b(self.hot).rd.hot_sessions.least.is_some(), name + " b least") }
+}
+
+test "sse apply session hot: T5 jobs, archive, thread and chat marks keep both stations warm" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t5")
+  p.warm_sessions()
+  let mut at = 2
+  for kind in ["jobs", "delete jobs", "archived", "threads", "chats", "other chats"] {
+    p.step(kind, fn(core : ClientCore) -> String {
+      let before = list_marks_before(core.db)
+      if kind == "jobs" {
+        (core.events.on_jobs_listed)()
+      } else if kind == "delete jobs" {
+        core.jobs_stream_opened(TS_ST, false)
+      } else {
+        let saved = core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          if kind == "threads" {
+            let _ = pcb_ok(mark_thread_list(b, base_codec::json_str(OCT_B)))
+          } else if kind == "archived" {
+            let page = ArchivedPage::{ rows: [], seen: Map::new(), prev_ord: None, upper: None, lower: None, clear: false, done: false }
+            let _ = pcb_ok(archive_page_put(b, TS_ST, page, 5000L, core.station_searches))
+          } else {
+            let ev = if kind == "chats" { core.events } else { oct_b(core) }
+            return ev.mark_chats_listed_in_burst(b, true)
+          }
+          sql::SqlResult::Ok(())
+        })
+        let _ = pcb_ok(saved)
+      }
+      ssh_must(list_marks_before(core.db).0 == before.0 + 1L, kind + " wrote one mark")
+      kind
+    })
+    p.warm_after(kind, at, true)
+    at += 1
+  }
+  sh.dispose()
+}
+
+fn ssh_keep_b(core : ClientCore) -> String {
+  ssh_must(core.keep_session_list(OCT_B, [cue_json(ssh_summary("b", 20, "running"))]), "b list kept")
+  "list"
+}
+
+fn ssh_detail_b(core : ClientCore, key : String) -> String {
+  let (changed, _) = core.session_detail_keep(OCT_B, key, cue_json("{\"threads\":[]}"))
+  ssh_must(changed, "b detail kept")
+  "detail"
+}
+
+test "sse apply session hot: T6 a kept session list invalidates only the writing station's rows" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t6")
+  p.warm_sessions()
+  p.step("list", ssh_keep_b)
+  p.warm_after("list", 21, false)
+  sh.dispose()
+}
+
+test "sse apply session hot: T7 a detail placeholder and legacy cleanup invalidate only the writing station's rows" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t7")
+  p.step("legacy", ssh_raw("INSERT INTO session(station, key, listed, ord, detail) VALUES ('" + OCT_B + "', 'old', 0, 0, '{}')"))
+  p.warm_sessions()
+  for key in ["new", "old"] {
+    p.step(key, fn(core : ClientCore) -> String { ssh_detail_b(core, key) })
+    p.warm_after(key, 22, false)
+  }
+  sh.dispose()
+}
+
+test "sse apply session hot: T8 savepoint and deferred losses discard carried rows and marks" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = ssh_two_pair(rt, sh, "t8")
+  p.warm_sessions()
+  for mode in ["savepoint", "commit"] {
+    for kind in ["list", "detail"] {
+      let name = mode + " " + kind
+      p.step(name, fn(core : ClientCore) -> String {
+        let _ = pcb_ok(core.db.flush_soon())
+        let write = fn() -> String {
+          if kind == "list" { ssh_keep_b(core) } else { ssh_detail_b(core, "lost") }
+        }
+        if mode == "savepoint" {
+          let result = core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            let _ = pcb_ok(b.begin())
+            let _ = write()
+            sql::SqlResult::Err(shell::ShellError::{ message: "discard" })
+          })
+          ssh_must(result is sql::SqlResult::Err(_), name)
+        } else {
+          let _ = write()
+          sh.fail_commits = 1
+          ssh_must(core.db.flush_soon() is sql::SqlResult::Err(_), name)
+        }
+        ssh_must(!list_sessions_held(core.db, OCT_B), name + " mark lost")
+        name
+      })
+      p.step(name + " read", ssh_burst([ssh_session("a", 30, "running")]))
+      p.expect_reads(name + " read", 1, 0, 1, 0)
+    }
+  }
+  p.step("external", ssh_raw("UPDATE session SET process = 'idle' WHERE station = '" + TS_ST + "'"))
+  p.step("list after external", ssh_keep_b)
+  p.step("fresh", ssh_burst([ssh_session("a", 31, "idle")]))
+  p.expect_reads("fresh", 1, 0, 0, 0)
   sh.dispose()
 }

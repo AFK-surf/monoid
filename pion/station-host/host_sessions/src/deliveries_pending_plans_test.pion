@@ -79,7 +79,7 @@ fn dpp_is_delivery_step(d : String) -> Bool {
 }
 
 // Every step of each statement's plan that reads deliveries or letter_deliveries goes through its pending index.
-fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Array[base_codec::Json])]) -> Unit {
+fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Array[base_codec::Json])], require_seek : Bool = false) -> Unit {
   debug_assert(asked.length() > 0, what + ": asked nothing of deliveries")
   for item in asked {
     let (sql, p) = item
@@ -91,7 +91,7 @@ fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Arra
       let d = text_column(r, "detail")
       if !dpp_is_delivery_step(d) { continue }
       steps += 1
-      if !d.contains("USING INDEX deliveries_pending") && !d.contains("USING INDEX letter_deliveries_pending") {
+      if (require_seek && !d.starts_with("SEARCH ")) || (!d.contains("USING INDEX deliveries_pending") && !d.contains("USING INDEX letter_deliveries_pending")) {
         panic(what + ": reads past the pending index: " + sb.to_string() + " in " + sql)
       }
     }
@@ -99,7 +99,68 @@ fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Arra
   }
 }
 
-test "undelivered input per session reads through the pending indexes, analyzed or not, and finds what waits" {
+fn dpp_plans_pending_seek(db : sql_db::Db, what : String, asked : Array[(String, Array[base_codec::Json])]) -> Unit {
+  dpp_plans_pending(db, what, asked, require_seek=true)
+}
+
+test "pending input survives either missing partial index" (w : World) {
+  station_sys::set_world(w)
+  for index in ["deliveries_pending", "letter_deliveries_pending"] {
+    let (dir, db) = dpp_open()
+    dpp_seed(db, 10000000L)
+    debug_assert(db.exec("DROP INDEX " + index).is_ok(), "drop " + index)
+    debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => b; Err(e) => panic(e.message) }, "pending input")
+    let count = match station_store::count_pending_in_tx(db, "s7") { Ok(n) => n; Err(e) => panic(e.message) }
+    debug_assert(count == 2L, "both pending")
+    let handed = match station_store::pending_handed_db(db, "s7") { Ok(rows) => rows; Err(e) => panic(e.message) }
+    debug_assert(handed.length() == 2, "message and letter")
+    db.close()
+    clone_rm_rf(dir)
+  }
+}
+
+test "retention, pending counts and handoff seek only pending input before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  dpp_seed(db, 10000000L)
+  debug_assert(cmft_ensure_tables(db).is_ok() && db.exec(CMFT_RETENTION).is_ok(), "retention schema")
+  let key = base_codec::json_str("s7")
+  let thread = base_codec::json_int(7)
+  let page = [key, thread, base_codec::json_int(0), base_codec::json_int(500)]
+  let queries : Array[(String, Array[base_codec::Json])] = [
+    (station_store::CMFT_READY, [key, base_codec::json_int(1)]),
+    (station_store::PENDING_SESSIONS_SQL, [base_codec::json_str("")]),
+    (station_store::PENDING_COUNT_SQL, [key]),
+    (HANDOFF_DELIVERY_PAGE, page),
+    (HANDOFF_LETTER_PAGE, page),
+    (HANDOFF_PENDING_MESSAGES, [key, thread]),
+    (HANDOFF_PENDING_LETTERS, [key, thread]),
+    (HANDOFF_HAS_MESSAGE, [key]),
+    (HANDOFF_HAS_LETTER, [key]),
+    (HANDOFF_CHAT_MARK_MESSAGES, [base_codec::json_int(5), key]),
+    (HANDOFF_CHAT_MARK_LETTERS, [base_codec::json_int(5), key]),
+    (HANDOFF_CONNECT_MARK_MESSAGES, [base_codec::json_int(5), key]),
+    (HANDOFF_CONNECT_MARK_LETTERS, [base_codec::json_int(5), key]),
+    (HANDOFF_RUN_MARK_MESSAGES, [base_codec::json_int(5), key]),
+    (HANDOFF_DELETE_MESSAGES, [key]),
+    (HANDOFF_DELETE_LETTERS, [key]),
+    (HANDOFF_PERSON_MESSAGES, [key]),
+    (HANDOFF_THREAD_MESSAGES, [key, thread]),
+  ]
+  for analyzed in [false, true] {
+    if analyzed { debug_assert(db.exec("ANALYZE").is_ok(), "analyze") }
+    dpp_plans_pending_seek(db, "pending input", queries)
+    dpp_plans_pending_seek(db, "handover", dpp_asked(db, fn() -> Unit {
+      let rows = match station_store::chat_page(db, "deliveries", key) { Ok(r) => r; Err(e) => panic(e.message) }
+      debug_assert(rows.length() == 1, "one pending message")
+    }))
+  }
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "undelivered input per session reads through the pending indexes, analyzed or not, and finds what waits" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = dpp_open()
   let now = 10000000L
   dpp_seed(db, now)
@@ -108,7 +169,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     let at = if analyzed { "analyzed " } else { "unanalyzed " }
 
     let got : Array[Bool] = []
-    dpp_plans_pending(db, at + "has_pending_delivery", dpp_asked(db, fn() -> Unit { got.push(has_pending_delivery(db, "s7")); got.push(has_pending_delivery(db, "s8")) }))
+    dpp_plans_pending_seek(db, at + "has_pending_delivery", dpp_asked(db, fn() -> Unit { got.push(has_pending_delivery(db, "s7")); got.push(has_pending_delivery(db, "s8")) }))
     debug_assert(got[0] && !got[1], at + "has_pending_delivery: s7 waits, s8 does not")
 
     let newest : Array[String] = []
@@ -122,7 +183,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     }))
     debug_assert(inbound[0] && !inbound[1], at + "cmft_inbound_delivery_pending: s7's new message waits, s8's old one was given")
 
-    let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
     let tasks : Array[base_codec::Json] = []
     let waiting : Array[Int] = []
     dpp_plans_pending(db, at + "member_waiting_tasks", dpp_asked(db, fn() -> Unit { waiting.push(member_waiting_tasks(db, viewer, now, Map::new(), tasks)) }))

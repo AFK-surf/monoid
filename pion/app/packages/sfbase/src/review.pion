@@ -22,8 +22,7 @@ pub struct Review {
   pub stops : Array[ReviewStop]
   pub at : Int
   pub stay : (Int, Int)
-  /// What is done of each stop as it is gone on to, before its chat is opened (`review_next`): the inbox keeping it
-  /// read there before the chat reads it.
+  /// Runs after the next chat declares its topics so the inbox keeps the row before the chat marks it read.
   pub on_enter : Option[(ReviewStop) -> Unit]
 }
 
@@ -103,15 +102,12 @@ pub fn review_next() -> Unit {
     return
   }
   let stop = r.stops[next]
-  match r.on_enter {
-    Some(f) => f(stop)
-    Option::None => ()
-  }
   review_open(stop)
   signals::start_batch()
   history_act(fn() { app.nav.replace(.Chat(stop.chat)) })
   review.set(Some(Review::{ ..r, at: next, stay: app.nav.top_stay() }))
   signals::end_batch()
+  if r.on_enter is Some(f) { after_page_opens(fn() { f(stop) }) }
 }
 
 ///|

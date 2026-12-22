@@ -752,6 +752,13 @@ test "attachment revision: in-flight letters page refetches once a revision is a
     let fresh = "{\"last\":2,\"letters\":[" + (if mode == "held" { revised_file(1, "new", "") } else { one }) + "," + revised_file(2, if mode == "absent" { "new" } else { "old" }, "") + "]}"
     remote.answer("GET", path, 200, fresh)
     rt.tick()
+    let ryw = match store::log_range(core.db, "letter", st, 7, 1, 2) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    ch_must(ryw.length() == 2 && ryw[0].0 == 1 && ryw[0].1.contains(if mode == "held" { "new" } else { "keep" }), "pre-flush overlay letter 1 " + mode)
+    ch_must(ryw[1].0 == 2 && ryw[1].1.contains(if mode == "absent" { "new" } else { "old" }), "pre-flush overlay letter 2 " + mode)
+    ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush letters " + mode)
     ch_must(held(1).contains(if mode == "held" { "new" } else { "keep" }), "protected first letter " + mode)
     ch_must(held(2).contains(if mode == "absent" { "new" } else { "old" }) && held(3) == "", "only requested letters " + mode)
     ch_must(remote.asked.length() == 3, "no unrelated read " + mode)

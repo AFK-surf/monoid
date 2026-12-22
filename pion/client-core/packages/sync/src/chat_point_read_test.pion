@@ -1,0 +1,116 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn point_chat(db : sql::Sql, archived : Int, id : String, read : views::CountRead) -> Option[ChatExistingRow] {
+  match read_chat_alone(db, TS_ST, archived, id, read) {
+    sql::SqlResult::Ok(row) => row
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+// Use the statement the core actually sent. A plan alone cannot tell whether
+// SQLite rebuilt it on the next bind.
+fn check_chat_plan(db : sql::Sql, conn : sqlite_ffi::Db, q : String) -> Unit {
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, [base_codec::json_str(TS_ST), base_codec::json_str("c-1")])
+  let mut point = false
+  for row in plan {
+    let detail = sql::col_text(row, 3)
+    csh_must(!detail.contains("SCAN "), detail)
+    if detail.contains("SEARCH ") && detail.contains("station=? AND archived=? AND id=?") { point = true }
+  }
+  csh_must(point, "no chat primary key search: " + q)
+  let stmt = match conn.prepare(q) { Ok(s) => s; Err(e) => panic(e.message) }
+  csh_must(stmt.bind_parameter_count() == 2, q)
+  for id in ["c-1", "absent", "c-1"] {
+    csh_must(stmt.bind_text(1, TS_ST) == sqlite_ffi::SQLITE_OK && stmt.bind_text(2, id) == sqlite_ffi::SQLITE_OK, q)
+    if id == "c-1" { csh_must(stmt.step() == sqlite_ffi::SQLITE_ROW, q) }
+    csh_must(stmt.step() == sqlite_ffi::SQLITE_DONE, q)
+    csh_must(stmt.reset() == sqlite_ffi::SQLITE_OK && stmt.clear_bindings() == sqlite_ffi::SQLITE_OK, q)
+  }
+  csh_must(stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, false) == 0, "reprepared: " + q)
+  let _ = stmt.finalize()
+}
+
+test "chat point read: active projections reuse one plan with and without kept tables" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, sh, "chat-point")
+  let db = core.db
+  let conn = match sh.db_of(db.id) { Some(c) => c; None => panic("no SQLite connection") }
+  let _ = ctu_upsert(core, TS_ST, ctu_base_payload())
+  for archived in [1, 2] {
+    mt_run(db, "INSERT INTO chat(station,id,archived,ord,json) VALUES (?, 'c-1', ?, ?, '{}')", params=[base_codec::json_str(TS_ST), base_codec::json_int(archived), base_codec::json_int(archived + 10)])
+    guard point_chat(db, archived, "c-1", views::CountRead::Skip) is Some(r) else { panic("archive missing") }
+    csh_must(r.ord == (archived + 10).to_double() && r.json == "{}", "wrong archive key")
+  }
+  csb_kept(core, "c-1", 42, false)
+  for req in ["c-1", "sess-1"] {
+    mt_run(db, "INSERT INTO chat_opened_named(station,req_id,found,archived,id,archived_mark,mine,json) VALUES (?,?,1,0,'c-1',0,1,'{}')", params=[base_codec::json_str(TS_ST), base_codec::json_str(req)])
+  }
+  for by_id in [true, false] {
+    for by_session in [true, false] {
+      mt_run(db, "UPDATE chat_opened_named SET found = CASE req_id WHEN 'c-1' THEN ? ELSE ? END WHERE station = ?", params=[
+        base_codec::json_int(if by_id { 1 } else { 0 }), base_codec::json_int(if by_session { 1 } else { 0 }), base_codec::json_str(TS_ST),
+      ])
+      guard point_chat(db, 0, "c-1", views::CountRead::Skip) is Some(row) else { panic("missing point read") }
+      csh_must(row.opened_id_kept == by_id && row.opened_sess_kept == (if by_session { Some("sess-1") } else { None }), "opened aliases")
+    }
+  }
+  mt_run(db, "UPDATE chat_opened_named SET found=1 WHERE station=?", params=[base_codec::json_str(TS_ST)])
+  for kept in [true, false] {
+    for opened in [true, false] {
+      if opened { db.verified_tables.set(store::CHAT_OPENED_NAMED, true) } else { db.verified_tables.remove(store::CHAT_OPENED_NAMED) }
+      for shape in 0..<8 {
+        let read = csh_shape_read(shape)
+        let from = sh.ran.length()
+        guard point_chat(db, 0, "c-1", read) is Some(r) else { panic("active chat missing") }
+        let q = sh.ran[from]
+        csh_must(r.opened_id_kept == opened && r.opened_sess_kept == (if opened { Some("sess-1") } else { None }), q)
+        csh_must(r.kept_key == Some(if kept { "k-c-1" } else { "" }), q)
+        csh_must(point_chat(db, 0, "absent", read).is_none(), q)
+        let bound = q.replace("c.archived=0 AND c.id=?", "c.archived=? AND c.id=?").replace("archived = 0 AND id = ?", "archived = ? AND id = ?")
+        let old = store::row_typed(db, bound, [sql::SqlParam::Text(TS_ST), sql::SqlParam::Int(0), sql::SqlParam::Text("c-1")], fn(row : sql::SqlRow) -> ChatExistingRow {
+          read_chat_existing_row(row, "c-1", read, 0, 8, 9, 10, opened=opened)
+        })
+        guard old is sql::SqlResult::Ok(Some(before)) else { panic("bound lookup failed: " + bound) }
+        csh_must(csh_said(before, true) == csh_said(r, true), q)
+        check_chat_plan(db, conn, q)
+      }
+    }
+    if kept {
+      db.verified_tables.remove("chat_row")
+      mt_exec(db, "DROP TABLE chat_row")
+    }
+  }
+  mt_exec(db, "DROP TABLE chat_opened_named")
+  csh_must(point_chat(db, 0, "c-1", views::CountRead::Skip).is_some(), "missing derived tables")
+  sh.dispose()
+}
+
+test "chat point read: a cold row tells the same changes as a held row across bursts and moves" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let hot_told : Array[String] = []
+  let cold_told : Array[String] = []
+  let p = CshPair::{
+    hot: csh_core(rt, sh, "point-hot", hot_told), cold: csh_core(rt, sh, "point-cold", cold_told), hot_told, cold_told, sh,
+    hot_ran: [], cold_ran: [], rows_checked: 0, marks_checked: 0, reads: Map::new(),
+  }
+  p.step("seed", csh_burst([csh_shared(csh_row(1, 1, "one", "idle")), csh_shared(csh_row(2, 2, "two", "idle"))]))
+  for shape in 0..<8 {
+    p.step("projection", csh_counts(csh_shape_read(shape)))
+    let next = csh_shared(csh_row(1, 1, shape.to_string(), "idle"))
+    p.step("change", csh_burst([next]))
+    p.step("same", csh_burst([next]))
+    p.step("both", csh_burst([next, csh_shared(csh_row(2, 2, shape.to_string(), "idle"))]))
+  }
+  p.step("move", csh_burst([csh_ev("chat-moved", "{\"session\":\"c2\",\"station\":\"st2\",\"thread\":102,\"there\":32}")]))
+  p.step("late", csh_burst([csh_shared(csh_row(2, 3, "late", "running"))]))
+  csh_must(point_chat(p.cold.db, 0, "c2", views::CountRead::Skip).is_none(), "moved row came back")
+  sh.dispose()
+}

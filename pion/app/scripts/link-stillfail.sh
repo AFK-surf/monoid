@@ -38,7 +38,7 @@
 #   PION_RT_CFLAGS     more flags for that pion_rt.c (android-pion.sh's: its allocator, PION_RT_MALLOC and the rest,
 #                      whose object then goes among the core link args)
 #   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
-#   MBUI_WIN_ARCH      windows: x64 (default) or arm64
+#   STILLFAIL_WIN_ARCH      windows: x64 (default) or arm64
 #   CC / CXX           linux: the C compiler (default cc); windows: clang / clang++ for x86_64-pc-windows-msvc, or
 #                      aarch64-pc-windows-msvc for arm64 (lld-link)
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
@@ -46,6 +46,7 @@
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
 #   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
 #   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
+#   PION_NO_ICF               1: disable lld safe ICF (-fuse-ld=lld -Wl,--icf=safe) on Android and Linux
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -120,12 +121,12 @@ case "$PLATFORM" in
     NM=nm
     ;;
   windows)
-    # MBUI_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
+    # STILLFAIL_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
     # library's own C is compiled by pionc with CC and CXX as they are: build-stillfail.sh)
-    case "${MBUI_WIN_ARCH:-x64}" in
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 TARGET=arm64_win ;;
-      *) echo "link-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "link-stillfail.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
@@ -136,7 +137,7 @@ case "$PLATFORM" in
       tool_machine="$("$tool_cmd" -dumpmachine 2>/dev/null | tr -d '\r' || true)"
       case "$tool_machine" in
         "$WIN_TRIPLE"-*-windows-msvc) ;;
-        *) echo "link-stillfail.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
+        *) echo "link-stillfail.sh: STILLFAIL_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
       esac
     done
     CC_CMD="$CC"
@@ -206,6 +207,8 @@ trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} 2>/dev/null || true' 
 if [ "$USE_PREBUILT_BIN" = 1 ]; then
   RT="$STILLFAIL_PREBUILT_RT"
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
+elif [ "$PLATFORM" = windows ] && [ -n "$RT" ] && command -v cygpath > /dev/null 2>&1; then
+  RT="$(cygpath -m "$RT")"
 elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
@@ -223,7 +226,7 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
     PID_RT=$!
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
@@ -246,6 +249,8 @@ if [ "$USE_PREBUILT_BIN" = 1 ]; then
   else
     echo "link-stillfail.sh: using prebuilt $PLATFORM ($TARGET) staticlib ($LIB) and runtime ($RT)"
   fi
+elif [ "$PLATFORM" = windows ] && [ -n "$LIB" ] && command -v cygpath > /dev/null 2>&1; then
+  LIB="$(cygpath -m "$LIB")"
 elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$LIB" ]; then
   case "$PLATFORM" in
     windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
@@ -524,12 +529,22 @@ echo "link-stillfail.sh: [link], [link.$OS] and [link.$TARGET] of $(basename "$H
 case "$PLATFORM" in
   macos|ios-sim|ios)
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -Wl,-dead_strip
+    $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -lm -Wl,-dead_strip
     ;;
   linux)
+    # Safe ICF folds identical code sections when lld is available and PION_NO_ICF != 1 (else keep CC's default linker).
+    LINUX_ICF_FLAGS=""
+    if [ "${PION_NO_ICF:-0}" != 1 ] && command -v ld.lld > /dev/null 2>&1 &&
+      icf_probe=$(mktemp "${TMPDIR:-/tmp}/link-stillfail-icf.XXXXXX" 2> /dev/null); then
+      # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+      if printf 'int main(void){return 0;}\n' | $CC_CMD -fuse-ld=lld -Wl,--icf=safe -x c - -o "$icf_probe" > /dev/null 2>&1; then
+        LINUX_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"
+      fi
+      rm -f "$icf_probe"
+    fi
     # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)
     # shellcheck disable=SC2086
-    $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections
+    $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections $LINUX_ICF_FLAGS
     ;;
   windows)
     "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
@@ -537,10 +552,14 @@ case "$PLATFORM" in
   android)
     # (core_runtime's initializer named as stillfail_host_android.c calls it, core-init-sym.sh)
     set -- "$@" "$(sh "$SCRIPT_DIR/core-init-sym.sh" "$NM" "$LIB")"
+    ANDROID_ICF_FLAGS=""
+    if [ "${PION_NO_ICF:-0}" != 1 ]; then
+      ANDROID_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"
+    fi
     # The JNI library whole (invar's android_host.c's Java_dev_invar_* are reached only from Java), bound to its own
     # definitions (QBE addresses Pion's own globals PC-relatively), with no symbol left for the loader to find.
     # shellcheck disable=SC2086
-    $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections \
+    $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections $ANDROID_ICF_FLAGS \
       -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
     "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
     # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)

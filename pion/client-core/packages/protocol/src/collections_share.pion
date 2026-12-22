@@ -50,23 +50,57 @@ fn share_leaf(prev : base_codec::Json, next : base_codec::Json) -> base_codec::J
   if json_equal(prev, next) { prev } else { next }
 }
 
-/// Where in `old` (from `start` to `end_old`) each item's key is, by its key's text, where `spec` keys its items; none
-/// made where it does not.
-fn share_by_key(old : Array[base_codec::Json], start : Int, end_old : Int, spec : Option[KeyedSpec],
+/// Compare each component as key_text_of writes it. Missing fields count as null.
+/// Number tokens, arrays and objects can have different text even when json_equal holds.
+fn share_key_value(item : base_codec::Json, field : String) -> base_codec::Json {
+  match item {
+    base_codec::Json::Obj(fs) => {
+      let i = obj_find_key(fs, field)
+      if i >= 0 { return fs[i].1 }
+    }
+    _ => ()
+  }
+  base_codec::Json::Null
+}
+
+fn share_same_key(a : base_codec::Json, b : base_codec::Json, fields : Array[String]) -> Bool {
+  for field in fields {
+    let x = share_key_value(a, field)
+    let y = share_key_value(b, field)
+    if physical_equal(x, y) { continue }
+    // A nonfinite number has the same key text as null. Compare unusual tokens in either order.
+    if y is base_codec::Json::Num(n, repr) && !key_num_plain(n, repr) {
+      if key_text(x) != key_text(y) { return false }
+      continue
+    }
+    match x {
+      base_codec::Json::Str(s) => if !(y is base_codec::Json::Str(t) && s == t) { return false }
+      base_codec::Json::Bool(v) => if !(y is base_codec::Json::Bool(w) && v == w) { return false }
+      base_codec::Json::Null => if !(y is base_codec::Json::Null) { return false }
+      base_codec::Json::Num(v, r) if key_num_plain(v, r) => match y {
+        base_codec::Json::Num(w, t) if key_num_plain(w, t) => if v != w { return false }
+        _ => if key_text(x) != key_text(y) { return false }
+      }
+      _ => if key_text(x) != key_text(y) { return false }
+    }
+  }
+  true
+}
+
+/// A short range needs no index. Count the same old items even when there is no lookup.
+fn share_by_key(old : Array[base_codec::Json], start : Int, end_old : Int, end_new : Int, spec : Option[KeyedSpec],
   work : ShareWork) -> Option[Map[String, Int]] {
   match spec {
-    Some(s) => {
-      if s.key.length() == 0 {
-        return None
-      }
+    Some(s) if s.key.length() > 0 => {
+      work.shared += end_old - start
+      if end_old - start <= 8 || end_new == start { return None }
       let m : Map[String, Int] = Map::new()
       for i in start..<end_old {
         m.set(key_text_of(old[i], s.key), i)
-        work.shared += 1
       }
       Some(m)
     }
-    None => None
+    _ => None
   }
 }
 
@@ -84,7 +118,7 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
   work.same += start + items.length() - end_new
   if start == end_old && start == end_new { return prev }
   let item_spec = match spec { Some(s) => s.item; None => None }
-  let by_key = share_by_key(old, start, end_old, spec, work)
+  let by_key = share_by_key(old, start, end_old, end_new, spec, work)
   // (made only once what is kept differs from `prev`: until then each item kept is `old`'s at its place, and the
   // ones before are copied from it then)
   let mut out : Option[Array[base_codec::Json]] = None
@@ -95,7 +129,15 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
     // (where in `old` the item was, -1 where it was not)
     let j = match by_key {
       Some(m) => share_key_at(m, items[i], spec)
-      None => if i < old.length() { i } else { -1 }
+      None => match spec {
+        Some(s) if s.key.length() > 0 => {
+          // Map.set keeps the last occurrence of a duplicate key.
+          let mut at = end_old - 1
+          while at >= start && !share_same_key(old[at], items[i], s.key) { at -= 1 }
+          if at < start { -1 } else { at }
+        }
+        _ => if i < old.length() { i } else { -1 }
+      }
     }
     let kept = if j >= 0 { share_node(old[j], src[j], items[i], item_spec, work) } else { items[i] }
     if equal && !physical_equal(old[i], kept) {

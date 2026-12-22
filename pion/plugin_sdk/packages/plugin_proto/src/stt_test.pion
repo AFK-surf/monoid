@@ -67,7 +67,7 @@ test "stt: a session reaches out, opens its own sockets and says what it heard, 
   let http = Effect::HttpRequest(1L, "POST", "https://api.example.com/v1/x", [], "{}", "k", BODY_UTF8)
   let ws = Effect::WsConnect(2L, "wss://rt.example.com/listen?sample_rate=16000", "k")
   let said = Effect::EmitTranscript(3L, 0L, "你好", false)
-  for e in [http, ws, Effect::WsSend(4L, 1L, "AAEC", true), Effect::WsSend(5L, 1L, "{}", false), Effect::WsClose(6L, 1L), Effect::SetTimer(7L, 5L), said] {
+  for e in [http, ws, Effect::WsSend(4L, 1L, "AAEC", true, ""), Effect::WsSend(5L, 1L, "{}", false, ""), Effect::WsClose(6L, 1L), Effect::SetTimer(7L, 5L), said] {
     ck(pol(check_effect(m, OpClass::Stt, e)) == "ok", effect_kind(e) + " in a session")
   }
   for e in [
@@ -117,7 +117,7 @@ test "stt: bytes on the wire are standard base64, checked before they go" {
   }
   ck(pol(check_effect(m, OpClass::Stt, Effect::HttpRequest(1L, "POST", "https://api.example.com/v1/x", [], "Zg", "", BODY_BASE64))) == "http_body", "a body that is not base64")
   ck(pol(check_effect(m, OpClass::Stt, Effect::HttpRequest(1L, "POST", "https://api.example.com/v1/x", [], "x", "", "hex"))) == "http_body", "an unknown encoding")
-  ck(pol(check_effect(m, OpClass::Stt, Effect::WsSend(1L, 1L, "Zg", true))) == "ws_payload", "a binary message that is not base64")
+  ck(pol(check_effect(m, OpClass::Stt, Effect::WsSend(1L, 1L, "Zg", true, ""))) == "ws_payload", "a binary message that is not base64")
   // (the bound is on the bytes the request carries, not on their spelling)
   let big = StringBuilder::new()
   for _ in 0..<(MAX_HTTP_BODY / 3 + 1) {
@@ -133,7 +133,7 @@ test "stt: bytes on the wire are standard base64, checked before they go" {
   for _ in 0..<(MAX_WS_PAYLOAD / 3 + 1) {
     ws_big.write_string("AAAA")
   }
-  ck(pol(check_effect(m, OpClass::Stt, Effect::WsSend(1L, 1L, ws_big.to_string(), true))) == "ws_payload", "a binary message over the bound")
+  ck(pol(check_effect(m, OpClass::Stt, Effect::WsSend(1L, 1L, ws_big.to_string(), true, ""))) == "ws_payload", "a binary message over the bound")
   match effect_of_json(obj([("id", ji(1L)), ("kind", js("http")), ("method", js("GET")), ("url", js("https://a.example.com/")), ("bodyEncoding", js("gzip"))])) {
     Ok(_) => panic("an unknown encoding is read")
     Err(_) => ()

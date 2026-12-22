@@ -19,6 +19,7 @@ import "views"
 /// through, which only the numbered commit callback can advance. A missed generation,
 /// changed endpoint or authorization starts a new run and drops all its prefixes.
 struct PageEntryRun {
+  losses : Int64
   db_id : Int
   ws : String
   auth : Int
@@ -47,6 +48,7 @@ pub struct ChatPagesState {
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
   // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
+  pending_media : Array[(Int, Int64, base_codec::Json)]
   media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
@@ -69,6 +71,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     things_cards: Map::new(),
     things_probes: Map::new(),
     things_kept: Map::new(),
+    pending_media: [],
     media_kept: Map::new(),
     things_tick: 0,
     things_sql_reads: 0,
@@ -90,6 +93,7 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.things_probes.clear()
   self.things_kept.clear()
   self.media_kept.clear()
+  self.pending_media.clear()
   self.entry_runs.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
@@ -146,6 +150,10 @@ fn ChatPagesState::mark_things_card(
       self.things_cards.set(id, m)
     }
   }
+}
+
+fn ChatPagesState::update_things_card(self : ChatPagesState, lp_tkey : String, gen : Int, card : base_codec::Json) -> Unit {
+  for id in self.things_cards.keys() { match self.things_cards.get(id) { Some(m) if m.contains(lp_tkey) => m.set(lp_tkey, (gen, Some(card))); _ => () } }
 }
 
 fn ChatPagesState::forget_card_key(self : ChatPagesState, lp_tkey : String) -> Unit {
@@ -396,8 +404,8 @@ fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int
   })
 }
 
-/// Letters told or read (`LETTERS.items`: each by its own `n`) put into their log.
-fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base_codec::Json) -> Unit {
+/// Letters told or read (`LETTERS.items`: each by its own `n`) staged into their log inside an open burst.
+fn ClientCore::letters_put_in_burst(self : ClientCore, b : sql::Burst, st : String, th : Int, data : base_codec::Json) -> sql::SqlResult[Bool] {
   let items : Array[(Int, String)] = []
   match base_codec::json_get(data, "letters") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -411,13 +419,21 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
     _ => ()
   }
   if items.length() == 0 {
-    return
+    return sql::SqlResult::Ok(false)
   }
-  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    store::log_put_in_burst(b, "letter", st, th, items)
+  match store::log_put_letters_soon(b, st, th, items) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
+}
+
+/// Letters told or read (`LETTERS.items`: each by its own `n`) put into their log.
+fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base_codec::Json) -> Unit {
+  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    self.letters_put_in_burst(b, st, th, data)
   }) {
-    sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(true) => self.page_thread_changed(st, th)
+    _ => ()
   }
 }
 
@@ -431,25 +447,30 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
   if letters.length() == 0 {
     return
   }
-  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.letters_put(st, id, data)
+  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut changed = match self.letters_put_in_burst(b, st, id, data) {
+      sql::SqlResult::Ok(c) => c
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
     // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
     let held = match self.page_summary(st, id) {
       Some((s, _)) => s
-      None => return sql::SqlResult::Ok(())
+      None => return sql::SqlResult::Ok(changed)
     }
     if self.station_events(st) is Some(ev) {
       let last = j_int(held, "lettersLast")
+      let seen_n : Map[Int, Bool] = Map::new()
       for row in letters {
         let n = j_int(row, "n")
-        if n > 0 && n <= last { ev.revisions.moved(id) }
+        if n > 0 && (n <= last || seen_n.contains(n)) { ev.revisions.moved(id) }
+        if n > 0 { seen_n.set(n, true) }
       }
     }
     match thread_after_letters(held, letters) {
       Some(next) => if !present::cj_eq(next, held) {
-        match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
-          sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
-          sql::SqlResult::Err(_) => ()
+        match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(next)) {
+          sql::SqlResult::Ok(_) => changed = true
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
       }
       None => match self.station_events(st) {
@@ -457,8 +478,11 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
         None => ()
       }
     }
-    sql::SqlResult::Ok(())
-  })
+    sql::SqlResult::Ok(changed)
+  }) {
+    sql::SqlResult::Ok(true) => self.page_thread_changed(st, id)
+    _ => ()
+  }
 }
 
 /// A thread's summary after letters told of it (`thread-after.ts` `threadAfterLetters`): how many it has and how far
@@ -530,7 +554,11 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
       _ => ()
     }
   }
-  let bots = chat_connect_bots(agents, overview)
+  let shown : Array[views::ShownChatAgent] = []
+  for a in agents {
+    shown.push(views::shown_chat_agent(a))
+  }
+  let bots = chat_connect_bots(shown, overview)
   for b in self.slack_names_of(st) {
     bots.push(b)
   }
@@ -559,10 +587,15 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
   fn(text : String) -> base_codec::Json { views::md_for_origin(views::md_of(md, text, th, now), origin) }
 }
 
+fn PageEntryRun::usable(self : PageEntryRun, db : sql::Sql) -> Bool {
+  !db.is_closed() && !db.is_read_only() && self.db_id == db.id && self.losses == db.soon_rollback_count()
+}
+
 fn ClientCore::current_entry_run(self : ClientCore, st : String, th : Int) -> Option[PageEntryRun] {
   let key = st + "\u{1}" + th.to_string()
   match self.chat_page_reads.entry_runs.get(key) {
-    Some(run) if run.db_id == self.db.id && run.entry_gen == self.db.table_generation("entry") &&
+    Some(run) if !run.usable(self.db) => { self.chat_page_reads.entry_runs.remove(key); None }
+    Some(run) if run.entry_gen == self.db.table_generation("entry") &&
     run.ws == self.membership.station_workspace(st, fallback_ws=self.workspace) && run.auth == self.auth.workspace_auth_gen(run.ws) => Some(run)
     _ => None
   }
@@ -584,7 +617,8 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let auth = self.auth.workspace_auth_gen(ws)
   let entry_gen = self.db.table_generation("entry")
-  let run = PageEntryRun::{ db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  let run = PageEntryRun::{ losses: self.db.soon_rollback_count(), db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  if !run.usable(self.db) { return run }
   pages.entry_runs.set(key, run)
   if pages.entry_runs.length() > 16 {
     let mut oldest = key
@@ -717,7 +751,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     Ok(c) => c
     Err(ev) => return Some(ev)
   }
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, false) {
     Some(v) => v
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -737,6 +771,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.page_md(st, th),
     self.lang,
     self.cloud_origin,
+    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts, older=false) }),
   )
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
 }
@@ -754,7 +789,7 @@ fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : Stri
 /// all of it is here; none until its chat and its entries are. Of its entries alone (`page_things_merged`), never its
 /// letters.
 fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int, images : Bool) -> Option[(base_codec::Json, ThingsDrawn, Bool, base_codec::Json)] {
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, images) {
     Some(v) => v
     None => return None
   }
@@ -782,6 +817,16 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     Some(t) => t
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  let things = match drawn.things { Some(t) => t; None => return Some(protocol::CoreEvent::Waiting(id)) }
+  let gen = self.station_gen(st)
+  let need_cards : Array[String] = []
+  for pr in things.values().3 {
+    if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
+      let kept_key = link_preview_key(u)
+      if self.card_held_in_mem(st, kept_key).is_none() && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
+    }
+  }
+  let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
   let q = topic_text(topic, "q")
   let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
     let url = match base_codec::json_get(p, "url") {
@@ -796,8 +841,10 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     let lp_tkey = protocol::topic_key(lp_topic)
     self.chat_page_reads.deps.read(self.page_card_source(st, url))
     self.chat_page_reads.deps.read("cards:" + self.page_station(st))
-    let gen = self.station_gen(st)
-    let live_opt = self.card_now(st, kept_key)
+    let live_opt = match self.card_held_in_mem(st, kept_key) {
+      Some(c) => Some(c)
+      None => if self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
+    }
     let card_opt = match live_opt {
       Some(c) => {
         self.chat_page_reads.mark_things_card(id, lp_tkey, gen, Some(c))
@@ -842,10 +889,6 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
       _ => ()
     }
     out
-  }
-  let things = match drawn.things {
-    Some(t) => t
-    None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let v = present::chat_things_value(title, whole, things, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatThingsView", v), None))

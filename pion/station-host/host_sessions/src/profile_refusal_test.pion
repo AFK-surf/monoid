@@ -3,7 +3,7 @@ import "host_mesh"
 import "station_ops"
 
 fn pr_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "m@example.com", name: "M", role: role, workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "m@example.com", name: "M", role: role, workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
 }
 
 fn pr_json(text : String) -> base_codec::Json {

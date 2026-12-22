@@ -55,7 +55,7 @@ fn tlr_last_batches(ran : Array[String]) -> Int {
 
 fn tlr_entry_batches(ran : Array[String]) -> Int {
   let mut n = 0
-  for s in ran { if s == store::sql_history_entries_batch() { n += 1 } }
+  for s in ran { if s == store::sql_history_entries_batch() || s == store::sql_history_entry_spans_batch() { n += 1 } }
   n
 }
 

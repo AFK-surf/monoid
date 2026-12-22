@@ -16,6 +16,7 @@ import { hearLines } from "../src/ops/log.ts";
 import { Admin } from "../src/api/admin.ts";
 import { Events } from "../src/api/events.ts";
 import { screenSeen } from "../src/api/seen.ts";
+import { tellScreens } from "../src/services.ts";
 import { LoginPages } from "../src/logins/pages.ts";
 import type { InWorkspace } from "../src/store/rows.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
@@ -33,6 +34,7 @@ import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
 import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
 import { WindowsDesktop, screenBinary } from "../src/screens/win-desktop.ts";
+import { CaptureStrikes } from "../src/screens/android.ts";
 import { KEYS, WinInput } from "../src/screens/win-input.ts";
 import { type AudioFrame, CLIP_PNG_MAX, CLIP_TEXT_MAX, CURSOR_PNG_MAX, CURSOR_SHAPE, type Clip, type ClipType, type Frame, type ScreenAccess, type ScreenInput, type ScreenSource, type ScreenView, type ViewOptions, codecFor, cursorImageShape } from "../src/screens/source.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -2193,6 +2195,154 @@ test("a desktop whose capture ends while it is still there: said why, to be open
   await w.stream.write(frame(KIND.ack, ts8(2000)));
   assert.match((await rest(w.frames)).at(-1).ended, /^The picture stopped: the capture exited\./);
   await w.served;
+});
+
+test("an Android view whose capture ended with its device still there: finished with no word, the client opens it again", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => true, why: () => "scrcpy ended with 1" });
+  hub.add(source);
+  const v = await open(hub, member);
+  await v.stream.write(frame(KIND.ack, ts8(2000)));
+  const states = await rest(v.frames);
+  assert.equal(states.some((state) => "ended" in state), false);
+  await v.served;
+  assert.equal(source.views[0]!.closed, true);
+});
+
+test("an Android view whose captures ended again and again: said with its words, never gone", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => false, why: () => "scrcpy ended with 1: Caused by: encoder failed" });
+  hub.add(source);
+  const v = await open(hub, member);
+  await v.stream.write(frame(KIND.ack, ts8(2000)));
+  const ended = (await rest(v.frames)).at(-1).ended;
+  assert.notEqual(ended, "gone");
+  assert.match(ended, /scrcpy ended with 1: Caused by: encoder failed/);
+  await v.served;
+  assert.equal(source.views[0]!.closed, true);
+});
+
+test("a source that left the hub is gone to its view, whatever its capture says of itself", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => true });
+  const remove = hub.add(source);
+  const v = await open(hub, member);
+  remove();
+  assert.deepEqual((await rest(v.frames)).at(-1), { ended: "gone" });
+  await v.served;
+});
+
+test("a screen's owner is asked before a view opens: one it has just listed is opened, not refused", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const asked: string[] = [];
+  hub.finder(async (id) => {
+    asked.push(id);
+    hub.add(source);
+  });
+  const v = await open(hub, member);
+  assert.equal(v.answer.status, 200);
+  assert.deepEqual(asked, ["fake"]);
+  const none = await open(hub, member, undefined, "/admin/api/screens/other/view");
+  assert.equal(none.answer.status, 404);
+});
+
+test("a view whose client or station went while its screen was waited for: nothing is opened", async () => {
+  for (const how of ["the station stops", "the client leaves"]) {
+    const hub = new ScreenHub();
+    const source = new FakeSource();
+    hub.add(source);
+    let waited: AbortSignal | undefined;
+    hub.finder((_id, o) => {
+      waited = o.signal;
+      return new Promise<void>((resolve) => o.signal?.addEventListener("abort", () => resolve()));
+    });
+    const { conn, theirs } = await link();
+    const stream = await conn.openBi();
+    await writeLine(stream, { method: "POST", path: "/admin/api/screens/fake/view", headers: { "stillfail-lang": "en", "stillfail-build": "0.1.0" }, screen: { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true } });
+    const incoming = (await theirs.acceptBi())!;
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    const served = answerScreen(hub, incoming, heard.carry, head, member, () => true);
+    // (it is waiting for the screen's owner)
+    for (let i = 0; i < 50 && waited === undefined; i++) await Promise.resolve();
+    assert.ok(waited, how);
+    assert.equal(waited.aborted, false, how);
+    if (how === "the station stops") hub.close();
+    else conn.close(0, "gone");
+    await served;
+    assert.equal(waited.aborted, true, how);
+    assert.deepEqual(source.opened, [], how);
+  }
+});
+
+test("a source that waits for its device is given one deadline for its opening; the others are given none", async () => {
+  const hub = new ScreenHub();
+  const waits = new FakeSource("waits");
+  Object.assign(waits, { waits: true });
+  const plain = new FakeSource("plain");
+  hub.add(waits);
+  hub.add(plain);
+  await open(hub, member, undefined, "/admin/api/screens/waits/view");
+  await open(hub, member, undefined, "/admin/api/screens/plain/view");
+  assert.equal(typeof waits.opened[0]!.by, "number");
+  assert.equal(waits.opened[0]!.signal?.aborted, false);
+  assert.equal("by" in plain.opened[0]!, false);
+  assert.equal("signal" in plain.opened[0]!, false);
+});
+
+test("an opening whose client goes is stopped, and nobody is answered; the station stopping stops one too", async () => {
+  for (const who of ["client", "station"] as const) {
+    const hub = new ScreenHub();
+    let asked = () => {};
+    const opening = new Promise<void>((resolve) => (asked = resolve));
+    const waits = Object.assign(new FakeSource("waits"), {
+      waits: true,
+      open: (options: ViewOptions) => new Promise<ScreenView>((_, reject) => {
+        asked();
+        if (options.signal === undefined) return reject(new Error("given nothing that stops it"));
+        options.signal.addEventListener("abort", () => reject(new Error("stopped")));
+      }),
+    });
+    hub.add(waits);
+    const { conn, theirs } = await link();
+    const stream = await conn.openBi();
+    await writeLine(stream, { method: "POST", path: "/admin/api/screens/waits/view", headers: {}, screen: { codecs: ["h264"] } });
+    const incoming = (await theirs.acceptBi())!;
+    const said: Buffer[] = [];
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    const write = incoming.write.bind(incoming);
+    incoming.write = (b) => (said.push(b), write(b));
+    const served = answerScreen(hub, incoming, heard.carry, head, member, () => true);
+    await opening;
+    if (who === "client") await stream.reset(0);
+    else hub.close();
+    await served;
+    assert.deepEqual(said, [], who);
+  }
+});
+
+test("views of one device that end together are one end of its capture", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const strikes = new CaptureStrikes();
+  let at = 5_000;
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => strikes.strike(at, at - 100, 100) });
+  hub.add(source);
+  const a = await open(hub, member);
+  const b = await open(hub, member);
+  await a.stream.write(frame(KIND.ack, ts8(2000)));
+  await b.stream.write(frame(KIND.ack, ts8(2000)));
+  for (const v of [a, b]) {
+    assert.equal((await rest(v.frames)).some((state) => "ended" in state), false);
+    await v.served;
+  }
+  // (one end counted: two more are met, the third after them is not)
+  assert.deepEqual([10_000, 20_000, 30_000].map((t) => strikes.strike((at = t), t - 100, 100)), [true, true, false]);
 });
 
 test("a view ends when the client finishes, the source goes or has no more, the station stops, or the link breaks", async () => {
@@ -4714,6 +4864,39 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
   await zhOnline.return!();
   await enBack.return!();
 
+  // Who is told the screens, or goes on from what they were told, reads the list no more: whoever follows its devices only
+  // while they are asked for hears of it (nobody there: nobody is told).
+  {
+    let heard = 0;
+    const untell = hub.teller({ told: () => void heard++, first: () => null });
+    const told = new Events({
+      readers: { read: async () => '{"rows":[]}' } as any,
+      said: () => [], subscribe: () => () => {}, host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: () => false,
+      workspaces: () => [{ workspace: "ws-a", home: true }],
+      resumed: () => hub.told(),
+    });
+    const off = tellScreens(told, hub, fakeStore);
+    hub.changed();
+    assert.equal(heard, 0);
+    const first = (await told.open(viewerA, "en", false, [], [])).body as AsyncIterableIterator<Buffer>;
+    const since = await readId(first);
+    // (it has read nothing yet: it will ask for the list as it is shown)
+    assert.equal(heard, 0);
+    hub.changed();
+    assert.equal(heard, 1);
+    assert.deepEqual((await readEvent(first, "screens")).data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabA", "browser:fvA", "browser:login1"]);
+    await first.return!();
+    const back = (await told.open(viewerA, "en", false, [], [], since)).body as AsyncIterableIterator<Buffer>;
+    assert.equal(heard, 2);
+    await back.return!();
+    off();
+    hub.changed();
+    assert.equal(heard, 2);
+    untell();
+    hub.told();
+    assert.equal(heard, 2);
+  }
+
   // Joined workspace login tab: visible to ws-b, 404 to home ws-a, and LoginPages refuses cross-workspace key reuse.
   const joinedLoginTab = Object.assign(new FakeSource("browser:loginB"), { workspace: () => "ws-b", reload: async () => {} });
   const removeJoinedLogin = hub.add(joinedLoginTab);
@@ -4746,31 +4929,30 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     await assert.rejects(pages.open("machine:1", "https://example.com/auth", { workspace: null }), /another workspace/);
     pages.close("machine:1");
   }
+});
 
-  // Handover migration: legacy unscoped `screens\0en` in events.json is dropped and replaced with workspace-scoped refresh.
-  const handoverDir = mkdtempSync(join(tmpdir(), "events-handover-"));
-  const handoverFile = join(handoverDir, "events.json");
+/// What a stream of `viewer` coming back from before `events` (`n` 1, 2, ...) is told again, once a process takes up a
+/// handover holding them: the replay up to `replay-end`.
+async function replayedAfterHandover(events: { of?: string; to: Record<string, unknown>; data: unknown }[], viewer: Viewer): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "events-handover-"));
+  const file = join(dir, "events.json");
   try {
-    const legacyHanded = {
+    const at = Date.now();
+    writeFileSync(file, JSON.stringify({
       pid: 4242,
-      at: Date.now(),
+      at,
       log: {
         run: "abcd1234",
-        seq: 2,
+        seq: events.length,
         forgotten: 0,
-        events: [
-          { n: 1, to: { lang: "en" }, text: `id: abcd1234.1\nevent: screens\ndata: ${JSON.stringify({ screens: [{ id: "browser:tabA" }] })}\n\n`, at: Date.now(), of: "screens\0en" },
-        ],
+        events: events.map((e, i) => ({ n: i + 1, to: e.to, text: `id: abcd1234.${i + 1}\nevent: screens\ndata: ${JSON.stringify(e.data)}\n\n`, at, ...(e.of === undefined ? {} : { of: e.of }) })),
       },
       overviews: [],
-      last: { viewer: viewerA, lang: "zh" },
-      langs: ["zh", "en"],
-      shared: { rows: [], until: Date.now() + 60_000 },
-    };
-    writeFileSync(handoverFile, JSON.stringify(legacyHanded));
-    let refreshedLangs: string[] = [];
-    let events2!: Events;
-    events2 = new Events({
+      last: null,
+      langs: ["en"],
+      shared: { rows: [], until: at + 60_000 },
+    }));
+    const taken = new Events({
       readers: { read: async () => '{"rows":[],"scope":null}' } as any,
       said: () => [],
       subscribe: () => () => {},
@@ -4778,29 +4960,51 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
       jobLog: () => null,
       logNow: async () => null,
       sessionExists: () => false,
-      workspaces: () => [
-        { workspace: "ws-a", home: true },
-        { workspace: "ws-b", home: false },
-      ],
-      handover: { file: handoverFile, previous: { pid: 4242, gone: Promise.resolve() } },
-      refreshScreens: (langs) => {
-        refreshedLangs = langs;
-        events2.screens((lang) => {
-          const { browser, entries } = hub.listedEntries(lang);
-          return (v: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(fakeStore, v, e.source)).map((e) => e.data),
-          });
-        }, langs);
-      },
+      workspaces: () => [{ workspace: "ws-a", home: true }, { workspace: "ws-b", home: false }],
+      handover: { file, previous: { pid: 4242, gone: Promise.resolve() } },
     });
-    const resumedB = (await events2.open(viewerB, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
-    assert.deepEqual(refreshedLangs, ["en"]);
-    const gotB = await readEvent(resumedB, "screens");
-    assert.deepEqual(gotB.data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabB"]);
-    await resumedB.return!();
+    const body = (await taken.open(viewer, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
+    let replayed = "";
+    for (;;) {
+      const text = (await body.next()).value!.toString();
+      if (text.includes("event: missed\n")) assert.fail("the log handed over is gone on from");
+      if (text.includes("event: replay-end\n")) break;
+      replayed += text;
+    }
+    await body.return!();
+    return replayed;
   } finally {
-    rmSync(handoverDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const handoverViewerA: Viewer = { sub: "ua", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-a", home: true, device: "dev-a" };
+const handoverViewerB: Viewer = { sub: "ub", email: "b@example.com", name: "Bob", role: "member", workspace: "ws-b", home: false, device: "dev-b" };
+/// Each workspace's own screens, as a process now tells them (events.ts `screens`).
+const scopedScreens = [
+  { of: "screens\0en\0home", to: { lang: "en", sees: { ws: null } }, data: { screens: [{ id: "browser:homeA" }] } },
+  { of: "screens\0en\0ws-b", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:joinedB" }] } },
+];
+
+test("handover: a screens event kept under a key of no workspace (`screens\\0<lang>`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:oldKey" }] } }, ...scopedScreens];
+  const b = await replayedAfterHandover(handed, handoverViewerB);
+  assert.doesNotMatch(b, /oldKey/, "the old key is not replayed");
+  assert.match(b, /browser:joinedB/);
+  assert.doesNotMatch(b, /browser:homeA/, "nor another workspace's");
+  const a = await replayedAfterHandover(handed, handoverViewerA);
+  assert.doesNotMatch(a, /oldKey/);
+  assert.match(a, /browser:homeA/);
+  assert.doesNotMatch(a, /browser:joinedB/);
+});
+
+test("handover: a screens event told with no workspace (no `workspace`, no `sees`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en\0home", to: { lang: "en" }, data: { screens: [{ id: "browser:unscoped" }] } }, ...scopedScreens];
+  for (const [viewer, own, other] of [[handoverViewerA, "homeA", "joinedB"], [handoverViewerB, "joinedB", "homeA"]] as const) {
+    const replayed = await replayedAfterHandover(handed, viewer);
+    assert.doesNotMatch(replayed, /unscoped/, `${viewer.workspace}: the unscoped event is not replayed`);
+    assert.match(replayed, new RegExp(`browser:${own}`));
+    assert.doesNotMatch(replayed, new RegExp(`browser:${other}`));
   }
 });
 

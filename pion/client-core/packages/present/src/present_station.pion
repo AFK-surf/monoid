@@ -53,12 +53,12 @@ fn ps_profile_order(a : base_codec::Json, b : base_codec::Json) -> Int {
 }
 
 /// A stable O(N log N) bottom-up merge sort by `cmp` (`Array.prototype.sort` keeps equal items in input order).
-fn ps_stable_sort(xs : Array[base_codec::Json], cmp : (base_codec::Json, base_codec::Json) -> Int) -> Array[base_codec::Json] {
+fn ps_stable_sort[T](xs : Array[T], cmp : (T, T) -> Int) -> Array[T] {
   let n = xs.length()
-  let mut src : Array[base_codec::Json] = Array::with_capacity(n)
+  let mut src : Array[T] = Array::with_capacity(n)
   for i in 0..<n { src.push(xs[i]) }
   if n <= 1 { return src }
-  let mut dst : Array[base_codec::Json] = Array::with_capacity(n)
+  let mut dst : Array[T] = Array::with_capacity(n)
   for i in 0..<n { dst.push(xs[i]) }
   let mut width = 1
   while width < n {
@@ -236,6 +236,39 @@ pub fn present_overview(value : base_codec::Json, c : PresentClock, station : Op
   present_overview_inner(value, c, station, false)
 }
 
+fn overview_updates(us : Array[base_codec::Json], c : PresentClock) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<us.length() {
+    let u = if cj_string(us[i], "id") == Some("station") { cj_with(us[i], "name", base_codec::json_str("Station")) } else { us[i] }
+    out.push(present_software(u, c.lang))
+  }
+  base_codec::json_arr(out)
+}
+
+/// The caller has checked the whole overview. Keep its clock, but walk only the requested field.
+pub fn readable_station_part(raw : base_codec::Json, part : String, c : PresentClock) -> base_codec::Json {
+  let value = match part {
+    "updates" => match cj_get(raw, part) {
+      Some(base_codec::Json::Arr(us)) => overview_updates(us, c)
+      None => base_codec::json_arr([]) // Overview defaults this field.
+      _ => base_codec::Json::Null
+    }
+    "copies" => present_copies(cj_at(raw, part), c).unwrap_or(base_codec::Json::Null)
+    "logins" => cj_at(raw, part)
+    "machineLogins" => match cj_get(raw, part) {
+      Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
+        let profiles = cj_arr(raw, "profiles")
+        base_codec::json_arr(logins_offered_inner(ls, profiles, true))
+      }
+      Some(v) => v
+      None => if cj_is_obj(raw) { base_codec::json_arr([]) } else { base_codec::Json::Null }
+    }
+    _ => return base_codec::Json::Null
+  }
+  let shown = present_times(base_codec::json_obj([(part, value)]), c)
+  station_part_from_shown(shown, part, c)
+}
+
 fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : Option[String], fit_only : Bool) -> base_codec::Json {
   let mut v = value
   let permissions = match station {
@@ -258,29 +291,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     Some(x) => cj_with(v, "copies", x)
     None => cj_without(v, "copies")
   }
-  let decided = cj_at(v, "automaticDecisions")
-  if cj_is_obj(decided) {
-    let mut shown = decided
-    match cj_get(decided, "recent") {
-      Some(base_codec::Json::Arr(rs)) => {
-        let out : Array[base_codec::Json] = []
-        for i in 0..<rs.length() {
-          match cj_num(rs[i], "at") {
-            Some(at) => out.push(cj_with(rs[i], "stamp", if fit_only { present_stamp_unsaid(at, c) } else { present_stamp(at, c) }))
-            None => out.push(rs[i])
-          }
-        }
-        shown = cj_with(shown, "recent", base_codec::json_arr(out))
-      }
-      _ => ()
-    }
-    if cj_is_obj(cj_at(decided, "policy")) {
-      shown = cj_with(shown, "policy", po_archive_policy(cj_at(decided, "policy"), c))
-    }
-    v = cj_with(v, "automaticDecisions", shown)
-  }
+  // (a station from before still says its archive review: gone with it)
+  v = cj_without(v, "automaticDecisions")
   if cj_is_obj(cj_at(v, "archiving")) {
-    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), cj_at(v, "automaticDecisions"), c.lang))
+    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), c.lang))
   }
   match cj_get(v, "processes") {
     Some(base_codec::Json::Arr(ps)) => {
@@ -313,20 +327,18 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
   }
   match cj_get(v, "updates") {
     Some(base_codec::Json::Arr(us)) => {
-      let out : Array[base_codec::Json] = []
-      for i in 0..<us.length() {
-        let u = if cj_string(us[i], "id") == Some("station") { cj_with(us[i], "name", base_codec::json_str("Station")) } else { us[i] }
-        out.push(present_software(u, c.lang))
-      }
-      v = cj_with(v, "updates", base_codec::json_arr(out))
+      v = cj_with(v, "updates", overview_updates(us, c))
     }
     _ => ()
   }
   let profiles = match cj_get(v, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
+      let catalogs = if !fit_only && ps.length() >= 2 {
+        Some(ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() })
+      } else { None }
       let shown : Array[base_codec::Json] = Array::with_capacity(ps.length())
       for i in 0..<ps.length() {
-        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile(ps[i], c.lang) })
+        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile_core(ps[i], c.lang, true, catalogs~) })
       }
       let final_ps = if fit_only { shown } else { ps_stable_sort(shown, ps_profile_order) }
       v = cj_with(v, "profiles", base_codec::json_arr(final_ps))
@@ -335,7 +347,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     _ => []
   }
   match cj_get(v, "machineLogins") {
-    Some(base_codec::Json::Arr(ls)) => v = cj_with(v, "machineLogins", base_codec::json_arr(logins_offered(ls, profiles)))
+    Some(base_codec::Json::Arr(ls)) => {
+      let shown = if fit_only { logins_offered_for_fit(ls) } else { logins_offered(ls, profiles) }
+      v = cj_with(v, "machineLogins", base_codec::json_arr(shown))
+    }
     _ => ()
   }
   v
@@ -351,7 +366,12 @@ pub fn decorate_overview(value : base_codec::Json, c : PresentClock, station : O
   if !cj_is_obj(value) {
     return present_times(value, c)
   }
-  present_times(present_overview(value, c, station), c)
+  let pre = present_overview(value, c, station)
+  // (a station's accounts of one runtime share their catalogs: of several, each made beside the one before)
+  match cj_at(pre, "profiles") {
+    base_codec::Json::Arr(ps) => if ps.length() >= 2 { present_times_siblings(pre, c) } else { present_times(pre, c) }
+    _ => present_times(pre, c)
+  }
 }
 
 /// `#stationShownOf`'s `full`: a station's overview decorated and put through `Overview` (none where this core cannot
@@ -539,6 +559,21 @@ fn ps_string_of(v : Option[base_codec::Json], fallback : String) -> String {
     Some(base_codec::Json::Arr(_)) => ""
     Some(base_codec::Json::Obj(_)) => "[object Object]"
   }
+}
+
+/// All `station_profile_summary` reads beyond the overview, written out: two keys alike make the same summary of the
+/// same overview.
+pub fn station_profile_summary_key(s : StationInfo, by_id : Array[StationInfo], lang : String) -> String {
+  let one = fn(x : StationInfo) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_str(x.id), base_codec::json_str(x.name), base_codec::json_bool(x.online)])
+  }
+  let all : Array[base_codec::Json] = Array::with_capacity(by_id.length())
+  for x in by_id {
+    all.push(one(x))
+  }
+  base_codec::json_stringify(
+    base_codec::json_arr([base_codec::json_str(lang), base_codec::json_str(s.address), base_codec::json_bool(s.joined), one(s), base_codec::json_arr(all)]),
+  )
 }
 
 /// `stationProfileSummary`: a station's profiles by account kind (keys in their order, the others those needing a

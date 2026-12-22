@@ -10,6 +10,58 @@ import type { Passed, Places, Told } from "./export.ts";
 /// A pass, and whether the station has no chat of its own (a copy is taken back only into such a one).
 export type WorkPassed = Passed & { empty: boolean };
 
+/// What a pass spent its time on and counted, as the process says it beside its answer (builders_replica
+/// `pass_diag.pion`): whole milliseconds, counts, byte totals, flags and how the transcripts were looked at, never a
+/// path or a name. Telemetry alone (copies.ts's `replica.export` span and slow-pass line).
+export type ReplicaPassDiag = {
+  trMode: "none" | "sessions" | "sweep";
+  dbMs: number;
+  trDiscoverMs: number;
+  trSqlMs: number;
+  trPackMs: number;
+  writeMs: number;
+  foldMs: number;
+  gcMs: number;
+  trTrunc: boolean;
+  trResume: boolean;
+  trSealedHits: number;
+  trSealedCount: number;
+  trPackFailed: number;
+  trFilesPacked: number;
+  trBytesRead: number;
+  trChunksCached: number;
+  trChunksWritten: number;
+  trLooks: number;
+  trRowsAsked: number;
+};
+
+const DIAG_NUMBERS = ["dbMs", "trDiscoverMs", "trSqlMs", "trPackMs", "writeMs", "foldMs", "gcMs", "trSealedHits", "trSealedCount", "trPackFailed", "trFilesPacked", "trBytesRead", "trChunksCached", "trChunksWritten", "trLooks", "trRowsAsked"] as const;
+const DIAG_FLAGS = ["trTrunc", "trResume"] as const;
+
+/// A pass's diag as said, only what it may hold: each number whole, a safe integer (an OTLP int64) and not below 0
+/// (0 otherwise), each flag a boolean, the mode one of the three; nothing else of it is kept. None where none was said.
+export function cleanPassDiag(said: unknown): ReplicaPassDiag | undefined {
+  if (said === null || typeof said !== "object" || Array.isArray(said)) return undefined;
+  const d = said as Record<string, unknown>;
+  const mode = d.trMode === "sessions" || d.trMode === "sweep" ? d.trMode : "none";
+  const out: Record<string, unknown> = { trMode: mode };
+  for (const k of DIAG_NUMBERS) {
+    const n = d[k];
+    const whole = typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    out[k] = whole <= Number.MAX_SAFE_INTEGER ? whole : 0;
+  }
+  for (const k of DIAG_FLAGS) out[k] = d[k] === true;
+  return out as ReplicaPassDiag;
+}
+
+/// Each pass's diag, beside it rather than in it: what a pass is (its keys, what it serializes to) stays as it was.
+const passDiags = new WeakMap<WorkPassed, ReplicaPassDiag>();
+
+/// What `p` spent its time on, where its process said (a pass of the program; none of a test's own runner).
+export function passDiagOf(p: WorkPassed): ReplicaPassDiag | undefined {
+  return passDiags.get(p);
+}
+
 export type Asked =
   | { type: "places"; places: Places }
   | { type: "pass"; told: Told }
@@ -51,7 +103,7 @@ type Thread = {
 
 /// The work in the program (`--builder replica-export`).
 export function exportThread(o: RunnerOptions, binary?: string): Thread {
-  const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads", "--ipc-reuse-files"];
+  const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads", "--compact-disk-heads", "--ipc-reuse-files"];
   if (o.chunkBytes !== undefined) args.push("--chunk-bytes", String(o.chunkBytes));
   if (o.transcriptPassFiles !== undefined) args.push("--transcript-pass-files", String(o.transcriptPassFiles));
   if (o.transcriptPassBytes !== undefined) args.push("--transcript-pass-bytes", String(o.transcriptPassBytes));
@@ -93,7 +145,7 @@ export class ProgramRunner implements Runner {
   #begin(resolved?: string): Thread {
     if (this.#worker !== null) return this.#worker;
     const worker = this.#isDefaultStart ? exportThread(this.#o, resolved) : this.#start(this.#o);
-    worker.on("message", (m: { id: number; answer?: unknown; error?: string; cpuMs?: number }) => {
+    worker.on("message", (m: { id: number; answer?: unknown; error?: string; cpuMs?: number; diag?: unknown }) => {
       const w = this.#waiting.get(m.id);
       this.#waiting.delete(m.id);
       const told = (ok: boolean) => {
@@ -117,6 +169,8 @@ export class ProgramRunner implements Runner {
           return;
         }
         told(true);
+        const diag = cleanPassDiag(m.diag);
+        if (diag !== undefined && answer !== null && typeof answer === "object") passDiags.set(answer, diag);
         w.resolve(answer);
       } else {
         told(true);

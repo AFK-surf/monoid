@@ -341,6 +341,11 @@ export function taskRowsOf(given: StationRows): Map<string, { kind: string; json
   return rows;
 }
 
+const hasSchema = (db: DatabaseSync, type: string, name: string) =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?").get(type, name) !== undefined;
+const removedRevSql = (name: string) =>
+  `CREATE INDEX IF NOT EXISTS ${name}_removed_rev ON ${name} (rev) WHERE removed = 1`;
+
 /// An index Comma keeps a copy of: rows numbered by `rev` within an `epoch`, a row gone leaving a tombstone until
 /// every connection's Comma holds it.
 export class RevIndex {
@@ -366,10 +371,12 @@ export class RevIndex {
     this.#db = db;
     this.#name = name;
     this.ready = ready;
+    if (hasSchema(db, "table", name) && hasSchema(db, "index", name + "_rev")) return;
     db.exec(`
       CREATE TABLE IF NOT EXISTS ${name} (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL,
         json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS ${name}_rev ON ${name} (rev);`);
+      CREATE INDEX IF NOT EXISTS ${name}_rev ON ${name} (rev);
+      ${removedRevSql(name)};`);
   }
 
   invalidateCache(): void {
@@ -401,12 +408,35 @@ export class RevIndex {
   #guardPrunes(): void {
     if (this.#guarded) return;
     const name = this.#name;
-    this.#db.exec(`CREATE TRIGGER IF NOT EXISTS ${name}_pruned AFTER DELETE ON ${name}
-      WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${name}.pruned'), 0)
-      BEGIN
-        INSERT INTO meta (key, value) VALUES ('${name}.pruned', CAST(OLD.rev AS TEXT))
-          ON CONFLICT (key) DO UPDATE SET value = excluded.value;
-      END;`);
+    const db = this.#db;
+    if (hasSchema(db, "trigger", name + "_pruned") && hasSchema(db, "index", name + "_removed_rev")) {
+      this.#guarded = true;
+      return;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // Both indexes share the schema version. Neither DDL changes rowids, but an earlier VACUUM may have.
+      const before = readSchemaVersion(db);
+      const saved = hasSchema(db, "table", "comma_stats_age_progress")
+        ? db.prepare("SELECT schema_version FROM comma_stats_age_progress WHERE id = 1").get()?.schema_version
+        : undefined;
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${name}_pruned AFTER DELETE ON ${name}
+        WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${name}.pruned'), 0)
+        BEGIN
+          INSERT INTO meta (key, value) VALUES ('${name}.pruned', CAST(OLD.rev AS TEXT))
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+        END;`);
+      db.exec(removedRevSql(name));
+      const after = readSchemaVersion(db);
+      if (after !== before && saved === before) {
+        noteOwnWrite(db, () => db.prepare("UPDATE comma_stats_age_progress SET schema_version = ? WHERE id = 1").run(after));
+      }
+      db.exec("COMMIT");
+      if (this.#cacheSchemaVersion === before) this.#cacheSchemaVersion = after;
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
     this.#guarded = true;
   }
 
@@ -1406,6 +1436,23 @@ export class IndexSync {
 
   close(): void { this.#index.gone(this.#token); }
 }
+
+/// What Comma's answer `held` to the page `page` says of its copy. A probe (`probePage`) only asks. Any other page must
+/// leave Comma holding at least its `through` in its epoch (`advanced`): a reset is applied whole, so a reset not taken is
+/// `stuck`, as is a page Comma answers by holding exactly where it began; sending either again changes nothing (a peer
+/// answering every page `{}` would be sent the first page for ever). Holding less, or another epoch, is `behind`: Comma
+/// may rebuild its copy once, after which the page from what it holds goes.
+type PageProgress = "probe" | "advanced" | "behind" | "stuck";
+
+export function indexPageAdvanced(page: Page, held: Held): PageProgress {
+  if (!page.reset && page.through <= page.since) return "probe";
+  if (held.epoch === page.epoch && held.through >= page.through) return "advanced";
+  if (page.reset || (held.epoch === page.epoch && held.through === page.since)) return "stuck";
+  return "behind";
+}
+
+/// Pages in a row Comma may answer `behind` before the sending ends, until one advances or Comma holds all.
+export const INDEX_BEHIND_MOST = 2;
 
 /// Comma's answer to a page, or null when it is not one.
 export function heldFrom(result: unknown): Held | null {

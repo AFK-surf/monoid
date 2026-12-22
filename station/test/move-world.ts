@@ -99,7 +99,7 @@ export const ANSWER_MS = 30_000;
 /// Stations of workspace "ws" (each its own Rig, its connects and its moves); A has the Slack connects cl and gpt.
 /// `answerMs`: each request between them fails as mesh/peer.ts fails it when its answer did not come within ANSWER_MS
 /// on the test's clock (the station asked goes on with it).
-export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?: { files?: number; bytes?: number } } = {}) {
+export function world(ids: string[] = [A, B], o: { seedA?: string; answerMs?: boolean; packMost?: { files?: number; bytes?: number } } = {}) {
   const t = testClock();
   const stations = new Map<string, Station>();
   const roster = ids.map((id) => ({ id, name: id.slice(0, 1).toUpperCase() }));
@@ -111,7 +111,7 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
   /// the answers' bounds reads.
   const heard: { from: string; to: string; method: string; name?: string; at: number; answered: number | null; failed: string | null }[] = [];
   const make = (id: string): Station => {
-    const rig = new Rig({ place: { workspace: WS, station: id }, workspaces: [WS], fileStore: true, clock: t.clock });
+    const rig = new Rig({ place: { workspace: WS, station: id }, workspaces: [WS], fileStore: true, clock: t.clock, ...(id === A && o.seedA ? { seedDb: o.seedA } : {}) });
     const st = { id, rig, up: true, on: true, holds: 0, jobs: [], started: [], free: 1e15, sized: [], fails: new Set<string>(), onFail: null, jobsRead: 0, ...(o.packMost !== undefined ? { packMost: o.packMost } : {}) } as unknown as Station;
     st.bus = new PeerBus({ sleep: async () => {} });
     st.bus.attach(async (to, ws, request) => {
@@ -184,7 +184,10 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
             // (one started while its chat is away from this station says so: never meant to be)
             st.started.push(`${j.session}#${j.name}@${j.cwd}${rig.store.handedTo(j.session) !== null ? " (its chat away)" : ""}`);
           },
-          stopNamed: async (s, n) => void (st.jobs = st.jobs.filter((j) => !(j.session === s && j.name === n))),
+          stopNamed: async (s, n) => {
+            st.jobs = st.jobs.filter((j) => !(j.session === s && j.name === n));
+            return {};
+          },
         },
         profiles: () => rig.raw.profiles,
         machineSignedIn: () => st.machineSignedIn !== false,
@@ -261,7 +264,7 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
     st.git = async (dir: string, args: string[]) => (await st.gitting?.(args), execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: gitEnv(rig.dir), stdio: ["ignore", "pipe", "pipe"] }).trim());
     st.moves = st.make();
     const routes = moveRoutes({
-      scheduler: { busy: () => st.moves.scheduler.busy(), last: (ws: string) => st.moves.scheduler.last(ws), plan: (ws: string, to: string) => st.moves.scheduler.plan(ws, to), planShown: (ws: string, to: string) => st.moves.scheduler.planShown(ws, to), held: (ws: string, to: string) => st.moves.scheduler.held(ws, to), stopped: () => st.moves.scheduler.stopped(), move: (...a: Parameters<Moves["scheduler"]["move"]>) => st.moves.scheduler.move(...a), back: (...a: Parameters<Moves["scheduler"]["back"]>) => st.moves.scheduler.back(...a), stopTurn: (by: string | null) => st.moves.scheduler.stopTurn(by), stopping: () => st.moves.scheduler.stopping(), current: () => st.moves.scheduler.current() } as Json,
+      get scheduler() { return st.moves.scheduler; },
       order: () => st.moves.modules.map((m) => m.id), home: () => WS, here: () => id, rig: () => false,
       station: (_ws, v) => (roster.some((r) => r.id === v || r.name === v) ? { id: roster.find((r) => r.id === v || r.name === v)!.id, tasks: false } : null),
       refusal: (ws, s, lang) => st.moves.refusal(ws, s, lang),
@@ -350,8 +353,8 @@ export const homeThread = (st: Station, key: string) => st.rig.store.homeChat(ke
 /// worktree of one of them in every sixth chat's room, 400 at most (as git leaves them, without git).
 /// `git`: the clones and worktrees made by git, each clone's remote a bare repository of the test's (what a move of
 /// them runs); else only the files git would leave, which a plan reads.
-export function officeShape(n: number, o: { git?: boolean } = {}) {
-  const w = world();
+export function officeShape(n: number, o: { git?: boolean; seed?: { db: string; dir: string; keys: readonly string[] } } = {}) {
+  const w = world([A, B], o.seed ? { seedA: o.seed.db } : {});
   const a = w.get(A);
   for (let k = 0; k < 6; k++) a.rig.raw.profiles.push({ id: `p${k}`, runtime: "claude", home: `homes/p${k}`, share: { id: `sh-p${k}` } });
   for (let k = 0; k < 3; k++) a.rig.raw.connects.push({ id: `sl${k}`, slack: { botName: `bot ${k}` }, bind: { runtime: "claude" } });
@@ -359,18 +362,29 @@ export function officeShape(n: number, o: { git?: boolean } = {}) {
   const profiles = ["cc", "p0", "p1", "p2", "p3", "p4", "p5", "cx", "mine"];
   const live = Math.round((n * 149) / 2384);
   const keys: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const ts = `${1700000000 + i}.000100`;
-    const connect = ["cl", "cl", "cl", "sl0", "sl1", "sl2", "gpt"][i % 7]!;
-    const key = `${connect}:C1:${ts}`;
-    const profile = profiles[i % profiles.length]!;
-    store.insertSession({ key, connect, runtime: "claude", profile, workspace: join(a.rig.dir, "sessions", `s${i}`, "workspace"), token: `office${i}`, createdAt: 1, lastActiveAt: 1, ws: i % 2 === 0 ? null : WS });
-    const t = store.openThread("slack:T1", "C1", ts, null, "p@x");
-    store.joinThread(t.id, key, connect);
-    for (let m = 0; m < 3; m++) store.insertMessage({ thread: t.id, ts: `${1700000000 + i}.00010${m}`, authorKind: "person", author: "U1", text: "hi" });
-    store.ranIn(key, `run-${i}`, profile);
-    if (i >= live) store.setArchived(key, true, MANUAL);
-    keys.push(key);
+  if (o.seed) {
+    keys.push(...o.seed.keys);
+    const moved = store.db.prepare("UPDATE sessions SET workspace = replace(workspace, ?, ?)").run(o.seed.dir, a.rig.dir);
+    assert.equal(moved.changes, n);
+  } else {
+    store.db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;");
+    try {
+      for (let i = 0; i < n; i++) {
+        const ts = `${1700000000 + i}.000100`;
+        const connect = ["cl", "cl", "cl", "sl0", "sl1", "sl2", "gpt"][i % 7]!;
+        const key = `${connect}:C1:${ts}`;
+        const profile = profiles[i % profiles.length]!;
+        store.insertSession({ key, connect, runtime: "claude", profile, workspace: join(a.rig.dir, "sessions", `s${i}`, "workspace"), token: `office${i}`, createdAt: 1, lastActiveAt: 1, ws: i % 2 === 0 ? null : WS });
+        const t = store.openThread("slack:T1", "C1", ts, null, "p@x");
+        store.joinThread(t.id, key, connect);
+        for (let m = 0; m < 3; m++) store.insertMessage({ thread: t.id, ts: `${1700000000 + i}.00010${m}`, authorKind: "person", author: "U1", text: "hi" });
+        store.ranIn(key, `run-${i}`, profile);
+        if (i >= live) store.setArchived(key, true, MANUAL);
+        keys.push(key);
+      }
+    } finally {
+      store.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    }
   }
   for (let k = 0; k < 6; k++) a.jobs.push({ id: `A-job-${k}`, session: keys[k]!, name: `dev${k}`, cwd: join(a.rig.dir, "sessions", `s${k}`, "workspace"), command: "npm run dev" } as Json);
   const run = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: gitEnv(a.rig.dir), stdio: ["ignore", "pipe", "pipe"] });

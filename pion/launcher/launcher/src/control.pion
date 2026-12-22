@@ -1,0 +1,111 @@
+import "json"
+
+fn failure(w : World, s : State, why : String) -> Unit {
+  retry_switch(s, now())
+  let _ = put(s.c.run + "handoff-failed", why + "\n")
+  event(w, s, "handoff_failed", "\"reason\":" + quote(shorten(why, 240)))
+}
+
+fn abandon_reason(a : Child, why : String) -> String {
+  if why == "" { return "hung" }
+  if a.reason != "" { return a.reason }
+  if a.ready != never { return "take_timeout_" + missing(a) }
+  if a.start_phase != "" { "ready_timeout_" + a.start_phase } else { "ready_timeout" }
+}
+
+fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
+  if a.ending { return }
+  a.ending = true
+  a.killed = true
+  a.reason = abandon_reason(a, why)
+  a.by = t + s.times.kill_grace
+  if why != "" && (a.handed || s.next.id == a.id) {
+    failure(w, s, why)
+    if a.handed { s.rollback_at = t + s.times.rollback }
+  }
+  let _ = terminate(a.id, 1)
+}
+
+fn startup_phase_rank(phase : String) -> Int {
+  match phase {
+    "lock" => 1
+    "schema" => 2
+    "actors" => 3
+    "sessions" => 4
+    "doors" => 5
+    _ => 0
+  }
+}
+
+fn advance_starting(s : State, a : Child, t : Int64, phase : String) -> Bool {
+  if a.id != s.current.id || s.next.id == a.id || a.ending || a.ready != never { return false }
+  let rank = startup_phase_rank(phase)
+  if rank <= a.start_rank { return false }
+  a.start_rank = rank
+  a.start_phase = phase
+  let max_ms = if s.times.ready_max >= s.times.ready { s.times.ready_max } else { s.times.ready }
+  let cap = a.started + max_ms
+  let next_by = earlier(t + s.times.ready, cap)
+  if next_by > a.by { a.by = next_by }
+  true
+}
+
+fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit {
+  if yes(v, "ready") {
+    if a.ready == never && !a.ending {
+      ready(s, a, t, str(v, "version"))
+      route_current(s)
+      info(engine_label(a.engine.kind) + " " + a.id.to_string() + " ready (version " + a.version + ")")
+    }
+  } else if str(v, "starting") != "" {
+    let _ = advance_starting(s, a, t, str(v, "starting"))
+  } else if str(v, "serving") != "" {
+    let port = num(v, "port")
+    if port >= 0 && port <= 65535 {
+      if str(v, "serving") == "admin" { a.admin = port }
+      if str(v, "serving") == "mcp" { a.mcp = port }
+      if a.id == s.current.id { route_current(s) }
+    }
+  } else if yes(v, "heartbeat") {
+    if s.times.heartbeat > 0L { a.heartbeat = t + s.times.heartbeat }
+    a.extended = false
+    if s.current.id == a.id { heartbeat_notice(w, s, t) }
+  } else if yes(v, "taking") {
+    if !a.ending && a.ready != never && !a.taken { a.by = t + s.times.take }
+  } else if json::obj_get(v, "carry").is_some() {
+    if a.id == s.retiring.id && s.current.fd > 2 {
+      s.current.outgoing = s.current.outgoing + "{\"op\":\"carried\",\"carried\":" + json::stringify(get(v, "carry")) + "}\n"
+      flush(s.current)
+    }
+  } else if a.id == s.current.id && !s.stopping {
+    if str(v, "failed") != "" && !a.taken {
+      a.reason = "take_failed_reported"
+      abandon(w, s, a, t, "did not take over: " + str(v, "failed"))
+    } else if yes(v, "sleep") { stop(s, t, 42) }
+    else if yes(v, "finished") { stop(s, t, 0) }
+    else if yes(v, "restartFront") && s.next.id == 0 && s.retiring.id == 0 {
+      restart_front(w,s)
+    } else if json::as_str(get(v, "drained")).is_some() {
+      let _ = put(s.c.run + "drained", str(v, "drained") + "\n")
+      s.drained = t + s.times.drained
+    } else if str(get(v, "installer"), "script") != "" { install(w, s.c, get(v, "installer")) }
+  }
+  publish(w, s)
+}
+
+fn receive(w : World, s : State, a : Child, buf : Ptr) -> Unit {
+  if a.fd <= 2 { return }
+  flush(a)
+  let mut reads = 0
+  while reads < 64 {
+    let n = read_fd(a.fd, buf, 16384)
+    if n < 0 { break }
+    if n == 0 {
+      let _ = close_fd(a.fd)
+      a.fd = -1
+      break
+    }
+    for line in feed(a, bytes_from_ptr(buf, n).to_string()) { said(w, s, a, now(), parse(line)) }
+    reads = reads + 1
+  }
+}

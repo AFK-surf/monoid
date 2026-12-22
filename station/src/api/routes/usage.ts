@@ -42,7 +42,7 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill", "skillGone", "fileGone", "badName"].map((k) => `station.refused.memory.${k}`));
 
 /// A page's write of the memory (share/memory.ts `edit`, `create`, `remove`) answered: a Refused with its code only for
 /// this route's own (MEMORY_KEYS), the rest, as `input`'s, text alone.
@@ -303,6 +303,54 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
               if (oldest !== undefined) etagCache.delete(oldest);
             }
             etagCache.set(cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig });
+          }
+        }
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
+        return { ...ans, headers: { ...ans.headers, etag: tag } };
+      }
+      return ans;
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/usage\/recap\/?$/,
+    handle: async (r: Request): Promise<Answer> => {
+      const year = cursorInteger(r, "year");
+      if (year === null || year < 2000n || year > 2100n) throw new Refused(400, "invalid recap year");
+      const tz = number(r, "tz") ?? 0n;
+      const clamped = tz < -1440n ? -1440n : tz > 1440n ? 1440n : tz;
+      const isReading = reading();
+      const extra = `recap\0${r.lang}\0${String(year)}\0${String(clamped)}\0${isReading ? "1" : "0"}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+
+      const beforeDbSig = store ? store.usageDbSig() : null;
+      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      if (beforeDbSig !== null && beforeAuxSig !== null) {
+        const cached = etagCache.get(cacheKey);
+        if (
+          cached !== undefined &&
+          cached.dbSig === beforeDbSig &&
+          cached.auxSig === beforeAuxSig &&
+          matchesIfNoneMatch(r.headers, cached.etag)
+        ) {
+          return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+        }
+      }
+
+      const ans = await read(r, "usageRecap", {
+        lang: r.lang,
+        year: String(year),
+        tz: String(clamped),
+        reading: isReading,
+        viewer: r.viewer,
+      });
+      if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
+        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        if (beforeDbSig !== null && beforeAuxSig !== null && store) {
+          const afterDbSig = store.usageDbSig();
+          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
+            keepRecent(etagCache, cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig }, USAGE_ETAG_CACHE_CAP);
           }
         }
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };

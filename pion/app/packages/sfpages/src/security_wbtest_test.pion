@@ -1377,7 +1377,7 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
     let t = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed")
     t.run_for(ui::move_most_ms)
     if !(drawn_whole(t, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1451: " + at) }
-    if !(t.find("建议在下方移除旧的 still.fail 设备并停用当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
+    if !(t.find("建议在下方移除旧的 still.fail 设备并停用或卸载当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
     if !(t.query(.Button, label="查看迁移指引") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1453: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1455: " + at + ": " + faults.join(" | ")) }
@@ -1390,11 +1390,11 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
     t.run_for(ui::move_most_ms)
 
     // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
-    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("MBUI_PRODUCT", "monoid")])
+    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("STILLFAIL_PRODUCT", "monoid")])
     m.run_for(ui::move_most_ms)
     if !(drawn_whole(m, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1467: " + at + " monoid") }
     if !(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1468: " + at + " monoid") }
-    if !(m.find("停用当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
+    if !(m.find("停用或卸载当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
     if !(m.query(.Button, label="查看迁移指引") is Option::None) { panic("assertion failed at security_wbtest.mbt:1470: " + at + " monoid") }
     let m_faults = m.audit()
     if !(m_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1472: " + at + " monoid: " + m_faults.join(" | ")) }
@@ -1882,7 +1882,7 @@ test "安全, at each width and with either hand: a return waiting for stations,
     for said in ["升级安全模式", "升级后不会再分叉，成员角色保持一致", "还有 2 台 station 未升级"] {
       if !(drawn_whole(t, said)) { panic("return waiting: no " + said + " at " + at) }
     }
-    for unsaid in ["NOTE", "以下 2 台 station 更新后即可开始升级", "等待 station Maple：请将它更新到最新版本并保持在线"] {
+    for unsaid in ["NOTE", "以下 2 台 station 就绪后即可开始升级", "等待 station Maple：请将它更新到最新版本并保持在线"] {
       if t.find(unsaid) is Some(_) { panic("return waiting: " + unsaid + " on the page at " + at) }
     }
     if t.query(.Button, label="升级安全模式").is_some() { panic("return waiting: a button at " + at) }
@@ -1892,9 +1892,10 @@ test "安全, at each width and with either hand: a return waiting for stations,
     (match tap_words(t, "还有 2 台 station 未升级") { Ok(v) => v, Err(e) => panic((e).to_string()) })
     t.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("return waiting: no dialog at " + at) }
-    for said in ["NOTE", "以下 2 台 station 更新后即可开始升级", "Maple", "Cedar", "0.1.14900 → 0.1.15180", "离线", "离线 · 上线后更新，或在其页面移除", "开启自动更新", "全部开启自动更新", "全部更新"] {
+    for said in ["NOTE", "以下 2 台 station 就绪后即可开始升级", "Maple", "Cedar", "0.1.14900 → 0.1.15180", "当前离线，上线后可更新", "开启自动更新", "全部开启自动更新", "全部更新"] {
       if !(drawn_whole(t, said)) { panic("return dialog: no " + said + " at " + at) }
     }
+    if drawn_whole(t, "离线") { panic("return dialog: unexpected duplicate 离线 label at " + at) }
     let dlg_faults = t.audit()
     if !(dlg_faults.is_empty()) { panic("return dialog: " + at + ": " + dlg_faults.join(" | ")) }
     let update = fn(st : String) { ("software.update", o([("station", s(st)), ("id", s("station"))])) }

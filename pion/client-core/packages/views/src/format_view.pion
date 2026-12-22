@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "markdown"
 import "regex"
+import "words"
 
 let fv_day_ms : Int64 = 86400000.to_int64()
 let fv_min_ms : Int64 = 60000.to_int64()
@@ -171,13 +172,27 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
 
 // ---------------------------------------------------------------------------
 // Compact Markdown AST (`client/core-ts/src/markdown.ts` `Md` format)
-// Powered by `AFK-surf/pion-packages` `markdown-v0.3.0` (full CommonMark + GFM).
+// Powered by `AFK-surf/pion-packages` `markdown-v0.6.0` (full CommonMark + GFM).
 // ---------------------------------------------------------------------------
+
+/// Markdown keeps station and member addresses without turning them into chat previews or cards.
+/// A link with a Markdown title (`[@Ana](mailto:ana@example.com "title")`) is NOT a member mention.
+fn md_link_to(href : String, title~ : String = "", label~ : String = "", origin~ : String = "") -> Option[base_codec::Json] {
+  match words::station_of_ref(href, origin~) {
+    Some(station) => Some(base_codec::json_obj([("station", base_codec::json_str(station))]))
+    None =>
+    if title == "" && words::is_member_ref(label, href) {
+      Some(base_codec::json_obj([("member", base_codec::json_bool(true))]))
+    } else {
+      link_to(href, origin~)
+    }
+  }
+}
 
 /// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
 /// `refLinks.ts` `linkTo`).
-fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String) -> base_codec::Json {
-  match link_to(href) {
+fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String, title~ : String = "", label~ : String = "") -> base_codec::Json {
+  match md_link_to(href, title~, label~) {
     Some(to) => af.push(("to", to))
     None => ()
   }
@@ -306,7 +321,7 @@ struct MdFrame {
   /// Where among `children` the links found bare in the words stand (no link written as one: `md_line_paragraphs`).
   auto_links : Array[Int]
   /// A code block's words' place in the text read (`[start, end)`), and whether it is fenced (`md_spans.pion`).
-  code_at : (Int, Int)
+  mut code_at : (Int, Int)
   fenced : Bool
 }
 
@@ -419,7 +434,7 @@ fn md_push_child(stack : Array[MdFrame], root : Array[base_codec::Json], node : 
 }
 
 /// Parse Markdown into the compact `Md` JSON tree (`client/core-ts/src/markdown.ts`)
-/// backed by official `markdown-v0.3.0` with explicit `TagEnd` whitelist, task lists,
+/// backed by official `markdown-v0.6.0` with explicit `TagEnd` whitelist, task lists,
 /// GFM table align/md/csv, file path attrs (`paths.ts`), and bare links (`bareLinks.ts`).
 /// Whether `ev` is a block's words (`inlinesOf`'s tokens).
 fn md_inline_event(ev : markdown::Event) -> Bool {
@@ -487,7 +502,8 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
     match ev {
       markdown::Event::Start(tag) => match tag {
         markdown::Tag::Emphasis | markdown::Tag::Strong | markdown::Tag::Strikethrough | markdown::Tag::Link(_, _, _, _) | markdown::Tag::Image(_, _, _, _) => ()
-        markdown::Tag::Paragraph | markdown::Tag::Heading(_) => ms_block_at(ms, events[i].start, events[i].end)
+        markdown::Tag::Paragraph => ms_block_at(ms, events[i].start, events[i].end)
+        markdown::Tag::Heading(_) => ms_heading_at(ms, events[i].start, events[i].end)
         markdown::Tag::Table(_) => {
           ms_off(ms)
           table_line = ms_line(ms, events[i].start)
@@ -531,7 +547,9 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
             }
             let attrs = if lang_s.length() > 0 { Some(base_codec::json_obj([("lang", base_codec::json_str(lang_s))])) } else { None }
             let fenced = kind is markdown::CodeBlockKind::Fenced(_)
-            stack.push(md_new_frame("pre", attrs=attrs, is_code_block=true, code_at=(events[i].start, events[i].end), fenced=fenced))
+            // (where its words stand: its first words' place, set as they come (`Text`), never the block's own, which
+            // spans its fences)
+            stack.push(md_new_frame("pre", attrs=attrs, is_code_block=true, code_at=(-1, -1), fenced=fenced))
           }
           markdown::Tag::List(start_opt) => {
             let attrs = match start_opt {
@@ -658,11 +676,12 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 if !md_has_scheme(frame.link_href) || md_drive(frame.link_href) {
                   md_push_path_attrs(af, dec_href)
                 }
-                let plain_trimmed = md_sb_text(frame.link_plain).trim()
+                let plain = md_sb_text(frame.link_plain)
+                let plain_trimmed = plain.trim()
                 if plain_trimmed == frame.link_href || plain_trimmed == dec_href {
                   af.push(("bare", base_codec::json_bool(true)))
                 }
-                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href)])
+                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href, title=frame.link_title, label=plain)])
               } else if frame.tag == "li" {
                 match frame.task_checked {
                   Some(chk) => base_codec::json_arr([
@@ -730,6 +749,9 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         if stack.length() > 0 {
           let top = stack[stack.length() - 1]
           if top.is_code_block {
+            if top.code_at.0 < 0 {
+              top.code_at = (events[i].start, events[i].end)
+            }
             md_sb_write(top.code_buf, md_unmark(prep, t, true))
           } else if md_image_at(stack) >= 0 {
             let img = stack[md_image_at(stack)]

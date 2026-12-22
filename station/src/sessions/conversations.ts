@@ -14,6 +14,7 @@ import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
 import { type Attachment, type MessageRow, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import type { Actor, DeclaredState } from "./actor.ts";
+import { validateMbuiAttachment } from "./mbui-validate.ts";
 import {
   type Args,
   MAX_WAIT_SECONDS,
@@ -44,7 +45,6 @@ import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
-import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
@@ -188,6 +188,7 @@ async function pendingForState(hub: Hub, key: string, threadsOf: () => number[])
 }
 
 const NEED_VISIBLE_QUESTION = "need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person";
+const UNPOSTED_ALL_DONE = "Your ordinary output is not visible in the chat, and done alone is not a message to the person. Post your reply with chat_post kind=all_done, or give about pointing to a message if no new reply is needed.";
 
 /// As for a named question, the latest default card must be checked in the state-writing transaction.
 async function recordPendingForTurn(hub: Hub, key: string, actor: Actor, turn: string, kind: DeclaredState,
@@ -335,7 +336,9 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   await mkdir(dir, { recursive: true });
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
-  const out: Attachment[] = [];
+  // Validate all files (including every .mbui attachment) before copying any file into uploads
+  // so a later validation error never leaves orphaned copies behind.
+  const checked: { path: string; name: string; size: number }[] = [];
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
     let meta;
@@ -347,9 +350,14 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     if (!meta.isFile()) throw new Error(`not a file: ${given}`);
     if (meta.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
     const name = basename(path);
-    const copy = await copyAttachment(path, dir, name, hub.now());
+    await validateMbuiAttachment(path, name);
+    checked.push({ path, name, size: meta.size });
+  }
+  const out: Attachment[] = [];
+  for (const item of checked) {
+    const copy = await copyAttachment(item.path, dir, item.name, hub.now());
     // a picture or a film as it is shown, so pages hold its place (a film's length and frames with it)
-    out.push({ name, path: copy, size: meta.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
+    out.push({ name: item.name, path: copy, size: item.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
   }
   return out;
 }
@@ -449,8 +457,9 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const page = card?.type === "login" && chat.loginCards === true && card.station === undefined ? (hub.logins?.page(String(card.login)) ?? null) : null;
   const loginHere = page !== null;
   // (the page goes only into what the platform shows, never into the card the chat keeps; a login card the platform
-  // cannot show inline is omitted from the platform post while kept in the chat)
-  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE ? null : card;
+  // cannot show inline is omitted from the platform post while kept in the chat; Telegram's is posted as it is, and
+  // says to finish in the app)
+  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE && !surface.startsWith("telegram:") ? null : card;
   if (card !== null && surface !== STILLFAIL_SURFACE && !(chat.cards === true && (card.type === "options" || card.type === "text")) && card.type !== "login") {
     throw new Error('cards (options, a text field) are not shown here; write the choices or the question in the text and end with kind "need_human"');
   }
@@ -540,7 +549,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         if (paths.length > 0) text = placeFigures(text, files);
         thread = { thread: existingRow!, connect };
         posted = begun.ts;
-        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
       } else {
         const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
         const letterFiles = paths.length > 0 && members.length > 0
@@ -590,7 +599,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       thread = { thread: row, connect };
       posted = begun.ts;
       joinedNew = true;
-      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
     }
   } else {
     thread = existing;
@@ -607,7 +616,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         text = kept;
       }
     } else posted = await chat.post(here, text, files, shown);
-    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
   }
   const offered = card !== null ? `${cardSaid(card)} Card message ts: ${posted}.` : "";
   hub.shared(thread.thread.id, n, key, text);
@@ -858,6 +867,16 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
   if (kind.kind === "need_help" && about === null && args.kind !== "block") {
     throw new Error(NEED_VISIBLE_QUESTION);
   }
+  if (
+    kind.kind === "all_done" &&
+    about === null &&
+    args.kind !== "final" &&
+    !hub.isHostIsolated(key) &&
+    actorOf(hub, key)?.hasUnpostedText() === true &&
+    hub.store.hasUnrepliedPersonTurn(key)
+  ) {
+    throw new Error(UNPOSTED_ALL_DONE);
+  }
   if (checkingQuestion) {
     if (questionActor && questionTurn !== null &&
       (hub.actors.get(key) !== questionActor || about === null || !await recordQuestionForTurn(hub, key, questionActor,
@@ -882,7 +901,6 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
       }
     }
   }
-  if (kind.kind === "all_done") suggestArchive(hub, key);
   return `Recorded state ${stateSaid(kind, watch)}.`;
 }
 

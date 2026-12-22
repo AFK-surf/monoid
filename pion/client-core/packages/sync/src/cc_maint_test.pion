@@ -710,6 +710,15 @@ test "a step stuck at its least backs off twice as long each time to a minute, t
   s.dispose()
 }
 
+fn mt_queue_prune(core : ClientCore) -> Unit {
+  mt_run(
+    core.db,
+    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
+    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
+  )
+  core.maint_prune()
+}
+
 test "a task backed off holds none behind it: another goes at once, to its end, at the same time" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
@@ -717,12 +726,7 @@ test "a task backed off holds none behind it: another goes at once, to its end, 
   mt_halve_to_one(core)
   // (jobs over past what is kept, let go of a few steps' worth)
   mt_waiting(s, false)
-  mt_run(
-    core.db,
-    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
-    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
-  )
-  core.maint_prune()
+  mt_queue_prune(core)
   // (the stuck one first, as the one picked)
   let prune : Array[MaintTask] = []
   for p in core.maint.pending {
@@ -913,4 +917,229 @@ test "md_kept copies 64 small trees at most and still mirrors writes after the e
   mt_must(mt_text(after, "SELECT * FROM md_kept ORDER BY station, key") == expected, "what was written after the end marker kept")
   after.close()
   s.dispose()
+}
+
+test "core.maint says whether a page was shown as the task's end was told" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let told = MaintTold::{ task: "log.bytes", steps: 1, tries: 0, opens: 0, forced: false, ms: 3L, outcome: "done", kind: "" }
+  core.attend_focus_seen = true
+  for visible in [false, true] {
+    core.attend_visible = visible
+    core.maint.told.push(told)
+    core.maint_tell()
+    let spans = core.take_client_spans()
+    let text = if spans.length() == 1 { base_codec::json_stringify(spans[0]) } else { "" }
+    mt_must(text.contains("\"core.maint\"") && text.contains("\"stillfail.shown\":" + visible.to_string()), "told shown " + visible.to_string() + ": " + text)
+  }
+  s.dispose()
+}
+
+fn mt_find_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, count : Int = 1, rollup : Bool = false) -> ClientCore {
+  let core = cb_core(rt, s, MT_ACCT)
+  cb_fill(core, count)
+  core.maint.pending = []
+  core.maint_begin()
+  if rollup { core.maint_add_usage_rollup() }
+  core.maint_chat_find()
+  mt_must(core.maint_has("chat.find") && !core.station_searches.find_owed, "background work pending")
+  core
+}
+
+test "chat.find quiet window lets other tasks run and returns the exact delay" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, rollup=true)
+  let q = maint_quiet_of(rt.now(), false, false)
+  let now = rt.now() + 713L
+  mt_must(core.maint_names()[0] == "chat.find", "rollup queued behind the search index")
+  let _ = core.maint_turn(now, Some(q), true)
+  mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran first")
+  mt_must(core.maint_turn(now, Some(q), true) == Some(1287L), "wake at two seconds")
+  mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "index still pending")
+  s.dispose()
+}
+
+test "chat.find quiet window ends at exactly two seconds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let q = maint_quiet_of(rt.now(), false, false)
+  mt_must(core.maint_turn(rt.now() + 1999L, Some(q), false) == Some(1L), "one millisecond left")
+  let _ = core.maint_turn(rt.now() + 2000L, Some(q), false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ready")
+  s.dispose()
+}
+
+test "chat.find quiet window lets a search that needs more rows proceed at once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, CHAT_FIND_INLINE + 1)
+  core.chat_find_settle()
+  mt_must(core.station_searches.find_owed && core.chat_find_left(), "search needs a refresh")
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find", "search stepped at once")
+  s.dispose()
+}
+
+test "chat.find quiet window does not delay a hidden app" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready while hidden")
+  s.dispose()
+}
+
+test "chat.find quiet window starts again after each request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let mut since = rt.now()
+  for _ in 0..<5 {
+    let q = maint_quiet_of(since, false, false)
+    mt_must(core.maint_turn(since + 900L, Some(q), true) == Some(1100L), "wait from the latest request")
+    mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "still pending")
+    since += 900L
+  }
+  let _ = core.maint_turn(since + 2000L, Some(maint_quiet_of(since, false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready after the last request")
+  s.dispose()
+}
+
+fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
+  let path = wci_tmpdir() + "/trim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  s.keep_wal_file(MT_ACCT, path)
+  let core = if find { mt_find_core(rt, s, rollup=true) } else { mt_core(rt, s) }
+  let db = core.db
+  mt_exec(db, "PRAGMA auto_vacuum=INCREMENTAL")
+  mt_exec(db, "VACUUM")
+  mt_exec(db, "PRAGMA wal_autocheckpoint=0")
+  let bytes = pages * sql::col_int(mt_rows(db, "PRAGMA page_size")[0], 0)
+  mt_run(db, "INSERT INTO meta (key, value) VALUES ('trim-pad', zeroblob(?))", params=[base_codec::json_int(bytes)])
+  mt_run(db, "DELETE FROM meta WHERE key='trim-pad'")
+  mt_must(store::room_rewritten(db) && store::freelist_pages(db) > 0L && psd_bytes(path + "-wal") > 0L, "free pages and a nonempty WAL")
+  core.maint_begin()
+  core.maint_add_trim(1L)
+  if !find { core.maint_only("room.trim") }
+  (core, path)
+}
+
+fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String, start : Int, steps : Int) -> Unit {
+  mt_must(core.maint_last_step_name() == "room.trim" && core.maint_pending() == 0, "trim finished")
+  let last = core.maint.told[core.maint.told.length() - 1]
+  mt_must(last.task == "room.trim" && last.outcome == "done" && last.steps == steps, "all trim steps done")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == steps && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 1, "one checkpoint after the last step")
+  mt_must(store::freelist_pages(core.db) == 0L && psd_bytes(path + "-wal") == 0L, "free pages and WAL reclaimed")
+  core.stop()
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, path) = mt_trim_file(rt, s, 16, find=true)
+  let start = s.ran.length()
+  let now = rt.now()
+  let q = Some(maint_quiet_of(now, false, false))
+  let due = now + store::MAINT_IDLE_MS
+  mt_must(core.maint_names()[0] == "room.trim", "trim first in line")
+  let _ = core.maint_turn(now, q, false)
+  mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran immediately")
+  mt_must(core.maint_turn(now + 713L, q, false) == Some(1287L), "wake for the index first")
+  let _ = core.maint_turn(now + 2000L, q, false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ran at two seconds")
+  mt_must(core.maint_turn(now + 2000L, q, false) == Some(store::MAINT_IDLE_MS - 2000L), "remaining quiet time")
+  mt_must(core.maint_turn(due - 1L, q, false) == Some(1L), "one millisecond left")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 0 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "no early vacuum or checkpoint")
+  let _ = core.maint_turn(due, q, false)
+  mt_trim_done(core, s, path, start, 1)
+}
+
+test "room.trim runs immediately while hidden or without foreground tracking" {
+  for hidden in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (core, path) = mt_trim_file(rt, s, 16)
+    let start = s.ran.length()
+    let q = if hidden { Some(maint_quiet_of(rt.now(), true, false)) } else { None }
+    let _ = core.maint_turn(rt.now(), q, false)
+    mt_trim_done(core, s, path, start, 1)
+  }
+}
+
+test "room.trim waits again after foreground activity between steps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, path) = mt_trim_file(rt, s, 320)
+  let start = s.ran.length()
+  let before = store::freelist_pages(core.db)
+  mt_must(before > 256L, "more than one step")
+  let now = rt.now() + store::MAINT_IDLE_MS
+  let _ = core.maint_turn(now, Some(maint_quiet_of(rt.now(), false, false)), false)
+  let left = store::freelist_pages(core.db)
+  mt_must(left > 0L && left < before && core.maint_has("room.trim"), "first step left work pending")
+  let q = Some(maint_quiet_of(now, false, false))
+  mt_must(core.maint_turn(now, q, false) == Some(store::MAINT_IDLE_MS), "a new request restarts the wait")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "second step held back")
+  let _ = core.maint_turn(now + store::MAINT_IDLE_MS, q, false)
+  mt_trim_done(core, s, path, start, 2)
+}
+
+fn mt_closed_jobs(core : ClientCore) -> Int {
+  sql::col_int(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 0")[0], 0)
+}
+
+test "jobs.prune waits for foreground quiet before the first scan and after each new request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  mt_queue_prune(core)
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let wait = fn(since : Int64) {
+    let q = Some(maint_quiet_of(since, false, false))
+    let start = s.ran.length()
+    let before = mt_closed_jobs(core)
+    mt_must(core.maint_turn(since, q, false) == Some(store::MAINT_IDLE_MS), "full wait")
+    mt_must(core.maint_turn(since + 713L, q, false) == Some(store::MAINT_IDLE_MS - 713L), "remaining wait")
+    mt_must(core.maint_turn(since + store::MAINT_IDLE_MS - 1L, q, false) == Some(1L), "last millisecond")
+    mt_must(mt_closed_jobs(core) == before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 0, "no early delete or scan")
+    let _ = core.maint_turn(since + store::MAINT_IDLE_MS, q, false)
+    mt_must(mt_closed_jobs(core) < before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") > 0, "prune at the deadline")
+  }
+  wait(rt.now())
+  mt_must(core.maint_has("jobs.prune") && mt_closed_jobs(core) > store::CLOSED_JOBS_KEPT, "more than one step")
+  let request = rt.now() + store::MAINT_IDLE_MS
+  wait(request)
+  let q = Some(maint_quiet_of(request, false, false))
+  for _ in 0..<50 {
+    if !core.maint_has("jobs.prune") { break }
+    let _ = core.maint_turn(request + store::MAINT_IDLE_MS, q, false)
+  }
+  mt_must(!core.maint_has("jobs.prune") && mt_closed_jobs(core) == store::CLOSED_JOBS_KEPT, "retention limit")
+  s.dispose()
+}
+
+test "jobs.prune runs immediately while hidden or without foreground tracking" {
+  for hidden in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = mt_core(rt, s)
+    mt_queue_prune(core)
+    core.maint_only("jobs.prune")
+    core.maint_begin()
+    let before = mt_closed_jobs(core)
+    let _ = if hidden { core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), false) } else { mt_turn(core) }
+    mt_must(core.maint_last_step_name() == "jobs.prune" && mt_closed_jobs(core) < before, "first turn prunes")
+    s.dispose()
+  }
 }

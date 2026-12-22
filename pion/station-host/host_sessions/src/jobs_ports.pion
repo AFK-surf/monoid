@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_shim"
+import "nodepath"
 import "station_jobs"
 import "station_sessions_host"
 import "station_store"
@@ -178,6 +179,12 @@ fn jobs_store_dispatch_op(
       let id = arg_str(args, 0)
       Some(Ok(get_job_store_row(db, jobs.get(id), job_sandboxes, id)))
     }
+    "jobsHeldFull" => {
+      match chat_jobs_full(db, arg_str(args, 0)) {
+        Ok(full) => Some(Ok(base_codec::json_bool(full)))
+        Err(e) => Some(Err(e.message))
+      }
+    }
     "runningJobsAtLeast" => {
       let enough = jobs.running_jobs_at_least(arg_str(args, 0), arg_i64(args, 1, 1L).to_int())
       Some(Ok(base_codec::json_bool(enough)))
@@ -242,10 +249,7 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
       if op == "jobEnded" {
         let id = arg_str(args, 0)
         match self.jobs.get(id) {
-          Some(j) if job_is_over(j) => match self.plane {
-            Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
-            None => ()
-          }
+          Some(j) if job_is_over(j) => self.queue_cleanup(JobForwards(id))
           _ => ()
         }
       }
@@ -509,7 +513,7 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
     pid_alive:fn(pid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_bool(alive(pid,false)))) },
     pressure:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(nullable_text(self.host_pressure().unwrap_or("")))) },
     read_exit:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(opt_int(self.jobs.read_exit_file(id))))
+      reply(Ok(opt_int(self.jobs.read_exit_for_relaunch(id))))
     },
     recorded_groups:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let out : Array[base_codec::Json] = []
@@ -552,20 +556,35 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
   let j = station_jobs::JobRecord::{
     id:id,session:arg_str(args,0),name:name,command:arg_str(args,2),cwd:match arg_str(args,3) { "" => self.data; c => c },
     port:match arg(args,4) { Num(n,_) => Some(n.to_int()); _ => None },token:token,state:station_jobs::JobState::Running,
-    pgid:None,start_time_ms:None,exit_code:None,started_at:now,ended_at:None,restarts:0,log_path:self.jobs.jobs_dir+"/logs/"+id+".log",
+    pgid:None,start_time_ms:None,exit_code:None,started_at:now,ended_at:None,restarts:0,log_path:nodepath::join(self.jobs.fs.sep,[self.jobs.jobs_dir,"logs",id+".log"]),
     watch:(match arg(args,5) { Bool(b) => b; _ => false }),queued:queued,screen:flag("screen"),small:flag("small"),
     ran_at:None,notices:[],next_restart_at:None,stop_deadline_at:None,
   }
   let sandbox_arg : Option[base_codec::Json] = match arg(args,8) { Obj(fs) => Some(base_codec::json_obj(fs)); _ => None }
-  // (its asks kept first: asks kept for a job that was never made are let go with the next line read, never a job
-  // kept without them)
-  match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
-  match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
+  match persist_new_job(self.db, self.jobs.asks, j, queue, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
   // (as each task comes, those that ended long ago are let go: they are the store's to tell, `known_job`)
   for gone in self.jobs.forget_ended(now) { let _ = self.job_sandboxes.remove(gone) }
   let _ = self.jobs.load_from_store(j)
   reply(Ok(job_row_with(j, sandbox_arg)))
+}
+
+// Count under the same write lock that admits the job. Publish its limits only after both rows succeed.
+fn persist_new_job(db : sql_db::Db, asks : Map[String, station_jobs::JobResourceLimits], j : station_jobs::JobRecord, queue : base_codec::Json, sandbox : Option[base_codec::Json]) -> Result[Unit, String] {
+  let body = fn(t : sql_db::Db) -> Result[Option[station_jobs::JobResourceLimits], String] {
+    match chat_jobs_full(t, j.session) {
+      Ok(false) => ()
+      Ok(true) => return Err("this chat has 20 jobs already")
+      Err(e) => return Err(e.message)
+    }
+    let asked = keep_job_asks_row(t, j.id, queue)?
+    insert_job_with_sandbox(t, j, sandbox)?
+    Ok(asked)
+  }
+  let message = fn(e : sql_db::SqlError) -> String { e.message }
+  let result = if db.autocommit() { db.tx_err(body, message) } else { db.savepoint_err("persist_new_job", body, message) }
+  match result? { Some(a) => asks.set(j.id, a); None => () }
+  Ok(())
 }
 
 // A job's row with where it runs (`size`, the sandbox's place: store/rows.ts `toJob`) in the one write: a job of a
@@ -683,8 +702,8 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let event = PROC_BASE+self.next_proc
   let base_fence = if is_remote_sandbox { None } else { self.jobs.ensure_fence() }
   let fence = job_fence_of(base_fence,self.jobs.asks,id,is_remote_sandbox)
-  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
-  match station_sys::proc_spawn(event,opts) {
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path,windows=station_sys::os_name() == "win32"),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  match (self.jobs.backend.spawn_proc)(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {
       let now = remote_now()

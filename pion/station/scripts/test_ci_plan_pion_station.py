@@ -192,6 +192,8 @@ class TestCiPlanPionStation(unittest.TestCase):
 
     def test_station_native_runs_only_sessions_gates(self) -> None:
         res = planner.plan(["station/native/mesh/src/lib.rs"], self.gate_tests)
+        self.assertEqual(res, planner.plan(["pion/runner/scripts/build.sh"], self.gate_tests))
+        self.assertEqual(res, planner.plan(["pion/launcher/scripts/build.sh"], self.gate_tests))
         self.assertFalse(res["run_pion_unit"])
         self.assertFalse(res["run_build_linux"])
         self.assertTrue(res["gate_w8_sessions_1"])
@@ -1031,6 +1033,33 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
                 self.assertTrue(res["run_pion_station_unit"])
                 self.assertTrue(res["run_build_linux"])
                 self.assertFalse(res["any_gate"])
+
+    def test_main_mg_skips_irrelevant_jobs_but_checks_later_eligible_tree(self):
+        first, second = "1" * 40, "2" * 40
+        calls = []
+
+        def jobs(_api, _repo, rid, *_args):
+            calls.append(rid)
+            return self._pr_jobs(proof_conclusion=None)
+
+        res = planner.plan_main_incremental(
+            self.gate_tests, workflow_text=self.workflow_text, env=self._env(), now_epoch=1797267600.0,
+            fetch_runs=lambda *_: [self._run_obj()],
+            fetch_mg_runs=lambda *_: [
+                self._mg_run_obj(rid=403, tree_id=first),
+                self._mg_run_obj(rid=402, tree_id=first),
+                self._mg_run_obj(rid=401, tree_id=second),
+            ],
+            fetch_pr_runs=lambda *_: [], fetch_run_jobs=jobs, monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(
+                ["pion/station/packages/smoke/src/main.pion"],
+                ancestors=[("3" * 40, first), ("4" * 40, second)],
+                diff_by_base={"3" * 40: ["station/test/read-tail.test.ts"], "4" * 40: ["docs/operations.md"]},
+            ),
+            log=lambda _: None,
+        )
+        self.assertEqual(calls, [403, 401])
+        self.assertFalse(res["any_gate"])
 
     def test_main_mg_reuse_ancestor_skips_unchanged_jobs_and_preserves_build_linux_for_remaining_gate(self) -> None:
         now = 1797267600.0

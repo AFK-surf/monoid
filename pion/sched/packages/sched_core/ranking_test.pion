@@ -10,18 +10,18 @@ test "a task filters distinct rows before taking the first fit, even for an expl
     "{\"id\":\"a\",\"cpus\":2},{\"id\":\"a\",\"cpus\":3},{\"id\":\"a\",\"cpus\":4},{\"id\":\"a\",\"cpus\":5}]}}",
   )
   let seen : Array[String] = []
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       for p in b.pairs() {
         seen.push(path_str(b.targets()[p.0], "cpus"))
       }
       return [Some("first"), None, None, Some("last")]
     }),
-    custom_scorer: Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
+    Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
       sched_must(b.pairs().length() == 1 && path_str(b.targets()[0], "cpus") == "3", "only the first kept row scores")
       [[]]
     }),
-  }
+  )
   let out = decide_json_with_hooks(input, hooks)
   sched_must(seen.join(",") == "2,3,4,5", "all eligible rows reach the same batch in world order")
   sched_must(path_str(out, "decision.action") == "admit_now", form::json_stringify(out))
@@ -38,15 +38,15 @@ test "a queued fit shadows its id across split branches but the next tier starts
     "{\"id\":\"a\",\"cpus\":2,\"usage\":{\"freeCpuSlots\":0}},{\"id\":\"a\",\"cpus\":4}]}}",
   )
   let tiers : Array[String] = []
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       let tier = path_str(b.context(), "tier")
       tiers.push(tier)
       sched_must(b.pairs().length() == 2, "both rows are tried together")
       if tier == "one" { [None, None] } else { [Some("busy"), None] }
     }),
-    custom_scorer: None,
-  }
+    None,
+  )
   let out = decide_json_with_hooks(input, hooks)
   sched_must(tiers.join(",") == "one,two", "the second branch must not retry the queued fit")
   sched_must(path_str(out, "trace.evaluatedTiers.*.spilloverReason") == "[\"capacity\",\"no_candidate\"]", form::json_stringify(out))

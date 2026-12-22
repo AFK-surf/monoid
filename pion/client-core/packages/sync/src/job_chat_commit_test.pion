@@ -15,6 +15,14 @@ fn jc_plan(db : sql::Sql, stmt : String) -> String {
   details.join("\n")
 }
 
+/// The last schema before chat rows had a creation time.
+fn chat_trigger_v7(stmt : String) -> String {
+  let prev = stmt.replace("IN (8, -8)", "IN (7, -7)")
+  let creation = ", created_at = (CASE WHEN json_type(new.json, '$.createdAt') IN ('integer', 'real') THEN json_extract(new.json, '$.createdAt') END)"
+  let folder = ", pin_folder = (CASE json_type(new.json, '$.pinFolder') WHEN 'text' THEN json_extract(new.json, '$.pinFolder') END)"
+  prev.replace(folder, "").replace(creation, "").replace("(json_type(new.json, '$.creator') IS NOT NULL OR json_type(new.json, '$.createdAt') IS NOT NULL)", "json_type(new.json, '$.creator') IS NOT NULL")
+}
+
 test "job chat commit: version 6 keeps counts and reads the same creator across deferred migration" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -23,10 +31,11 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
   for t in store::chat_tag_triggers() {
     cmt_exec(db, "DROP TRIGGER " + t.0)
     if t.0 != "chat_creator_put" {
-      cmt_exec(db, t.1.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = (json_extract(new.json, '$.creator'))", ""))
+      cmt_exec(db, chat_trigger_v7(t.1).replace("IN (7, -7)", "IN (6, -6)").replace(", creator = (json_extract(new.json, '$.creator'))", ""))
     }
   }
-  cmt_exec(db, "DROP INDEX chat_session; DROP INDEX chat_named_id; ALTER TABLE chat DROP COLUMN creator;" +
+  cmt_exec(db, "DROP INDEX chat_pin_folder; ALTER TABLE chat DROP COLUMN pin_folder; DROP INDEX chat_project_folder; ALTER TABLE chat DROP COLUMN created_at;" +
+    "DROP INDEX chat_session; DROP INDEX chat_named_id; ALTER TABLE chat DROP COLUMN creator;" +
     "CREATE INDEX chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark);" +
     "CREATE INDEX chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);" +
     "UPDATE meta SET value='6' WHERE key='chat_made'")
@@ -34,7 +43,7 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
   let n = cmt_count(db, "SELECT count(*) FROM chat_counts")
   let start = sh.ran.length()
   match store::ensure_chat_tag(db, later=true) {
-    sql::SqlResult::Ok(m) => jcm_must(m.added == 1 && m.derived == 0 && !m.refilled, "only adds creator")
+    sql::SqlResult::Ok(m) => jcm_must(m.added == 3 && m.derived == 0 && !m.refilled, "only adds creator, creation time and folder pin")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   for q in ctu_ran_slice(sh, start) {
@@ -59,7 +68,11 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
   fleet.want(OR_ST, "s")
   fleet.want(OR_ST, "a")
   fleet.read()
-  jcm_must(!sh.ran[old].contains("c.json") && !sh.ran[old + 1].contains("c.json"), "fleet needs no creator")
+  jcm_must(!sh.ran[old].contains("c.json") && !sh.ran[old + 1].contains("c.json") && !sh.ran[old + 2].contains("c.json"), "fleet needs no creator")
+  let old_listed = jc_plan(db, sh.ran[old])
+  let old_fallback = jc_plan(db, sh.ran[old + 1])
+  jcm_must(old_listed.contains("COVERING INDEX chat_named_id") && !old_listed.contains("chat_session"), old_listed)
+  jcm_must(old_fallback.contains("COVERING INDEX chat_named_id") && old_fallback.contains("COVERING INDEX chat_session"), old_fallback)
   let owner = core.job_chats("longJobs").of(OR_ST, "a")
   jcm_must(owner is Some(c) && c.4.is_some(), "fleet cannot hide the creator")
   read()
@@ -69,11 +82,13 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
   }
   read()
   jcm_must(store::maint_chat_derive(db, None, 10) is store::MaintStepped::More(false), "derived")
-  jcm_must(cmt_text(db, "SELECT value FROM meta WHERE key='chat_made'") == Some("7"), "version")
+  jcm_must(cmt_text(db, "SELECT value FROM meta WHERE key='chat_made'") == Some("8"), "version")
   let at = sh.ran.length()
   read()
-  jcm_must(sh.ran[at] == store::sql_chat_job_many() && sh.ran[at + 1] == store::sql_chat_agent_many(), "both covered")
-  let named = jc_plan(db, store::sql_chat_job_many())
+  jcm_must(sh.ran[at] == store::sql_chat_job_listed_many() && sh.ran[at + 1] == store::sql_chat_job_fallback_many() && sh.ran[at + 2] == store::sql_chat_agent_many(), "all covered")
+  let listed = jc_plan(db, store::sql_chat_job_listed_many())
+  jcm_must(listed.contains("COVERING INDEX chat_named_id") && !listed.contains("chat_session"), listed)
+  let named = jc_plan(db, store::sql_chat_job_fallback_many())
   let agents = jc_plan(db, store::sql_chat_agent_many())
   jcm_must(named.contains("COVERING INDEX chat_named_id") && named.contains("COVERING INDEX chat_session"), named)
   jcm_must(agents.contains("COVERING INDEX chat_named_id"), agents)
@@ -84,7 +99,7 @@ fn jc_put(core : ClientCore, doc : base_codec::Json) -> Unit {
   let before = core.db.table_generation("chat")
   let put = ctu_upsert(core, OR_ST, doc)
   let after = core.db.table_generation("chat")
-  let row = RowTold::{ id: put.id, before: put.before, after: Some(put.after), counts: put.counts }
+  let row = RowTold::{ opened: None, id: put.id, before: put.before, after: Some(put.after), counts: put.counts }
   core.opened_chats_committed(OR_ST, [row], before, after, ArchivedTold::{ touched: put.archived, all: false, keys: [] }, (before, after))
 }
 
@@ -230,5 +245,24 @@ test "job chat commit: a station refresh leaves longJobs dirty across an unrelat
   jcm_must(jcm_refreshed(core).contains("longJobs"), "tally still refreshes the job")
   jc_put(core, other)
   jcm_must(!jcm_refreshed(core).contains("longJobs"), "consumed once")
+  sh.dispose()
+}
+
+test "job chats stop at listed ids and rank the remaining sessions before archived ids and agents" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = jcm_core(rt, sh, "jc-ranked")
+  jcm_run(core.db, "INSERT INTO chat (station,id,archived,ord,session,title,mine,json) VALUES " +
+    "('ws/a','c3',1,0,'c3','old',0,'{}'),('ws/a','s4',1,0,'old4','old',0,'{}')," +
+    "('ws/a','old',1,9,'old','archived',0,'{}'),('ws/a','shadow',0,0,'c3','shadow',0,'{}')")
+  let at = sh.ran.length()
+  let direct = jcm_round(core, ["c3", "c4"])
+  jcm_expect(direct, "c3", "c3|T3|l|m")
+  jcm_must(sh.ran.length() == at + 1 && jcm_named_reads(sh, at) == 1, "listed ids alone")
+  let mixed = jcm_round(core, ["c5", "old", "s4", "ag7"])
+  jcm_expect(mixed, "c5", "c5|T5|l|m")
+  jcm_expect(mixed, "old", "old|archived|a|o")
+  jcm_expect(mixed, "s4", "c4|T4|l|o")
+  jcm_expect(mixed, "ag7", "c7|T7|l|m")
   sh.dispose()
 }

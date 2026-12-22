@@ -33,6 +33,8 @@ typedef void (*stillfail_core_message_fn)(const char *json, size_t len, const ui
 /* `pion/client-core/packages/core_abi/native/core_api.h`, as `core_pion.c` answers it. */
 extern void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, stillfail_core_message_fn on_message,
                           void *ctx);
+extern void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, stillfail_core_message_fn on_message,
+                          void *ctx);
 extern void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void mb_core_stop(void);
 extern int mb_core_stop_if_idle(void);
@@ -174,12 +176,12 @@ static void pushed_stop_now_locked(void) {
 
 // (under g_alone_lock, none running) `core_start_now`: one that could not start, or said `fatal` before it returned,
 // stopped at once, so the next starts for real.
-static void pushed_start_now_locked(const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message,
+static void pushed_start_now_locked(int push_only, const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message,
                                     void *ctx) {
   pushed_set_app(on_message, ctx);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
   mb_core_register_watch(stillfail_core_watch_start);
-  mb_core_start(dir, origin, beta, pushed_core_said, NULL);
+  (push_only ? mb_core_start_push_only : mb_core_start)(dir, origin, beta, pushed_core_said, NULL);
   g_running = 1;
   if (atomic_load_explicit(&g_dead, memory_order_acquire)) pushed_stop_now_locked();
 }
@@ -204,7 +206,7 @@ void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origi
       return;
     }
   }
-  if (!g_running) pushed_start_now_locked(data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
+  if (!g_running) pushed_start_now_locked(0, data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
   pthread_mutex_unlock(&g_alone_lock);
 }
 
@@ -225,7 +227,7 @@ static int pushed_start_alone_locked(const char *data_dir, const char *cloud_ori
     g_alone = 0;
   }
   if (!g_running) {
-    pushed_start_now_locked(data_dir, cloud_origin, beta, NULL, NULL);
+    pushed_start_now_locked(1, data_dir, cloud_origin, beta, NULL, NULL);
     g_alone = g_running;
   }
   return g_running && !atomic_load_explicit(&g_dead, memory_order_acquire);
@@ -320,6 +322,23 @@ void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
   pushed_ask(call, params, done);
 }
 
+// Fire-and-forget push call: allocates a push-range id (without inserting into `g_asks`) so `pushed_from_core`
+// swallows its reply without leaking it to `g_app` or `g_asks`. Preserves `g_asks_lock` -> `g_alone_lock` lock order.
+static double pushed_ask_quiet(const char *call, const char *params) {
+  double id;
+  pthread_mutex_lock(&g_asks_lock);
+  id = g_next_ask;
+  g_next_ask = g_next_ask + 1 >= STILLFAIL_MIC_FIRST ? STILLFAIL_PUSH_FIRST : g_next_ask + 1;
+  pthread_mutex_unlock(&g_asks_lock);
+  NSString *json = [NSString stringWithFormat:@"{\"id\":%.0f,\"call\":\"%s\",\"params\":%s}", id, call, params];
+  pthread_mutex_lock(&g_alone_lock);
+  if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) {
+    mb_core_send(json.UTF8String, strlen(json.UTF8String), NULL, 0);
+  }
+  pthread_mutex_unlock(&g_alone_lock);
+  return id;
+}
+
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
 // database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.
 static BOOL pushed_files_open(const char *dir) {
@@ -393,9 +412,7 @@ static inline void stillfail_push_dismiss(NSString *workspace, NSString *station
 }
 
 
-// What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
-// away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
-void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+static void stillfail_pushed_run(NSString *workspace, NSString *station, NSString *session, NSString *seq, NSString *kind, NSString *at_str, double away, void (^finish)(BOOL)) {
   // (a chat read on another device: its notifications taken off, no core started)
   if (stillfail_push_is_dismiss(seq)) {
     stillfail_push_dismiss(workspace, station, session, finish);
@@ -407,18 +424,35 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     finish(NO);
     return;
   }
-  const char *cloud = getenv("MBUI_CLOUD");
+  const char *cloud = getenv("STILLFAIL_APP_CLOUD");
   if (!cloud || !*cloud) {
-    id env = NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"];
-    id val = [env isKindOfClass:NSDictionary.class] ? env[@"MBUI_CLOUD"] : nil;
+    id env = NSBundle.mainBundle.infoDictionary[@"StillfailEnvironment"];
+    id val = [env isKindOfClass:NSDictionary.class] ? env[@"STILLFAIL_APP_CLOUD"] : nil;
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
-  const char *beta = getenv("MBUI_BETA");
+  const char *beta = getenv("STILLFAIL_APP_BETA");
+  long long received_at = (long long)([NSDate.date timeIntervalSince1970] * 1000.0);
+  uint64_t acquire_start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
     return;
   }
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+  long long core_acquire_ms = (long long)((began - acquire_start) / 1000000ULL);
+  NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  NSMutableDictionary *pushed = [@{
+    @"provider" : @"apns",
+    @"observed" : @YES,
+    @"received_at" : @(received_at),
+    @"core_acquire_ms" : @(core_acquire_ms)
+  } mutableCopy];
+  if (workspace.length > 0) pushed[@"workspace"] = workspace;
+  if (kind.length > 0) pushed[@"kind"] = kind;
+  if (at_str.length > 0 && [at_str rangeOfCharacterFromSet:notDigits].location == NSNotFound) {
+    long long at_val = at_str.longLongValue;
+    if (at_val >= 0) pushed[@"at"] = @(at_val);
+  }
+  pushed_ask_quiet("notice.pushed", pushed_json_of(pushed).UTF8String);
   // Only the main queue advances this push. Retire just its current ask on expiry,
   // including when the app owns the core and it will never be stopped for this push.
   __block double pending = 0;
@@ -426,9 +460,22 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
   void (^end)(BOOL, BOOL) = ^(BOOL brought, BOOL expired) {
     if (ended) return;
     ended = YES;
+    double cancel_id = pending;
+    BOOL was_pending = NO;
     pthread_mutex_lock(&g_asks_lock);
-    [g_asks removeObjectForKey:@(pending)];
+    if (g_asks[@(cancel_id)] != nil) {
+      was_pending = YES;
+      [g_asks removeObjectForKey:@(cancel_id)];
+    }
     pthread_mutex_unlock(&g_asks_lock);
+    if (expired && was_pending && cancel_id >= STILLFAIL_PUSH_FIRST) {
+      NSString *cancel_json = [NSString stringWithFormat:@"{\"id\":%.0f,\"cancel\":true}", cancel_id];
+      pthread_mutex_lock(&g_alone_lock);
+      if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) {
+        mb_core_send(cancel_json.UTF8String, strlen(cancel_json.UTF8String), NULL, 0);
+      }
+      pthread_mutex_unlock(&g_alone_lock);
+    }
     const char *how = expired ? "timed out" : brought ? "done" : "failed";
     char line[80];
     snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
@@ -439,8 +486,12 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     });
   };
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, STILLFAIL_PUSH_BRING_NS), dispatch_get_main_queue(), ^{ end(NO, YES); });
-  NSMutableDictionary *bring = [@{@"station" : [NSString stringWithFormat:@"%@/%@", workspace, station], @"session" : session} mutableCopy];
-  NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  NSMutableDictionary *bring = [@{
+    @"station" : [NSString stringWithFormat:@"%@/%@", workspace, station],
+    @"session" : session,
+    @"provider" : @"apns",
+    @"core_acquire_ms" : @(core_acquire_ms)
+  } mutableCopy];
   if (seq.length && [seq rangeOfCharacterFromSet:notDigits].location == NSNotFound) bring[@"seq"] = @(seq.longLongValue);
   NSString *params = pushed_json_of(bring);
   void (^ask_bring)(void) = ^{
@@ -458,6 +509,70 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     (void)ok;
     dispatch_async(dispatch_get_main_queue(), ask_bring);
   });
+}
+
+// What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
+// away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
+void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+  stillfail_pushed_run(workspace, station, session, seq, nil, nil, away, finish);
+}
+
+// Extended entry point accepting full APNs userInfo dictionary (`workspace`, `station`, `session`, `seq`, `kind`, `at`).
+void mb_core_pushed_info(NSDictionary *info, double away, void (^finish)(BOOL)) {
+  if (![info isKindOfClass:NSDictionary.class]) {
+    finish(NO);
+    return;
+  }
+  id raw_ws = info[@"workspace"];
+  id raw_st = info[@"station"];
+  id raw_sess = info[@"session"];
+  id raw_seq = info[@"seq"];
+  id raw_kind = info[@"kind"];
+  id raw_at = info[@"at"];
+  NSString *workspace = [raw_ws isKindOfClass:NSString.class] ? raw_ws : @"";
+  NSString *station = [raw_st isKindOfClass:NSString.class] ? raw_st : @"";
+  NSString *session = [raw_sess isKindOfClass:NSString.class] ? raw_sess : @"";
+  NSString *seq = [raw_seq isKindOfClass:NSString.class] ? raw_seq : ([raw_seq isKindOfClass:NSNumber.class] ? [raw_seq stringValue] : @"");
+  NSString *kind = [raw_kind isKindOfClass:NSString.class] ? raw_kind : nil;
+  NSString *at_str = [raw_at isKindOfClass:NSString.class] ? raw_at : ([raw_at isKindOfClass:NSNumber.class] ? [raw_at stringValue] : nil);
+  stillfail_pushed_run(workspace, station, session, seq, kind, at_str, away, finish);
+}
+
+// ── the person's language, for the notification service extension (ios/notify/ios_notify.m) ──
+// The app tells it `push.lang` ({"language", "lang"}, notices.pion `push_lang_sync`) as either turns, and it is written
+// into the app group's container as `push-lang.json`, where the extension (a process of its own, with no core) reads it
+// to say a push in it. A file and not NSUserDefaults, as the share extension's inbox is: Apple asks a declared reason
+// for the defaults' use. Nothing is written where the app has no group, the JSON is bad or a value is no language's
+// name: the extension then shows the cloud's text, which is always right.
+#import "../../../native/push_lang.h"
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+NSURL *push_lang_test_dir;
+#endif
+
+static NSString *pushed_lang_value(id v) {
+  return [v isKindOfClass:NSString.class] && [v length] > 0 && [v length] <= 64 ? v : nil;
+}
+
+int stillfail_push_lang_tell(const char *arg, size_t len) {
+  if (!arg || len == 0 || len > 4096) return 0;
+  NSURL *dir =
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+      push_lang_test_dir;
+#else
+      nil;
+  id group = NSBundle.mainBundle.infoDictionary[@"InvarAppGroup"];
+  if ([group isKindOfClass:NSString.class] && [group length] > 0) {
+    dir = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+  }
+#endif
+  if (!dir) return 0;
+  id said = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:arg length:len] options:0 error:nil];
+  if (![said isKindOfClass:NSDictionary.class]) return 0;
+  NSString *language = pushed_lang_value(said[@"language"]), *lang = pushed_lang_value(said[@"lang"]);
+  if (!language || !lang) return 0;
+  NSData *file = [NSJSONSerialization dataWithJSONObject:@{ SF_PUSH_LANGUAGE_KEY : language, SF_PUSH_LANG_KEY : lang } options:0 error:nil];
+  if (!file || file.length > SF_PUSH_LANG_FILE_MAX) return 0;
+  return [file writeToURL:[dir URLByAppendingPathComponent:SF_PUSH_LANG_FILE] options:NSDataWritingAtomic error:nil] ? 1 : 0;
 }
 
 #endif

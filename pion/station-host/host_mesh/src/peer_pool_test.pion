@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
@@ -101,7 +102,8 @@ fn zz_replied(rq : ReplyQueue) -> String {
   match rq.try_recv() { Ok(Some(r)) => match r.result { Err(e) => "err " + r.token.to_string() + " " + e; Ok(_) => "ok " + r.token.to_string() }; _ => "none" }
 }
 
-test "zz1 control: front ok:true to conn.answers must keep the live connection" {
+test "zz1 control: front ok:true to conn.answers must keep the live connection" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz1"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
@@ -123,7 +125,8 @@ test "zz1 control: front ok:true to conn.answers must keep the live connection" 
   debug_assert(p.net.pool.connected(PP_PEER), "setup")
 }
 
-test "zz2: idle inbound connection whose accept expired is closed or still accepting" {
+test "zz2: idle inbound connection whose accept expired is closed or still accepting" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz2"); let p = h.plane
   h.front.remotes.set(900L, PP_PEER)
   h.front.alpns.set(900L, hex_of("stillfail/station/2"))
@@ -137,7 +140,8 @@ test "zz2: idle inbound connection whose accept expired is closed or still accep
   if !accepting && !closed { panic("black hole: accept dropped, connection left open, inbound=" + p.net.pool.inbound.contains(900L).to_string()) }
 }
 
-test "zz3: one stream's failure leaves the other requests of the connection" {
+test "zz3: one stream's failure leaves the other requests of the connection" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz3"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   zz_ask(p, rq, 2L, 1000L)
@@ -157,7 +161,8 @@ test "zz3: one stream's failure leaves the other requests of the connection" {
   debug_assert(pp_active_call_for_token(p, 2L) != 0L, "sibling token 2 must remain active")
 }
 
-test "zz4: late connect after its deadline closes its native handle" {
+test "zz4: late connect after its deadline closes its native handle" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz4"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let cid = pp_active_call_for_token(p, 1L)
@@ -166,7 +171,8 @@ test "zz4: late connect after its deadline closes its native handle" {
   if pp_count_op(h.front, "conn.close") == 0 { panic("late connection 777 leaked: never closed, not pooled") }
 }
 
-test "zz5: STOPPING through the front is told as stopping" {
+test "zz5: STOPPING through the front is told as stopping" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz5"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
@@ -190,7 +196,8 @@ test "zz5: STOPPING through the front is told as stopping" {
   }
 }
 
-test "zz6: streamNotHanded with any OS error keeps the healthy connection" {
+test "zz6: streamNotHanded with any OS error keeps the healthy connection" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz6"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
@@ -201,7 +208,8 @@ test "zz6: streamNotHanded with any OS error keeps the healthy connection" {
   if !p.net.pool.connected(PP_PEER) { panic("healthy connection dropped on a local handoff failure") }
 }
 
-test "zz7: a describe's short dial deadline does not fail the ordinary asks waiting on the dial" {
+test "zz7: a describe's short dial deadline does not fail the ordinary asks waiting on the dial" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz7"); let p = h.plane; let rq = ReplyQueue::new(8)
   match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, Some("{}"), Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
   zz_ask(p, rq, 2L, 1000L)
@@ -220,7 +228,8 @@ test "zz7: a describe's short dial deadline does not fail the ordinary asks wait
   debug_assert(pp_active_call_for_token(p, 2L) != 0L, "ordinary waiter token 2 must advance to Open on conn 777")
 }
 
-test "zz8: legacy endpoint, relay turned off: the pooled connection through it is closed" {
+test "zz8: legacy endpoint, relay turned off: the pooled connection through it is closed" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz8"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -231,7 +240,8 @@ test "zz8: legacy endpoint, relay turned off: the pooled connection through it i
   if pp_count_op(h.front, "conn.close") == 0 && p.net.pool.connected(PP_PEER) { panic("connection through the relay turned off stays pooled and open") }
 }
 
-test "zz9: many asks waiting on one dial are bounded" {
+test "zz9: many asks waiting on one dial are bounded" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz9"); let p = h.plane; let rq = ReplyQueue::new(600)
   let mut n = 0
   for i in 1..<501 {
@@ -240,7 +250,8 @@ test "zz9: many asks waiting on one dial are bounded" {
   if n > MAX_EXCHANGES_PER_PEER { panic("admitted " + n.to_string() + " asks to one peer, cap " + MAX_EXCHANGES_PER_PEER.to_string()) }
 }
 
-test "zz10: inbound streams of one connection are bounded" {
+test "zz10: inbound streams of one connection are bounded" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz10"); let p = h.plane
   h.front.remotes.set(900L, PP_PEER)
   h.front.alpns.set(900L, hex_of("stillfail/station/2"))
@@ -255,7 +266,8 @@ test "zz10: inbound streams of one connection are bounded" {
   if n > MAX_EXCHANGES_PER_PEER + 1 { panic("one peer holds " + n.to_string() + " inbound exchanges, cap " + MAX_EXCHANGES_PER_PEER.to_string()) }
 }
 
-test "zz11: a file still coming in is not cut as the connection's next accept expires" {
+test "zz11: a file still coming in is not cut as the connection's next accept expires" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz11"); let p = h.plane
   zz_inbound(h, 900L)
   let t = pp_takers(h.front, 900L)
@@ -270,7 +282,8 @@ test "zz11: a file still coming in is not cut as the connection's next accept ex
   if pp_count_op(h.front, "conn.close") > 0 { panic("connection closed as idle with a request under way on it") }
 }
 
-test "zz12: STOPPING is told where the stream fails before the close is heard (the front's own order)" {
+test "zz12: STOPPING is told where the stream fails before the close is heard (the front's own order)" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz12"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
@@ -291,7 +304,8 @@ test "zz12: STOPPING is told where the stream fails before the close is heard (t
   }
 }
 
-test "zz13: an idle inbound connection of a peer no longer admitted is closed" {
+test "zz13: an idle inbound connection of a peer no longer admitted is closed" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz13"); let p = h.plane
   zz_inbound(h, 900L)
   match p.client.store.state { Some(st) => { st.removed_at = Some(1L) }; None => panic("state") }
@@ -302,7 +316,8 @@ test "zz13: an idle inbound connection of a peer no longer admitted is closed" {
   if pp_count_op(h.front, "conn.close") == 0 { panic("accept dropped, connection left open, inbound=" + p.net.pool.inbound.contains(900L).to_string()) }
 }
 
-test "zz14: a dial given up that ends late leaves the next dial to the same station alone" {
+test "zz14: a dial given up that ends late leaves the next dial to the same station alone" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz14"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let old = pp_active_call_for_token(p, 1L)
@@ -319,7 +334,8 @@ test "zz14: a dial given up that ends late leaves the next dial to the same stat
   if !going { panic("second ask dropped, answered: " + said + ", connected=" + p.net.pool.connected(PP_PEER).to_string()) }
 }
 
-test "zz15: the same, the first dial's connection coming up late" {
+test "zz15: the same, the first dial's connection coming up late" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz15"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let old = pp_active_call_for_token(p, 1L)
@@ -335,7 +351,8 @@ test "zz15: the same, the first dial's connection coming up late" {
   if !going { panic("second ask dropped, answered: " + said) }
 }
 
-test "zz16: STOPPING is told where the probe's no comes before the close" {
+test "zz16: STOPPING is told where the probe's no comes before the close" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz16"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
@@ -353,7 +370,8 @@ test "zz16: STOPPING is told where the probe's no comes before the close" {
   if !said.contains("is stopping") { panic("STOPPING lost: " + said) }
 }
 
-test "zz17: a describe given up whose dial comes up late is closed, not asked with no deadline" {
+test "zz17: a describe given up whose dial comes up late is closed, not asked with no deadline" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz17"); let p = h.plane; let rq = ReplyQueue::new(8)
   match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, Some("{}"), Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
   let old = pp_active_call_for_token(p, 1L)
@@ -363,7 +381,8 @@ test "zz17: a describe given up whose dial comes up late is closed, not asked wi
   if pp_count_op(h.front, "conn.close") == 0 { panic("late describe goes on: openBi=" + pp_count_op(h.front, "openBi").to_string() + " active=" + p.net.active.length().to_string()) }
 }
 
-test "zz18: with no front, STOPPING heard after the probe's no still reaches the request" {
+test "zz18: with no front, STOPPING heard after the probe's no still reaches the request" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz18"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -377,7 +396,8 @@ test "zz18: with no front, STOPPING heard after the probe's no still reaches the
   if !said.contains("is stopping") { panic("STOPPING lost: " + said) }
 }
 
-test "zz19: the plane's own dispatcher takes the probe's answer: a dead connection is dropped" {
+test "zz19: the plane's own dispatcher takes the probe's answer: a dead connection is dropped" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz19"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -389,7 +409,8 @@ test "zz19: the plane's own dispatcher takes the probe's answer: a dead connecti
   if p.net.pool.connected(PP_PEER) { panic("dead connection kept") }
 }
 
-test "zz20: a stream that comes as its accept's deadline has just passed is served (the tick not yet run)" {
+test "zz20: a stream that comes as its accept's deadline has just passed is served (the tick not yet run)" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz20"); let p = h.plane
   zz_inbound(h, 900L)
   let t = pp_takers(h.front, 900L)
@@ -403,7 +424,8 @@ test "zz20: a stream that comes as its accept's deadline has just passed is serv
   if !closed && !(served && accepting) { panic("black hole: served=" + served.to_string() + " accepting=" + accepting.to_string() + " closed=false") }
 }
 
-test "peer pool parity: single connection reuse across sequential and concurrent RPCs plus 60s/120s idle hierarchy" {
+test "peer pool parity: single connection reuse across sequential and concurrent RPCs plus 60s/120s idle hierarchy" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("reuse"); let p = h.plane; let rq = ReplyQueue::new(16)
   zz_ask(p, rq, 1L, 1000L)
   zz_ask(p, rq, 2L, 1000L)
@@ -434,7 +456,8 @@ test "peer pool parity: single connection reuse across sequential and concurrent
   debug_assert(!p.net.pool.inbound.contains(901L) && pp_count_op(h.front, "conn.close") == 2, "server inbound closes at 120s idle")
 }
 
-test "peer-gone parity: FB-34 stuck conn bounded by POOL_HEARD_MS, arrived probes kept conn, and WriteBody stall probes" {
+test "peer-gone parity: FB-34 stuck conn bounded by POOL_HEARD_MS, arrived probes kept conn, and WriteBody stall probes" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("fb34"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -458,7 +481,8 @@ test "peer-gone parity: FB-34 stuck conn bounded by POOL_HEARD_MS, arrived probe
   debug_assert(pc2.check_call_id != 0L, "arrived inbound conn immediately probes kept outbound conn")
 }
 
-test "peer-streams parity: Open starvation evicts connection pre-write and istream.stopped resets abandoned server stream" {
+test "peer-streams parity: Open starvation evicts connection pre-write and istream.stopped resets abandoned server stream" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("streams"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -480,7 +504,8 @@ test "peer-streams parity: Open starvation evicts connection pre-write and istre
   debug_assert(pp_count_op(h.front, "reset") == before_reset + 1, "server resets abandoned stream immediately")
 }
 
-test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" {
+test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("pp-legacy-p1")
   let p = stream_test_plane(root, PP_PEER, true)
   p.net.endpoint = 1L
@@ -525,7 +550,8 @@ test "P1-1: legacy single-stream server without peerPool uses separate connectio
   debug_assert(pp_count_op(fl, "connect") == connects_upgraded + 1, "upgraded peer coalesces concurrent asks onto 1 dial")
 }
 
-test "P1-2: inbound streams past MAX_EXCHANGES_PER_PEER keep acceptBi armed and immediately reply busy" {
+test "P1-2: inbound streams past MAX_EXCHANGES_PER_PEER keep acceptBi armed and immediately reply busy" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("p1-2-busy"); let p = h.plane
   // Open multiple idle pooled inbound connections: idle AcceptStream waiters must NOT consume RPC slots.
   zz_inbound(h, 900L)
@@ -560,7 +586,8 @@ test "P1-2: inbound streams past MAX_EXCHANGES_PER_PEER keep acceptBi armed and 
   debug_assert(p.net.pool.busy_finishes.length() == 0, "busy_finishes cleaned")
 }
 
-test "P2-4: liveness probe runs at most once per request, skips when rx advances, and never probes WriteBody" {
+test "P2-4: liveness probe runs at most once per request, skips when rx advances, and never probes WriteBody" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("p2-4-probe"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
@@ -591,7 +618,8 @@ test "P2-4: liveness probe runs at most once per request, skips when rx advances
   debug_assert(pc.check_call_id == 0L, "WriteBody streaming upload is never probed by pool_tick")
 }
 
-test "P1-1: deadline boundary sets stopped=true identically whether completion or timer arrives first in Read stage" {
+test "P1-1: deadline boundary sets stopped=true identically whether completion or timer arrives first in Read stage" (w : World) {
+  station_sys::set_world(w)
   // Order A: completion arrives at/past deadline (`now >= q.deadline`) during Read stage.
   let h1 = pp_make("p1-1-done-first"); let p1 = h1.plane; let rq1 = ReplyQueue::new(4)
   zz_ask(p1, rq1, 1L, 1000L)
@@ -618,7 +646,8 @@ test "P1-1: deadline boundary sets stopped=true identically whether completion o
   }
 }
 
-test "P1-4: /2 dial failure without STOPPING clears mux_capable so downgraded /1 peer recovers on next describe" {
+test "P1-4: /2 dial failure without STOPPING clears mux_capable so downgraded /1 peer recovers on next describe" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("p1-4-downgrade"); let p = h.plane; let rq = ReplyQueue::new(8)
   // Peer was previously discovered as peerPool=true (no STOPPING sent when old /1 station took over same identity).
   debug_assert(p.net.pool.can_mux(PP_PEER), "initially cached mux_capable=true")
@@ -670,16 +699,18 @@ test "P1-4: /2 dial failure without STOPPING clears mux_capable so downgraded /1
   }
 }
 
-test "P2-6: pooled connection establishment probes RTT and teardown unregisters conn from peer_rtts" {
+test "P2-6: pooled connection establishment probes RTT and teardown unregisters conn from peer_rtts" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("p2-6-rtt"); let p = h.plane; let rq = ReplyQueue::new(4)
   zz_ask(p, rq, 1L, 1000L)
   let dial_cid = pp_active_call_for_token(p, 1L)
   let _ = p.dispatch_endpoint_done(zz_done(dial_cid, "", "{\"id\":801}"), 1010L, PP_SECS)
   // Find the tracked probe serial and deliver an RTT sample.
-  let probes = p.inbox.peer_rtts.probes.lock()
-  let mut probe_id = 0L
-  for k in probes.keys() { probe_id = k }
-  p.inbox.peer_rtts.probes.unlock()
+  let probe_id = p.inbox.peer_rtts.probes.with_lock(fn(probes) {
+    let mut probe_id = 0L
+    for k in probes.keys() { probe_id = k }
+    probe_id
+  })
   debug_assert(probe_id != 0L, "P2-6: RTT probe tracked for pooled conn")
   debug_assert(p.peer_rtt_completed(zz_done(probe_id, "", "{\"paths\":[{\"selected\":true,\"rttMs\":17.5}]}")), "probe completed")
   let mut got_rtt = 0.0
@@ -687,13 +718,12 @@ test "P2-6: pooled connection establishment probes RTT and teardown unregisters 
   debug_assert(got_rtt == 17.5, "P2-6: RTT sample recorded from pooled conn")
   // Evicting the pooled conn unregisters conn 801 from peer_rtts.active.
   p.pool_evict_conn(801L, "test close")
-  let active = p.inbox.peer_rtts.active.lock()
-  let still_open = active.contains(801L)
-  p.inbox.peer_rtts.active.unlock()
+  let still_open = p.inbox.peer_rtts.active.with_lock(fn(active) { active.contains(801L) })
   debug_assert(!still_open, "P2-6: pooled conn teardown must unregister conn from peer_rtts")
 }
 
-test "peer-probe-queue: requests arriving while conn.answers probe is in flight wait pre-write, redial cleanly on dead peer, reuse on live peer, and respect load/cancel/revocation" {
+test "peer-probe-queue: requests arriving while conn.answers probe is in flight wait pre-write, redial cleanly on dead peer, reuse on live peer, and respect load/cancel/revocation" (w : World) {
+  station_sys::set_world(w)
   // 1) Dead peer restart: arrived inbound conn triggers probe; new request waits in pending_probe
   //    (zero openBi on suspected-dead conn), probe returns false -> conn evicted and request dials fresh conn!
   let h = pp_make("probe-queue-dead"); let p = h.plane; let rq = ReplyQueue::new(8)
@@ -880,7 +910,8 @@ test "peer-probe-queue: requests arriving while conn.answers probe is in flight 
   debug_assert(zz_replied(rq7) == "ok 102", "request 102 succeeds transparently after no-stream redial")
 }
 
-test "zz12b: pooled Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR and invalidates mux_capable" {
+test "zz12b: pooled Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR and invalidates mux_capable" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz12b-eof-stopping"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":511}"), 1000L, PP_SECS)
@@ -901,7 +932,8 @@ test "zz12b: pooled Read clean 0-byte EOF before STOPPING resolves with PEER_STO
   }
 }
 
-test "zz12c: pooled Read clean 0-byte EOF on alive connection preserves answered-nothing error and mux_capable" {
+test "zz12c: pooled Read clean 0-byte EOF on alive connection preserves answered-nothing error and mux_capable" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz12c-eof-alive"); let p = h.plane; let rq = ReplyQueue::new(8)
   zz_ask(p, rq, 1L, 1000L)
   let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":512}"), 1000L, PP_SECS)
@@ -920,7 +952,8 @@ test "zz12c: pooled Read clean 0-byte EOF on alive connection preserves answered
   }
 }
 
-test "zz12d: pooled duplex-body Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR" {
+test "zz12d: pooled duplex-body Read clean 0-byte EOF before STOPPING resolves with PEER_STOPPING_ERR" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("zz12d-duplex-eof-stopping"); let p = h.plane; let rq = ReplyQueue::new(8)
   match p.ask_start(Some("w1"), PP_PEER, pp_req("file.put"), Some("hello".to_bytes()), None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) {
     Ok(_) => ()
@@ -1005,7 +1038,8 @@ fn d276_reply_of(rq : ReplyQueue, tok : Int64) -> String {
   "none"
 }
 
-test "D276: a stream refused as closed on a kept connection is dialed anew once, the connection let go" {
+test "D276: a stream refused as closed on a kept connection is dialed anew once, the connection let go" (w : World) {
+  station_sys::set_world(w)
   for words in ["the connection is closed", "no handle 224182"] {
     let rq = ReplyQueue::new(8)
     let h = d276_reused("d276a" + words.length().to_string(), rq); let p = h.plane
@@ -1043,7 +1077,8 @@ test "D276: a stream refused as closed on a kept connection is dialed anew once,
   }
 }
 
-test "D276: conn.closed heard (not stopping) while a request opens on its kept connection redials it once" {
+test "D276: conn.closed heard (not stopping) while a request opens on its kept connection redials it once" (w : World) {
+  station_sys::set_world(w)
   let rq = ReplyQueue::new(8)
   let h = d276_reused("d276b", rq); let p = h.plane
   let pool_closed = d276_closed_watch(h.front, 501L)
@@ -1057,7 +1092,8 @@ test "D276: conn.closed heard (not stopping) while a request opens on its kept c
   debug_assert(zz_front_id(h.front, "connect") >= 0L, "a new dial for request 2")
 }
 
-test "D276: STOPPING, a stream failing on an open connection (FB-34) and a reset are not dialed anew" {
+test "D276: STOPPING, a stream failing on an open connection (FB-34) and a reset are not dialed anew" (w : World) {
+  station_sys::set_world(w)
   // STOPPING: told as stopping, as before
   let rq = ReplyQueue::new(8)
   let h = d276_reused("d276c", rq); let p = h.plane
@@ -1085,7 +1121,8 @@ test "D276: STOPPING, a stream failing on an open connection (FB-34) and a reset
   debug_assert(zz_front_id(h3.front, "connect") < 0L, "no dial for a reset")
 }
 
-test "D276: a request given up as its stream is refused closed is ended, never left waiting on the connection let go" {
+test "D276: a request given up as its stream is refused closed is ended, never left waiting on the connection let go" (w : World) {
+  station_sys::set_world(w)
   let rq = ReplyQueue::new(8)
   let h = d276_reused("d276f", rq); let p = h.plane
   match p.net.active.get(pp_active_call_for_token(p, 2L)) {

@@ -31,12 +31,13 @@ station_rig = { path = "../../station-main/packages/station_rig" }
 station_vault = { path = "../../station-main/packages/station_vault" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 proc = { workspace = true }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "10198fd8af58b5c213764b79924a781911f2e7b9", subdir = "std/net" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "10198fd8af58b5c213764b79924a781911f2e7b9", subdir = "std/http" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158bce031ab671d1fab803cde", subdir = "std/net" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158bce031ab671d1fab803cde", subdir = "std/http" }
 
 [dev-dependencies]
 prop = { workspace = true }
+sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 
 [link.linux]
 c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
@@ -51,3 +52,9 @@ libs = ["pthread", "sqlite3"]
 [link.windows]
 c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

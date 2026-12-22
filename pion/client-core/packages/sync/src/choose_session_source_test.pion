@@ -107,6 +107,7 @@ fn css_waits(ev : Option[protocol::CoreEvent]) -> Bool {
 test "choose session source: started again, a chat's control reads the sessions its station listed before" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("acct-css-restart")
   let db = css_real_db(s, "acct-css-restart")
   let first = css_real_core(rt, db, ChStation::new())
   css_put_chat(first, "s-1", "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"status\":\"idle\"}]}")
@@ -123,6 +124,7 @@ test "choose session source: started again, a chat's control reads the sessions 
 test "choose session source: a session its station tells of after an empty list is listed, its control shown" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("acct-css-sse")
   let core = css_real_core(rt, css_real_db(s, "acct-css-sse"), ChStation::new())
   css_list(core, "[]")
   css_told(core, "r1.1", "{\"key\":\"s-new\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\",\"profilePinned\":true,\"profiles\":[\"p1\"]}")
@@ -137,6 +139,7 @@ test "choose session source: a session its station tells of after an empty list 
 test "choose session source: its detail refused, or its station's list without it, waits; its row never stands in" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("acct-css-wait")
   let core = css_real_core(rt, css_real_db(s, "acct-css-wait"), ChStation::new())
   css_put_chat(core, "s-1", "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"status\":\"idle\"}]}")
   css_put_chat(core, "s-3", "s-3", "{\"id\":\"s-3\",\"session\":\"s-3\",\"thread\":9,\"agents\":[{\"key\":\"s-3\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}]}")
@@ -151,6 +154,7 @@ test "choose session source: its detail refused, or its station's list without i
 test "choose session source: an agent whose chat is its conversation's is read of that chat's row" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("acct-css-conv")
   let core = css_real_core(rt, css_real_db(s, "acct-css-conv"), ChStation::new())
   css_put_chat(core, "c-1", "s-1", "{\"id\":\"c-1\",\"session\":\"s-1\",\"thread\":7,\"connect\":\"cn-1\",\"agents\":[{\"key\":\"s-1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"},{\"key\":\"s-2\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}]}")
   // (its agents' index not made yet, as an older database's waits for after the first views: `chat_agent`)
@@ -210,6 +214,7 @@ test "choose session source: a database from before the list row, its sessions l
 test "choose session source: whether its sessions were listed unreadable, its control waits" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("acct-css-unread")
   let core = css_real_core(rt, css_real_db(s, "acct-css-unread"), ChStation::new())
   css_put_chat(core, "s-1", "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"status\":\"idle\"}]}")
   ch_must(!css_waits(core.evaluate_pick_topic(1L, css_pick_topic("s-1"))), "its row while it reads")

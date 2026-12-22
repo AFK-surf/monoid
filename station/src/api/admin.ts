@@ -1,8 +1,9 @@
 // The admin API (the Rust station's admin/mod.rs `route`): a table of routes, each a method, a path pattern and what answers
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
-import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
-import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
+import { sharedSlim } from "./shared-slim.ts";
+import { clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
+import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aGetTag, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -36,6 +37,7 @@ import { routes as progressRoutes } from "./routes/progress.ts";
 import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
+import { routes as sidebarOrderRoutes } from "./routes/sidebar-order.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
 import { routes as diagnosticsSettings } from "./routes/diagnostics.ts";
 import { routes as drive } from "./routes/drive.ts";
@@ -52,14 +54,13 @@ import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
-import type { Events } from "./events.ts";
+import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
-import { reviewUndecided } from "../sessions/review.ts";
 import { tr } from "../ops/i18n.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
@@ -75,7 +76,9 @@ const BATCH_AT_ONCE = 4;
 
 /// Whether `r` is one a read-only member may make: reads (GET, HEAD, and a list's changes), and their own marks.
 export function readOnlyMay(r: { method: string; path: string }): boolean {
-  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && OWN_MARKS.test(r.path)) || (r.method === "POST" && READS.test(r.path));
+  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && (OWN_MARKS.test(r.path) || r.path === "/folders")) ||
+    ((r.method === "PUT" || r.method === "DELETE") && /^\/sessions\/[^/]+\/pin$/.test(r.path)) ||
+    (r.method === "POST" && ["/sessions/batch-pin", "/folders/migrate-from-projects"].includes(r.path)) || (r.method === "POST" && READS.test(r.path));
 }
 
 export type Handler = (r: Request, args: string[]) => Promise<Answer>;
@@ -160,13 +163,13 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(projected.headers)) {
       const low = k.toLowerCase();
-      if (low === "stillfail-idempotent" || low === BUILD_HEADER) headers[k] = v;
+      // (the event head a shared list read says: kept on its `304` and `check=1` answers, routes/chats.ts)
+      if (low === "stillfail-idempotent" || low === BUILD_HEADER || low === EVENT_HEADER) headers[k] = v;
     }
     return headers;
   };
   if (r.method === "GET" && r.path === "/overview") {
-    const compat = `${sortedRuntimesCsv(clientRuntimes(r.headers))}|${clientProfileServices(r.headers) ? "1" : "0"}`;
-    const tag = s1aTag("overview", r.viewer, compat, projected.body);
+    const tag = overviewProjectedTag(r.viewer, r.headers, projected.body);
     if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
     return { ...projected, headers: { ...projected.headers, etag: tag } };
   }
@@ -179,7 +182,7 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
         return { ...projected, headers: { ...projected.headers, etag: tag } };
       }
       if (param(r, "shared") === "1") {
-        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}`, projected.body);
+        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}${sharedSlim(r.headers) ? "\0slim" : ""}`, projected.body);
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
         if (param(r, "check") === "1") {
           return { status: 200, headers: { ...keepBase(), "content-type": "application/json", etag: tag }, body: Buffer.from('{"changed":true}') };
@@ -187,6 +190,11 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
         return { ...projected, headers: { ...projected.headers, etag: tag } };
       }
     }
+  }
+  // A person's inbox state written is answered as a `GET` of it then says, tagged as that `GET` is: the writer's core
+  // keeps it as that read's, so the read the write's own `inboxState` event brings on is answered 304, not 15 KB again.
+  if (r.method === "PUT" && r.path === "/inbox-state") {
+    return { ...projected, headers: { ...projected.headers, etag: s1aGetTag(r.viewer, canonicalApiPath("/inbox-state"), r.lang, projected.body) } };
   }
   if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
     return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };
@@ -772,6 +780,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.config && agents.managedMcp ? mcpServersRoutes({ config: agents.config, managedMcp: agents.managedMcp, changed: () => deps.events?.overviewChanged() }) : []),
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
@@ -792,7 +801,6 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           accounts: agents.accounts,
           sharing: agents.sharing,
           overview: (r) => agents.overview(r.viewer, r.lang),
-          ...(deps.store ? { policies: { store: deps.store, review: () => void reviewUndecided(agents.hub).catch(() => {}) } } : {}),
         })
       : []),
     ...(agents.overview ? [{ method: "GET", pattern: /^\/overview$/, handle: async (r: Request) => json(200, JSON.stringify(await agents.overview(r.viewer, r.lang))) }] : []),

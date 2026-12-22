@@ -290,39 +290,51 @@ struct KeptLeaves {
 let KEPT_LEAVES : Mutex[KeptLeaves] = Mutex::new(KeptLeaves::{leaves:Map::new(),chunks:0,reads:0})
 let KEPT_LEAF_CHUNKS_MOST : Int = 500000
 
+// A copy whose chunks are its own.
+fn KeptLeaf::copied(self : KeptLeaf) -> KeptLeaf {
+  let chunks : Map[String,Int64] = Map::new()
+  for k in self.chunks.keys() { chunks.set(k, self.chunks[k]) }
+  KeptLeaf::{ ..self, chunks }
+}
+
 fn kept_leaf(lh : String) -> Option[KeptLeaf] {
-  let c = KEPT_LEAVES.lock()
-  let got = c.leaves.get(lh)
-  KEPT_LEAVES.unlock()
+  // (copied out under the lock: the kept chunks never leave it)
+  let mut got : Option[KeptLeaf] = None
+  KEPT_LEAVES.with_lock(fn(c) {
+    if let Some(leaf) = c.leaves.get(lh) { got = Some(leaf.copied()) }
+  })
   got
 }
 
-fn keep_leaf(lh : String, leaf : KeptLeaf) -> Unit {
-  let c = KEPT_LEAVES.lock()
-  c.reads += 1
-  match c.leaves.get(lh) { Some(old) => c.chunks -= old.chunks.length(); None => () }
-  if c.chunks + leaf.chunks.length() > KEPT_LEAF_CHUNKS_MOST {
-    c.leaves.clear()
-    c.chunks = 0
-  }
-  c.leaves.set(lh, leaf)
-  c.chunks += leaf.chunks.length()
-  KEPT_LEAVES.unlock()
+fn keep_leaf(lh : String, read : KeptLeaf) -> Unit {
+  // (the cache keeps its own copy: the one read stays the reader's)
+  let leaf = read.copied()
+  KEPT_LEAVES.with_lock(fn(c) {
+    c.reads += 1
+    match c.leaves.get(lh) { Some(old) => c.chunks -= old.chunks.length(); None => () }
+    if c.chunks + leaf.chunks.length() > KEPT_LEAF_CHUNKS_MOST {
+      c.leaves.clear()
+      c.chunks = 0
+    }
+    c.leaves.set(lh, leaf)
+    c.chunks += leaf.chunks.length()
+  })
 }
 
 fn kept_leaf_reads() -> Int {
-  let c = KEPT_LEAVES.lock()
-  let n = c.reads
-  KEPT_LEAVES.unlock()
+  let n = KEPT_LEAVES.with_lock(fn(c) {
+    let n = c.reads
+    n
+  })
   n
 }
 
 // What is read of manifests here let go (places.ts `forget`).
 pub fn kept_leaves_forget() -> Unit {
-  let c = KEPT_LEAVES.lock()
-  c.leaves.clear()
-  c.chunks = 0
-  KEPT_LEAVES.unlock()
+  KEPT_LEAVES.with_lock(fn(c) {
+    c.leaves.clear()
+    c.chunks = 0
+  })
 }
 
 // What `lstat` says of a regular file kept under `root`; None where it is not one.
@@ -530,6 +542,7 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
     if !station_replica::is_gen(g) { continue }
     let h = match strict_head(root, ws, origin, g)? { Some(h) => h; None => continue }
     for k in h.files.keys() { live.set(k,true) }
+    for k in h.light().keys() { live.set(k,true) }
     match manifest_of(root, base, h) {
       Ok(m) => {
         // (`allowCurrentGenTranscripts`: the transcripts generation `gen`'s own inline head names keep nothing, a keeper
@@ -576,4 +589,91 @@ pub fn kept_forget_workspaces(data : String, workspaces : Array[String]) -> Unit
       }
     }
   }
+}
+
+// The mesh closed this file after hashing it. Sync the regular file without opening a link,
+// then publish it once. The request owns the source until the rename succeeds.
+fn sync_kept_part(root : String, rel : String) -> Result[Int64,String] {
+  match station_sys::write_at_put_under_nofollow(root,rel,0L,Bytes::new(0),false,None,None,true) {
+    Ok((size,_)) if size <= KEPT_MOST.to_int64() => Ok(size)
+    Ok(_) => Err("too large")
+    Err(_) => Err("cannot sync copy")
+  }
+}
+
+fn copy_kept_part(root : String, src : String, part : String, size : Int64) -> Result[Unit,String] {
+  let from = match station_sys::file_open_ro_under_nofollow(root,src) { Ok(f) => f; Err(_) => return Err("cannot open copy") }
+  let out = match station_sys::create_excl_open_under_nofollow(root,part) {
+    Ok(h) => h
+    Err(_) => { let _ = from.close(); return Err("cannot create copy") }
+  }
+  let mut offset = 0L
+  while offset < size {
+    let n = if size-offset < 1048576L { size-offset } else { 1048576L }
+    let bytes = match from.pread(offset,n) { Ok(b) if b.length() > 0 => b; _ => break }
+    if station_sys::file_pwrite(out,offset,bytes).is_err() { break }
+    offset += bytes.length().to_int64()
+  }
+  let _ = from.close()
+  if !station_sys::file_rw_close(out) || offset != size {
+    gone_under(root,part)
+    return Err("cannot copy spool")
+  }
+  Ok(())
+}
+
+fn spool_part_name(root : String, path : String, win : Bool) -> Option[String] {
+  let prefix = station_sys::normalize_realpath_for_os(win, root) + "/.spool/"
+  let part = station_sys::normalize_realpath_for_os(win, path)
+  if win {
+    if !station_common::ascii_lower(part).starts_with(station_common::ascii_lower(prefix)) { return None }
+  } else if !part.starts_with(prefix) { return None }
+  let file = part.slice(prefix.length(), part.length())
+  if file.contains("/") || file.contains("\\") || !file.ends_with(".part") || file == ".part" { return None }
+  Some(file)
+}
+
+fn publish_kept_spool(root : String, path : String, dir : String, name : String) -> Result[Unit,String] {
+  let file = match spool_part_name(root,path,windows()) {
+    Some(f) => f
+    None => return Err("invalid replica spool")
+  }
+  let src = ".spool/" + file
+  let dest = dir + "/" + name
+  let size = sync_kept_part(root,src)?
+  if is_file_under(root,dest) { return Ok(()) }
+  let published = match station_sys::publish_noreplace_under_nofollow(root,src,dest) {
+    Err(-8) => {
+      // Another filesystem: stage in the destination directory before the exclusive rename.
+      let part = dir + "/." + file
+      copy_kept_part(root,src,part,size)?
+      let result = match sync_kept_part(root,part) {
+        Ok(_) => station_sys::publish_noreplace_under_nofollow(root,part,dest)
+        Err(_) => Err(-1)
+      }
+      if result.is_err() { gone_under(root,part) }
+      result
+    }
+    other => other
+  }
+  match published {
+    Ok(_) => if station_sys::sync_dir(root + "/" + dir,false) { Ok(()) } else { Err("cannot sync " + dir) }
+    Err(-7) if is_file_under(root,dest) => Ok(())
+    Err(-5) => Err("a link in a copy's path")
+    Err(_) => Err("cannot write " + dest)
+  }
+}
+
+fn kept_put_file_from_spool(root : String, ws : String, origin : String, hash : String, path : String, actual : String) -> Result[Unit,String] {
+  copy_named(ws,origin)?
+  if !station_replica::is_hash(hash) { return Err("not a file's hash") }
+  if actual != hash { return Err("refusing to store CAS object with sha256 mismatch: expected " + hash + ", got " + actual) }
+  publish_kept_spool(root,path,ws + "/" + origin + "/files",hash)
+}
+
+fn kept_put_batch_from_spool(root : String, ws : String, origin : String, gen : String, name : String, path : String) -> Result[Unit,String] {
+  copy_named(ws,origin)?
+  if !station_replica::is_gen(gen) { return Err("not a copy's name") }
+  if !station_replica::is_batch(name) { return Err("not a batch's name") }
+  publish_kept_spool(root,path,ws + "/" + origin + "/" + gen + "/log",name)
 }

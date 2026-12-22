@@ -1,5 +1,6 @@
 import "base_codec"
 import "group_proto"
+import "station_sys"
 
 fn gs_state(dir : String) -> GroupWorkerState {
   let cfg_json = match base_codec::json_parse("{\"connects\":[{\"id\":\"g1\",\"kind\":\"group\"}]}") { Ok(j) => j; Err(_) => panic("cfg") }
@@ -14,7 +15,7 @@ fn gs_post(space : String, topic : String, text : String) -> group_proto::GroupE
 }
 
 test "group state: a stream's tail keeps its last GROUP_TAIL_MOST, the oldest let go with its indexes, and leaving drops all" {
-  let st = gs_state("/tmp/stillfail-hc-group-tail-" + (clock_monotonic_us() % 100000000L).to_string())
+  let st = gs_state(station_sys::tmpdir() + "/stillfail-hc-group-tail-" + (clock_monotonic_us() % 100000000L).to_string())
   let total = GROUP_TAIL_MOST + 5
   for i in 0..<total {
     debug_assert(st.fold("ev-" + i.to_string(), gs_post("sp1", GROUP_LOBBY, "m" + i.to_string()), (i + 1).to_int64()), "a post is kept")
@@ -38,7 +39,7 @@ test "group state: a stream's tail keeps its last GROUP_TAIL_MOST, the oldest le
 }
 
 test "group state: closed decisions and seen secrets each keep their newest, oldest first out" {
-  let st = gs_state("/tmp/stillfail-hc-group-closed-" + (clock_monotonic_us() % 100000000L).to_string())
+  let st = gs_state(station_sys::tmpdir() + "/stillfail-hc-group-closed-" + (clock_monotonic_us() % 100000000L).to_string())
   for i in 0..<(GROUP_CLOSED_MOST + 1) { st.close_decision("d" + i.to_string()) }
   st.close_decision("d5")
   debug_assert(!st.is_closed_decision("d0") && st.is_closed_decision("d1") && st.is_closed_decision("d" + GROUP_CLOSED_MOST.to_string()), "the oldest closed let go")

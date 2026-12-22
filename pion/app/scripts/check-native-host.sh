@@ -12,13 +12,13 @@
 #   PIONC          pionc (as build-stillfail.sh)
 #   PION_RT_SRC    pion_rt.c to build the target's libpionrt from (default: <pionc>/../share/pion/runtime/pion_rt.c)
 #   android: ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME / ANDROID_NDK_ROOT (or an NDK under ~/Library/Android/sdk/ndk)
-#   windows: MBUI_WIN_ARCH x64 (default) or arm64; CC / CXX clang for x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc
+#   windows: STILLFAIL_WIN_ARCH x64 (default) or arm64; CC / CXX clang for x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc
 #            for arm64 (Windows SDK + MSVC headers and that machine's libraries; default clang / clang++)
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
-APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)"
+APP_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$APP_DIR/../.." && pwd)"
 
 # The ABI of the Rust shell (`client/shell/src/ffi.rs`) as the host calls it, answering nothing.
 write_shell_stub() {
@@ -78,6 +78,9 @@ double sf_sqlite3_column_double(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i
 const unsigned char *sf_sqlite3_column_text(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
 const void *sf_sqlite3_column_blob(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
 int sf_sqlite3_column_bytes(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+int sf_sqlite3_libversion_number(void) { return 1; }
+void *sf_sqlite3_vfs_find(const char *name) { (void)name; return NULL; }
+void *sf_sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const char *, int), void *arg) { (void)db; (void)cb; (void)arg; return NULL; }
 STUB
 }
 
@@ -90,7 +93,7 @@ if [ "$PLATFORM" = shell-stub ]; then
 fi
 OUT_DIR="${2:-$APP_DIR/out/native-$PLATFORM}"
 mkdir -p "$OUT_DIR"
-OUT_DIR="$(CDPATH= cd -- "$OUT_DIR" && pwd)"
+OUT_DIR="$(CDPATH='' cd -- "$OUT_DIR" && pwd)"
 
 PIONC_BIN="${PIONC:-$(command -v pionc)}"
 export PIONC="$PIONC_BIN"
@@ -156,25 +159,54 @@ case "$PLATFORM" in
     fi
     [ -n "$NDK" ] || { echo "check-native-host.sh: no Android NDK (set ANDROID_NDK_HOME)" >&2; exit 1; }
     export ANDROID_NDK_HOME="$NDK"
-    BIN="$(ls -d "$NDK/toolchains/llvm/prebuilt"/*/bin | head -n 1)"
+    BIN=""
+    for cand in "$NDK/toolchains/llvm/prebuilt"/*/bin; do
+      if [ -d "$cand" ]; then BIN="$cand"; break; fi
+    done
+    [ -n "$BIN" ] || { echo "check-native-host.sh: no LLVM bin directory under $NDK" >&2; exit 1; }
     NDK_CC="$BIN/aarch64-linux-android24-clang"
     LIB="$OUT_DIR/libstillfail_android_arm64.a"
 
-    sh "$SCRIPT_DIR/build-stillfail.sh" android "$LIB"
-    check_syms "$BIN/llvm-nm" "$LIB" \
-      invar_main stillfail_pion_main JNI_OnLoad Java_dev_invar_Native_start \
-      Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
-      Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_stop \
-      pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
-      pion_sf_android_tell pion_sf_android_detail pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
-      mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
-      mb_post mb_host_run mb_host_web_auth mb_host_web_auth_take_pending mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
-      bsh_start bsh_random
-
-    "$NDK_CC" -O2 -fPIC -c "$RT_SRC" -o "$OUT_DIR/pion_rt.o"
-    "$BIN/llvm-ar" rcs "$OUT_DIR/libpionrt.a" "$OUT_DIR/pion_rt.o"
+    # Compile pion_rt.o + libpionrt.a, the stand-in shell, and the three -Werror C checks in parallel
+    # beside build-stillfail.sh android so they do not add serial latency after the Pion build finishes.
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
-    "$NDK_CC" -O2 -fPIC -shared -o "$OUT_DIR/libstillfail_shell.so" "$OUT_DIR/sf_shell_stub.c"
+    WARN="$OUT_DIR/warn"
+    mkdir -p "$WARN"
+    SH="$APP_DIR/packages/stillfail_host/native"
+    (
+      set -eu
+      "$NDK_CC" -O2 -fPIC -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$OUT_DIR/pion_rt.o"
+      "$BIN/llvm-ar" rcs "$OUT_DIR/libpionrt.a" "$OUT_DIR/pion_rt.o"
+      "$NDK_CC" -O2 -fPIC -shared -o "$OUT_DIR/libstillfail_shell.so" "$OUT_DIR/sf_shell_stub.c"
+      for src in "$SH/stillfail_host_android.c" "$SH/stillfail_host_glue.c" "$SH/stillfail_speech_android.c"; do
+        "$NDK_CC" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -I"$REPO_ROOT/pion/client-core/packages/core_abi/native" \
+          -I"$APP_DIR/native" -I"$APP_DIR/packages/core/native" -c "$src" -o "$WARN/$(basename "$src" .c).o"
+      done
+    ) > "$OUT_DIR/android_aux.log" 2>&1 &
+    PID_AUX=$!
+    trap 'kill "$PID_AUX" 2>/dev/null || true' INT TERM
+
+    RC_BUILD=0
+    sh "$SCRIPT_DIR/build-stillfail.sh" android "$LIB" || RC_BUILD=$?
+    RC_SYM=0
+    if [ "$RC_BUILD" -eq 0 ]; then
+      check_syms "$BIN/llvm-nm" "$LIB" \
+        invar_main stillfail_pion_main JNI_OnLoad Java_dev_invar_Native_start \
+        Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
+        Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_stop \
+        pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
+        pion_sf_android_tell pion_sf_android_detail pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
+        mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
+        mb_post mb_host_run mb_host_web_auth mb_host_web_auth_take_pending mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
+        bsh_start bsh_random || RC_SYM=$?
+    fi
+    RC_AUX=0
+    wait "$PID_AUX" || RC_AUX=$?
+    trap - INT TERM
+    cat "$OUT_DIR/android_aux.log"
+    [ "$RC_BUILD" -eq 0 ] || exit "$RC_BUILD"
+    [ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
+    [ "$RC_AUX" -eq 0 ] || exit "$RC_AUX"
     # QBE addresses Pion's own globals PC-relatively, so the app's JNI library binds its own definitions
     # (`-Bsymbolic`) instead of leaving them preemptible.
     INIT_SYM="$(sh "$SCRIPT_DIR/core-init-sym.sh" "$BIN/llvm-nm" "$LIB")"
@@ -189,14 +221,6 @@ case "$PLATFORM" in
       grep -qx "$sym" "$OUT_DIR/dynsym.txt" || { echo "check-native-host.sh: libstillfail.so does not export $sym" >&2; exit 1; }
     done
     "$BIN/llvm-strip" -o "$OUT_DIR/libstillfail.stripped.so" "$OUT_DIR/libstillfail.so"
-    # the host's own C, its warnings errors: what `packages/stillfail_host` compiles for Android
-    WARN="$OUT_DIR/warn"
-    mkdir -p "$WARN"
-    SH="$APP_DIR/packages/stillfail_host/native"
-    for src in "$SH/stillfail_host_android.c" "$SH/stillfail_host_glue.c" "$SH/stillfail_speech_android.c"; do
-      "$NDK_CC" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -I"$REPO_ROOT/pion/client-core/packages/core_abi/native" \
-        -I"$APP_DIR/native" -I"$APP_DIR/packages/core/native" -c "$src" -o "$WARN/$(basename "$src" .c).o"
-    done
     echo "OK: Android arm64 staticlib $(size_of "$LIB") B; JNI library linked with no undefined symbols:" \
       "$(size_of "$OUT_DIR/libstillfail.so") B ($(size_of "$OUT_DIR/libstillfail.stripped.so") B stripped)"
     ;;
@@ -204,10 +228,10 @@ case "$PLATFORM" in
   windows)
     export CC="${CC:-clang}"
     export CXX="${CXX:-clang++}"
-    case "${MBUI_WIN_ARCH:-x64}" in
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 ;;
       arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 ;;
-      *) echo "check-native-host.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "check-native-host.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     case "$("$CC" -dumpmachine | tr -d '\r')" in
       "$WIN_TRIPLE"-*-windows-msvc) ;;
@@ -264,14 +288,32 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     (
       # shellcheck disable=SC2086 # RT_FLAGS may hold multiple compiler flags
-      "$CC" $RT_FLAGS -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
+      "$CC" $RT_FLAGS -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
       "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     ) > "$OUT_DIR/rt_compile.log" 2>&1 &
     PID_RT=$!
     trap 'kill "$PID_RT" 2>/dev/null || true' INT TERM
 
     RC_BUILD=0
-    sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+    if [ "${STILLFAIL_WIN_DIAG:-}" = 1 ]; then
+      diag="$(cygpath -m "$OUT_DIR/compile.json")"
+      echo "Phase Windows $WIN_ARCH staticlib start"
+      PION_DIAG_COMPILE="$diag" sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+      echo "Phase Windows $WIN_ARCH staticlib end rc=$RC_BUILD"
+      if [ -f "$diag" ]; then
+        python -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    report = json.load(f)
+phases = report["critical_path"]
+print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
+      *(name + "=" + str((phases.get(name) or {}).get("ms", "n/a"))
+        for name in ("ws_load", "workspace_objects", "ws_cstub_finish", "link")))
+' "$diag" || true
+      fi
+    else
+      sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+    fi
     RC_SYM=0
     if [ "$RC_BUILD" -eq 0 ]; then
       check_syms llvm-nm "$LIB" \
@@ -287,27 +329,19 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     [ "$RC_BUILD" -eq 0 ] || exit "$RC_BUILD"
     [ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
     [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+    echo "Phase Windows $WIN_ARCH link start"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol. (Never
     # run, so no identical-code folding: /OPT:NOICF spares lld-link that pass over the whole program.)
-    "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
-      "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
-      -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
-      -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
-      -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
-      -Wl,/STACK:16777216 -Wl,/OPT:NOICF
-    # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
-    llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
-    grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
-      { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
-    echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
+    # When STILLFAIL_EXPORT_PREBUILT_DIR is set (PR / merge_group), export first (hard-linking the ~250 MB archive
+    # when on the same volume) and perform ONE single lld-link strictly through sys-args.txt into $OUT_DIR/stillfail.exe
+    # so we verify both the exported prebuilt directory and link integrity in a single lld-link invocation.
     if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
       mkdir -p "$STILLFAIL_EXPORT_PREBUILT_DIR"
-      cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
-      cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
+      ln -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a" 2>/dev/null ||
+        cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
+      ln -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj" 2>/dev/null ||
+        cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
       sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$STILLFAIL_EXPORT_PREBUILT_DIR"
-      # End-to-end self-verify: link strictly from the exported prebuilt directory and sys-args.txt
-      # (never passing $WV2_LIB or ~/.cache/pion/git) so any missing /DEFAULTLIB: basename or -L path
-      # fails in PR CI instead of on main release jobs.
       PREBUILT_DIR_WIN="$STILLFAIL_EXPORT_PREBUILT_DIR"
       ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
       PY_BIN="$(command -v python3 || command -v python)"
@@ -339,8 +373,21 @@ args.extend(["-Wl,/STACK:16777216", "-Wl,/OPT:NOICF"])
 rc = subprocess.call(args)
 if rc != 0:
     sys.exit(rc)
-' "$CXX" "$OUT_DIR/stillfail_prebuilt_check.exe" "$PREBUILT_DIR_WIN" "libstillfail_win_$WIN_ARCH.a" "$OUT_DIR/sf_shell_stub.obj"
-      rm -f "$OUT_DIR/stillfail_prebuilt_check.exe"
+' "$CXX" "$OUT_DIR/stillfail.exe" "$PREBUILT_DIR_WIN" "libstillfail_win_$WIN_ARCH.a" "$OUT_DIR/sf_shell_stub.obj"
+    else
+      "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
+        "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
+        -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
+        -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
+        -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
+        -Wl,/STACK:16777216 -Wl,/OPT:NOICF
+    fi
+    # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
+    llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
+    grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr '[:lower:]' '[:upper:]')" "$OUT_DIR/machine.txt" ||
+      { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
+    echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
+    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
       echo "OK: exported and lld-link verified Windows $WIN_ARCH prebuilt host artifacts in $STILLFAIL_EXPORT_PREBUILT_DIR"
     fi
     ;;

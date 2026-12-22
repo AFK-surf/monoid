@@ -31,7 +31,11 @@ names (docs, other apps) do not widen the plan.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -102,6 +106,7 @@ BUILD_AND_GATES_EXACT = frozenset({
     "client/Cargo.lock",
     "scripts/native.ts",
     "scripts/wait-shell.sh",
+    "scripts/acquire-pipeline-natives.sh",
 })
 
 BUILD_AND_GATES_PREFIXES = (
@@ -550,7 +555,7 @@ def plan(
             matched_any_known = True
             continue
 
-        if p.startswith("station/native/"):
+        if p.startswith(("station/native/", "pion/runner/", "pion/launcher/")):
             out["gate_w8_sessions_1"] = True
             out["gate_w7_w8_sessions"] = True
             matched_any_known = True
@@ -625,6 +630,67 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
         return None
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _http_get_json(url: str, token: str, *, timeout: float = 15.0, attempts: int = 2) -> dict:
     last_err: Exception | None = None
     for attempt in range(max(1, attempts)):
@@ -634,8 +700,7 @@ def _http_get_json(url: str, token: str, *, timeout: float = 15.0, attempts: int
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
-                payload = json.load(r)
+            payload = _read_json(req, timeout=max(1.0, timeout))
             if not isinstance(payload, dict):
                 raise ValueError("GitHub API response is not a JSON object")
             return payload
@@ -1060,11 +1125,13 @@ def _reuse_merge_group_runs(
                 frozenset({"run_pion_station_unit", "run_build_linux"}) if anc_cache_warm else frozenset()
             )
             for rid in runs_by_tree[anc_tree]:
-                if not _reusable_remaining() or deadline - mono() <= 0:
+                # Only request jobs if this ancestor can still satisfy a pending key.
+                eligible = [k for k in reusable_keys if updated[k] and k not in anc_preserve and not anc_plan[k]]
+                if not eligible or deadline - mono() <= 0:
                     break
                 passed = _passed_for_run(rid)
-                for k in reusable_keys:
-                    if updated[k] and k not in anc_preserve and not anc_plan[k] and k in passed:
+                for k in eligible:
+                    if k in passed:
                         updated[k] = False
                         reused_anc.append(f"{k}@{anc_sha[:8]}")
 
@@ -1080,6 +1147,7 @@ def _reuse_merge_group_runs(
     return _finalize(updated)
 
 
+@_github_session()
 def plan_main_incremental(
     gate_tests: dict[str, set[str]],
     *,

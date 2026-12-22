@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { adminRouteTemplate } from "../src/admin.ts";
 import { harness } from "./harness.ts";
 
 test("console creates, lists, and revokes admin API keys; plaintext is returned once and never listed", async () => {
@@ -376,6 +377,82 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_revoke" && e.target === "Acme Fleet" && e.detail === `${created.prefix} · ${created.id} · Elastic Group`));
     assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Other Customer" && e.detail === `${adminIssued.prefix} · ${adminIssued.id} · never · Admin Managed`));
     assert.equal(audit.some((e) => e.detail.includes("Unauthorized") || e.detail.includes("Member Attempt")), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("GET /v1/admin/workspaces/:id/devices returns flushed devices and active member sessions with read scope", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const aliceAdmin = h.as(aliceTokens, "admin");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+
+    assert.equal(adminRouteTemplate("/v1/admin/workspaces/ws_123/devices"), "/v1/admin/workspaces/:id/devices");
+
+    const wsRes = await alice("POST", "/v1/workspaces", { name: "Acme Devices" });
+    assert.equal(wsRes.status, 200);
+    const ws = ((await wsRes.json()) as { id: string }).id;
+    const invite = ((await (await alice("POST", `/v1/workspaces/${ws}/invitations`, { role: "member", email: "bob@example.test" })).json()) as { token: string });
+    assert.equal((await bob("POST", "/v1/invitations/accept", { token: invite.token })).status, 200);
+
+    const aliceDevice = "a".repeat(64);
+    const bobDevice = "b".repeat(64);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/credential`, { device: aliceDevice, kind: "app", label: "Alice Mac" })).status, 200);
+    assert.equal((await bob("POST", `/v1/workspaces/${ws}/credential`, { device: bobDevice, kind: "web", label: "Bob Browser" })).status, 200);
+
+    const readKey = ((await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Read Devices", scopes: ["read"] })).json()) as { key: string });
+    const fbKey = ((await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Feedback Only", scopes: ["feedback"] })).json()) as { key: string });
+    const callWith = (key: string, path: string) => h.fetch(path, { method: "GET", headers: { authorization: `Bearer ${key}` } });
+
+    const denied = await callWith(fbKey.key, `/v1/admin/workspaces/${ws}/devices`);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { error: "insufficient_scope", required: "read" });
+
+    assert.equal((await callWith(readKey.key, "/v1/admin/workspaces/01NONEXISTENTWORKSPACE0000/devices")).status, 404);
+
+    const okRes = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices`);
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as {
+      devices: { sub: string; email: string; device: string; kind: string | null; label: string | null; first_seen: number; last_seen: number }[];
+      sessions: { sub: string; email: string; role: string; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[];
+    };
+    assert.deepEqual(
+      body.devices.map((d) => [d.email, d.device, d.kind, d.label]).sort(),
+      [
+        ["alice@example.test", aliceDevice, "app", "Alice Mac"],
+        ["bob@example.test", bobDevice, "web", "Bob Browser"],
+      ],
+    );
+    const sessionEmails = new Set(body.sessions.map((s) => s.email));
+    assert.ok(sessionEmails.has("alice@example.test"));
+    assert.ok(sessionEmails.has("bob@example.test"));
+    for (const s of body.sessions) {
+      assert.equal("token" in s, false);
+      assert.equal("refresh_token" in s, false);
+      assert.equal(typeof s.id, "string");
+      assert.equal(typeof s.name, "string");
+      assert.equal(typeof s.created_at, "number");
+      assert.equal(typeof s.expires_at, "number");
+      assert.equal(typeof s.refresh_expires_at, "number");
+    }
+
+    // Console admin session also works.
+    assert.equal((await aliceAdmin("GET", `/v1/admin/workspaces/${ws}/devices`)).status, 200);
+
+    // Optional `days` query parameter (1..365); invalid values are rejected with 400.
+    for (const bad of ["0", "366", "-1", "abc", "1.5"]) {
+      const res = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=${bad}`);
+      assert.equal(res.status, 400, bad);
+      assert.deepEqual(await res.json(), { error: "invalid_days" }, bad);
+    }
+    const sixtyRes = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=60`);
+    assert.equal(sixtyRes.status, 200);
+    const sixtyBody = (await sixtyRes.json()) as { devices: { email: string; device: string }[] };
+    assert.equal(sixtyBody.devices.length, 2);
   } finally {
     await h.close();
   }

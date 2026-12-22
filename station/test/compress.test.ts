@@ -6,7 +6,7 @@ import { createZstdDecompress, zstdDecompressSync } from "node:zlib";
 import type { Answer } from "../src/api/request.ts";
 import { ZSTD, compressed } from "../src/mesh/compress.ts";
 import type { Stream } from "../src/mesh/native.ts";
-import { send } from "../src/mesh/serve.ts";
+import { send, WIRE_ENCODING } from "../src/mesh/serve.ts";
 
 const asks = { "accept-encoding": `gzip, ${ZSTD}` };
 const json = (body: unknown): Answer => ({ status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(body)) });
@@ -275,4 +275,102 @@ test("a whole answer says its length, so a picture shows how far it has come; a 
   assert.equal(written[1], picture);
   const zipped = await compressed(json(rows), asks, "/chats");
   assert.equal((await head(zipped))["content-length"], undefined);
+});
+
+test("preview responses use x-stillfail-wire-encoding: zstd when negotiated, preserving content-length and skipping binary/pre-encoded assets", async () => {
+  const wireAsk = { [WIRE_ENCODING]: ZSTD };
+  const wasmPayload = Buffer.from("\x00asm\x01\x00\x00\x00" + "func_body_payload_".repeat(2000));
+  const wasmAnswer: Answer = {
+    status: 200,
+    headers: { "content-type": "application/wasm", "content-length": String(wasmPayload.length) },
+    body: wasmPayload,
+  };
+
+  // Without x-stillfail-wire-encoding header (legacy client): never compressed even if accept-encoding: zstd is present.
+  assert.equal(await compressed(wasmAnswer, asks, "/preview/5173/app.wasm", [], WIRE_ENCODING), wasmAnswer);
+  // Without wireEncoding parameter: never compressed.
+  assert.equal(await compressed(wasmAnswer, wireAsk, "/preview/5173/app.wasm"), wasmAnswer);
+
+  // With x-stillfail-wire-encoding: zstd on a Buffer WASM asset: compressed, content-length preserved, content-encoding untouched.
+  const sentWasm = await compressed(wasmAnswer, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING);
+  assert.equal(sentWasm.headers[WIRE_ENCODING], ZSTD);
+  assert.equal(sentWasm.headers["content-encoding"], undefined);
+  assert.equal(sentWasm.headers["content-length"], String(wasmPayload.length));
+  assert.deepEqual(zstdDecompressSync(sentWasm.body as Buffer), wasmPayload);
+  assert.ok((sentWasm.body as Buffer).length < wasmPayload.length / 5);
+
+  // Buffer without explicit content-length records original uncompressed length so send() does not overwrite with compressed length.
+  const jsPayload = Buffer.from("export const value = " + JSON.stringify("hello-preview-world-".repeat(200)) + ";\n");
+  const jsSent = await compressed({ status: 200, headers: { "content-type": "text/javascript; charset=utf-8" }, body: jsPayload }, wireAsk, "/preview/5173/app.js", [], WIRE_ENCODING);
+  assert.equal(jsSent.headers[WIRE_ENCODING], ZSTD);
+  assert.equal(jsSent.headers["content-length"], String(jsPayload.length));
+  assert.deepEqual(zstdDecompressSync(jsSent.body as Buffer), jsPayload);
+
+  // Streamed preview response (e.g. proxyPreview Readable): streaming zstd with complete frame on EOF and preserved content-length.
+  const htmlChunks = [Buffer.from("<!doctype html><html><body>"), Buffer.from("<p>preview</p>".repeat(500)), Buffer.from("</body></html>")];
+  const htmlFull = Buffer.concat(htmlChunks);
+  const htmlStream = async function* () {
+    for (const c of htmlChunks) yield c;
+  };
+  const sentStream = await compressed(
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8", "content-length": String(htmlFull.length) }, body: htmlStream() },
+    { [WIRE_ENCODING]: "gzip, zstd" },
+    "/preview/5173/index.html",
+    [],
+    WIRE_ENCODING,
+  );
+  assert.equal(sentStream.headers[WIRE_ENCODING], ZSTD);
+  assert.equal(sentStream.headers["content-encoding"], undefined);
+  assert.equal(sentStream.headers["content-length"], String(htmlFull.length));
+  const outChunks: Buffer[] = [];
+  for await (const c of sentStream.body as AsyncIterable<Buffer>) outChunks.push(c);
+  const packedHtml = Buffer.concat(outChunks);
+  assert.deepEqual(zstdDecompressSync(packedHtml), htmlFull);
+  assert.ok(packedHtml.length < htmlFull.length / 5);
+
+  // Binary media, fonts, already content-encoded, and tiny buffers are left untouched.
+  const skipped: Answer[] = [
+    { status: 200, headers: { "content-type": "image/png" }, body: wasmPayload },
+    { status: 200, headers: { "content-type": "font/woff2" }, body: wasmPayload },
+    { status: 200, headers: { "content-type": "text/javascript", "content-encoding": "gzip" }, body: wasmPayload },
+    { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("tiny") },
+  ];
+  for (const skip of skipped) {
+    assert.equal(await compressed(skip, wireAsk, "/preview/5173/asset", [], WIRE_ENCODING), skip);
+  }
+
+  // Upstream-spoofed x-stillfail-wire-encoding header is always stripped:
+  // (a) Incompressible asset (image/png): stripped and body passed through uncompressed.
+  const spoofedPng: Answer = { status: 200, headers: { "content-type": "image/png", "X-Stillfail-Wire-Encoding": ZSTD }, body: wasmPayload };
+  const cleanedPng = await compressed(spoofedPng, wireAsk, "/preview/5173/logo.png", [], WIRE_ENCODING);
+  assert.equal(cleanedPng.headers[WIRE_ENCODING], undefined);
+  assert.equal(cleanedPng.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(cleanedPng.body, wasmPayload);
+
+  // (b) Compressible asset (application/wasm) with negotiated client: spoofed header stripped, body validly compressed.
+  const spoofedWasm: Answer = { status: 200, headers: { "content-type": "application/wasm", "X-Stillfail-Wire-Encoding": ZSTD, "content-length": String(wasmPayload.length) }, body: wasmPayload };
+  const compressedSpoofed = await compressed(spoofedWasm, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING);
+  assert.equal(compressedSpoofed.headers[WIRE_ENCODING], ZSTD);
+  assert.equal(compressedSpoofed.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(compressedSpoofed.headers["content-length"], String(wasmPayload.length));
+  assert.deepEqual(zstdDecompressSync(compressedSpoofed.body as Buffer), wasmPayload);
+
+  // (c) Compressible asset with legacy client (no wire negotiation): spoofed header stripped, body passed through raw.
+  const legacySpoofed = await compressed(spoofedWasm, {}, "/preview/5173/app.wasm", [], WIRE_ENCODING);
+  assert.equal(legacySpoofed.headers[WIRE_ENCODING], undefined);
+  assert.equal(legacySpoofed.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(legacySpoofed.body, wasmPayload);
+
+  // HEAD requests and bodyless status codes (1xx, 204, 304) must never be wire-compressed or open a zstd stream.
+  const emptyStream = async function* (): AsyncGenerator<Buffer> {};
+  const headStreamAnswer: Answer = { status: 200, headers: { "content-type": "application/wasm", "content-length": String(wasmPayload.length) }, body: emptyStream() };
+  assert.equal(await compressed(headStreamAnswer, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "HEAD"), headStreamAnswer);
+  const headBufAnswer: Answer = { status: 200, headers: { "content-type": "application/wasm", "content-length": String(wasmPayload.length) }, body: Buffer.alloc(0) };
+  assert.equal(await compressed(headBufAnswer, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "head"), headBufAnswer);
+  for (const status of [103, 204, 304]) {
+    const bodylessStream: Answer = { status, headers: { "content-type": "application/wasm" }, body: emptyStream() };
+    assert.equal(await compressed(bodylessStream, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "GET"), bodylessStream);
+    const bodylessBuf: Answer = { status, headers: { "content-type": "application/wasm" }, body: wasmPayload };
+    assert.equal(await compressed(bodylessBuf, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "GET"), bodylessBuf);
+  }
 });

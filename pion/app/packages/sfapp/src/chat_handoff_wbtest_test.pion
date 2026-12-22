@@ -101,7 +101,7 @@ test "a chat whose station answers offers no 在其他 station 接着做" {
 test "offline chat handoff button fits inside its card on iPhone Duo and narrow 1.3x phones across locales and looks" {
   for comma in [false, true] {
     for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
-      let env = if comma { [("MBUI_LOCALE", lang), ("MBUI_LOOK", "comma")] } else { [("MBUI_LOCALE", lang)] }
+      let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
       // iPhone Duo upright with right system bars (466 x 678, bars.right = 84)
       let src = sffixture::fixture("chat-handoff")
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
@@ -129,7 +129,7 @@ test "offline chat handoff button fits inside its card on iPhone Duo and narrow 
     for win in [(320.0, 568.0), (360.0, 740.0)] {
       let (w, h) = win
       for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
-        let env = if comma { [("MBUI_LOCALE", lang), ("MBUI_LOOK", "comma")] } else { [("MBUI_LOCALE", lang)] }
+        let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
         let src = sffixture::fixture("chat-handoff")
         let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
           new_run()

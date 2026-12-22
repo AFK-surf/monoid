@@ -1,3 +1,4 @@
+import "station_sys"
 // The export's last whole transcript sweep kept across restarts (`fullTranscriptsAgeMs`, copies.ts `#pass`): the run's
 // first pass counts the next whole sweep from it, never from its own end, and passes no transcripts; before it, the
 // sessions changed are told alone. Node holds the same in station/test/replica-transcript.test.ts.
@@ -34,7 +35,8 @@ fn fa_session(key : String) -> String {
   "[{\"type\":\"session\",\"key\":\"" + key + "\"}]"
 }
 
-test "W31 copies: a sweep the export ended 5 minutes before a restart spares the run's first, until 30 minutes after it" {
+test "W31 copies: a sweep the export ended 5 minutes before a restart spares the run's first, until 30 minutes after it" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w31-age-fresh")
   let c = rw20_copies(base)
   let t0 = 3600000L
@@ -61,7 +63,8 @@ test "W31 copies: a sweep the export ended 5 minutes before a restart spares the
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W31 copies: a sweep the export ended 30 minutes ago or more is never taken for one just ended" {
+test "W31 copies: a sweep the export ended 30 minutes ago or more is never taken for one just ended" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w31-age-old")
   let c = rw20_copies(base)
   let t0 = 3600000L
@@ -77,7 +80,8 @@ test "W31 copies: a sweep the export ended 30 minutes ago or more is never taken
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W31 copies: a sweep the export ended before the clock's 0 is counted from there, never from 0" {
+test "W31 copies: a sweep the export ended before the clock's 0 is counted from there, never from 0" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w31-age-zero")
   let c = rw20_copies(base)
   let told : Array[(Int64, base_codec::Json)] = []
@@ -92,7 +96,8 @@ test "W31 copies: a sweep the export ended before the clock's 0 is counted from 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W31 copies: a run's first pass that swept whole itself is the run's own sweep, timed as one" {
+test "W31 copies: a run's first pass that swept whole itself is the run's own sweep, timed as one" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w31-age-swept")
   let c = rw20_copies(base)
   // (an S3 target with the transcripts: the run's first pass sweeps them)

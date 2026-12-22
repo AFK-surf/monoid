@@ -327,6 +327,37 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
 }
 
 #if TARGET_OS_IPHONE
-// (iOS has no station of this machine's: the speech calls are the app's only ones, handed to the host as it starts)
-SF_SPEECH_CALLS_ALONE
+// iOS also accepts the Live Activity calls. Register both together: there is only one app call table.
+extern void sf_activity_receive(const uint8_t *, intptr_t, void (*)(const uint8_t *, intptr_t));
+
+static void sf_activity_post(const uint8_t *json, intptr_t n) {
+  mb_post("chatActivity", (const char *)json, (size_t)n, NULL, 0);
+}
+
+static void sf_ios_said(const char *name, size_t n, invar_utf8_sink_fn reply, void *ctx) {
+  if (sf_speech_said_utf8(name, n, reply, ctx)) return;
+  if (sf_speech_name_is(name, n, "chatActivity.scheme") &&
+      [[NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSupportsLiveActivities"] boolValue]) {
+    NSString *scheme = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".activity"];
+    reply(ctx, scheme.UTF8String, [scheme lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+  }
+}
+
+// (stillfail_host_pushed_apple.m: the person's language, into the app group's defaults for the notification extension)
+extern int stillfail_push_lang_tell(const char *arg, size_t len);
+
+static void sf_ios_tell(const char *name, size_t n, const char *arg, size_t len) {
+  if (sf_speech_tell_utf8(name, n, arg, len)) return;
+  if (sf_speech_name_is(name, n, "push.lang")) {
+    stillfail_push_lang_tell(arg, len);
+    return;
+  }
+  if (sf_speech_name_is(name, n, "chatActivity") && arg && len && len <= 65536 &&
+      [[NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSupportsLiveActivities"] boolValue]) {
+    sf_activity_receive((const uint8_t *)arg, (intptr_t)len, sf_activity_post);
+  }
+}
+
+void stillfail_speech_calls_use(void) { invar_host_app_calls_utf8(sf_ios_said, sf_ios_tell); }
+__attribute__((constructor)) static void sf_ios_calls_at_start(void) { stillfail_speech_calls_use(); }
 #endif

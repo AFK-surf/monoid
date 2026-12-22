@@ -160,7 +160,7 @@ test "review10434 5/11: failed draft migration preserves source copy" {
   let (core, st, _, _) = b6e1a_cm_open(rt, sim, kept, net, "cm-13-r2")
   let _ = store::put_draft(core.db, st, "new", "{\"text\":\"还没写完\",\"quotes\":[],\"files\":[]}")
   let _ = b6e1a_cm_wire(core, "{\"id\":100,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + CH_WS + "\",\"station\":\"st\"}}")
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  sim.fail_sql_contains = "INSERT INTO draft ("
   let _ = b6e1a_cm_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"composer\",\"key\":\"new:" + CH_WS + "\"}}")
   b6e1a_cm_settle(rt)
   b6e1a_cm_must(match store::get_draft(core.db, CH_WS, "new") { sql::SqlResult::Ok(None) => true; _ => false }, "workspace draft absent on write failure")
@@ -311,7 +311,7 @@ test "r2_extra 12/20: alias merge SQLITE_FULL rollback preserves both source and
   core.composers.resolve_alias = fn(s : String, k : String) -> Option[(String, String)] {
     if s == st && k == "new:pend-1" { Some(("new:pend-1", "c-made-1")) } else { None }
   }
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  sim.fail_sql_contains = "INSERT INTO draft ("
   let sub_fail = b6e1a_cm_wire(core, "{\"id\":12,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + st + ":new:pend-1\"}}")
   b6e1a_cm_must(sub_fail.contains("fresh pending edit"), "composer still shows live text during SQLITE_FULL: " + sub_fail)
   b6e1a_cm_must(match store::get_draft(core.db, st, "new:pend-1") { sql::SqlResult::Ok(Some(_)) => true; _ => false }, "pending draft preserved on alias merge failure")

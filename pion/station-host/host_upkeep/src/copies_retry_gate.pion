@@ -31,17 +31,33 @@ fn retry_gate_file(data : String) -> String { data + "/replica/retry-gate.json" 
 // What an S3 target's backoff is bound to (retry-gate.ts `s3RetryFingerprint`): the SHA-256 hex of each field as
 // `<utf-8 bytes>:<value>\n`.
 pub fn s3_retry_fingerprint(target : station_replica::NormalizedS3Target) -> String {
-  let parts = [
-    target.endpoint,
-    target.region,
-    target.bucket,
-    target.prefix,
-    if target.force_path_style { "path" } else { "vhost" },
-    target.access_key_id,
-    target.secret_access_key,
-    target.encryption_key,
-    if target.include_transcripts { "1" } else { "0" },
-  ]
+  let parts = if target.kind == "broker" {
+    [
+      "broker",
+      target.endpoint,
+      target.region,
+      target.broker_domain,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.broker_token,
+      "",
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  } else {
+    [
+      target.endpoint,
+      target.region,
+      target.bucket,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.access_key_id,
+      target.secret_access_key,
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  }
+  if !target.include_attachments { parts.push("no-attachments") }
   let sb = StringBuilder::new()
   for p in parts {
     sb.write_string(p.to_bytes().length().to_string())
@@ -159,10 +175,10 @@ pub fn RetryGate::load(data : String, now_ms : Int64) -> RetryGate {
 // The backoff kept for `key` under `fp`: its tries and its retry, no later than RETRY_MOST_MS from now; none where it
 // is not kept, was kept for another `fp` or is more than a day past.
 pub fn RetryGate::get(self : RetryGate, key : String, fp : String, now_ms : Int64) -> Option[(Int, Int64)] {
-  let m = self.entries.lock()
-  let at = retry_gate_at(m, key)
-  let got = if at >= 0 { Some((m[at].1, m[at].2, m[at].3)) } else { None }
-  self.entries.unlock()
+  let got = self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 { Some((m[at].1, m[at].2, m[at].3)) } else { None }
+  })
   match got {
     Some((tries, next, kept)) if tries > 0 && kept == fp && now_ms - next <= RETRY_GATE_KEPT_MS => {
       let most = now_ms + RETRY_MOST_MS
@@ -180,15 +196,15 @@ pub fn RetryGate::note_failure(self : RetryGate, key : String, fp : String, now_
   }
   let wait = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
   let next = now_ms + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
-  let m = self.entries.lock()
-  let at = retry_gate_at(m, key)
-  if at >= 0 {
-    retry_gate_without(m, at)
-  }
-  m.push((key, tries + 1, next, fp))
-  retry_gate_prune(m, now_ms)
-  self.save_locked(m)
-  self.entries.unlock()
+  self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 {
+      retry_gate_without(m, at)
+    }
+    m.push((key, tries + 1, next, fp))
+    retry_gate_prune(m, now_ms)
+    self.save_locked(m)
+  })
   (tries + 1, next)
 }
 
@@ -199,14 +215,14 @@ pub fn RetryGate::note_success(self : RetryGate, key : String, now_ms : Int64) -
 
 // `key`'s backoff forgotten: it is to be tried at once (set anew, or heard from).
 pub fn RetryGate::clear(self : RetryGate, key : String, now_ms : Int64) -> Unit {
-  let m = self.entries.lock()
-  let at = retry_gate_at(m, key)
-  if at >= 0 {
-    retry_gate_without(m, at)
-    retry_gate_prune(m, now_ms)
-    self.save_locked(m)
-  }
-  self.entries.unlock()
+  self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 {
+      retry_gate_without(m, at)
+      retry_gate_prune(m, now_ms)
+      self.save_locked(m)
+    }
+  })
 }
 
 // The table written whole in Node's form, atomically (under the lock: one writer at a time).

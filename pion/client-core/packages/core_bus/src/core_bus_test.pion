@@ -7,6 +7,7 @@ fn value_frame(id : Int64, v : base_codec::Json) -> CoreBusFrame {
 /// (test-only) what crossed, as the core's JSON again.
 fn to_base(j : BusJson) -> base_codec::Json {
   match j {
+    BusJson::RawJson(s, _) => match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("invalid Markdown") }
     BusJson::Null => base_codec::Json::Null
     BusJson::Bool(b) => base_codec::Json::Bool(b)
     BusJson::Num(d, r) => base_codec::Json::Num(d, r)

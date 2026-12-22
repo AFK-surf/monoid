@@ -1,4 +1,4 @@
-// still.fail's page (web/src/mbui/core.ts) runs the app as a classic script beside the host's (`/mbui/app.js`): this
+// still.fail's page (web/src/app/core.ts) runs the app as a classic script beside the host's (`/mbui/app.js`): this
 // one boots the pure-Pion build beside it (stillfail_web.mjs), named by the same build as this script's address.
 (() => {
   const here = document.currentScript && document.currentScript.src ? document.currentScript.src : location.href;

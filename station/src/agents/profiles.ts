@@ -3,6 +3,7 @@
 // needs there plus the profile's own variables, which win). A profile here is config.json's, its home made absolute.
 import { join } from "node:path";
 import { KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
+import { POOL_CGROUP_ENV_KEY, getPoolEgressProxyEnv, stripPoolProxyEnv } from "../ops/agent-env.ts";
 import { platform } from "../platform/index.ts";
 import { acpLocal } from "./generic-acp-profile.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "./runtime.ts";
@@ -129,6 +130,8 @@ export function accessEnv(runtime: Runtime, kind: AccessKind, key: string, model
   if (runtime === "grok") return kind === "api-provider" && via.provider === "xai" ? { XAI_API_KEY: key } : {};
   // The Antigravity CLI signed in to a Google account keeps it in its own home (agy.ts); on a Gemini key, it is given it.
   if (runtime === "agy") return kind === "api-provider" && via.provider === "google" ? { GEMINI_API_KEY: key } : {};
+  // Mistral Vibe signed in to a Mistral account keeps it in its own home (vibe.ts); on a Mistral API key, it is given it.
+  if (runtime === "vibe") return kind === "api-provider" && via.provider === "mistral" ? { MISTRAL_API_KEY: key } : {};
   if (kind === "anthropic-api") return { ANTHROPIC_API_KEY: key };
   if (kind === "api-provider") return apiEnv(runtime, key, model, via);
   return {};
@@ -289,7 +292,7 @@ export function profileRuntimes(p: Profile): Runtime[] {
     if (found[0].served && found[0].protocols.length === 1 && found[0].protocols[0] === "anthropic") return ["claude", "mar"];
     // A Google Vertex AI service account runs the Antigravity CLI alone; a Gemini key runs it too.
     if (found[0].id === "google-vertex") return ["agy"];
-    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : []);
+    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : found[0].id === "mistral" ? ["vibe"] : []);
   }
   if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
   if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
@@ -337,7 +340,13 @@ export function profileEnv(p: Profile, runtime: Runtime): Record<string, string>
     delete env.ANTHROPIC_API_KEY;
     delete env[CODEX_KEY];
   }
-  return { ...env, ...custom };
+  const egress = getPoolEgressProxyEnv(p);
+  if (egress === null) return { ...env, ...custom };
+  const merged = { ...env, ...custom, ...egress };
+  if (typeof egress[POOL_CGROUP_ENV_KEY] === "string" && egress[POOL_CGROUP_ENV_KEY] !== "") {
+    return { ...stripPoolProxyEnv(merged), [POOL_CGROUP_ENV_KEY]: egress[POOL_CGROUP_ENV_KEY] };
+  }
+  return merged;
 }
 
 export const expandRoute = (env: Record<string, string>, route: string): Record<string, string> =>

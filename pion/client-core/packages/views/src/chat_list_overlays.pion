@@ -11,6 +11,8 @@ import "store"
 
 let overlay_slots_max : Int = 8
 
+pub let MOVED_LISTED_TABLE : String = "SELECT station, session FROM moved_listed WHERE station IN (SELECT value FROM json_each(?1)) ORDER BY station, session"
+
 // The moved sessions with a listed row still on their origin: `moved` by its key, `chat` by `chat_session`.
 pub let MOVED_LISTED : String = "SELECT m.station, m.session FROM moved AS m WHERE m.station IN (SELECT value FROM json_each(?1)) " +
 "AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = m.station AND c.session = m.session AND c.archived = 0) ORDER BY m.station, m.session"
@@ -31,7 +33,7 @@ struct OverlaySlot {
   mut moved : Array[(String, String)]
   mut apart_moved_gen : Int64
   mut apart_chat_gen : Int64
-  /// Whether `apart` was read by `MOVED_LISTED` (else every move): an index made since moves no generation.
+  /// Whether `apart` was narrowed to listed rows (else every move): an index made since moves no generation.
   mut apart_narrowed : Bool
   mut apart : Array[String]
   mut pending_gen : Int64
@@ -91,27 +93,71 @@ fn ListOverlayMemo::slot_for(self : ListOverlayMemo, db : sql::Sql, stations : A
   slot
 }
 
+fn overlay_table_gen(db : sql::Sql, table : String) -> Int64 {
+  db.table_generation(table)
+}
+
+/// Station upserts exclude moved sessions. Deletes can remove a residual listed row,
+/// whose SQL session need not agree with the session in its JSON preimage.
+pub fn ListOverlayMemo::advance_over_chat_writes(
+  self : ListOverlayMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64,
+  preserve_listed_sessions~ : Bool = false,
+) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before { return }
+  match self.db { Some(d) if physical_equal(d, db) && d.id == db.id => (); _ => return }
+  if self.losses != db.soon_rollback_count() || overlay_table_gen(db, "chat") != gen_after { return }
+  let moved_gen = overlay_table_gen(db, "moved")
+  for key in self.keys {
+    match self.slots.get(key) {
+      Some(slot) if slot.apart_narrowed && slot.apart_moved_gen >= 0L && slot.apart_moved_gen == moved_gen && slot.apart_chat_gen == gen_before => {
+        if !preserve_listed_sessions && slot.apart.length() > 0 {
+          if station == "" { continue }
+          let prefix = station + "\u{1}"
+          let mut affected = false
+          for k in slot.apart { if k.starts_with(prefix) { affected = true; break } }
+          if affected { continue }
+        }
+        slot.apart_chat_gen = gen_after
+      }
+      _ => ()
+    }
+  }
+}
+
+pub fn RowsMemo::advance_overlays_over_chat_writes(
+  self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64,
+  preserve_listed_sessions~ : Bool = false,
+) -> Unit {
+  self.overlays.advance_over_chat_writes(db, station, gen_before, gen_after, preserve_listed_sessions~)
+}
+
 fn stations_param(stations : Array[String]) -> sql::SqlParam {
   let out : Array[base_codec::Json] = []
   for st in stations { out.push(base_codec::json_str(st)) }
   sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(out)))
 }
 
-fn moved_apart(db : sql::Sql, stations : Array[String], moved : Array[(String, String)], narrow : Bool) -> sql::SqlResult[Array[String]] {
+fn moved_apart(db : sql::Sql, moved : Array[(String, String)], narrow : Bool) -> sql::SqlResult[Array[String]] {
   let out : Array[String] = []
   if moved.length() == 0 { return sql::SqlResult::Ok(out) }
   if !narrow {
     for pair in moved { out.push(pair.0 + "\u{1}" + pair.1) }
     return sql::SqlResult::Ok(out)
   }
-  store::rows_typed(db, MOVED_LISTED, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
+  // list_moved_from_stations orders by station, session.
+  let stations = [moved[0].0]
+  for i in 1..<moved.length() {
+    if moved[i].0 != moved[i - 1].0 { stations.push(moved[i].0) }
+  }
+  let query = if db.verified_tables.contains("moved_listed") { MOVED_LISTED_TABLE } else { MOVED_LISTED }
+  store::rows_typed(db, query, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
 }
 
 /// The side tables of `stations` for one read of the list, each read again only as its own table's generation moved
 /// (`moved`'s listed rows also as `chat`'s did), and read whole each time where `trusted` is not.
 pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[ListOverlays] {
   let slot = memo.slot_for(db, stations, trusted)
-  let moved_gen = db.table_generation("moved")
+  let moved_gen = overlay_table_gen(db, "moved")
   if slot.moved_gen < 0L || slot.moved_gen != moved_gen {
     slot.moved_gen = -1L
     match store::list_moved_from_stations(db, stations) {
@@ -119,17 +165,17 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
       sql::SqlResult::Ok(rows) => { slot.moved = rows; slot.moved_gen = moved_gen }
     }
   }
-  let chat_gen = db.table_generation("chat")
+  let chat_gen = overlay_table_gen(db, "chat")
   // (read by `chat_session` only on a checked schema with that index made: else every move, as before)
   let narrow = db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_session")
   if slot.apart_moved_gen < 0L || slot.apart_moved_gen != moved_gen || slot.apart_chat_gen != chat_gen || slot.apart_narrowed != narrow {
     slot.apart_moved_gen = -1L
-    match moved_apart(db, stations, slot.moved, narrow) {
+    match moved_apart(db, slot.moved, narrow) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(keys) => { slot.apart = keys; slot.apart_moved_gen = moved_gen; slot.apart_chat_gen = chat_gen; slot.apart_narrowed = narrow }
     }
   }
-  let pending_gen = db.table_generation("pending")
+  let pending_gen = overlay_table_gen(db, "pending")
   if slot.pending_gen < 0L || slot.pending_gen != pending_gen {
     slot.pending_gen = -1L
     match store::list_pending_for_stations(db, stations) {
@@ -137,7 +183,7 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
       sql::SqlResult::Ok(rows) => { slot.pending = rows; slot.pending_gen = pending_gen }
     }
   }
-  let changing_gen = db.table_generation("changing")
+  let changing_gen = overlay_table_gen(db, "changing")
   if slot.changing_gen < 0L || slot.changing_gen != changing_gen {
     slot.changing_gen = -1L
     match store::list_changing_for_stations(db, stations) {

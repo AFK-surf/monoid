@@ -1,0 +1,192 @@
+// A multi-select card on Telegram: a checkbox button for each option and a Submit button under them. Mirrors `pickKeyboard`,
+// `picksOf`, `pickedAnswer` and `pickStep` of `station/src/telegram/surface.ts` byte for byte (the shared vectors are
+// `station/test/fixtures/telegram-vectors.json`, section `picks`, and the `parse` cases `multi: ...`).
+//
+// The state of a card is its own keyboard: `sf:<m|r>:<i>:<b>` says option `i` shows state `b` (`r`: a recommended one, whose
+// button ends with a star), `sf:ok` is Submit. A press sets option `i` to `1 - b`, so presses build on each other and a
+// press replayed sets what it set before.
+
+import "base_codec"
+import "station_common"
+
+/// The most options a multi-select card gets buttons for (`sessions/args.ts` `MAX_OPTIONS`); a card with more is sent as
+/// numbered words.
+pub let TG_MAX_PICKS : Int = 6
+let TG_BOX_OFF : String = "☐ "
+let TG_BOX_ON : String = "☑ "
+/// What a recommended option's button and numbered line end with.
+pub let TG_STAR : String = " ⭐"
+/// The bytes of a box with its space, and of a star with its space (each is one 3-byte character and a space).
+let TG_BOX_BYTES : Int = 4
+let TG_STAR_BYTES : Int = 4
+
+/// Whether a card is a multi-select options card.
+pub fn tg_is_multiple(card : base_codec::Json) -> Bool {
+  tg_get(card, "multiple") is Some(base_codec::Json::Bool(true))
+}
+
+pub struct TgPickOption {
+  pub label : String
+  pub recommended : Bool
+}
+
+pub struct TgPickToggle {
+  pub index : Int
+  pub on : Bool
+}
+
+/// What a press knows: the button pressed (`toggle`: an option, set to `on`; None: Submit), the bits of the options as the
+/// keyboard shows them (`mask`), and every option's whole label.
+pub struct TgPicks {
+  pub toggle : Option[TgPickToggle]
+  pub mask : Int
+  pub options : Array[TgPickOption]
+}
+
+pub enum TgPickStep {
+  /// The keyboard to show.
+  Keyboard(Int)
+  /// Nothing is picked: ask for a choice.
+  Empty
+  /// The picked options' mask and the words to send.
+  Answer(Int, String)
+}
+
+struct TgPickData {
+  recommended : Bool
+  index : Int
+  bit : Int
+}
+
+/// `/^sf:([mr]):([0-9]):([01])$/`.
+fn tg_pick_data(data : String) -> Option[TgPickData] {
+  let parts = str_split(data, ":")
+  if parts.length() != 4 || parts[0] != "sf" { return None }
+  if parts[1] != "m" && parts[1] != "r" { return None }
+  if !tg_digits(parts[2], 1, 1) || (parts[3] != "0" && parts[3] != "1") { return None }
+  Some(TgPickData::{ recommended: parts[1] == "r", index: (parts[2].to_bytes()[0].to_int() & 0xFF) - 48, bit: if parts[3] == "1" { 1 } else { 0 } })
+}
+
+/// A press of a multi-select card's button, read from the card as it stands in the chat (None where `data` is not of one
+/// or the keyboard is not a well-formed pick keyboard: a press not understood delivers nothing).
+fn tg_picks_of(data : String, msg : base_codec::Json) -> Option[TgPicks] {
+  let pressed = tg_pick_data(data)
+  if pressed is None && data != "sf:ok" { return None }
+  let text = tg_str_or(msg, "text")
+  let slots : Array[Option[TgPickOption]] = []
+  for _ in 0..<10 { slots.push(None) }
+  let mut mask = 0
+  let mut count = 0
+  let mut submits = 0
+  match tg_get(msg, "reply_markup") {
+    Some(markup) => {
+      for row in tg_arr_of(markup, "inline_keyboard") {
+        match row {
+          base_codec::Json::Arr(buttons) => {
+            for b in buttons {
+              match tg_str_of(b, "callback_data") {
+                Some(d) => match tg_pick_data(d) {
+                  Some(pd) => {
+                    let shown = match tg_str_of(b, "text") {
+                      Some(t) => t
+                      None => return None
+                    }
+                    if slots[pd.index] is Some(_) || !(station_common::str_has_prefix(shown, TG_BOX_OFF) || station_common::str_has_prefix(shown, TG_BOX_ON)) { return None }
+                    let sb = shown.to_bytes()
+                    let mut rest = station_common::slice_bytes_str(sb, TG_BOX_BYTES, sb.length())
+                    if pd.recommended {
+                      if !station_common::str_has_suffix(rest, TG_STAR) { return None }
+                      let rb = rest.to_bytes()
+                      rest = station_common::slice_bytes_str(rb, 0, rb.length() - TG_STAR_BYTES)
+                    }
+                    slots[pd.index] = Some(TgPickOption::{ label: tg_whole_label(text, (pd.index + 1).to_string() + ". ", rest, pd.recommended), recommended: pd.recommended })
+                    count = count + 1
+                    if pd.bit == 1 { mask = mask | (1 << pd.index) }
+                  }
+                  None => if d == "sf:ok" { submits = submits + 1 }
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if count < 1 || count > TG_MAX_PICKS || submits != 1 { return None }
+  let options : Array[TgPickOption] = []
+  for i in 0..<10 {
+    match slots[i] {
+      Some(o) => if i < count { options.push(o) } else { return None }
+      None => if i < count { return None }
+    }
+  }
+  match pressed {
+    Some(pd) => {
+      if pd.index >= count { return None }
+      Some(TgPicks::{ toggle: Some(TgPickToggle::{ index: pd.index, on: pd.bit == 0 }), mask: mask, options: options })
+    }
+    None => Some(TgPicks::{ toggle: None, mask: mask, options: options })
+  }
+}
+
+/// A multi-select card's buttons: a row for each option in the card's order (its box checked as `mask` says, a star on a
+/// recommended one), then Submit.
+pub fn tg_pick_keyboard(options : Array[TgPickOption], mask : Int, confirm : String) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<options.length() {
+    let o = options[i]
+    let on = (mask & (1 << i)) != 0
+    let text = (if on { TG_BOX_ON } else { TG_BOX_OFF }) + tg_clip(o.label) + (if o.recommended { TG_STAR } else { "" })
+    let data = "sf:" + (if o.recommended { "r" } else { "m" }) + ":" + i.to_string() + ":" + (if on { "1" } else { "0" })
+    rows.push(base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(text)), ("callback_data", base_codec::json_str(data))])]))
+  }
+  rows.push(base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(confirm)), ("callback_data", base_codec::json_str("sf:ok"))])]))
+  base_codec::json_obj([("inline_keyboard", base_codec::json_arr(rows))])
+}
+
+/// The words a picked set of options is sent as, in the card's order: one option is its label, more are `- ` lines.
+pub fn tg_picked_answer(options : Array[TgPickOption], mask : Int) -> String {
+  let labels : Array[String] = []
+  for i in 0..<options.length() {
+    if (mask & (1 << i)) != 0 { labels.push(options[i].label) }
+  }
+  if labels.length() == 1 { return labels[0] }
+  let lines : Array[String] = []
+  for l in labels { lines.push("- " + l) }
+  station_common::join_strings(lines, "\n")
+}
+
+/// What a press comes to. `latest`: the mask this process last set for the card, which stands where it is a valid one (a
+/// press that came before the last edit showed has an older keyboard).
+pub fn tg_pick_step(p : TgPicks, latest : Option[Int]) -> TgPickStep {
+  let base = match latest {
+    Some(l) => if l >= 0 && l < (1 << p.options.length()) { l } else { p.mask }
+    None => p.mask
+  }
+  match p.toggle {
+    Some(t) => {
+      let bit = 1 << t.index
+      TgPickStep::Keyboard(if t.on { base | bit } else if (base & bit) != 0 { base - bit } else { base })
+    }
+    None => if base == 0 { TgPickStep::Empty } else { TgPickStep::Answer(base, tg_picked_answer(p.options, base)) }
+  }
+}
+
+/// A press's picks as the parsed callback's JSON has them (`toggle`, `mask`, `options`).
+fn tg_picks_json(p : TgPicks) -> base_codec::Json {
+  let options : Array[base_codec::Json] = []
+  for o in p.options {
+    options.push(base_codec::json_obj([("label", base_codec::json_str(o.label)), ("recommended", base_codec::json_bool(o.recommended))]))
+  }
+  base_codec::json_obj([
+    ("toggle", match p.toggle {
+      Some(t) => base_codec::json_obj([("index", base_codec::json_int(t.index)), ("on", base_codec::json_bool(t.on))])
+      None => base_codec::json_null()
+    }),
+    ("mask", base_codec::json_int(p.mask)),
+    ("options", base_codec::json_arr(options)),
+  ])
+}

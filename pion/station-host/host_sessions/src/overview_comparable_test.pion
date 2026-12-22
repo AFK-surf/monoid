@@ -61,3 +61,48 @@ test "account checks share a bounded publication deadline even with only local s
   o.accounts_changed(5002L)
   debug_assert(o.due == 5252L, "a later background update joins this one")
 }
+
+fn oc_quota_change(before : String, after : String, changed : Bool) -> Unit {
+  let prev = match base_codec::json_parse(before) { Ok(j) => j; Err(_) => panic(before) }
+  let next = match base_codec::json_parse(after) { Ok(j) => j; Err(_) => panic(after) }
+  debug_assert(same_profile_quota(Some(prev), next, None, 200L) == !changed, after)
+  oc_profile_patch(before, after, changed)
+}
+
+fn oc_profile_patch(before : String, after : String, changed : Bool) -> Unit {
+  let prefix = "{\"profiles\":["
+  let row = "{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":"
+  let suffix = "},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let left = prefix + row + before + suffix
+  let right = prefix + row + after + suffix
+  debug_assert(overviews_comparable_equal(left, right) == !changed, right)
+  let patch = compute_overview_patch(left, right, profile_patch=true)
+  if changed {
+    debug_assert(patch == Some("{\"profilesPatch\":{\"set\":[" + row + after + "}]}}"), right)
+  } else {
+    debug_assert(patch.is_none(), right)
+  }
+}
+
+test "parity(events): same_profile_quota and profile patches compare seenAt by hour and preserve exact readings" {
+  let turn = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":100,\"seenAt\":100}"
+  let tick = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":200,\"seenAt\":200}"
+  let later = tick.replace("\"seenAt\":200", "\"seenAt\":3600200")
+  let probe = later.replace(",\"seenAt\":3600200", "")
+  oc_quota_change(turn, tick, false)
+  oc_quota_change(tick, later, true)
+  oc_quota_change(later, later.replace("3600200", "3600201"), false)
+  oc_quota_change(later, probe, true)
+  oc_quota_change(probe, later, true)
+  oc_quota_change(probe, later.replace("3600200", "null"), false)
+  oc_quota_change(later, later.replace("3600200", "3600202").replace(":10}", ":11}"), true)
+}
+
+test "parity(events): quota.seenAt alone crosses the hour once without checkedAt" {
+  let turn = "{\"state\":\"ok\",\"seenAt\":1797732000000}"
+  let tick = "{\"state\":\"ok\",\"seenAt\":1797735599999}"
+  let later = "{\"state\":\"ok\",\"seenAt\":1797735600001}"
+  oc_profile_patch(turn, tick, false)
+  oc_profile_patch(tick, later, true)
+  oc_profile_patch(later, "{\"state\":\"ok\",\"seenAt\":1797735600002}", false)
+}

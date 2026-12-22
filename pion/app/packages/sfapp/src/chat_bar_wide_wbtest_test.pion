@@ -441,6 +441,31 @@ test "大屏, 中屏: the bar's 对话信息 opens the chat's info under it and 
 }
 
 ///|
+test "大屏: a chat in a folder shows no pin or folder control in its bar, its tags and + still there; its info's folder row opens the picker" {
+  // (the made-up core's projects made first, as the app's fixture does: folders and tags on)
+  let (t, _) = folder_desk("projects-chat")
+  let info = sf::t("web-pages.chat.info")
+  guard wide_bar_button(t, info) is Some(ib) else { panic("no \{info} in the bar") }
+  let mid = ib.1 + ib.3 / 2.0
+  // (the bar's own buttons: on its row, right of the sidebar)
+  let bar = collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.0 > 300.0 && (b.rect.1 + b.rect.3 / 2.0 - mid).abs() < 10.0 }), fn(b) { b.label })
+  for gone in ["monoid", sf::t("web-main.chat.pin"), sf::t("web-main.board.pinned")] {
+    if bar.contains(gone) { panic("the bar still offers \{gone}: \{bar.join(",")}") }
+  }
+  for kept in ["#ui-review", "#ios", sf::t("web-main.projects.tags_add")] {
+    if !bar.contains(kept) { panic("the bar lost \{kept}: \{bar.join(",")}") }
+  }
+  wide_bar_tap(t, ib)
+  guard collections::arr_iter(t.all(.Button)).find_first(fn(b) { b.label == "monoid" && b.rect.1 > mid + 10.0 && b.rect.0 > 300.0 }) is Some(row) else {
+    panic("the info has no folder row: \{collections::arr_map(t.all(.Button), fn(b) { b.label }).join(",")}")
+  }
+  wide_bar_tap(t, row.rect)
+  if !(t.find(sf::t("web-main.folders.move_to")) is Some(_) && t.find(sf::t("web-main.folders.new")) is Some(_)) {
+    panic("the folder row opened no picker: \{collections::arr_map(t.words(), fn(w) { w.0 }).join(",")}")
+  }
+}
+
+///|
 test "大屏, 中屏: the bar's \"…\" opens the chat's menu beside it; its side panel's switch opens its first agent's history; its agent's mark the same" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []
@@ -1703,13 +1728,15 @@ test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展�
 }
 
 ///|
-/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: fading ground from the bar's top, as
-/// wide as the bar, as tall as it and 16 more; the rightmost such, the page's over the sidebar's), (x, y, w, h).
+/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: progressive blur or solid fallback
+/// fading ground from the bar's top, as wide as the bar, as tall as it and 16 more; the rightmost such, the page's over
+/// the sidebar's), (x, y, w, h).
 fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
   let mut found : Option[(Double, Double, Double, Double)] = Option::None
   for a in t.drawn_instances() {
     let (x, y, w, h) = (a[0], a[1], a[2], a[3])
-    if a[5] == 0.0 && a[55] < 0.0 &&
+    let is_edge = (a[5] == 5.0 && a[22] == -1.0 && a[55] < 0.0) || (a[5] == 0.0 && a[55] < 0.0)
+    if is_edge &&
     y < 40.0 &&
     w >= 300.0 &&
     h >= sf::wide_bar_h() + 16.0 - 0.01 &&
@@ -1719,6 +1746,14 @@ fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
     }
   }
   found
+}
+
+///|
+/// Linear scroll-edge ramp (0 at bottom, 1 at top) without tint alpha `a[11]`, matching progressive blur instances
+/// (`a[5] == 5.0`).
+fn wide_bar_edge_ramp(a : Array[Double], py : Double) -> Double {
+  if py < a[1] || py > a[1] + a[3] || a[55] == 0.0 { return 0.0 }
+  sf::dclamp((a[54] - py) / a[55].abs(), 0.0, 1.0)
 }
 
 ///|
@@ -1891,16 +1926,16 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
                 let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
                   (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
                 })
-                let own_keys = ui::window_keys_own_now()
-                if collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) ||
-                !collections::arr_iter(bands).any(fn(a) {
-                  let keys_ok = !own_keys || (
-                    title_band_alpha(a, ey + bar_h - sf::window_keys_bar_below()) >= 0.9 &&
-                    (scale != 1.0 || (-a[55] - sf::title_fade_length(sf::window_keys_bar_below(), 16.0)).abs() < 0.01)
-                  )
-                  a[5] == 0.0 && a[55] < 0.0 && title_band_alpha(a, y + h) >= 0.9 && title_band_alpha(a, ey + eh) == 0.0 && keys_ok
+                if !collections::arr_iter(bands).any(fn(a) {
+                  a[5] == 5.0 &&
+                  a[22] == -1.0 &&
+                  a[55] < 0.0 &&
+                  (-a[55] - (bar_h + 16.0)).abs() < 0.01 &&
+                  a[15] >= 0.99 &&
+                  wide_bar_edge_ramp(a, y + h) >= 0.30 &&
+                  wide_bar_edge_ramp(a, ey + eh) == 0.0
                 }) {
-                  panic("wide chat title has no smooth opaque ground over the messages")
+                  panic("\{msg}: wide chat bar has no progressive blur scroll edge over the messages")
                 }
 
                 let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
@@ -1911,6 +1946,135 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
           }
           _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:1857: \{msg}: no edge under the bar") } }
         }
+      }
+    }
+  }
+}
+
+///|
+test "大屏, 中屏: Comma look keeps progressive blur scroll edge on light and dark, desktop and Windows" {
+  let states : Array[(String, () -> ui::Tester)] = [
+    ("大屏 comma", fn() { wide_bar_at([], over=comma_prefs) }),
+    ("中屏 comma", fn() { wide_bar_at([], w=720.0, over=comma_prefs) }),
+    ("windows comma", fn() { wide_bar_at([], platform=3, inset=true, over=comma_prefs) }),
+  ]
+  for s in states {
+    for dark in [false, true] {
+      sf::set_comma_look(true)
+      let t = (s.1)()
+      ui::set_glass_edge_blurs(true)
+      t.set_dark(dark)
+      t.run_for(ui::move_most_ms)
+      let msg = "\{s.0} \{if dark { "dark" } else { "light" }}"
+      if ui::glass_edge_solid() {
+        t.dispose()
+        sf::set_comma_look(false)
+        ui::set_glass_edge_blurs(false)
+        ui::set_glass_material(.Liquid)
+        panic("\{msg}: expected Comma edge blurs active")
+      }
+      match wide_bar_edge(t) {
+        Some((ex, ey, ew, eh)) => {
+          let bar_h = sf::wide_bar_h() + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+          if (eh - (bar_h + 16.0)).abs() >= 0.01 {
+            t.dispose()
+            sf::set_comma_look(false)
+            ui::set_glass_edge_blurs(false)
+            ui::set_glass_material(.Liquid)
+            panic("\{msg}: expected edge height \{dmath::format_double_shortest(bar_h + 16.0)}, got \{dmath::format_double_shortest(eh)}")
+          }
+          match wide_bar_title_at(t, wide_bar_title_words) {
+            Some((_, y, _, h)) => {
+              let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+                (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
+              })
+              let ok = collections::arr_iter(bands).any(fn(a) {
+                a[5] == 5.0 &&
+                a[22] == -1.0 &&
+                a[55] < 0.0 &&
+                (-a[55] - (bar_h + 16.0)).abs() < 0.01 &&
+                a[15] >= 0.99 &&
+                wide_bar_edge_ramp(a, y + h) >= 0.30 &&
+                wide_bar_edge_ramp(a, ey + eh) == 0.0
+              })
+              let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
+              t.dispose()
+              sf::set_comma_look(false)
+              ui::set_glass_edge_blurs(false)
+              ui::set_glass_material(.Liquid)
+              if !ok { panic("\{msg}: Comma wide chat bar has no progressive blur scroll edge") }
+              if !(audit == []) { panic("\{msg}: audit \{audit.join("; ")}") }
+            }
+            _ => {
+              t.dispose()
+              sf::set_comma_look(false)
+              ui::set_glass_edge_blurs(false)
+              ui::set_glass_material(.Liquid)
+              panic("\{msg}: no title")
+            }
+          }
+        }
+        _ => {
+          t.dispose()
+          sf::set_comma_look(false)
+          ui::set_glass_edge_blurs(false)
+          ui::set_glass_material(.Liquid)
+          panic("\{msg}: no edge under the bar")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "大屏: solid scroll-edge fallback keeps title and Windows controls on opaque smooth ground" {
+  let states : Array[(String, () -> ui::Tester)] = [
+    ("大屏 solid", fn() { wide_bar_at([]) }),
+    ("windows solid", fn() { wide_bar_at([], platform=3, inset=true) }),
+  ]
+  for s in states {
+    let t = (s.1)()
+    ui::set_glass_solid(Some(true))
+    t.run_for(ui::move_most_ms)
+    let msg = s.0
+    match wide_bar_edge(t) {
+      Some((ex, ey, ew, eh)) => {
+        let bar_h = sf::wide_bar_h() + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+        match wide_bar_title_at(t, wide_bar_title_words) {
+          Some((_, y, _, h)) => {
+            let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+              (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
+            })
+            let own_keys = ui::window_keys_own_now()
+            let th = ui::tree_theme()
+            let (_, line) = th.text_size(.Title)
+            let title_below = sf::dmax(0.0, (sf::wide_bar_h() - th.leading(.L6).unwrap_or(line)) / 2.0)
+            let below = if own_keys { sf::dmin(title_below, sf::window_keys_bar_below()) } else { title_below }
+            let ok = !collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) &&
+            collections::arr_iter(bands).any(fn(a) {
+              let keys_ok = !own_keys || title_band_alpha(a, ey + bar_h - sf::window_keys_bar_below()) >= 0.9
+              a[5] == 0.0 &&
+              a[55] < 0.0 &&
+              (-a[55] - sf::title_fade_length(below, 16.0)).abs() < 0.01 &&
+              title_band_alpha(a, y + h) >= 0.9 &&
+              title_band_alpha(a, ey + eh) == 0.0 &&
+              keys_ok
+            })
+            ui::set_glass_solid(Option::None)
+            t.dispose()
+            if !ok { panic("\{msg}: solid fallback has no opaque smooth plateau under title/controls") }
+          }
+          _ => {
+            ui::set_glass_solid(Option::None)
+            t.dispose()
+            panic("\{msg}: no title")
+          }
+        }
+      }
+      _ => {
+        ui::set_glass_solid(Option::None)
+        t.dispose()
+        panic("\{msg}: no edge under the bar")
       }
     }
   }
@@ -1988,15 +2152,15 @@ test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊
   if collections::arr_iter(instances).any(fn(a) { in_foot(a) && (a[5] == 5.0 || a[5] == 6.0) }) {
     panic("the sidebar foot sampled its backdrop")
   }
-  let scrims = collections::arr_filter(instances, fn(a) { in_foot(a) && a[5] == 0.0 && a[53] == -14.0 })
-  if scrims.length() != 1 { panic("expected one 14 pt sidebar ground fade, got \{scrims.length()}") }
+  let scrims = collections::arr_filter(instances, fn(a) { in_foot(a) && a[5] == 0.0 && a[53] == -12.0 })
+  if scrims.length() != 1 { panic("expected one 12 pt sidebar ground fade, got \{scrims.length()}") }
   let f = scrims[0]
   // Tap the blank bottom-padding strip of the foot band (strictly below both controls, inside foot scrim body where fades_ramp >= 0.2)
-  let (tx, ty, tw, th) = collections::opt_unwrap(t.rect_of("Maple 离线"))
-  let (cx, _, _, _) = collections::opt_unwrap(t.rect_of("运行中 1"))
-  let mx = (tx + tw + cx) * 0.5
+  let (cx, cy, cw, ch) = collections::opt_unwrap(t.rect_of("运行中 1"))
+  let (tx, ty, _, th) = collections::opt_unwrap(t.rect_of("Maple 离线"))
+  let mx = (cx + cw + tx) * 0.5
   let my = f[1] + f[3] - 4.0
-  if !(mx > tx + tw && mx < cx && my > ty + th) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1925: blank point must lie strictly outside both foot controls") }
+  if !(mx > cx + cw && mx < tx && my > cy + ch && my > ty + th) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1925: blank point must lie strictly outside both foot controls") }
   if !(mx > f[0] && mx < f[0] + f[2] && my > f[1] && my < f[1] + f[3]) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1926: blank point must lie inside foot scrim") }
   // Confirm (mx, my) does not fall inside any visible Button hit rect (including pill padding)
 
@@ -2074,6 +2238,41 @@ fn wide_bar_agent_status(status : String) -> (String, sfbase::Topic) -> sfbase::
       _ => codec::Json::Array([])
     }
   })
+}
+
+///|
+/// The chat's agents keeping watch: at rest (`idle`), their session's lead `watch` (监控中), as the core shows one a
+/// schedule or wait watches for.
+fn wide_bar_agent_watching() -> (String, sfbase::Topic) -> sfbase::Topic {
+  wide_bar_chat_field("agents", fn(was) {
+    match was {
+      Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(x) {
+        match x {
+          codec::Json::Object(m) => {
+            let o = m.copy()
+            o.set("status", codec::Json::String("idle"))
+            let s = match collections::ordered_map_get_mapkey(o, "session") {
+              Some(codec::Json::Object(sm)) => sm.copy()
+              _ => collections::ordered_map_new()
+            }
+            s.set("statusLead", codec::Json::String("watch"))
+            s.set("statusText", codec::Json::String("监控中"))
+            o.set("session", codec::Json::Object(s))
+            codec::Json::Object(o)
+          }
+          other => other
+        }
+      }))
+      _ => codec::Json::Array([])
+    }
+  })
+}
+
+///|
+/// The stops of the agents' watches in the composer-top capsule, along it.
+fn wide_bar_watch_stops(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  let said = sf::t("web-pages.chat.stopWatching")
+  collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.label == said && b.rect.1 > 400.0 && b.rect.3 < 40.0 }), fn(b) { b.rect })
 }
 
 ///|
@@ -2163,6 +2362,24 @@ test "agentClickModel on, 大屏 and 中屏: a running or queued agent's stop fo
 }
 
 ///|
+test "agentClickModel on, 大屏, 中屏 and a phone: an agent keeping watch has its stop after it, said 停止监控; pressed, session.stop for that agent alone" {
+  let wins : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.0, 0), ("中屏", 720.0, 800.0, 0), ("小屏", 390.0, 844.0, 1)]
+  for win in wins {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_watching()))
+    let agents = wide_bar_agent_halves(t)
+    let stops = wide_bar_watch_stops(t)
+    if agents.length() != 1 || stops.length() != 1 || wide_bar_stops(t) != [] { panic("\{win.0}: one agent, one 停止监控: \{agents.length()} \{stops.length()}: " + t.semantics_dump()) }
+    let (a, s) = (agents[0], stops[0])
+    if s.0 < a.0 + a.2 || s.0 > a.0 + a.2 + 4.0 || s.0 + s.2 > win.1 || (s.3 - a.3).abs() > 0.5 { panic("\{win.0}: the stop right after the agent, as tall, within the window") }
+    wide_bar_click_at(t, s)
+    let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+    if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{win.0}: pressed, session.stop for s-c1") }
+    if wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0}: the stop opens nothing") }
+  }
+}
+
+///|
 test "agentClickModel on, 大屏: three agents at work, each its stop after it, none over another nor past the window; three at rest, none and no hairline left of them" {
   let calls : Array[Made] = []
   let t = wide_bar_at(calls, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status("running"))))
@@ -2246,4 +2463,74 @@ test "agentClickModel off: a message's picture takes no press of its own, its na
   if !(wide_bar_any_card(t)) { panic("off: the name rested on, its card") }
   wide_bar_click_at(t, name)
   if wide_bar_picker_open(t) { panic("off: the name pressed, no picker") }
+}
+
+///|
+test "agentClickModel on a phone keeps the model and stop separate" {
+  for comma in [false, true, false] {
+    sf::set_comma_look(comma)
+    for style in [review_bar_key(), review_bar_key_on()] {
+      if style.base.radius != Some(if comma { ui::Radius::Exact(6.0) } else { .Full }) { panic("phone review bar radius") }
+    }
+  }
+  for status in ["idle", "running", "queued"] {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=390.0, h=844.0, platform=1, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status(status)))
+    let agents = wide_bar_agent_halves(t)
+    let stops = wide_bar_stops(t)
+    if agents.length() != 1 { panic("missing phone agent: " + t.semantics_dump()) }
+    let a = agents[0]
+    if status == "idle" {
+      if !stops.is_empty() { panic("idle agent has a stop") }
+      wide_bar_click_at(t, a)
+      if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("expected the model picker: " + t.semantics_dump()) }
+    } else {
+      if stops.length() != 1 { panic("expected one phone stop: " + t.semantics_dump()) }
+      let s = stops[0]
+      if s.0 < a.0 + a.2 || s.0 + s.2 > 390.0 || s.3 != a.3 { panic("stop outside the capsule") }
+      wide_bar_click_at(t, s)
+      let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+      if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" || wide_bar_picker_open(t) { panic("stop must only stop s-c1") }
+    }
+  }
+}
+
+///|
+test "chat_bar_wide comma floating capsules keep full corners above the composer" {
+  let faults : Array[String] = []
+  for win in [(1280.0, 800.0), (768.0, 1024.0)] {
+    let (w, h) = win
+    for agents in [0, 1, 3] {
+      sf::set_comma_look(true)
+      let t = wide_bar_at([], w=w, h=h, over=wide_bar_both(comma_prefs, wide_bar_both(wide_bar_agents(agents), wide_bar_jobs(""))))
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let services = sf::t("web-main.jobs.services")
+      for control in [(view::Role::Group, "Willow"), (.Button, services)] {
+        let (role, label) = control
+        let controls = collections::arr_filter(t.all(role, label=label), fn(b) { b.rect.1 > h / 2.0 && b.rect.3 == 30.0 })
+        if controls.length() != 1 {
+          faults.push("missing composer control " + label)
+          continue
+        }
+        let (x, y, width, _) = controls[0].rect
+        let mut painted = false
+        for d in tree.drawn() {
+          if d.h == 30.0 && d.y == y && d.x <= x && d.x + d.w >= x + width && d.radius > 0.0 {
+            painted = true
+            if d.radius < 15.0 { faults.push("\{w}pt, \{agents} agents: \{label} has a \{d.radius}pt corner") }
+          }
+        }
+        if !painted { faults.push("missing 30pt capsule around " + label) }
+      }
+      for f in t.audit() {
+        // The wide sidebar's resize handle overlaps both panes by 6pt.
+        if w == 1280.0 && f.contains("ui/src/controls/edge_node.mbt:37") && f.contains("sfdesk/pane_view.pion") && f.ends_with("by 6×800") { continue }
+        faults.push(f)
+      }
+      for f in t.corner_faults() { faults.push(f) }
+      t.dispose()
+      sf::set_comma_look(false)
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
 }

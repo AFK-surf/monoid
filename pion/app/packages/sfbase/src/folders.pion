@@ -4,12 +4,6 @@ import "settings"
 import "sf"
 import "signals"
 
-// A workspace's folders as the sidebar keeps them (Arc's: named folders above, what is not sorted yet below), over the
-// core's project calls: a folder made empty with its prompt (`project.updateInfo`, the list then grouped by folder), let
-// go of (`project.delete`: its chats back in none), the one-step tidy (`projects.organizePlan`, then
-// `projects.organizeApply`, which the core shows at once and sends a station at a time), and the folder a new chat is
-// opened in (`newChat.create`'s `project`), each a workspace's own.
-
 ///|
 /// A folder a tidy-up plan makes: its name and the prompt it starts with ("" none).
 #derive(Eq)
@@ -18,52 +12,20 @@ pub struct OrganizeFolder {
   pub note : String
 }
 
-///|
-/// Where a chat stood by hand in a folder (the core's `prevOrder`, given back as an undo's `restoreOrder`): its key, its
-/// place there, first (`at`) or after and before which chats.
-#derive(Eq)
-pub struct FolderOrderMark {
-  pub key : String
-  pub index : Int
-  pub at : Option[String]
-  pub before : Option[String]
-  pub after : Option[String]
-}
-
-///|
-/// A chat a tidy-up plan moves: its station's address, its thread, the folder it goes in ("" none), what it is called
-/// as the plan asked of it ("" not said), and whether it is kept there from agents (None: as the core decides, locked
-/// unless put in none); a move taken: where it was and whether it was kept there, as its station read it (None: not
-/// said), and where it stood by hand in its folder (`prevOrder`: none where it held no place there); a move asked: only
-/// while it is still in that folder (`expectProject`: one another device moved since is let be), put back by hand
-/// where it stood (`restoreOrder`: an undo's).
 #derive(Eq)
 pub struct OrganizeMove {
   pub station : String
   pub thread : Double
-  pub project : String
+  pub name : String
   pub title : String
-  pub locked : Option[Bool]
-  pub prev_project : Option[String]
-  pub prev_locked : Option[Bool]
-  pub expect_project : Option[String]
-  pub prev_order : Option[FolderOrderMark]
-  pub restore_order : Option[FolderOrderMark]
 }
 
-///|
-/// What a tidy-up applied did: how many chats moved and how many not, the moves taken (each as taken: its folder and
-/// lock), the folders made (none of them one there was), those no station made, and why what failed did.
-#derive(Eq)
 pub struct OrganizeApplied {
   pub applied : Int
   pub failed : Int
-  pub applied_moves : Array[OrganizeMove]
-  pub created_folders : Array[String]
-  // (each folder made as it stood then (its `updatedAt`): what undoing lets go of it only as, never one edited since)
-  pub created_folder_versions : collections::OrderedMap[String, Double]
-  pub failed_folders : Array[String]
-  pub errors : Array[String]
+  pub failed_moves : Array[OrganizeMove]
+  pub skipped : Int
+  pub undo : Array[codec::Json]
 }
 
 ///|
@@ -121,7 +83,6 @@ pub fn organize_plan_of(v : codec::Json) -> OrganizePlan {
 }
 
 ///|
-/// A move of the core's (`{ station, thread, project, title?, locked? }`), None where not of that shape.
 fn organize_move_of(m : codec::Json) -> Option[OrganizeMove] {
   let ms = Some(m)
   match (settings::field(ms, "station"), settings::field(ms, "thread"), settings::field(ms, "project")) {
@@ -129,96 +90,24 @@ fn organize_move_of(m : codec::Json) -> Option[OrganizeMove] {
     Some(OrganizeMove::{
       station: st,
       thread: t,
-      project: p,
+      name: p,
       title: settings::text(ms, "title"),
-      locked: organize_bool(ms, "locked"),
-      prev_project: match settings::field(ms, "prevProject") {
-        Some(codec::Json::String(p)) => Some(p)
-        _ => Option::None
-      },
-      prev_locked: organize_bool(ms, "prevLocked"),
-      expect_project: Option::None,
-      prev_order: folder_order_mark_of(settings::field(ms, "prevOrder")),
-      restore_order: Option::None,
     })
-    _ => Option::None
+    _ => None
   }
 }
 
-///|
-/// A `prevOrder` of the core's (`{ key, index, at?, before?, after? }`), None where not of that shape.
-fn folder_order_mark_of(j : Option[codec::Json]) -> Option[FolderOrderMark] {
-  match settings::field(j, "key") {
-    Some(codec::Json::String(k)) if k != "" => {
-      let opt = fn(f : String) { match settings::field(j, f) { Some(codec::Json::String(x)) if x != "" => Some(x); _ => Option::None } }
-      Some(FolderOrderMark::{ key: k, index: settings::number(j, "index").to_int(), at: opt("at"), before: opt("before"), after: opt("after") })
-    }
-    _ => Option::None
-  }
-}
-
-///|
-/// Mark `m` as the core takes it (`restoreOrder`).
-fn folder_order_mark_json(m : FolderOrderMark) -> codec::Json {
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(m.key)), ("index", codec::Json::Number(m.index.to_double(), Option::None))])
-  for f in [("at", m.at), ("before", m.before), ("after", m.after)] {
-    match f.1 {
-      Some(x) => o.set(f.0, codec::Json::String(x))
-      Option::None => ()
-    }
-  }
-  codec::Json::Object(o)
-}
-
-///|
-/// Field `key` of `j` as a Bool (None: not one).
-fn organize_bool(j : Option[codec::Json], key : String) -> Option[Bool] {
-  match settings::field(j, key) {
-    Some(codec::Json::True) => Some(true)
-    Some(codec::Json::False) => Some(false)
-    _ => Option::None
-  }
-}
-
-///|
-/// What `projects.organizeApply` answered (OrganizeApplied).
 pub fn organize_applied_of(v : codec::Json) -> OrganizeApplied {
   let s = Some(v)
-  let names = fn(key : String) {
-    collections::arr_filter_map(settings::items(s, key), fn(x) {
-      match x {
-        codec::Json::String(n) => Some(n)
-        _ => Option::None
-      }
-    })
-  }
-  let versions : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-  match settings::field(s, "createdFolderVersions") {
-    Some(codec::Json::Object(m)) => {
-      let it = collections::ordered_map_iter_lazy(m)
-      while true {
-        match (it.next)() {
-          Some((k, codec::Json::Number(d, _))) => versions.set(k, d)
-          Some(_) => ()
-          Option::None => break
-        }
-      }
-    }
-    _ => ()
-  }
   OrganizeApplied::{
     applied: settings::number(s, "applied").to_int(),
+    failed_moves: collections::arr_filter_map(settings::items(s, "failedMoves"), organize_move_of),
     failed: settings::number(s, "failed").to_int(),
-    applied_moves: collections::arr_filter_map(settings::items(s, "appliedMoves"), organize_move_of),
-    created_folders: names("createdFolders"),
-    created_folder_versions: versions,
-    failed_folders: names("failedFolders"),
-    errors: names("errors"),
+    skipped: settings::number(s, "skipped").to_int(),
+    undo: settings::items(s, "undo"),
   }
 }
 
-///|
-/// A plan as `projects.organizeApply` takes it.
 fn organize_plan_json(ws : String, plan : OrganizePlan) -> codec::Json {
   let folders = collections::arr_map(plan.new_folders, fn(f) {
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(f.name))])
@@ -228,33 +117,16 @@ fn organize_plan_json(ws : String, plan : OrganizePlan) -> codec::Json {
     codec::Json::Object(m)
   })
   let moves = collections::arr_map(plan.moves, fn(m) {
-    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(m.station)), ("thread", codec::Json::Number(m.thread, Option::None)), ("project", codec::Json::String(m.project))])
-    match m.locked {
-      Some(b) => o.set("locked", if b { codec::Json::True } else { codec::Json::False })
-      Option::None => ()
-    }
-    match m.expect_project {
-      Some(e) => o.set("expectProject", codec::Json::String(e))
-      Option::None => ()
-    }
-    match m.restore_order {
-      Some(r) => o.set("restoreOrder", folder_order_mark_json(r))
-      Option::None => ()
-    }
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(m.station)), ("thread", codec::Json::Number(m.thread, Option::None)), ("project", codec::Json::String(m.name))])
     codec::Json::Object(o)
   })
   codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("newFolders", codec::Json::Array(folders)), ("moves", codec::Json::Array(moves))]))
 }
 
 ///|
-/// Asks the core for a tidy-up plan of workspace `ws`'s chats in no folder (`include_classified`: and those agents put in
-/// one), answered by `on_done` (Err: what to say).
-pub fn projects_organize_plan(src : Source, ws : String, include_classified? : Bool, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
+pub fn folders_organize_plan(src : Source, ws : String, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
   let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
-  if include_classified.unwrap_or(false) {
-    body.set("includeClassified", codec::Json::True)
-  }
-  (src.call)("projects.organizePlan", codec::Json::Object(body), fn(res) {
+  (src.call)("folders.organizePlan", codec::Json::Object(body), fn(res) {
     match res {
       Ok(v) => on_done(Ok(organize_plan_of(v)))
       Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))))
@@ -263,13 +135,8 @@ pub fn projects_organize_plan(src : Source, ws : String, include_classified? : B
 }
 
 ///|
-/// Applies `plan` in workspace `ws` (`projects.organizeApply`, shown at once by the core), its folders shown grouped:
-/// `on_done` told what it did (Err: nothing was asked).
-pub fn projects_organize_apply(src : Source, ws : String, plan : OrganizePlan, on_done : (Result[OrganizeApplied, String]) -> Unit) -> Unit {
-  if !plan.new_folders.is_empty() || !plan.moves.is_empty() {
-    set_list_group_by(src, ws, "project")
-  }
-  (src.call)("projects.organizeApply", organize_plan_json(ws, plan), fn(res) {
+pub fn folders_organize_apply(src : Source, ws : String, plan : OrganizePlan, on_done : (Result[OrganizeApplied, String]) -> Unit) -> Unit {
+  (src.call)("folders.organizeApply", organize_plan_json(ws, plan), fn(res) {
     match res {
       Ok(v) => on_done(Ok(organize_applied_of(v)))
       Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.projects.save_failed"))))
@@ -277,48 +144,36 @@ pub fn projects_organize_apply(src : Source, ws : String, plan : OrganizePlan, o
   })
 }
 
-///|
-/// Lets folder `name` of workspace `ws` go (`project.delete`): its chats back in none, never deleted. `only_if_empty`:
-/// only where no chat is in it (refused otherwise, its chats never moved). `if_updated_at`: only as it stood then (one
-/// edited since, its prompt by another device, kept: answered `modified`, no refusal said).
-pub fn project_delete(src : Source, ws : String, name : String, only_if_empty? : Bool, if_updated_at? : Double, on_done? : (Result[Unit, String]) -> Unit) -> Unit {
-  let on_done = on_done.unwrap_or(fn(_) { })
-  let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("name", codec::Json::String(name))])
-  if only_if_empty.unwrap_or(false) {
-    body.set("onlyIfEmpty", codec::Json::True)
-  }
-  match if_updated_at {
-    Some(at) => body.set("ifUpdatedAt", codec::Json::Number(at, Option::None))
-    Option::None => ()
-  }
-  (src.call)("project.delete", codec::Json::Object(body), fn(res) {
+pub fn folders_organize_undo(src : Source, ws : String, undo : Array[codec::Json], done : (Result[OrganizeApplied, String]) -> Unit) -> Unit {
+  (src.call)("folders.organizeUndo", settings::obj([("scope", codec::Json::String(ws)), ("undo", codec::Json::Array(undo))]), fn(res) {
     match res {
-      Ok(_) => on_done(Ok(()))
-      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.projects.save_failed"))))
+      Ok(v) => done(Ok(organize_applied_of(v)))
+      Err(e) => done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))))
     }
   })
 }
 
-///|
-/// Makes folder `name` in workspace `ws`, empty, with its prompt `note` and `refs` (`project.updateInfo`, `createOnly`:
-/// one there already is refused, its prompt never written over), the list then shown grouped by folder.
-pub fn project_create_folder(src : Source, ws : String, name : String, note? : String, refs? : Array[String], icon? : Option[String], on_done? : (Result[String, String]) -> Unit) -> Unit {
-  let on_done = on_done.unwrap_or(fn(_) { })
-  let valid = match validate_project_name(name) {
-    Ok(v) => v
-    Err(e) => {
-      on_done(Err(e))
-      return
+pub fn folder_record(src : Source, ws : String, id : String) -> Option[codec::Json] {
+  if id == "" || ws == "" { return None }
+  src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value
+}
+
+pub fn folder_write(src : Source, ws : String, id : Option[String], name? : String, prompt? : String, icon? : String, remove~ : Bool = false, on_done~ : (Result[String, String]) -> Unit) -> Unit {
+  let fields : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]
+  if id is Some(fid) { fields.push(("id", codec::Json::String(fid))) }
+  if name is Some(raw) {
+    match validate_folder_name(raw) {
+      Ok(label) => fields.push(("name", codec::Json::String(label)))
+      Err(e) => { on_done(Err(e)); return }
     }
   }
-  let icon : Option[Option[String]] = match icon { Some(Some(ic)) if ic != "" => Some(Some(ic)); _ => Option::None }
-  project_update_info(src, ws, valid, note=Some(note.unwrap_or("")), refs=Some(refs.unwrap_or([])), icon?=icon, create_only=true, on_done=fn(r) {
-    match r {
-      Ok(_) => {
-        set_list_group_by(src, ws, "project")
-        on_done(Ok(valid))
-      }
-      Err(e) => on_done(Err(e))
+  if prompt is Some(text) { fields.push(("prompt", codec::Json::String(text))) }
+  if icon is Some(mark) { fields.push(("icon", if mark == "" { codec::Json::Null } else { codec::Json::String(mark) })) }
+  let op = if remove { "folder.delete" } else if id.is_none() { "folder.create" } else { "folder.update" }
+  (src.call)(op, settings::obj(fields), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok(settings::text(Some(v), "id")))
+      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.projects.save_failed"))))
     }
   })
 }
@@ -339,10 +194,10 @@ pub fn set_new_chat_folder(ws : String, name : Option[String]) -> Unit {
 }
 
 ///|
-/// What `newChat.create` is told of the folder a new chat of `ws` goes in: its `project`, put in `params`.
+/// What `newChat.create` is told of the folder a new chat of `ws` goes in: its `folder`, put in `params`.
 pub fn new_chat_folder_into(ws : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   match signals::untracked(fn() { new_chat_folder(ws) }) {
-    Some(name) => params.set("project", codec::Json::String(name))
+    Some(name) => params.set("folder", codec::Json::String(name))
     Option::None => ()
   }
 }

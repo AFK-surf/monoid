@@ -16,15 +16,15 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the shared chat list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the shared chat list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-shared-chats-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [{ id: "team", kind: "slack", slack: { botName: "Helper", team: { id: "T1", name: "Team One" } } }, { id: "plain" }, { id: "blank", slack: { botName: "" } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "Co" } } }],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:T1:U1": { person: { name: "Una", email: "una@x", picture: "https://p/una.png" } },
@@ -68,8 +68,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'a1', ?)").run(both, withdrawn, now - 4000);
   say(both, "agent", "a1", "last one?", { card: options, declared: "need_decision" });
   const last = Number(db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(both)!.n);
-  db.prepare("INSERT INTO archive_suggestions (thread, version, at) VALUES (?, ?, 1)").run(both, last);
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, ?, 2, ?)").run(both, last, JSON.stringify({ option: 1, name: "keep", archive: false }));
   // A need without a card: the agent's turn ended needing help, its message the latest.
   const need = chat("need", null, ["a3"]);
   say(need, "person", "local", "can you");
@@ -79,7 +77,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   const quoted = chat("quoted", "Quoted", ["solo"]);
   say(quoted, "agent", "solo", "hi");
   say(quoted, "person", "p@x", "  ", { quotes: [{ author: "x", text: "y", comment: "" }] });
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, 0, 2, '[1,2]')").run(quoted);
   // Two cards before a person writes: the first is not the one answered.
   const twice = chat("twice", "Twice", ["t1"]);
   say(twice, "agent", "t1", "one", { card: options });
@@ -180,6 +177,8 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     assert.deepEqual(first, await all(worker));
     const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
     const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    assert.equal(before.createdAt, (db.prepare("SELECT created_at FROM threads WHERE id = ?").get(both) as { created_at: number }).created_at);
+    assert.equal((await read(program, "sharedChats", shared, "en")).find((row: any) => row.id === "lone").createdAt, 1);
     const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
     const taskAt = Math.max(before.lastActiveAt, now) + 10;
     insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));
@@ -236,7 +235,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     const said = JSON.stringify(first);
     for (const sign of ["\"decision\":", "\"answeredBy\":", "\"closed\":true", "\"quoted\":true", "\"need\":", "\"quotedOnly\":true", "\"name\":\"Una\"",
       "\"channelName\":\"general\"", "\"teamName\":\"Team One\"", "\"authorName\":\"Pat\"", "\"watch\":", "\"opener\":", "\"opened\":", "\"xshare\":",
-      "\"archiveRecommended\":true", "\"archiveCheck\":", "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
+      "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
       "\"authorRuntime\":", "\"said\":{", "\"via\":\"local\"", "\"picture\":\"https://p/una.png\"", "\"via\":\"feishu\"", "\"authorName\":\"blank\"", "\"dismissed\":true", "\"selves\":[\"U1\"]", "\"team\":\"Team One\"", "\"fs\":\"Co\"", "\"hidden\":[", "\"muted\":[", "\"pins\":{\"a1\":5}", "\"assignee\":\"p@x\"", "\"assignee\":\"q@x\""])
       assert.ok(said.includes(sign), sign);
     // Put away apart, put away whole: no row of either in the list; each in the archive as its chat.
@@ -265,7 +264,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   }
 });
 
-test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-mine-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -360,7 +359,7 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
   }
 });
 
-test("only a live chat that owns exactly one session offers permanent deletion", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("only a live chat that owns exactly one session offers permanent deletion", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-deletion-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

@@ -1,5 +1,5 @@
 // What cloud/deploy.py builds for each static part (static_build_commands), and cloud/build-static.ts's halves: an
-// admin, preview or site deploy builds no web app, so it needs neither the app's page (mbui-web) nor the browser's iroh.
+// admin, preview or site deploy builds no web app, so it needs neither the app's page (app-web) nor the browser's iroh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -52,7 +52,9 @@ print(json.dumps(deploy.static_build_commands(["web-beta", "admin", "preview"]))
 test("an admin deploy runs neither the app's build nor the browser's iroh, and rebrands only its own site", () => {
   python(`${load}
 runs, rebranded = [], []
-deploy.ROOT = Path(directory)
+deploy.ROOT = deploy.REPO = Path(directory)
+deploy.account_id = lambda: "0" * 32
+deploy.beta_ready = lambda _: True
 deploy.subprocess.run = lambda command, **kwargs: runs.append(command)
 deploy.shutil.which = lambda name: "/usr/bin/pionc"  # pionc there: still no web-app.sh for the console
 deploy.read_template = lambda *args: {"name": "test", "vars": {"PUBLIC_ORIGIN": "https://example.test", "ADMIN_ORIGIN": "https://admin.example.test"}, "assets": {}}

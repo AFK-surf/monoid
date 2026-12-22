@@ -41,6 +41,7 @@ pub fn DevicesService::start(
   cfg : DevicesConfig,
   token : host_runtime::CancelToken,
   clock : Option[DevicesClock] = None,
+  external_card_outbox : Bool = false,
 ) -> Result[DevicesService, String] {
   let opened : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(64)
   let mailbox = opened?
@@ -51,7 +52,7 @@ pub fn DevicesService::start(
   let product = host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)).product
   spawn(s, fn() -> Unit {
     let local_cfg = DevicesConfig::{ db_path: own_str(db_path), home_workspace: own_str(home_ws), self_pid: self_pid }
-    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock)
+    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock, external_card_outbox=external_card_outbox)
   })
   match ready.recv() {
     Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token, whole_streams: Mutex::new(Map::new()), product: product })
@@ -86,22 +87,20 @@ struct WholeDeviceStream {
 }
 
 pub fn DevicesService::track_whole_stream(self : DevicesService, workspace : String, device : String, token : Int64, cancel : host_runtime::CancelToken) -> Unit {
-  self.whole_streams.lock().set(token, WholeDeviceStream::{workspace,device,cancel})
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(streams) { streams.set(token, WholeDeviceStream::{workspace,device,cancel}) })
 }
 
 pub fn DevicesService::untrack_whole_stream(self : DevicesService, token : Int64) -> Unit {
-  let _ = self.whole_streams.lock().remove(token)
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(streams) { let _ = streams.remove(token) })
 }
 
 pub fn DevicesService::cut_whole_streams(self : DevicesService, workspace : String, device : String) -> Unit {
   let stopped : Array[host_runtime::CancelToken] = []
-  let live = self.whole_streams.lock()
-  for token in live.keys() {
-    let stream = live[token]
-    if stream.workspace == workspace && stream.device == device { stopped.push(stream.cancel) }
-  }
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(live) {
+    for token in live.keys() {
+      let stream = live[token]
+      if stream.workspace == workspace && stream.device == device { stopped.push(stream.cancel) }
+    }
+  })
   for cancel in stopped { host_runtime::cancel(cancel) }
 }

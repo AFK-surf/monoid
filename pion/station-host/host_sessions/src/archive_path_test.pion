@@ -30,7 +30,8 @@ test "archived_workspace overlap uses native separators and component boundaries
   debug_assert(room_overlap("/", "/r", false), "root")
 }
 
-test "archived_workspace guards pending launches and unresolved paths" {
+test "archived_workspace guards pending launches and unresolved paths" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-pending")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
@@ -47,7 +48,7 @@ test "archived_workspace guards pending launches and unresolved paths" {
   let done = host_http::Pending::waiting(ch)
   let own = PendingJobStart::Admin("first", "task", "ignored", "", None, false, done)
   let other = PendingJobStart::Mcp("other", "task", "ignored", ws, None, false,
-    base_codec::json_null(), fn(_p : Int) -> Bool { false }, done)
+    base_codec::json_null(), fn(_p : Int) -> Bool { false }, done, "")
   debug_assert(lease_archive(db, jobs, owner, "first", 1L, ws, room, [own]).is_none(), "pending same session")
   let paths = match lease_archive(db, jobs, owner, "first", 1L, ws, room, [other, other]) {
     Some(ps) => ps

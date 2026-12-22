@@ -65,32 +65,34 @@ fn NotifyMailbox::new() -> NotifyMailbox { NotifyMailbox::{ here: "", wss: [], p
 // What the keeper tells: this station's id, the workspaces it is a full station of now, and each one's delta, put
 // with the newer telling's generation under one lock, so no older telling takes half of it.
 fn notify_mailbox_put_all(mailbox : Mutex[NotifyMailbox], current : AtomicInt, here : String, wss : Array[String], batch : Array[(String, PeerNotifyPending, Option[String])]) -> Int {
-  let m = mailbox.lock()
-  m.here = here
-  m.wss = wss
-  for b in batch {
-    let (ws, told, active) = b
-    match m.pending.get(ws) {
-      Some(d) => { d.told.merge(told); d.active = active }
-      None => m.pending.set(ws, WsNotifyDelta::{ told: told.copy(), active })
+  let gen = mailbox.with_lock(fn(m) {
+    m.here = here
+    m.wss = wss
+    for b in batch {
+      let (ws, told, active) = b
+      match m.pending.get(ws) {
+        Some(d) => { d.told.merge(told); d.active = active }
+        None => m.pending.set(ws, WsNotifyDelta::{ told: told.copy(), active })
+      }
     }
-  }
-  let gen = current.fetch_add(1) + 1
-  mailbox.unlock()
+    let gen = current.fetch_add(1) + 1
+    gen
+  })
   gen
 }
 
 // What the worker of telling `gen` takes: all of it, left empty; None (left as it is) once a newer telling was put.
 fn notify_mailbox_take(mailbox : Mutex[NotifyMailbox], current : AtomicInt, gen : Int) -> Option[(String, Array[String], Map[String, WsNotifyDelta])] {
-  let m = mailbox.lock()
-  if current.load() != gen {
-    mailbox.unlock()
-    return None
-  }
-  let got = (m.here, m.wss, m.pending)
-  m.pending = Map::new()
-  mailbox.unlock()
-  Some(got)
+  let mut taken : Option[(String, Array[String], Map[String, WsNotifyDelta])] = None
+  mailbox.with_lock(fn(m) {
+    if current.load() == gen {
+      let pending : Map[String, WsNotifyDelta] = Map::new()
+      for key in m.pending.keys() { pending.set(key, m.pending[key]) }
+      m.pending.clear()
+      taken = Some((m.here, m.wss.copy(), pending))
+    }
+  })
+  taken
 }
 
 // The `notices` worker's own (one worker: no lock): what each station of each workspace is still owed, and what a
@@ -135,7 +137,7 @@ fn notify_round(
   deltas : Map[String, WsNotifyDelta],
   current : AtomicInt,
   gen : Int,
-  retry_ms : Array[Int64],
+  retry_ms : ImmArray[Int64],
   lookup_roster : (String) -> Option[Array[String]],
   build_msg : (String, PeerNotifyPending, Option[String]) -> Option[String],
   send_all : (Array[NotifyTarget]) -> Array[Bool],
@@ -261,7 +263,7 @@ fn notify_message(ws : String, told : PeerNotifyPending, active : Option[String]
   match active { Some(a) => match base_codec::json_parse(a) { Ok(j) => { fields.push(("active", j)); active_said = true }; Err(_) => () }; None => () }
   if !told.moved.whole {
     let nums : Array[Int64] = []
-    for k in told.moved.threads.keys() { match told.moved.threads[k] { Num(d, _) => nums.push(d.to_int64()); _ => () } }
+    for k in told.moved.threads.keys() { nums.push(told.moved.threads[k].0.to_int64()) }
     nums.sort()
     let threads : Array[base_codec::Json] = []
     for t in nums { threads.push(base_codec::json_int64(t)) }
@@ -286,7 +288,7 @@ fn notify_moved_of(keys : Option[base_codec::Json]) -> ChatsMoved {
   let m = ChatsMoved::new()
   match keys {
     Some(k) => {
-      match prop(k, "threads") { Arr(ts) => { for t in ts { m.threads.set(base_codec::json_stringify(t), t) } }; _ => () }
+      match prop(k, "threads") { Arr(ts) => { for t in ts { if t is Num(n, raw) { m.threads.set(base_codec::json_stringify(t), (n, raw)) } } }; _ => () }
       match prop(k, "sessions") { Arr(ks) => { for s in ks { match s { Str(key) => m.sessions.set(key, true); _ => () } } }; _ => () }
     }
     None => m.take_whole()

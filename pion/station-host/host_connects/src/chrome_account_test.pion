@@ -25,7 +25,8 @@ test "account screens: acct-<n>-<target> names one account's Chrome's tab; any o
   debug_assert(!valid_browser_agent_screen_id("browser:acct-1-" + target), "agents never drive an account's sign-in")
 }
 
-test "account profile: made 0700 in the home, never through a link to another account's" {
+test "account profile: made 0700 in the home, never through a link to another account's" (w : World) {
+  station_sys::set_world(w)
   let dir = account_test_dir("profile")
   let alice = dir + "/homes/alice"
   let carol = dir + "/homes/carol"
@@ -49,15 +50,15 @@ test "account profile: made 0700 in the home, never through a link to another ac
   debug_assert(account_profile(carol).is_err(), "a linked profile is refused")
 }
 
-test "account passkeys: none kept is none; an unreadable file is never taken for none; the move is marked by version" {
+test "account passkeys: none kept is none; an unreadable file is never taken for none; the move is marked by version" (w : World) {
+  station_sys::set_world(w)
   let dir = account_test_dir("keys")
   let home = dir + "/home"
   let _ = station_sys::mkdir_p(home + "/" + ACCOUNT_PROFILE_DIR)
   debug_assert(account_passkeys(home) is Some(none) && none.length() == 0, "none kept")
   let held : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let key = base_codec::json_obj([("credentialId", base_codec::json_str("Y3JlZA")), ("rpId", base_codec::json_str("example.com")), ("privateKey", base_codec::json_str("a2V5")), ("signCount", base_codec::json_int(3))])
-  held.lock().set("Y3JlZA", base_codec::json_stringify(key))
-  held.unlock()
+  held.with_lock(fn(items) { items.set("Y3JlZA", base_codec::json_stringify(key)) })
   debug_assert(account_keep_passkeys(home, held) is Ok(_), "written")
   match account_passkeys(home) {
     Some(read) => debug_assert(read.length() == 1 && read.contains("Y3JlZA"), "kept and read again")
@@ -164,7 +165,8 @@ test "account end: a page is claimed before the browser is asked; while an ask i
   debug_assert(racing.browser_gone_now() == Some(Ok(())), "settled")
 }
 
-test "account passkeys: never written where they were not read; refused where new ones were not kept or the pool's worker had not stopped" {
+test "account passkeys: never written where they were not read; refused where new ones were not kept or the pool's worker had not stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = account_test_dir("keepend")
   let home = dir + "/home"
   let _ = station_sys::mkdir_p(home + "/" + ACCOUNT_PROFILE_DIR)
@@ -182,9 +184,7 @@ test "account passkeys: never written where they were not read; refused where ne
   debug_assert(read() == before, "still byte for byte as it was")
   // One unread that holds new ones: not written, refused.
   let some : Mutex[Map[String, String]] = Mutex::new(Map::new())
-  let m = some.lock()
-  m.set("TmV3", "{\"credentialId\":\"TmV3\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":0}")
-  some.unlock()
+  some.with_lock(fn(m) { m.set("TmV3", "{\"credentialId\":\"TmV3\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":0}") })
   debug_assert(account_keep_end(home, some, false, true) is Err(_), "refused")
   debug_assert(read() == before, "still as it was")
   // A worker not stopped: what it held written, the end refused.
@@ -207,7 +207,8 @@ test "account passkeys: never written where they were not read; refused where ne
   debug_assert(!account_worker_stopped(Some(Channel::new(1)), 10L), "not stopped")
 }
 
-test "account migration: never marked nor the old state removed unless all of it was moved" {
+test "account migration: never marked nor the old state removed unless all of it was moved" (w : World) {
+  station_sys::set_world(w)
   let dir = account_test_dir("migrate")
   // A state kept before that does not parse: kept for a later try, nothing marked.
   let bad = dir + "/bad"

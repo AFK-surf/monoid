@@ -25,7 +25,7 @@ pub fn folder_kids_of(lines : Array[String], is_pin? : (String) -> Bool) -> coll
         out.set(last, true)
       }
       last = ""
-      in_folder = k.starts_with("h/project:")
+      in_folder = k.starts_with("h/folder:")
     } else if in_folder && (k.starts_with("r/") || k.starts_with("fempty/") || k.starts_with("gmore/")) {
       out.set(k, false)
       last = k
@@ -51,6 +51,11 @@ pub fn folder_kid_in(at : sf::ListAt) -> Double {
 }
 
 ///|
+pub fn folder_end_room(at : sf::ListAt, two_lines : Bool) -> Double {
+  (if at == sf::ListAt::Whole { folder_kid_foot_whole } else { folder_kid_foot }) + (if two_lines { folder_kid_foot_two } else { 0.0 })
+}
+
+///|
 /// A line of a list standing `at`, under a folder's heading or not (`kid`: whether it is its folder's last; None not
 /// under one); `row`: a chat's row (across the whole screen indented in its own words, the row as wide as the screen);
 /// `two_lines`: its rows two lines high, roomy within, so a folder's last one is the more apart from the next folder.
@@ -63,34 +68,42 @@ pub fn folder_line_style(at : sf::ListAt, kid : Option[Bool], row : Bool, two_li
         sf::ListAt::Whole => if row { 0.0 } else { folder_kid_in_whole }
         _ => sf::list_line_in(at) + folder_kid_in(at)
       }
-      let pb = if !last { 0.0 } else { (if at == sf::ListAt::Whole { folder_kid_foot_whole } else { folder_kid_foot }) + (if row && two_lines { folder_kid_foot_two } else { 0.0 }) }
+      let pb = if !last { 0.0 } else { folder_end_room(at, row && two_lines) }
       base.then(ui::style(pl=sf::room_of(indent), pb=sf::room_of(pb)))
     }
   }
 }
 
 ///|
-/// The folders' section's heading over them, in a list grouped by folder a mouse points at (Linear's quiet section
-/// heading, where folders may be made here): its pinned chats and folders (已固定), and at its end + a folder (一键整理 at
-/// the unclassified's heading). A finger's are the bar
-/// over the list (folders_bar_node).
-pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer) -> Unit {
+fn folder_has_top(days : Array[sfbase::ChatDay]) -> Bool {
+  collections::arr_iter(days).any(fn(d) { d.group_kind == "folder" || d.group_kind == "pin" })
+}
+
+///|
+/// Keep the organize action here only when the list has no unclassified heading.
+pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, has_more~ : () -> Bool = fn() { false }, compact~ : () -> Bool = fn() { false }) -> Unit {
+  let touch = ui::pointing() is .Finger
+  let has_top = signals::computed(fn(_) { folder_has_top(days()) }, same=fn(a,b) { a == b })
+  let size = if touch { folder_head_touch_least } else { folder_act_btn }
   line.box(fn(h) {
-    sf::style_node(h, fn() { folder_section_at.then(sf::list_row_in(at)).then(sf::list_end_column_in(folder_act_btn, at)) }, loc="src/sfpages/folder_tree.pion@stillfail")
-    sf::words_node(h, fn() { sf::t("web-main.folders.view_top") }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
+    sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(if compact() { sf::list_end_column_compact_in(h, size, at) } else { sf::list_end_column_in(size, at) }) }, loc="src/sfpages/folder_tree.pion@stillfail")
+    sf::words_node(h, fn() { sf::t(if has_top.get() { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail")
     |> ignore
     h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore }, loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
     h.box(fn(acts) {
-      acts.row(.Is(true), loc="src/sfpages/folder_tree.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_tree.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_tree.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/folder_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
+      acts.row(.Is(true), loc="src/sfpages/folder_tree.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_tree.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_tree.pion@stillfail").height(.Is(Some(if touch { size } else { folder_acts_h })), loc="src/sfpages/folder_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
+      acts.show(at_once=true, fn() { !grouped() || !has_top.get() || (!has_more() && !collections::arr_iter(days()).any(fn(d) { d.key == "unclassified" })) }, fn(slot) {
+        organize_entry_node(slot, src, ws, tips)
+      }, loc="src/sfpages/folder_tree.pion@stillfail")
       let add_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       let add = sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-main.folders.new") }, fn() {
         open_folder_editor(src, ws, Option::None, from=match add_at.v {
           Some(n) => .Node(n)
           Option::None => .Unanchored
         })
-      }, tips=tips, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/folder_tree.pion@stillfail")
+      }, tips=tips, size=size, icon_size=if touch { 18.0 } else { 13.0 }, loc="src/sfpages/folder_tree.pion@stillfail")
       add_at.v = Some(add)
     }, loc="src/sfpages/folder_tree.pion@stillfail")
   }, loc="src/sfpages/folder_tree.pion@stillfail")
@@ -102,3 +115,6 @@ pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String,
 pub fn folder_kid_foot_now() -> Double {
   folder_kid_foot
 }
+
+///|
+pub fn folder_row_in_now() -> Double { folder_row_in }

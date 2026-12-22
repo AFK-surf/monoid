@@ -265,6 +265,13 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
+  if let Some(ev) = self.station_events(st) {
+    ev.touch_shared_slice(session)
+    // (moved away: nothing held of it is told here again)
+    if let Some(to) = dest {
+      if to.station != st { ev.forget_shared_events_for_session(session) }
+    }
+  }
   self.page_move_changed(st, session, prior_thread, match dest { Some(to) => to.thread; None => None })
   // All three sources (the stream, a move list and incoming rows) have committed the route.
   if dest.is_some() { self.move_asked_let_go(st, session) }
@@ -301,7 +308,11 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
     None => {
       self.chat_back_at(st, session, prior_thread)
       match self.station_sync(st) {
-        Some(sy) => self.schedule_marks_read(st, sy, [], [], true, at_once=true)
+        Some(sy) => {
+          sy.events.shared_refetch = true
+          sy.events.woke.shared_watermark = None
+          self.schedule_marks_read(st, sy, [], [], true, at_once=true)
+        }
         None => ()
       }
     }
@@ -336,6 +347,7 @@ fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload
   match store::put_moved_in_burst(b, self.station, session, dest) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      self.touch_shared_slice(session)
       self.note_untracked_chat_write(self.db.table_generation("chat") - before)
       let thread = match prior_thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null }
       sql::SqlResult::Ok(Some(j_set_field(payload, "priorThread", thread)))
@@ -368,6 +380,10 @@ fn short_station_id(st : String) -> String {
 }
 
 fn ClientCore::chat_move_still_named(self : ClientCore, st : String, dest : String, session : String) -> Bool {
+  match store::is_moved_away(self.db, dest, session) {
+    sql::SqlResult::Ok(true) => return false
+    _ => ()
+  }
   let origin = short_station_id(st)
   match store::session_summary(self.db, dest, session) {
     Some(summary) if j_str(summary, "from") == origin => return true
@@ -455,12 +471,13 @@ fn ClientCore::chat_moves_rows(self : ClientCore, dest : String, rows : Array[Ro
 /// account's deferred transaction; one that moved a chat commits it before the move is carried on.
 fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[base_codec::Json]) -> Bool {
   let changes : Array[(String, String, store::MovedTo)] = []
+  let before = session_write_before(self.db)
   let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let marks = list_marks_before(b.db)
     match store::sessions_put_in_burst(b, dest, list) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       // (it writes of `list` its `sessions` alone)
-      _ => list_marks_kept(b.db, marks)
+      _ => list_mark_written(b.db, "sessions", dest, marks)
     }
     for summary in list {
       let from = match j_opt_str(summary, "from") { Some(s) => s; None => continue }
@@ -490,6 +507,7 @@ fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[
   if saved is sql::SqlResult::Err(_) {
     return false
   }
+  self.carry_session_write(dest, before)
   if changes.length() > 0 && self.db.flush_soon() is sql::SqlResult::Err(_) {
     return false
   }

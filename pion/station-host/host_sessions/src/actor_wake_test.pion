@@ -27,7 +27,8 @@ fn aw_take_all(owner : TurnOwner, box : host_runtime::Mailbox[Request], dir : St
   (taken, woken[0])
 }
 
-test "requests sent with one wake between them are all taken, one a round, and an empty mailbox wakes nothing more" {
+test "requests sent with one wake between them are all taken, one a round, and an empty mailbox wakes nothing more" (w : World) {
+  station_sys::set_world(w)
   let dir = aw_test_dir("two")
   let owner = wt_test_owner(dir)
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
@@ -45,7 +46,8 @@ test "requests sent with one wake between them are all taken, one a round, and a
   debug_assert(one.length() == 1 && woken_one == 0, "the last request taken wakes nothing more")
 }
 
-test "an index's archived sessions' job ends flushed with one wake are all taken" {
+test "an index's archived sessions' job ends flushed with one wake are all taken" (w : World) {
+  station_sys::set_world(w)
   let dir = aw_test_dir("archived")
   let path = dir + "/stillfail.db"
   let owner = wt_test_owner(dir)
@@ -56,12 +58,12 @@ test "an index's archived sessions' job ends flushed with one wake are all taken
   let arch_n = 4
   // What a full mailbox left undelivered, sent again by `flush_workspace_activity_ready` with a single wake.
   let fill = fn() -> Unit {
-    let st = WORKSPACE_ACTIVITY_SINKS.lock()
-    st.undelivered.set(key, true)
-    let q : Array[(String, Int64, String)] = []
-    for i in 0..<arch_n { q.push(("s-arch-" + i.to_string(), 1000L + i.to_int64(), "")) }
-    st.undelivered_archived_stops.set(key, q)
-    WORKSPACE_ACTIVITY_SINKS.unlock()
+    WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+      st.undelivered.set(key, true)
+      let q : Array[(String, Int64, String)] = []
+      for i in 0..<arch_n { q.push(("s-arch-" + i.to_string(), 1000L + i.to_int64(), "")) }
+      st.undelivered_archived_stops.set(key, q)
+    })
   }
   // Without the actor waking itself again, that one wake takes the first request alone.
   fill()
@@ -139,7 +141,8 @@ test "PeerQueue::len, MemberQueue::len, and mesh_turn_needs_rewake semantics" {
   debug_assert(!mesh_turn_needs_rewake(false, 0), "yielded on last item with empty queue needs no rewake")
 }
 
-test "MeshTurn re-emits MESH_WAKE only when yielding early with queued items remaining" {
+test "MeshTurn re-emits MESH_WAKE only when yielding early with queued items remaining" (w : World) {
+  station_sys::set_world(w)
   let dir = aw_test_dir("mesh-rewake")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shared shell")
   while host_shim::wait(0L).is_some() {}

@@ -320,7 +320,7 @@ fn cc_send_one_via(
         let paths : Array[String] = []
         for f in job.files { paths.push(f.0) }
         let reply_ts = if dest.thread_ts != "" { Some(dest.thread_ts) } else { None }
-        host_connects::feishu_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None)
+        host_connects::feishu_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None, card_thread_ts=dest.thread_ts)
       } else {
         let file_arr : Array[(String, String, Int64)] = []
         for f in job.files { file_arr.push(f) }
@@ -440,9 +440,10 @@ fn insert_station_notice_with_code(
       at: at,
     }
     let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=[])?
-    let _ = t.run(
+    let _ = t.run_thread_entry(
       "UPDATE entries SET notice=?1 WHERE thread=?2 AND n=?3",
       [base_codec::json_str(notice_json_str), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n)],
+      thread_id,
     )?
     // (a copy that failed is said in the thread it was asked from, as cc.ts `sayFailure` posts it)
     if say { note_station_said_in_tx(t, thread_id, n, "")? }

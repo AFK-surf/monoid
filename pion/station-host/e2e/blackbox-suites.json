@@ -9,7 +9,7 @@
         "blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev",
         "blackbox HTTP: POST /profiles/:id/check asks each key where its provider says whether it works, in its words",
         "blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtime's status command in its home, its login renewed and its plan read live",
-        "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone"
+        "blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone"
       ],
       "node_cases": {
         "blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev": [
@@ -33,7 +33,7 @@
           "Claude auth status receives privacy env defaults without overwriting explicit values",
           "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
         ],
-        "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone": [
+        "blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone": [
           "decision discovery uses the profile's credentials and requires real logprobs",
           "a provider profile is probed at its chat endpoint with its own key, small models first",
           "small models that do not think come first"
@@ -116,7 +116,7 @@
       "status": "partial",
       "test_names": [
         "blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404",
-        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`",
+        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API",
         "blackbox HTTP: POST /profiles/:id/quota reads MiniMax, GLM, Claude (renewed under its locks), Codex, Copilot, Kimi, Grok and Antigravity allowances as accounts-quota.test.ts says",
         "blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words",
         "blackbox HTTP: a chat on a Claude subscription starts on its login renewed within the hour, or on the token it has where the renewal fails"
@@ -130,10 +130,11 @@
         "background quota poll suppresses onChange…, same-hour unchanged quota persists checkedAt across restart…, sameProfileQuota ignores sub-minute jitter…: the background poll runs on the station's own hourly clock, which a black-box run cannot advance"
       ],
       "node_cases": {
-        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`": [
+        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API": [
           "an Antigravity CLI Google sign-in's allowance is read via `agy -p /usage` in its profile files",
           "Kiro subscription quota parses live GetUsageLimits response, free trial, bonuses, and auth_kv",
-          "Kiro subscription checkQuota reads SQLite read-only, refreshes via kiro-cli on 401/expiry, handles refusals, and respects legacy macOS fallback"
+          "Kiro subscription checkQuota reads SQLite read-only, refreshes via kiro-cli on 401/expiry, handles refusals, and respects legacy macOS fallback",
+          "Mistral Vibe checkQuota reads the Vibe Code budget with a sign-in's id_token and organization (renewed first when about to run out) or an API key"
         ],
         "blackbox HTTP: POST /profiles/:id/quota reads MiniMax, GLM, Claude (renewed under its locks), Codex, Copilot, Kimi, Grok and Antigravity allowances as accounts-quota.test.ts says": [
           "MiniMax Token Plan reports shared text quota and leaves ordinary keys alone",
@@ -174,6 +175,7 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-routes.test.ts",
       "status": "partial",
       "test_names": [
+        "blackbox HTTP: only a manager's manual profile check retries an unavailable decision model",
         "blackbox HTTP: PUT /profiles/:id (enabled, withheld), PUT /auto-chats & PUT /runtimes enforce RBAC and config persistence",
         "blackbox HTTP: profile switches, deletes, host-disabled copies, enabled across workspaces, archiving, auto-chats and runtimes as accounts-routes says",
         "blackbox HTTP: API keys against a stand-in Anthropic: one PUT makes turned off and on, profile env, a check devices share, model lists kept, disabledModels, the Antigravity switches",
@@ -227,7 +229,7 @@
           "a profile runs every model its check found, besides those config.json names, and names none of them there",
           "PUT /profiles/:id disabledModels toggles per-profile models without re-checking provider or affecting sibling profiles",
           "an Antigravity CLI subscription asks Google's API for its quota only when turned on; no other profile says it",
-          "an Antigravity CLI subscription enables agyFastReset only when turned on; no other profile says it"
+          "older Google profiles and edits can carry the retired proxy setting without persisting it"
         ],
         "blackbox HTTP: subscription sign-ins on the station's machine: link, code and result relayed, a stale done job cleared, a profile made beside a home left behind, Claude's --email": [
           "a subscription sign-in runs on the station's machine and relays the link, the code and the result",
@@ -741,7 +743,7 @@
         "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names",
         "blackbox HTTP: GET /events opening frames and follow headers, session/thread/mark deltas to their viewers, takeover and afresh-cursor resumes, and removals",
         "blackbox HTTP: GET /events across station processes: a crash, a cut, baseline-less or unreadable run/events.json is missed; a clean handover goes on numbered, with what the next process told meanwhile",
-        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched for overviewPatch=1 on any core, caught up whole on a resume; job logs now and as they grow"
+        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched on any core, caught up whole on a resume; job logs now and as they grow"
       ],
       "missing_assertions": [
         "A shared chat moving to another workspace: `chat-shared-removed` to the old workspace's streams and `chat-shared` to the new one's, live and on replay (no member route in the fixture moves a chat's workspace)",
@@ -756,8 +758,8 @@
         "`chat-moved` told to a stream cut before and resumed after a chat is handed to another station, its workspace's alone",
         "`host=1` samples: a failing sample rejects nothing and is told nothing",
         "A stream coming back after a while nobody followed is told its overview as it changed while none of its viewer's streams was there (every run here keeps a stream open; past KEPT_MS is the item above)",
-        "Overview coalescing and suppression: background triggers coalesced into one trailing push after 10 s while admin triggers flush at once; legacy streams' counts-only changes coalesced to 30 s (one shared round), `overviewPatch=1` streams patched at once; telemetry drift (rssMb, machine, healthy copies progress, sub-minute resetsAt/expiry) suppressed; free-disk low/pct step hysteresis kept across a handover; warning transitions told at once (disk, copies and quota inputs come from the host and providers and cannot be set from outside); the telemetry and disk-bucket comparison is Pion-tested by overview_comparable_test.pion",
-        "`overviewPatch=1` / `profilePatch=1` beyond counts: `del` and null values with refreshed normalized fields, per-profile `profilesPatch`, merged patches on a slow client (needs profiles and quotas changing at the provider and a stalled reader)"
+        "Overview coalescing and suppression: background triggers coalesced into one trailing push after 10 s while admin triggers flush at once; counts-only changes patched to every stream at once; telemetry drift (rssMb, machine, healthy copies progress, sub-minute resetsAt/expiry) suppressed; free-disk low/pct step hysteresis kept across a handover; warning transitions told at once (disk, copies and quota inputs come from the host and providers and cannot be set from outside); the telemetry and disk-bucket comparison is Pion-tested by overview_comparable_test.pion",
+        "Patches and `profilePatch=1` beyond counts: `del` and null values with refreshed normalized fields, per-profile `profilesPatch`, merged patches on a slow client (needs profiles and quotas changing at the provider and a stalled reader)"
       ],
       "node_cases": {
         "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names": [
@@ -778,11 +780,11 @@
           "what the next process tells before its streams come back is kept for them, as while nobody follows",
           "what is handed over that can be neither read nor removed fails no stream, waited on or not"
         ],
-        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched for overviewPatch=1 on any core, caught up whole on a resume; job logs now and as they grow": [
+        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched on any core, caught up whole on a resume; job logs now and as they grow": [
           "a job's log is told now and as it grows",
           "same-device afresh stream resets memo so opted-in sibling receives full overview before patches resume",
           "resuming overviewPatch stream gets full overview first (never replayed patches) with id above replayed events",
-          "GET /events route enables overviewPatch for any client passing overviewPatch=1 (runtime-compat projects patches)",
+          "GET /events route patches every stream whatever it says (runtime-compat projects patches); profilePatch=1 alone chooses profile rows",
           "overview broadcast shares one EventLog seq across devices with identical payloads, keeps distinct seqs for distinct payloads, and preserves Last-Event-ID resume",
           "missed overview catch-up on resume emits a strictly increasing id and does not rewind Last-Event-ID"
         ]
@@ -956,75 +958,6 @@
         "service port lookup / running-limit SQLite read-count bounds, workspace-leave stopAll, and 90-day remote_runs retention",
         "real child process-group spawning, restart pause backoff on TestClock, and /jobs/notify agent delivery"
       ]
-    },
-    {
-      "ts_file": "station/test/legacy-decision-session-dropped.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-legacy-decision-session-dropped.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart",
-        "blackbox HTTP: overviews resume after the decisions' session lookup is removed while the station runs, with what another connection wrote meanwhile",
-        "blackbox HTTP: a Node-made store whose decisions' session lookup (its own, a shared time one, or a separate one) was removed, with or without its time lookup, opens and its overview counts what another connection decides"
-      ],
-      "node_internal": [
-        {
-          "assertion": "rows a lookup visits bounded (a wrapped prepare counting visits of unrelated decisions), a repair index cleaned in 7-row batches rolled back and resumed, and a reader's WAL snapshot kept while the repair index is rebuilt or a replacement another opener finished is published",
-          "why": "visit counts, batch rollbacks and snapshots inside the store",
-          "node_tests": [
-            "a missing ${mode} session lookup does not scan unrelated decisions",
-            "a repair index can be cleaned in bounded batches, rolled back and resumed after reopening",
-            "a reader keeps its old snapshot while a removed repair index is rebuilt",
-            "a reader sees a replacement finished by another opener after its snapshot ends"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion::parity(legacy-decision-time-startup): reuse existing time index over >64 checks, bounded 40/400 install, and writer-lock recheck",
-            "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion::parity(legacy-decision-session-dropped): repair index cleans in bounded 7-row batches, rolls back on trigger abort, and resumes after reopen",
-            "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion::parity(legacy-decision-session-dropped): reopen after dropped separate index and WAL snapshot isolation during repair"
-          ]
-        },
-        {
-          "assertion": "with neither a time nor a session lookup the store refuses an unbounded read (DecisionSessionsUnavailable) rather than scan every other session's decisions",
-          "why": "which statement the store refuses is in-process; the binary's overview with both lookups gone is asserted by the black-box case",
-          "node_tests": [
-            "a missing time lookup does not hide a missing session lookup"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion::parity(legacy-decision-time-store): handover/restart resume and missing auxiliary time index fallback"
-          ]
-        },
-        {
-          "assertion": "a repair asked after the previous process's handover failed is answered (false) at once, and a waiting reader's next wait probe on the TestClock repairs a lookup removed while it waits",
-          "why": "the previous process's handover promise rejected and the wait probe's clock are the test's in-process objects",
-          "node_tests": [
-            "a failed handover settles a later repair request",
-            "a waiting reader recovers if its session index is removed during handover"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion::parity(legacy-decision-session-store): stopped builder preserves cursor and late native index leaves legacy cursor untouched",
-            "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion::rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
-          ]
-        }
-      ],
-      "node_cases": {
-        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart": [
-          "an old store reopens when its separate session lookup was removed",
-          "an overview resumes after its session index is removed"
-        ],
-        "blackbox HTTP: overviews resume after the decisions' session lookup is removed while the station runs, with what another connection wrote meanwhile": [
-          "an overview resumes after its session index is removed",
-          "a removed ${mode} session lookup can be rebuilt after handover",
-          "a waiting reader recovers if its session index is removed during handover"
-        ],
-        "blackbox HTTP: a Node-made store whose decisions' session lookup (its own, a shared time one, or a separate one) was removed, with or without its time lookup, opens and its overview counts what another connection decides": [
-          "a missing ${mode} session lookup does not scan unrelated decisions",
-          "a removed ${mode} session lookup can be rebuilt after handover",
-          "an old store reopens when its separate session lookup was removed",
-          "a missing time lookup does not hide a missing session lookup",
-          "an overview resumes after its session index is removed",
-          "a session lookup can be repaired after its repair index is removed",
-          "a waiting reader recovers if its session index is removed during handover"
-        ]
-      }
     },
     {
       "ts_file": "station/test/load.test.ts",
@@ -1339,55 +1272,6 @@
       }
     },
     {
-      "ts_file": "station/test/overview-decisions-dedup.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-overview-decisions-dedup.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change"
-      ],
-      "node_cases": {
-        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change": [
-          "a workspace's managers asking at once share one reading of the policy's checks, each given a copy of its own",
-          "members are kept apart from managers, workspaces from each other and the home workspace from a joined one",
-          "an overview after the decisions changed does not take the making started before"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "managers asking at once share one in-flight reading of the policy's checks (counted on a mocked hub.policyChecks), each given its own copy of the object (overview-decisions-dedup.test.ts:60-83)",
-          "why": "how many readings an in-process overview starts, and object identity, are Node's implementation: the binary's answers are bytes",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
-          ],
-          "node_tests": [
-            "a workspace's managers asking at once share one reading of the policy's checks, each given a copy of its own"
-          ]
-        },
-        {
-          "assertion": "a reading that fails (a rejected mocked promise) fails those waiting on it and the next overview reads again (:115-130)",
-          "why": "the failure is injected into Node's in-process hub; no request to the binary can make its policy reading fail",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
-          ],
-          "node_tests": [
-            "a reading that fails fails those waiting on it, and the next overview reads again"
-          ]
-        },
-        {
-          "assertion": "a making that must start again does not wait on itself (:151-203) and overviews at once measure processes' memory once (:205-234), counted on mocks",
-          "why": "coalescing of in-process work counted through mocked readers and platform.memory",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change",
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"
-          ],
-          "node_tests": [
-            "a making that must start again (old data prepared, the decisions changed meanwhile) does so without waiting on itself",
-            "overviews asked at once once the processes' memory is old measure it once"
-          ]
-        }
-      ]
-    },
-    {
       "ts_file": "station/test/parts.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
       "status": "ported_new",
@@ -1447,31 +1331,6 @@
       ]
     },
     {
-      "ts_file": "station/test/policy-decisions-scope.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-policy-decisions-scope.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: /automatic-decisions/policy isolates w1 vs w2 policies, enforces manager RBAC & validates options"
-      ],
-      "node_cases": {
-        "blackbox HTTP: /automatic-decisions/policy isolates w1 vs w2 policies, enforces manager RBAC & validates options": [
-          "a workspace's policy reads only its own latest decision details"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "the policy read visits only the workspace's sessions' latest decision details (a SQL function counting result reads: 2 for the joined workspace, 4 for the home one, 0 for an absent one) and LATEST_DECISIONS_SCOPED's EXPLAIN QUERY PLAN (covering decision_checks_lately, then sessions by index, then decision_checks by primary key)",
-          "why": "read counts through a SQL function installed on Node's in-process connection and a query plan; what the overview says of each workspace's policy is checked on the binary",
-          "node_tests": [
-            "a workspace's policy reads only its own latest decision details"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion::parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds"
-          ]
-        }
-      ]
-    },
-    {
       "ts_file": "station/test/projects-classification.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-projects-classification.test.ts",
       "status": "partial",
@@ -1479,7 +1338,7 @@
         "blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification enforce RBAC, validation, idempotency & workspace isolation",
         "blackbox HTTP: a project proposal beside an options card: never a pending card, left pending by a person's message, resolved once (accept / dismiss with and without markCross) with entries append-only",
         "blackbox HTTP: a viewer is refused proposal, classification and project writes (a member's cached Idempotency-Key too); keys are per workspace; PUT /projects/info refuses a whole map and wrong types; an accept with no note registers the project",
-        "blackbox HTTP: chat_configure refuses unknown projects, more than 3 tags and commas, classifies silently (tags trimmed and deduped), never with a model, and never over a member's lock; project_manage has no create",
+        "blackbox HTTP: chat_configure validates and silently edits tags on locked chats without exposing projects; project_manage is unavailable",
         "blackbox HTTP: need_human refuses about pointing to a proposal entry, by chat_state and chat_post, within a turn"
       ],
       "missing_assertions": [
@@ -1805,89 +1664,6 @@
           "the request's own deadline still ends Poke with a timeout"
         ]
       }
-    },
-    {
-      "ts_file": "station/test/session-chat-index.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-chat-index.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once"
-      ],
-      "node_cases": {
-        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once": [
-          "a prepared session chooses its latest chat across surfaces and follows changes",
-          "a prepared name follows remaining entries when their old state row is absent",
-          "old missing state is handled during preparation on either chat surface",
-          "old membership ids outside JavaScript's safe range do not prevent naming another chat",
-          "a single-chat answer keeps its snapshot while a second chat joins",
-          "the chat order keeps SQLite's tie breaking and old non-integer times",
-          "empty chats sort by creation and thread id across both surfaces",
-          "replacing and rolling back source rows keeps the chosen chat (recursive triggers ${recursive})",
-          "a synchronous title keeps its immediate answer while requesting preparation"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "each preparation slice bounded by its limit, a member joining behind the cursor still taken in; copy-destination tracking alone making no name scope or rows; a dropped name scope rebuilt from the copy rows that survived it (session-chat-index.test.ts:68-88,132-144,177-192)",
-          "why": "slices, cursors, scopes and copy rows are the store's own tables and steps; a request sees only the name they give, asserted in the black-box case",
-          "node_tests": [
-            "old sessions are prepared in bounded batches, including members added behind the cursor",
-            "copy destination tracking alone does not prepare chat names",
-            "a recreated name scope rebuilds its order from surviving copy rows"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: old sessions prepared in bounded slices, a member added behind the cursor; copy tracking alone prepares no names; a recreated scope rebuilt from surviving copy rows"
-          ]
-        },
-        {
-          "assertion": "installing the name ordering over an older station's store keeps its copy rows byte for byte and its copy tracking ready (:146-165)",
-          "why": "the schema an older station left and the rows kept through the install are seen only inside the store",
-          "node_tests": [
-            "installing name ordering keeps copy rows from an older station"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: installing name ordering keeps an older station's copy rows"
-          ]
-        },
-        {
-          "assertion": "the indexed read, the small-session read and the many check seek their indexes (EXPLAIN QUERY PLAN, LIMIT 2 / LIMIT 1 OFFSET 1) (:167-175,210-219)",
-          "why": "a query plan is SQLite's inside the process",
-          "node_tests": [
-            "the chat candidate seeks its ordered index",
-            "the small-session check reads at most two memberships through their index"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        },
-        {
-          "assertion": "another connection's write between a read's readiness and its chosen chat, or between readiness and a preparation's transaction, makes it unready rather than answered stale and is taken in by the next preparation; a single chat's answer asks for no preparation and a second chat joined by another writer is answered next with preparation asked; a session removed before name or copy tracking gets neither; a rolled back deletion keeps the scope, a deletion releases it and the key made again is prepared anew; an index of another version is neither read nor prepared (:221-262,364-525)",
-          "why": "snapshots, the store's preparation requests, its scopes and its version row are seen only from inside the store (Node injects the other writer through a Proxy on its own connection)",
-          "node_tests": [
-            "a single-chat answer keeps its snapshot while a second chat joins",
-            "a synchronous title keeps its immediate answer while requesting preparation",
-            "readiness and the chosen chat share a snapshot with another writer",
-            "a writer between readiness and a preparation transaction is not missed",
-            "an incompatible session chat index is neither read nor prepared",
-            "a session removed before ${tracked ? \"name\" : \"copy\"} tracking is not recreated",
-            "deleting a session releases its prepared chat-name scope"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: another connection's writes between reads and preparation are never missed",
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        },
-        {
-          "assertion": "120 interleaved old entry and membership changes, with recursive triggers off and on, keep the prepared name equal to the original order at every step (:337-362)",
-          "why": "a seeded fuzz of the triggers against the reference query, step by step inside the store; the black-box case asserts the replace and rollback of a source row through a request",
-          "node_tests": [
-            "interleaved old entry and membership changes keep the original name order (recursive triggers ${recursive})"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        }
-      ]
     },
     {
       "ts_file": "station/test/signed.test.ts",
@@ -2453,8 +2229,11 @@
           "takes the buttons off a question that ended some other way",
           "takes no keyboard off a text card (it has none): Telegram refuses that, and the words still say why it ended",
           "names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\\\"<name> (@<username>)\\\"`)",
+          "marks the message that started the work with 👀 and takes it off when the work ends",
           "stops for a conflict, tries nothing by itself, and starts again once reconnected",
-          "asks from the offset it kept after a restart"
+          "asks from the offset it kept after a restart",
+          "checks and unchecks a multi-select card's options in place, and sends the checked ones once on Submit",
+          "asks for a choice before Submit, and keeps the keyboard"
         ]
       },
       "node_internal": [
@@ -2469,7 +2248,9 @@
             "classifies failures as the vectors say",
             "names threads: chats, supergroups, forum topics, and not what is no address",
             "writes the state file as the Pion station does",
-            "answers a card from before a restart: its words are on the card"
+            "answers a card from before a restart: its words are on the card",
+            "plans a post and writes an album's media as the vectors say (shared with the Pion station)",
+            "never links to anything but http, https or tg, and never says more than it was given (I1, I2)"
           ],
           "pion_refs": [
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: markdown vectors",
@@ -2478,7 +2259,73 @@
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: post plan and album media vectors"
+          ]
+        },
+        {
+          "assertion": "a working thread's 👀 on Node's fake Bot API: asked once for one message while typing goes as before, taken off after a request still out, moved to a newer message off the old one first, none for a button or an id that is no number, a refused reaction not asked again, no halt but for a refused token, nothing once the connect stops, at most 500 threads, and the shared vectors",
+          "why": "a fake fetch with held requests and the surface's in-process `working`; the binary's own request and its end are the black-box case's, and the Pion table is held to the same vectors and sequences by its own tests",
+          "node_tests": [
+            "asks for 👀 once for one message, while it still says typing as before",
+            "takes the 👀 off when the work ends while the first request is still out, and asks nothing after",
+            "moves the 👀 to a newer message: off the old one first, then on the new one",
+            "puts no 👀 on a button press, a message id that is not a number or one too long, and none outside a Telegram thread",
+            "keeps typing only where Telegram refuses the reaction, and takes nothing off after a refusal",
+            "halts for no failure of a reaction but a refused token: not a refusal, a block, a limit, a server error or a lost network",
+            "asks nothing more once the connect stops, even with a reaction out",
+            "keeps at most 500 threads' reactions, letting the oldest idle one go",
+            "forgets a late refusal once the work ended or moved on, and keeps an old one through a button, a blank id and the same message",
+            "reacts as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: reaction vectors (which message, what to ask, what Telegram carries after)",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a clear before the run starts asks Telegram nothing and leaves nothing",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a clear that comes while the 👀 is going on takes it off after",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a newer message gets the 👀 once the old one has lost it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a refused 👀 is not asked for again, and nothing is taken off after it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a request that may have landed is taken off, a stopped connect asks nothing and mends itself",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a release lets the thread be asked for again, and keeps what is shown",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: no 👀 for a button, an id that is no number, or a thread that is not Telegram's",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: at most 500 threads are kept, the oldest idle one let go",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a late refusal after the end leaves no entry, an old one stays through a button and the same message, a new message ends it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a refused message stays refused through a button and itself, and goes back on after another message",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a full table lets go of an idle thread with no 👀 on before one with it"
+          ]
+        },
+        {
+          "assertion": "an album's items (media_group_id) taken as one message in order, at most ten, held at the end of a batch with no offset kept past its first item, and let go after a short quiet time: the grouping, the merge and the wait on both stations' shared vectors",
+          "why": "Node's TestClock and fetch double and the pure functions the vectors hold both stations to; the binary's own album step is the black-box case's",
+          "node_tests": [
+            "merges an album's photos and its caption into one message on the first photo's id, and keeps no offset past it until then",
+            "takes an album of ten at once, with no wait",
+            "takes an album whose later items come with the next batch as one message",
+            "delivers an album that keeps growing after 1.5 s at most",
+            "takes what comes between an album's items in order: the album so far, then the other message",
+            "says a forwarded album's origin once, in the station's language",
+            "keeps what an album's reply quotes for its one message, and nothing for items not taken",
+            "a stop while an album is held delivers nothing, keeps no offset past it, and asks nothing more",
+            "a 409 while an album is held delivers nothing; reconnected, the album comes whole",
+            "an album the hub does not keep comes again whole and is taken once",
+            "an edited album caption changes the first item's message",
+            "cuts a batch as it goes: a person unbound by an earlier item in it has no album delivered",
+            "cuts a batch as it goes: a person who pairs in it and sends an album after is heard as one message",
+            "groups, merges and waits for album items as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: the limits",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: which updates are of an album, and their key",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: a batch cut into runs",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: items merged into one message",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: how long an album at the end of a batch is waited for",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a last album that is not full is held, handed over nothing, and no offset is kept past its first item",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album another update follows is taken whole and in order, then that update",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: the offset of an album is its last item's, kept once, and a taken album's neighbours keep theirs",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album of ten is taken at once and an eleventh item begins another, which is asked of hold",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a failed taking stops the batch with the offset kept before the album",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album not held is taken at once, to its last item",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: with a state file that cannot be written a held album does not move the offset in memory either",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an update's album is read as the batch reaches it, after what came before it was handled"
           ]
         },
         {
@@ -2512,7 +2359,20 @@
             "says the numbered words as plain words when the markup is refused first and then the keyboard",
             "answers under a numeric message only: a button's cb- answer is posted plainly in the thread",
             "a stop ends the wait for Telegram's retry_after at once, and the send is never asked again",
-            "an answer that comes after a stop is nothing: no second request, never undeliverable"
+            "an answer that comes after a stop is nothing: no second request, never undeliverable",
+            "sends short words as the caption of one photo, shown above it and as the answer it is",
+            "sends short words, three photos and a pdf as one album with the caption on its first photo, then the pdf",
+            "sends the caption again as plain words when Telegram cannot read its markup",
+            "sends a question as a message with its buttons, then the photos without a caption; the question still ends on its message",
+            "sends long words as messages and the photos after them without a caption",
+            "splits eleven photos into an album of ten and a photo, and by their bytes into albums of at most 50 MB",
+            "sends an album to the supergroup a group became, and what follows it there",
+            "sends the photos of an album Telegram refuses one by one, the caption on the first",
+            "a stop while an album is sent ends the post at once and asks Telegram nothing more",
+            "goes to a supergroup once per post, whatever each refusal says: no back and forth, no chat that is not a number",
+            "sends a document to the supergroup a group became, and the documents after it there",
+            "follows a group that became a supergroup in the middle of an album's photos one by one",
+            "does not send an album's photos one by one where its chat is gone, and keeps plain words when it does"
           ],
           "pion_refs": [
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a stop given asks Telegram nothing and is said as stopped, a stop not given lets the call go",
@@ -2521,7 +2381,12 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: requests carry no more than the API asks, and a file path is safe",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix"
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: only a caption answers under the post's message, in an album's fields or a photo's",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a caption's refusals are read as a text's, the plain retry once, the supergroup once",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: the first message of an album or a photo is the id a post gives",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: short words are a photo's caption, a question or long words are not",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a supergroup to go to is a whole number, anything else is none"
           ]
         },
         {
@@ -2689,6 +2554,89 @@
             "pion/station-host/host_sessions/src/telegram_passed_test.pion::a button's press passed is marked for its reader, which leaves its card unanswered",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a button press passed is taken once by its reader, and the marks are bounded",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update failure vectors (transient errors, when a failing message is passed)"
+          ]
+        },
+        {
+          "assertion": "the pure parts of an update beyond its words, on both stations' shared vectors and Node's fake Bot API: the message a reply quotes (kept for the hub to ask, a bot's without its files), a forward's origin in the station's language, a card's edit once answered (its entities kept, the answer in italics, no parse mode, one plain retry) and what the hub does with a quoted message",
+          "why": "in-process functions of Node's surface and its hub; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to, and the Pion station's worker and sessions actor are held to the same words by their own tests",
+          "node_tests": [
+            "names the message a reply quotes and the edit of an answered card as the vectors say (shared with the Pion station)",
+            "says the forward's origin in the station's language, once, where the name is",
+            "edits an answered card with its entities and the answer in italics, and no parse mode",
+            "tries a refused edit once more as plain words, and not where the card is as it was or the connect stopped",
+            "keeps what a reply quotes, for the hub to ask, and the bot's own without its files",
+            "brings a quoted message the conversation lacks into the agent's text, and not one it has (hub)",
+            "says a forward in the station's language"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: replied vectors (the message a reply quotes)",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: answered card edit vectors (UTF-16 offsets, the answer in italics)",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: the forward's words are cut where {name} first is, whatever the name says",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: a login card says what the station attached, in the words it is given (zh)",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: what a reply quotes is kept once, by connect, channel and reply, and bounded",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: a full table lets go of the oldest alone, and a key written again lets go of none",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once"
+          ]
+        },
+        {
+          "assertion": "a Bot API method refused with 401 or 404 halts the connect: a send's 401 ends the long poll at once and no request follows, a refused getFile halts while a file's download 404 and a long poll's own refusal do not, no other failure of a send halts, a reconnect with a good token polls again and one with a bad token stays halted, a stop first or a batch in the middle keeps what was set, and the agent is told the badToken words, not an undeliverable chat",
+          "why": "Node's in-process client hook and surface against a fake Bot API and test clock; the Pion worker stops itself through its per-token halt, and `telegram_token_refused_e2e` holds that on live connects over a loopback Bot API",
+          "node_tests": [
+            "a 401 for a send halts the connect at once, ends the long poll, and asks nothing more",
+            "halts for a getFile that is refused, not for a file's download that is a 404",
+            "halts for no other failure of a send: not a missing chat, a block, a limit, a server error or a lost network",
+            "starts polling again when the bot answers after an outbound halt, and stays halted while its token is bad",
+            "a 401 that comes after a stop halts nothing, and one in the middle of a batch is not cleared by the batch's end",
+            "a 401 while the poll waits out a 429 ends the wait at once, and a reconnect then polls without waiting"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram halts: a refused token halts only the worker of that token, and an old worker never drops a new one's halt",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a refused token is said as the bad token's words, for 401 and 404 of a method and never for a download",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram halts: a call whose stop was given before its answer never halts the token's new run"
+          ]
+        },
+        {
+          "assertion": "a 429's wait is Telegram's JSON retry_after, else the plain seconds of its Retry-After header, read for a 429 only: a short one is waited once and a long one is said, and a long poll's 429 without JSON waits as the header says",
+          "why": "Node's client and surface on a fake fetch and test clock; the Pion transport reads the header through `http_request_bytes_hdr` and `telegram_send_stop_e2e` holds the raw 429 page",
+          "node_tests": [
+            "reads a Retry-After header only from a 429, after the JSON's retry_after, as plain seconds",
+            "waits a Retry-After of a few seconds once, and says a long one",
+            "a long poll's 429 without JSON waits as its Retry-After says"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a 429's wait is its JSON's retry_after, else its Retry-After header's seconds (a 429 only)"
+          ]
+        },
+        {
+          "assertion": "the Retry-After header's parsing and the token-refusal rule on the vectors both stations are held to",
+          "why": "pure functions of Node's client; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to",
+          "node_tests": [
+            "reads Retry-After headers and token refusals as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: Retry-After header vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: token refusal vectors"
+          ]
+        },
+        {
+          "assertion": "a multi-select card's state beyond what the black-box press shows: read from its own keyboard after a restart and a replayed press setting what it showed, an ended card told answered and a keyboard a press put back taken off, a rate limit told and any other refusal of the edit left unheard, the buttons and the press of them as the vectors say, and a refused keyboard sent as numbered words with the multi hint",
+          "why": "Node's surface against a fake Bot API in process; the binary's own boxes, empty Submit and Submit are the black-box case's, and the Pion station keeps the same state and words by the shared vectors and by its overlay and card-end tests",
+          "node_tests": [
+            "makes the buttons of a multi-select card and what a press of them comes to as the vectors say",
+            "reads a multi-select card's state from its keyboard after a restart, and a replayed press sets what it showed",
+            "leaves an ended multi-select card ended: a press is told it was answered, and a keyboard a press put back is taken off",
+            "says a refused toggle's rate limit, and changes nothing else when Telegram refuses the edit",
+            "sends a multi-select card whose keyboard is refused as numbered words with the multi hint, and ends it so"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: multi-select keyboard and press vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
+            "pion/station-host/host_connects/src/telegram_picks_test.pion::telegram picks: the state a press last set is kept by connect and card, dropped once the card is claimed, and bounded",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram card end: a multi-select card ends as it was sent: its keyboard taken off, or numbered words with the multi hint",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words"
           ]
         }
       ]

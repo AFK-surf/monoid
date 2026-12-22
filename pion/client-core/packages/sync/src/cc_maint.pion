@@ -18,6 +18,9 @@ pub enum MaintJob {
   ChatCounts
   TagCounts
   RunCounts
+  ConnectRunning
+  ConnectActive
+  MovedListed
   WorkspaceCounts
   Remake
   EntryThings
@@ -29,6 +32,8 @@ pub enum MaintJob {
   SlackIdentity
   SlackBot
   SharedReword
+  ChatOpened
+  SessionDetailMeta
   MdCopy
   MdSwap
   LogRecount
@@ -57,6 +62,8 @@ pub struct MaintTask {
   mut not_before : Int64
   mut stuck_outs : Int
 }
+
+let MAINT_CHAT_FIND_QUIET_MS : Int64 = 2000L
 
 /// A task of steps out of its budget at its least waits this long before it is tried again (`maint_stuck_backoff_ms`),
 /// twice as long each time, at most `MAINT_STUCK_MAX_MS`: one item larger than any step's budget, or a device whose
@@ -221,6 +228,15 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   if db.verified_tables.contains("chat_tag_counts_fill") {
     self.maint_add(maint_task("chat.tags", MaintJob::TagCounts))
   }
+  if db.verified_tables.contains("moved_listed_fill") {
+    self.maint_add(maint_task("moved.listed", MaintJob::MovedListed))
+  }
+  if db.verified_tables.contains("session_connect_active_fill") {
+    self.maint_add(maint_task("session.connect.active", MaintJob::ConnectActive))
+  }
+  if db.verified_tables.contains("session_connect_running_fill") {
+    self.maint_add(maint_task("session.connect", MaintJob::ConnectRunning))
+  }
   if db.verified_tables.contains("chat_running_counts_fill") {
     self.maint_add(maint_task("chat.running", MaintJob::RunCounts))
   }
@@ -262,6 +278,12 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::slack_said_backfill_pending(db) {
     self.maint_add(maint_task("slack.bot", MaintJob::SlackBot))
+  }
+  if db.tasks_later.contains("chat.opened") {
+    self.maint_add(maint_task("chat.opened", MaintJob::ChatOpened))
+  }
+  if store::maint_session_detail_meta_pending(db) {
+    self.maint_add(maint_task("session.detailMeta", MaintJob::SessionDetailMeta))
   }
   if store::maint_shared_reword_pending(db, self.lang) {
     self.maint_add(maint_task("shared.reword", MaintJob::SharedReword))
@@ -558,6 +580,7 @@ pub fn ClientCore::maint_tell(self : ClientCore) -> Unit {
       ("stillfail.forced", base_codec::json_bool(t.forced)),
       ("stillfail.ms", base_codec::json_int64(t.ms)),
       ("stillfail.outcome", base_codec::json_str(t.outcome)),
+      ("stillfail.shown", base_codec::json_bool(self.attend_shown())),
     ]
     if t.kind != "" {
       attrs.push(("stillfail.kind", base_codec::json_str(t.kind)))
@@ -587,11 +610,17 @@ pub fn ClientCore::maint_web(self : ClientCore) -> Bool {
 pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[store::MaintQuiet], web : Bool) -> Option[Int64] {
   self.maint.web = web
   self.maint.last_stepped_name = ""
-  if self.maint.pending.length() == 0 || !self.maint.begun {
+  if !self.maint.begun {
     return None
   }
   if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() {
     self.maint.pending = []
+    return None
+  }
+  // (a database within its room runs no `room.keep`: the chats' messages an older core let go of are kept again here,
+  // once an account, after the first views, whatever is pending)
+  self.transcript_room_clear_legacy_entries_once()
+  if self.maint.pending.length() == 0 {
     return None
   }
   let names : Array[String] = []
@@ -621,6 +650,23 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       continue
     }
     if !spec.whole {
+      match (t.job, quiet) {
+        (MaintJob::ChatFind, Some(q)) if !self.station_searches.find_owed && !q.hidden && now - q.since < MAINT_CHAT_FIND_QUIET_MS => {
+          let when = q.since + MAINT_CHAT_FIND_QUIET_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
+        // room.trim ends with wal_checkpoint(TRUNCATE), pausing the WAL worker and syncing on the core thread.
+        // jobs.prune can scan the entire job table (NOT INDEXED). Both wait for foreground quiet.
+        (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
+          let when = q.since + store::MAINT_IDLE_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
+        _ => ()
+      }
       pick = Some(t)
       break
     }
@@ -689,12 +735,17 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   }
   let b = store::maint_budget_of(web, force, spec.whole)
   self.maint.last_stepped_name = t.name
-  // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step)
-  let keep_least = match t.job {
+  // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step;
+  // `chat.find` likewise cuts the part a row too big for its budget is written in, stuck only where it could not)
+  let keep_least_before = match t.job {
     MaintJob::Keep => match self.maint.keep { Some(r) => r.chunk <= 1; None => false }
     _ => true
   }
   let stepped = self.maint_step(t, b, size.n)
+  let keep_least = match t.job {
+    MaintJob::ChatFind => self.chat_find_at_least()
+    _ => keep_least_before
+  }
   self.maint.last = self.rt.now()
   let was = self.maint.spent.get(t.name).unwrap_or((0, 0, 0L))
   let outs = match stepped { store::MaintStepped::Out => 1; _ => 0 }
@@ -787,6 +838,9 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::WorkspaceCounts => store::maint_workspace_counts(db, b, n)
+    MaintJob::ConnectRunning => store::maint_connect_running(db, b, n)
+    MaintJob::MovedListed => store::maint_moved_listed(db, b, n)
+    MaintJob::ConnectActive => store::maint_connect_active(db, b, n)
     MaintJob::RunCounts => store::maint_run_counts(db, b, n)
     MaintJob::TagCounts => store::maint_tag_counts(db, b, n)
     MaintJob::ChatCounts => store::maint_chat_counts(db, b)
@@ -846,6 +900,8 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::ChatOpened => opened_split_step(self.db, b, n)
+    MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)
     MaintJob::LogRecount => {
       let s = store::maint_log_recount(db, b)
@@ -1030,6 +1086,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     Some(r) => r
     None => return store::MaintStepped::More(false)
   }
+  self.transcript_room_clear_legacy_entries_once()
   if self.transcripts.epoch != run.epoch {
     self.maint.keep = None
     return store::MaintStepped::More(false)
@@ -1093,8 +1150,8 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
   self.transcripts.ends.remove(k)
   self.transcripts.unbroken.remove(k)
   self.transcripts.probing.remove(k)
-  self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
+  self.transcripts.room.evicted_checked.set(k, true)
   run.left = match run.left {
     Some(n) => Some(n - (bytes_before - store::transcript_bytes(self.db, st, key)))
     None => None

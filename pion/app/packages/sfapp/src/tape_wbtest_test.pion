@@ -122,7 +122,7 @@ fn covered(t : ui::Tester, label : String) -> Option[(Double, Double)] {
 
 ///|
 test "on the tape with the window's buttons in the app's top row (a Mac's) what shows at the window's left holds them, as much room past them as before them from the window's edge; the strip at the right as before" {
-  // (the host's buttons: 16 from the window's left, 60 across on macOS 27: mbui's mac_app.m)
+  // (the host's buttons: 16 from the window's left, 60 across on macOS 27: Invar's mac_app.m)
   let (buttons_in, buttons_w) = (16.0, 60.0)
   for w in [600.0, 720.0, 839.0] {
     let at = "\{dmath::format_double_shortest(w)}"
@@ -221,7 +221,7 @@ test "in Comma's look the window's buttons stand on its window bar's keys' line,
     }
     kept[0]
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=840.0, platform=0, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:220@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=840.0, platform=0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:220@stillfail")
   t.set_window_inset(true)
   t.run_for(ui::move_most_ms)
   let fails : Array[String] = []
@@ -252,7 +252,7 @@ test "in Comma's look on the tape the sidebar's first row and the rail's first p
     }
     kept[0]
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=760.0, h=700.0, platform=3, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:260@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=760.0, h=700.0, platform=3, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:260@stillfail")
   t.run_for(ui::move_most_ms)
   let fails : Array[String] = []
   if !sfdesk::wide.tape.get() { fails.push("not on the tape") }
@@ -304,7 +304,7 @@ test "in Comma's look off the tape Windows, Linux and web leave no blank titleba
       }
       kept[0]
     }
-    let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=platform, window_corner=if platform == 3 { 8.0 } else { 0.0 }, window_inset=inset, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:295@stillfail")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=platform, window_corner=if platform == 3 { 8.0 } else { 0.0 }, window_inset=inset, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:295@stillfail")
     t.run_for(ui::move_most_ms)
     if !sf::comma_look_now() { fails.push("\{tag}: not in Comma's look") }
     let expect_under = platform == 0 && inset
@@ -1303,10 +1303,10 @@ test "on the tape a finger's search at the lists' top: tucked under the band at 
   let t = tape_chat(2, 750.0, 830.0, width="medium", height="medium")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":36,\"bottom\":24,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
-  // the band's foot: 新建对话's row and the 2 under it
+  // the band's foot: 新建对话's row and the 6 under it (side_new_under)
   let band_foot = fn() {
     let (_, y, _, h) = collections::opt_unwrap(said_at(t, "新建对话"))
-    y + h + 2.0
+    y + h + 6.0
   }
   let (_, y, _, h) = collections::opt_unwrap(said_at(t, "搜索全部内容"))
   if !(y + h <= band_foot()) { panic("assertion failed at tape_wbtest.mbt:1116: the search at \{dmath::format_double_shortest(y)}..\{dmath::format_double_shortest(y + h)}, the band to \{dmath::format_double_shortest(band_foot())}") }

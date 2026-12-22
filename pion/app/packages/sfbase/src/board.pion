@@ -229,7 +229,8 @@ fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
 ///|
 /// Whether workspace `ws` shows its chats as the board on this device (else its list).
 pub fn board_on_of(src : Source, ws : String) -> Bool {
-  guard board_feature.get() else { return false }
+  // (its org hiding the board from the person shows the list, whatever this device chose)
+  guard board_feature.get() && workspace_feature_allowed(ws, "board") else { return false }
   board_rev.get() |> ignore
   match collections::ordered_map_get_mapkey(board_views_here, ws) {
     Some(on) => on
@@ -273,8 +274,6 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
-  } else if g == "project" && workspace_projects_on(src, ws) {
-    "project"
   } else {
     "state"
   }
@@ -803,9 +802,9 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
     match filter_of(src, w.id) {
       "watching" => {
         board_lane.set("watch")
-        set_filter_of(src, w.id, "all")
+        set_filter_of(src, w.id, filter_base(w.id))
       }
-      "hidden" => set_filter_of(src, w.id, "all")
+      "hidden" => set_filter_of(src, w.id, filter_base(w.id))
       _ => ()
     }
   }
@@ -831,7 +830,7 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
 /// What the board of workspace `ws` is narrowed to: `mine` where its list is, else `all` (its 监控中 a column of its own,
 /// what is hidden the list's).
 pub fn board_filter_of(src : Source, ws : String) -> String {
-  if filter_of(src, ws) == "mine" {
+  if workspace_chats_mine_only(ws) || filter_of(src, ws) == "mine" {
     "mine"
   } else {
     "all"
@@ -843,29 +842,6 @@ pub fn board_filter_of(src : Source, ws : String) -> String {
 /// leader's, said under it (its card's `subchats`).
 pub fn board_card_own(i : ChatItem) -> Bool {
   !i.opener_led
-}
-
-///|
-/// Ordered project names for workspace `ws`'s board when grouped by project, read from the core's
-/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order
-/// without perturbing `board_items`'s global pinned-first / newest-active ordering.
-pub fn board_project_order(src : Source, ws : String) -> Array[String] {
-  let out : Array[String] = []
-  guard workspace_projects_on(src, ws) else { return out }
-  let q : ListQuery = ListQuery::{ ..board_list_query(src, ws), group_by: "project" }
-  match chats_of_query(src, ws, q).0 {
-    Some(v) if v.grouped =>
-    { for d in v.days {
-      if d.group_kind == "project" {
-        match d.group_project {
-          Some(p) if p != "" && !out.contains(p) => out.push(p)
-          _ => ()
-        }
-      }
-    } }
-    _ => ()
-  }
-  out
 }
 
 ///|
@@ -885,27 +861,23 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
     } }
     Option::None => ()
   }
-  // When filtering by a specific named project, cross-project, or tag, local drafts (which have no project/tags) do not match.
-  let hide_drafts = projects_cap(src, ws) == On &&
-  (project_filter_of(ws) is .Named(_) || tag_filter_of(ws) is Some(_))
   // (stood in for till the core lists it: from then on the core's alone, gone with it as it goes)
   let coming : Array[ChatItem] = []
-  if !hide_drafts {
-    for s in board_started.get() {
-      let name = s.draft.station + "/" + s.key
-      guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
-      let mut listed = false
-      for i in all {
-        if row_name(i) == name {
-          listed = true
-          break
-        }
+  if tag_filter_of(ws).is_some() { return all }
+  for s in board_started.get() {
+    let name = s.draft.station + "/" + s.key
+    guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
+    let mut listed = false
+    for i in all {
+      if row_name(i) == name {
+        listed = true
+        break
       }
-      if listed {
-        board_seen_here.set(name, true)
-      } else {
-        coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
-      }
+    }
+    if listed {
+      board_seen_here.set(name, true)
+    } else {
+      coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
     }
   }
   collections::arr_concat(coming, all)

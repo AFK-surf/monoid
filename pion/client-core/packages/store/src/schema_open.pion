@@ -1,33 +1,145 @@
 import "sql"
 import "base_codec"
 
-// Check names together. Data-derived tables still check the stored trigger definitions
-// and their backfill markers when all objects are present.
+fn build_schema_told_clean(groups : Array[Array[(String, String)]]) -> Array[Array[(String, String)]] {
+  let out : Array[Array[(String, String)]] = []
+  for group in groups {
+    let g : Array[(String, String)] = []
+    for pair in group { g.push((pair.0, pair.1.replace(" IF NOT EXISTS", ""))) }
+    out.push(g)
+  }
+  out
+}
+
+fn build_schema_objects_params(clean : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> Array[base_codec::Json] {
+  let params : Array[base_codec::Json] = []
+  for group in clean {
+    for pair in group { params.push(base_codec::json_str(pair.1)) }
+  }
+  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
+  params.push(base_codec::json_str(connect_running_prior_set_ddl()))
+  for pair in spaced_defs { params.push(base_codec::json_str(pair.1)) }
+  params
+}
+
+fn build_schema_objects_sql(groups : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> String {
+  let told_names : Array[String] = []
+  for group in groups {
+    for pair in group { told_names.push(pair.0) }
+  }
+  let spaced_names : Array[String] = []
+  for pair in spaced_defs { spaced_names.push(pair.0) }
+  let indexes = chat_schema_indexes()
+  let triggers : Array[String] = []
+  for pair in chat_tag_triggers() { triggers.push(pair.0) }
+  // SQLite has a separate namespace for triggers. A trigger with an index's
+  // name cannot stand in for the index, nor can a trigger on another table.
+  let index_names = indexes.copy()
+  for n in ["pending_station", "pending_unlisted", "changing_thread"] { index_names.push(n) }
+  let kinds = " AND (type = 'index' OR name NOT IN (" + sql_names(index_names) + "))" +
+  " AND ((type = 'trigger' AND tbl_name = 'chat') OR name NOT IN (" + sql_names(triggers) + "))" +
+  " AND (type = 'table' OR name <> 'chat_counts')"
+  let told = told_names.length()
+  let spaced_n = spaced_names.length()
+  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'moved_listed*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN type='index' AND name IN (" + sql_names(indexes) + ") THEN 'present' WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*'" + kinds + " UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','" + CHAT_COUNTS_REMAKE + "') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+}
+
+let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
+let SCHEMA_TOLD_CLEAN : Array[Array[(String, String)]] = build_schema_told_clean(SCHEMA_TOLD_GROUPS)
+let SCHEMA_LOG_TRIGGERS : Array[(String, String)] = log_triggers()
+let SCHEMA_TREE_TRIGGERS : Array[(String, String)] = md_kept_triggers()
+let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
+let SCHEMA_OBJECTS_SQL : String = build_schema_objects_sql(SCHEMA_TOLD_GROUPS, SCHEMA_SPACED_DEFS)
+let SCHEMA_OBJECTS_PARAMS : Array[base_codec::Json] = build_schema_objects_params(SCHEMA_TOLD_CLEAN, SCHEMA_SPACED_DEFS)
+
+// Check names together. Data-derived tables still check the stored definitions and their backfill markers when all
+// objects are present: SQLite compares each with the statement this core makes (`IF NOT EXISTS` aside, each naming its
+// own object) and answers 'match' for one kept as made, so the cold read returns no trigger bodies but those another
+// reader takes apart (`md_kept`, `chat_find`). Of `schema_told_groups` anything else is 'drift'; of
+// `schema_spaced_defs` its statement, told apart by `spaced` as before (an older core's spacing kept as it made it).
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' THEN CASE WHEN sql IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) THEN 'match' ELSE 'drift' END WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop','entry_media','entry_media_put','entry_media_set','entry_media_drop','entry_edit','entry_person','said_drop','chat_row','chat_row_key','station_fit','profile_row','profile_row_key','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
+  SCHEMA_OBJECTS_SQL
+}
+
+/// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
+fn schema_told_groups() -> Array[Array[(String, String)]] {
+  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
+}
+
+/// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
+fn schema_spaced_defs() -> Array[(String, String)] {
+  let out = part_triggers()
+  for pair in kept_open_defs() { out.push(pair) }
+  for pair in chat_schema_match_defs(chat_tag_triggers()) { out.push(pair) }
+  for pair in SCHEMA_LOG_TRIGGERS { out.push(pair) }
+  for pair in SCHEMA_TREE_TRIGGERS { out.push(pair) }
+  out
+}
+
+fn sql_marks(n : Int) -> String {
+  let marks : Array[String] = []
+  for _ in 0..<n { marks.push("?") }
+  marks.join(",")
+}
+
+fn sql_names(names : Array[String]) -> String {
+  let quoted : Array[String] = []
+  for name in names { quoted.push("'" + name + "'") }
+  quoted.join(",")
+}
+
+/// SQLite's `instr` for `ddl_has_all`: 'match' where `sql` holds every part, else 'drift'.
+fn sql_has_all(parts : Array[String]) -> String {
+  let asks : Array[String] = []
+  for p in parts { asks.push("instr(sql, '" + p.replace("'", "''") + "') > 0") }
+  "CASE WHEN " + asks.join(" AND ") + " THEN 'match' ELSE 'drift' END"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
-  // Compare the exact DDL in SQLite so the cold read returns no trigger bodies
-  // for the counts. Each statement includes its own object name.
-  let whole = run_count_defs(false)
-  let fill = run_count_defs(true)
-  let params : Array[base_codec::Json] = []
-  for group in [whole, fill, workspace_count_defs(false), workspace_count_defs(true)] {
-    for pair in group { params.push(base_codec::json_str(pair.1.replace(" IF NOT EXISTS", ""))) }
-  }
-  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
-  match db.all(schema_objects_sql(), params~) {
+  let groups = SCHEMA_TOLD_GROUPS
+  let jobs_triggers = groups[1]
+  let whole = groups[2]
+  let fill = groups[3]
+  let connect = groups[6]
+  let connect_fill = groups[7]
+  let active = groups[8]
+  let active_fill = groups[9]
+  let spaced_defs = SCHEMA_SPACED_DEFS
+  match db.all(SCHEMA_OBJECTS_SQL, params=SCHEMA_OBJECTS_PARAMS) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let name = sql::col_text(row, 0)
         names.set(name, true)
         let stmt = sql::col_text(row, 1)
-        if stmt != "" { station_triggers.set(name, stmt) }
+        if stmt != "" || name == CHAT_COUNTS_REMAKE { station_triggers.set(name, stmt) }
       }
     }
+  }
+  // Keep migrate_from's contract before accepting a query-only connection. A current
+  // schema needs no writes, but a missing required index must fail on a read-only
+  // database. Newer versions never enter ensure_open_schema.
+  for index in [("pending_station", sql_ensure_pending_station()), ("pending_unlisted", sql_ensure_pending_unlisted()), ("changing_thread", sql_ensure_changing_thread())] {
+    if names.contains(index.0) { continue }
+    match db.exec(index.1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => names.set(index.0, true)
+    }
+  }
+  if station_triggers.get("") == Some("query_only") {
+    db.set_read_only(true)
+    return sql::SqlResult::Ok(())
+  }
+  for group in SCHEMA_TOLD_CLEAN {
+    for pair in group {
+      if station_triggers.get(pair.0) == Some("match") {
+        station_triggers.set(pair.0, pair.1)
+      }
+    }
+  }
+  for pair in spaced_defs {
+    if station_triggers.get(pair.0) == Some("match") { station_triggers.set(pair.0, pair.1) }
   }
   let missing = fn(required : Array[String]) -> Bool {
     for name in required { if !names.get(name).is_some() { return true } }
@@ -47,7 +159,6 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if names.contains("entry_things") {
     db.verified_tables.set(ENTRY_THINGS_SEEN, true)
   }
-  // (made by `migrate` before: the new chats' list reads it, `list_pending_for_stations`)
   if names.contains("pending_unlisted") {
     db.verified_tables.set("pending_unlisted", true)
   }
@@ -56,15 +167,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let _ = entry_span_open(db, station_triggers, true)
   let _ = entry_media_open(db, station_triggers, names.contains(ENTRY_MEDIA_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {
-    Some(s) => sql_entry_person_current(s)
+    Some(s) => s == "match" || sql_entry_person_current(s)
     None => false
   }
   let entry_edit_ok = match station_triggers.get("entry_edit") {
-    Some(s) => sql_entry_edit_current(s)
+    Some(s) => s == "match" || sql_entry_edit_current(s)
     None => false
   }
   let said_drop_ok = match station_triggers.get("said_drop") {
-    Some(s) => sql_said_drop_current(s)
+    Some(s) => s == "match" || sql_said_drop_current(s)
     None => false
   }
   if missing(["said", "said_put", "said_drop"]) ||
@@ -98,6 +209,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  let _ = counted_open(db, station_triggers, true, groups[groups.length() - 2], groups[groups.length() - 1], sql_moved_has_any())
   if missing(["letter"]) {
     match ensure_letters(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -133,12 +245,24 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(_) => ()
     }
   }
-  let ready = connect_ready(names)
-  let session_empty = (!ready || !names.contains(SESSION_LISTED_KEY_NAME)) && table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  let ready = names.contains(SESSION_CONNECT_ACTIVE)
+  let session_empty = !names.contains(SESSION_LISTED_KEY_NAME) && table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
   if ready {
     db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
-  } else if session_empty {
-    connect_open(db)
+  } else {
+    let _ = counted_open(db, station_triggers, true, active, active_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  }
+  if connect_set_upgrade(station_triggers, connect, connect_fill) {
+    // The old trigger kept the same counts. A failed swap leaves this handle on the full-list fallback.
+    let swapped = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.exec("DROP TRIGGER IF EXISTS session_connect_set") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => b.exec(connect[3].1)
+      }
+    })
+    if swapped is sql::SqlResult::Ok(_) { db.verified_tables.set("session_connect_running", true) }
+  } else {
+    let _ = counted_open(db, station_triggers, true, connect, connect_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
   }
   if names.contains(SESSION_LISTED_KEY_NAME) {
     session_listed_key_seen(db)
@@ -160,6 +284,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  db.verified_tables.set("thread_digest", true)
   // (an older build's `chat_opened_meta`, which `chat_opened_named` took over: let go of with its triggers)
   for name in ["chat_opened_meta", "chat_opened_meta_drop_ins", "chat_opened_meta_drop_upd", "chat_opened_meta_drop_key", "chat_opened_meta_drop_del"] {
     if names.contains(name) {
@@ -173,11 +298,51 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   } else {
     db.verified_tables.set(CHAT_OPENED_NAMED, true)
   }
+  // (a cache alone: where it cannot be made the links read `chat` alone, as before)
+  if missing([CHAT_LINKED_META, "chat_linked_meta_at", "chat_linked_meta_id", "chat_linked_meta_thread"]) {
+    let _ = ensure_chat_linked_meta(db)
+  } else {
+    db.verified_tables.set(CHAT_LINKED_META, true)
+  }
+  if db.verified_tables.contains(CHAT_OPENED_NAMED) {
+    if missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) {
+      match db.exec(sql_ensure_chat_opened_pack()) {
+        sql::SqlResult::Ok(_) => db.verified_tables.set(CHAT_OPENED_PACK, true)
+        _ => ()
+      }
+    } else {
+      db.verified_tables.set(CHAT_OPENED_PACK, true)
+    }
+  }
+  if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
+  if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }
   if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {
     // Best-effort like `core-ts` `openDetail`: if disk is full, fall back to inline `session.detail`.
     let _ = ensure_session_detail(db)
   } else {
     db.verified_tables.set("session_detail", true)
+  }
+  if has_session_detail(db) {
+    // The groups loop above expanded each match to its full definition.
+    let mut ready = names.contains("session_detail_jobs")
+    for t in jobs_triggers {
+      if station_triggers.get(t.0) != Some(t.1) { ready = false }
+    }
+    if ready {
+      db.verified_tables.set("session_detail_jobs", true)
+    } else {
+      let _ = ensure_session_detail_jobs(db)
+    }
+    // (made first best effort, as its marker table is: none made leaves its readers on the marker's arrays; one kept
+    // that cannot be put right fails the open, its readers naming its index)
+    if has_session_detail_jobs(db) {
+      match ensure_session_job(db, station_triggers) {
+        sql::SqlResult::Err(e) if names.contains("session_job") => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    // (a cache alone, read only where it stands as made: none made leaves the cards reading the detail)
+    let _ = ensure_session_detail_meta(db, station_triggers)
   }
   if missing(["usage_block", "usage_index_drop", "station_usage_days_kind_address"]) {
     match db.exec(sql_ensure_usage_blocks()) {
@@ -192,6 +357,20 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   db.verified_tables.set("profile_pace", true)
+  // DDL on the first large pace write would invalidate unrelated warm table generations.
+  let part_drift = station_triggers.get("profile_pace_part_drop") == Some("drift") ||
+  station_triggers.get("profile_pace_part_put") == Some("drift") || station_triggers.get("profile_pace_part_set") == Some("drift")
+  if part_drift || missing(["profile_pace_part", "profile_pace_part_drop", "profile_pace_part_put", "profile_pace_part_set"]) {
+    let drop = if part_drift {
+      "DROP TRIGGER IF EXISTS profile_pace_part_drop; DROP TRIGGER IF EXISTS profile_pace_part_put; DROP TRIGGER IF EXISTS profile_pace_part_set; "
+    } else { "" }
+    match db.exec(drop + sql_ensure_profile_pace_part()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  db.verified_tables.set("profile_pace_part", true)
+  db.verified_tables.set("profile_pace_part_ready", true)
   if missing(["sync_tag", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop"]) {
     match ensure_sync_tag(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -214,16 +393,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.indexes_later.set("thread_member_thread", true)
     }
   }
-  match ensure_chat_tag(db, later=true, chat_made_meta=station_triggers.get(CHAT_MADE_KEY)) {
+  match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
-  }
-  for group in [whole, fill, workspace_count_defs(false), workspace_count_defs(true)] {
-    for pair in group {
-      if station_triggers.get(pair.0) == Some("match") {
-        station_triggers.set(pair.0, pair.1.replace(" IF NOT EXISTS", ""))
-      }
-    }
   }
   let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
   if station_triggers.get("chat_ws_group") == Some("drift") { db.indexes_later.set("chat_ws_group", true) }
@@ -258,10 +430,36 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  // Existing split data must be readable while rebuilding projections. New triggers
+  // may refer to made only after the station migration has installed it.
+  verify_overview_profiles(db, station_triggers)
+  verify_overview_fields(db, station_triggers)
+  verify_chat_opened_delta(db, station_triggers)
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => db.verified_tables.set("station_part", true)
   }
+  let install = missing(["chat_opened", "chat_drop_opened"]) || station_triggers.get("chat_drop_opened") == Some("drift")
+  let pending = station_triggers.get("chat_opened_split_done") != Some("1")
+  let empty = pending && table_is_empty(db, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
+  let changes = overview_profile_install(db, names, station_triggers)
+  let fields = overview_field_install(db, names, station_triggers)
+  let delta = chat_opened_delta_install(names, station_triggers)
+  if install || empty || changes.length() > 0 || fields.length() > 0 || delta.length() > 0 {
+    let ddl = if install { OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";" } else { "" }
+    let done = if empty { "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;" } else { "" }
+    match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + fields + delta + " RELEASE chat_opened_install;") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if changes.length() > 0 {
+    db.verified_tables.remove("station_overview_profiles")
+    db.verified_tables.set("station_profile", true)
+  }
+  if fields.length() > 0 { db.verified_tables.set("station_overview_field", true) }
+  if delta.length() > 0 { db.verified_tables.set("chat_opened_delta", true) }
+  if pending && !empty { db.tasks_later.set("chat.opened", true) }
   ensure_kept_rows(db, station_triggers)
   // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)
   ensure_chat_find(db, station_triggers)
@@ -270,7 +468,19 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     sql::SqlResult::Ok(_) => db.verified_tables.set("pc_dirty", true)
     _ => ()
   }
-  match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done", "entry_preview"]))) {
+  // Missing or changed triggers need a fresh inventory, including the count cursors that
+  // a repair must drop. A current database has nothing to repair.
+  let tables = !missing(["log_bytes", "log_bytes_done", "entry_preview"])
+  let current = fn(defs : Array[(String, String)]) -> Bool {
+    for pair in defs {
+      if station_triggers.get(pair.0) != Some(pair.1) { return false }
+    }
+    true
+  }
+  if tables && current(SCHEMA_LOG_TRIGGERS) && (!names.contains("md_kept") || current(SCHEMA_TREE_TRIGGERS)) {
+    return sql::SqlResult::Ok(())
+  }
+  match ensure_log_bytes(db, tables_present=Some(tables)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }

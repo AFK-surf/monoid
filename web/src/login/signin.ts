@@ -4,6 +4,7 @@
 // before the core handed over the accounts it kept. The cloud is this page's own origin (its /v1 routes).
 import { base64url } from "../../../client/base64.ts";
 import { hand } from "./handed.ts";
+import { takeSelectAccount } from "./select-account.ts";
 
 /** What a sign-in begun here keeps until it comes back (this tab's alone). */
 const PENDING = "stillfail.login";
@@ -41,14 +42,17 @@ export const pendingReturn = (): string => {
   try { return begunAt(sessionStorage.getItem(PENDING)); } catch { return "/"; }
 };
 
-/** Sends the browser to still.fail cloud's sign-in, which brings it back to /auth/callback. */
+/** Sends the browser to still.fail cloud's sign-in, which brings it back to /auth/callback; asking which account
+ * after a sign-out or for another account (select-account.ts, or this page's `?prompt=select_account`). */
 export async function begin(to: string, name: string): Promise<void> {
+  const select = takeSelectAccount() || new URLSearchParams(location.search).get("prompt") === "select_account";
   const pending: Pending = { verifier: secret(), state: secret(), returnTo: to, redirectUri: `${location.origin}/auth/callback` };
   sessionStorage.setItem(PENDING, JSON.stringify(pending));
   const query = new URLSearchParams({
     state: pending.state, code_challenge: await challenge(pending.verifier), code_challenge_method: "S256",
     redirect_uri: pending.redirectUri, name,
   });
+  if (select) query.set("prompt", "select_account");
   location.assign(`/v1/auth/google/start?${query}`);
 }
 

@@ -2,8 +2,10 @@
 // Verifies sfc_open/sfc_write/sfc_close (trunc + append + binary NUL + empty),
 // sfc_utimes (sub-second precision), sfc_nlink, sfc_link (0/2 error codes),
 // sfc_denied vs sfc_missing (follow=0/1, dangling symlink), sfc_dir_missing, sfc_dir_readable, sfc_lstat, sfc_listing,
-// sfc_listing_stat (each field against sfc_lstat's, more entries than one bulk batch, a directory read but not searched,
-// a file compressed on APFS), sfc_open_read_reg + sfc_pread (no link followed, the file opened read whatever takes its name).
+// sfc_listing_stat (each field against sfc_lstat_floor's, more entries than one bulk batch, a directory read but not searched,
+// a file compressed on APFS), sfc_open_read_reg + sfc_pread (no link followed, the file opened read whatever takes its name),
+// sfc_write_atomic_fsync (empty, large, over a file, from threads at once leaving no temporary file, failing in a
+// directory not there leaving nothing) and sfc_sync_dir (-1 for a directory it cannot open).
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
@@ -28,7 +30,10 @@
     } while (0)
 
 #ifndef _WIN32
+#include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -68,7 +73,7 @@ static int rec_at(const uint8_t *buf, int64_t n, int64_t *at, rec_t *out) {
     return 1;
 }
 
-// Every record of `dir`'s listing against `sfc_lstat` of its path: the same kind, and for a stat said the very same
+// Every record of `dir`'s listing against `sfc_lstat_floor` of its path: the same kind, and for a stat said the very same
 // size, whole mode and mtime. How many entries, and how many of them regular files with a stat said (`*stated`).
 static int check_listing_stat(const char *dir, int *stated) {
     int64_t n = -9;
@@ -84,7 +89,7 @@ static int check_listing_stat(const char *dir, int *stated) {
         char path[1024];
         snprintf(path, sizeof(path), "%s/%s", dir, r.name);
         double out[3];
-        int32_t k = sfc_lstat(path, out);
+        int32_t k = sfc_lstat_floor(path, out);
         char want = k == 1 ? 'f' : k == 2 ? 'd' : k == 3 ? 'l' : k == 4 ? 'o' : '?';
         if (k > 0) REQUIRE(r.kind == want);
         if (r.has) {
@@ -119,6 +124,133 @@ static int check_listing_stat(const char *dir, int *stated) {
     sfc_free(plain);
     sfc_free(buf);
     return entries;
+}
+#endif
+
+#ifndef _WIN32
+// How many entries `dir` holds (not `.` and `..`).
+static int entries_in(const char *dir) {
+    DIR *d = opendir(dir);
+    REQUIRE(d != NULL);
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) n++;
+    }
+    closedir(d);
+    return n;
+}
+
+// Whether the file at `path` holds exactly `len` bytes of `want`.
+static int holds(const char *path, const uint8_t *want, size_t len) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return 0;
+    uint8_t *got = (uint8_t *)malloc(len + 1);
+    REQUIRE(got != NULL);
+    size_t n = fread(got, 1, len + 1, f);
+    fclose(f);
+    int same = n == len && (len == 0 || memcmp(got, want, len) == 0);
+    free(got);
+    return same;
+}
+
+typedef struct {
+    const char *path;
+    uint8_t fill;
+} atomic_writer_t;
+
+#define ATOMIC_BYTES 4096
+
+static void *atomic_writer(void *arg) {
+    atomic_writer_t *w = (atomic_writer_t *)arg;
+    uint8_t buf[ATOMIC_BYTES];
+    memset(buf, w->fill, sizeof buf);
+    for (int i = 0; i < 25; i++) REQUIRE(sfc_write_atomic_fsync(w->path, buf, sizeof buf, 0644) == 0);
+    return NULL;
+}
+
+static void test_write_atomic_fsync(const char *root) {
+    char dir[512];
+    char p[600];
+    snprintf(dir, sizeof dir, "%s/atomic", root);
+    REQUIRE(mkdir(dir, 0755) == 0);
+    snprintf(p, sizeof p, "%s/leaf", dir);
+
+    // Empty.
+    REQUIRE(sfc_write_atomic_fsync(p, NULL, 0, 0644) == 0);
+    REQUIRE(holds(p, (const uint8_t *)"", 0));
+    struct stat st;
+    REQUIRE(lstat(p, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
+
+    // Large (past one write's usual reach), over the file there.
+    size_t big = (size_t)9 * 1024 * 1024 + 17;
+    uint8_t *data = (uint8_t *)malloc(big);
+    REQUIRE(data != NULL);
+    for (size_t i = 0; i < big; i++) data[i] = (uint8_t)(i * 31 + 7);
+    REQUIRE(sfc_write_atomic_fsync(p, data, (int64_t)big, 0600) == 0);
+    REQUIRE(holds(p, data, big));
+    REQUIRE(lstat(p, &st) == 0 && (st.st_mode & 0777) == 0600);
+    // Over it again, shorter: nothing of the longer is left.
+    REQUIRE(sfc_write_atomic_fsync(p, (const uint8_t *)"abc", 3, 0644) == 0);
+    REQUIRE(holds(p, (const uint8_t *)"abc", 3));
+    free(data);
+    REQUIRE(entries_in(dir) == 1);
+    REQUIRE(sfc_sync_dir(dir) == 0);
+
+    // Threads writing one path at once: each write whole, no temporary file left.
+    pthread_t th[4];
+    atomic_writer_t ws[4];
+    for (int i = 0; i < 4; i++) {
+        ws[i].path = p;
+        ws[i].fill = (uint8_t)('a' + i);
+        REQUIRE(pthread_create(&th[i], NULL, atomic_writer, &ws[i]) == 0);
+    }
+    for (int i = 0; i < 4; i++) REQUIRE(pthread_join(th[i], NULL) == 0);
+    REQUIRE(entries_in(dir) == 1);
+    uint8_t first = 0;
+    {
+        FILE *f = fopen(p, "rb");
+        REQUIRE(f != NULL && fread(&first, 1, 1, f) == 1);
+        fclose(f);
+    }
+    REQUIRE(first >= 'a' && first <= 'd');
+    uint8_t want[ATOMIC_BYTES];
+    memset(want, first, sizeof want);
+    REQUIRE(holds(p, want, sizeof want));
+
+    // A directory not there: -1, nothing made; nor where the path names a directory.
+    char gone[700];
+    snprintf(gone, sizeof gone, "%s/nope/leaf", dir);
+    REQUIRE(sfc_write_atomic_fsync(gone, (const uint8_t *)"x", 1, 0644) == -1);
+    char sub[700];
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    REQUIRE(mkdir(sub, 0755) == 0);
+    REQUIRE(sfc_write_atomic_fsync(sub, (const uint8_t *)"x", 1, 0644) == -1);
+    REQUIRE(entries_in(dir) == 2);
+    REQUIRE(entries_in(sub) == 0);
+    REQUIRE(sfc_write_atomic_fsync(NULL, (const uint8_t *)"x", 1, 0644) == -1);
+    REQUIRE(sfc_write_atomic_fsync(p, NULL, 1, 0644) == -1);
+    REQUIRE(sfc_write_atomic_fsync(p, (const uint8_t *)"x", -1, 0644) == -1);
+    REQUIRE(holds(p, want, sizeof want));
+
+    // sfc_sync_dir: a directory synced; nothing there or a file: -1.
+    REQUIRE(sfc_sync_dir(sub) == 0);
+    char nodir[700];
+    snprintf(nodir, sizeof nodir, "%s/nodir", dir);
+    REQUIRE(sfc_sync_dir(nodir) == -1);
+    REQUIRE(sfc_sync_dir(p) == -1);
+    REQUIRE(sfc_sync_dir(NULL) == -1);
+    // A directory that cannot be opened (EACCES): never taken as synced.
+    if (geteuid() != 0) {
+        REQUIRE(chmod(sub, 0) == 0);
+        REQUIRE(sfc_sync_dir(sub) == -1);
+        REQUIRE(chmod(sub, 0755) == 0);
+    }
+
+    REQUIRE(rmdir(sub) == 0);
+    REQUIRE(unlink(p) == 0);
+    REQUIRE(rmdir(dir) == 0);
+    printf("carry_fs_test: sfc_write_atomic_fsync and sfc_sync_dir\n");
 }
 #endif
 
@@ -523,7 +655,7 @@ int main(void) {
         sfc_free(buf);
     }
 
-    // 13. sfc_listing_stat: every entry with its kind, each regular file's stat as sfc_lstat says it, none of "." and
+    // 13. sfc_listing_stat: every entry with its kind, each regular file's stat as sfc_lstat_floor says it, none of "." and
     // "..", -1 for no directory, an empty one empty, more entries than one getattrlistbulk batch, a directory that may be
     // read but not searched listed with no stat, a name not UTF-8 left to the caller.
     {
@@ -609,7 +741,7 @@ int main(void) {
         }
     }
 
-    // 14. sfc_open_read_reg + sfc_pread: a regular file opened with its stat as sfc_lstat says it, read by offset; a link
+    // 14. sfc_open_read_reg + sfc_pread: a regular file opened with its stat as sfc_lstat_floor says it, read by offset; a link
     // (to a file outside), a directory, a FIFO or nothing refused without reading; a link put at its name after it was
     // opened changes nothing read.
     {
@@ -625,12 +757,30 @@ int main(void) {
         for (size_t i = 0; i < sizeof(body); i++) body[i] = (uint8_t)(i * 7 + 3);
         int32_t wfd = sfc_open(p_reg, 0);
         REQUIRE(wfd >= 0 && sfc_write(wfd, body, (int64_t)sizeof(body)) == 0 && sfc_close(wfd) == 0);
+        struct timespec times[2] = {{1797952595, 0}, {1797952595, 110999900}};
+        REQUIRE(utimensat(AT_FDCWD, p_reg, times, 0) == 0);
         double st[3], lst[3];
         REQUIRE(sfc_open_read_reg(NULL, st) == -1);
         REQUIRE(sfc_open_read_reg(p_reg, NULL) == -1);
         int32_t rfd = sfc_open_read_reg(p_reg, st);
         REQUIRE(rfd >= 0);
-        REQUIRE(sfc_lstat(p_reg, lst) == 1);
+        REQUIRE(sfc_lstat(p_reg, lst) == 1 && lst[2] == 1797952595111.0);
+        REQUIRE(sfc_lstat_floor(p_reg, lst) == 1 && lst[2] == 1797952595110.0);
+        REQUIRE(st[2] == 1797952595110.0);
+        int64_t len, at = 0;
+        uint8_t *list = sfc_listing_stat(root, &len);
+        REQUIRE(list != NULL);
+        int found = 0;
+        while (at < len) {
+            rec_t entry;
+            REQUIRE(rec_at(list, len, &at, &entry));
+            if (strcmp(entry.name, "reg.bin") == 0) {
+                REQUIRE(entry.has && entry.st[2] == 1797952595110.0);
+                found++;
+            }
+        }
+        sfc_free(list);
+        REQUIRE(found == 1);
         REQUIRE(st[0] == lst[0] && st[1] == lst[1] && st[2] == lst[2]);
         uint8_t got[4096];
         REQUIRE(sfc_pread(rfd, got, 4096, 0) == 4096 && memcmp(got, body, 4096) == 0);
@@ -660,7 +810,7 @@ int main(void) {
 #ifdef __APPLE__
     // 15. A file APFS keeps compressed (UF_COMPRESSED; `ditto --hfsCompression` compresses nothing on macOS 27, so it
     // is made as decmpfs keeps one: an empty file, its bytes in a type 1 `com.apple.decmpfs` header, then the flag): its
-    // listing's stat as sfc_lstat says it, and sfc_open_read_reg reads its bytes.
+    // listing's stat as sfc_lstat_floor says it, and sfc_open_read_reg reads its bytes.
     {
         char p_cdir[512], p_packed[600];
         snprintf(p_cdir, sizeof(p_cdir), "%s/compressed", root);
@@ -683,13 +833,13 @@ int main(void) {
             int stated = 0;
             REQUIRE(check_listing_stat(p_cdir, &stated) == 1 && stated == 1);
             double out[3], st[3];
-            REQUIRE(sfc_lstat(p_packed, out) == 1 && out[0] == (double)PLAIN);
+            REQUIRE(sfc_lstat_floor(p_packed, out) == 1 && out[0] == (double)PLAIN);
             int32_t rfd = sfc_open_read_reg(p_packed, st);
             REQUIRE(rfd >= 0 && st[0] == out[0] && st[1] == out[1] && st[2] == out[2]);
             uint8_t got[PLAIN];
             REQUIRE(sfc_pread(rfd, got, PLAIN, 0) == PLAIN && memcmp(got, hdr + 16, PLAIN) == 0);
             REQUIRE(sfc_close(rfd) == 0);
-            printf("carry_fs_test: a UF_COMPRESSED file listed with its stat as sfc_lstat says it, read whole\n");
+            printf("carry_fs_test: a UF_COMPRESSED file listed with its stat as sfc_lstat_floor says it, read whole\n");
         } else {
             REQUIRE(errno == ENOTSUP || errno == EPERM);
             printf("carry_fs_test: no decmpfs here (not APFS), UF_COMPRESSED not checked\n");
@@ -697,6 +847,8 @@ int main(void) {
         REQUIRE(unlink(p_packed) == 0 && rmdir(p_cdir) == 0);
     }
 #endif
+
+    test_write_atomic_fsync(root);
 
     // Cleanup.
     REQUIRE(unlink(p_file) == 0);

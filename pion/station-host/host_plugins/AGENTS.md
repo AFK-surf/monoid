@@ -22,7 +22,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   time), each started in a clean instance whose memory is let go after it; no instance is kept. A compiled module is
   kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
   module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
-  checked again. Every failure is fail-open. A trap is a module failing as it loads while still the one installed and
+  checked again. Filter and score failures are fail-open. A bound scheduler follows `onSchedulerFault`. A trap is a module failing as it loads while still the one installed and
   usable (never a plugin doing more than schedule whose module imports what its other surfaces may: its hooks are left
   out alone), or a called plugin's first fault in a placement the station acts on (`keep_faults`: a task sent, a
   connect's chat begun; once for all its decisions, never its shadow's), kept as every surface's runs are and only

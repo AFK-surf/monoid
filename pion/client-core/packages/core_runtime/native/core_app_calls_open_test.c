@@ -8,6 +8,7 @@
 #include "core_secure_posix.c"
 
 #include <stdio.h>
+#include <sys/stat.h>
 
 static int bad;
 void mb_core_wake(void) {}
@@ -74,7 +75,12 @@ static int take(answer_t *a) {
 }
 
 int main(void) {
-  char dir[] = "/tmp/core_app_calls_open.XXXXXX";
+  const char *tmp = getenv("TMPDIR");
+  struct stat info;
+  if (!tmp || !*tmp || stat(tmp, &info) != 0 || !S_ISDIR(info.st_mode)) tmp = "/tmp";
+  char dir[512];
+  int n = snprintf(dir, sizeof dir, "%s/core_app_calls_open.XXXXXX", tmp);
+  CHECK(n >= 0 && (size_t)n < sizeof dir, "temporary path too long");
   CHECK(mkdtemp(dir) != NULL, "a directory");
   CHECK(pion_core_secure_open(dir, (int64_t)strlen(dir)) == 1, "open");
   answer_t a;

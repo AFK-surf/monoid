@@ -1,0 +1,125 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn ml_check(db : sql::Sql, filling : Bool) -> Unit {
+  mt_must(db.verified_tables.contains("moved_listed_fill") == filling && db.verified_tables.contains("moved_listed") != filling, "one state")
+  let prefix = if filling { " AND (m.station,m.session) <= (SELECT station,session FROM moved_listed_fill WHERE k=1)" } else { "" }
+  let expected = views::MOVED_LISTED.replace(" ORDER BY", prefix + " ORDER BY")
+  let params = [base_codec::json_str("[\"s\",\"t\"]")]
+  let rows = mt_rows_p(db, expected, params)
+  let got = mt_rows(db, "SELECT station,session FROM moved_listed ORDER BY station,session")
+  mt_must(rows.length() == got.length(), "listed count")
+  for i in 0..<rows.length() {
+    mt_must(base_codec::json_stringify(base_codec::json_arr(rows[i])) == base_codec::json_stringify(base_codec::json_arr(got[i])), "listed key")
+  }
+}
+
+fn ml_read(sh : sqlite_shell::SqliteShell, db : sql::Sql, filling : Bool) -> Array[String] {
+  let at = sh.ran.length()
+  let result = dns_ok(views::read_list_overlays(views::ListOverlayMemo::new(), db, ["s", "t"], false))
+  mt_must(co_ran(sh, at, "FROM moved AS m WHERE") == (if filling { 1 } else { 0 }), "fallback")
+  mt_must(co_ran(sh, at, "FROM moved_listed WHERE") == (if filling { 0 } else { 1 }), "ready")
+  result.apart
+}
+
+let ML_INSERT : String = "INSERT INTO chat(station,id,session,archived,ord,json) VALUES "
+
+test "moved listed resumes a bounded prefix, tracks both sides and repairs drift" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let name = "moved-listed-upgrade"
+  let old = css_real_db(sh, name)
+  ml_check(old, false)
+  for suffix in ["chat_put", "chat_set", "chat_drop", "moved_put", "moved_set", "moved_drop"] {
+    mt_exec(old, "DROP TRIGGER moved_listed_" + suffix)
+  }
+  mt_exec(old, "DROP TABLE moved_listed")
+  for key in ["b", "d", "f", "h", "j"] { ov_move(old, "s", key) }
+  mt_run(old, ML_INSERT + "('s','1','b',0,1,'{}'),('s','2','d',1,2,'{}'),('s','3','h',0,3,'{}')")
+  old.close()
+  let db = css_real_db(sh, name)
+  ml_check(db, true)
+  mt_must(mt_rows(db, "SELECT * FROM moved_listed").length() == 0, "no synchronous fill")
+  mt_must(store::maint_moved_listed(db, None, 2) is store::MaintStepped::More(true), "first page")
+  ml_check(db, true)
+  for key in ["a", "z"] {
+    let edit = fn(q : String) -> Unit {
+      mt_run(db, q.replace("@", key))
+      ml_check(db, true)
+    }
+    edit(ML_INSERT + "('s','@','@',0,4,'{}')")
+    edit("INSERT INTO moved(station,session,there_station) VALUES ('s','@','u')")
+    edit("UPDATE chat SET archived=1 WHERE id='@'")
+    edit("UPDATE chat SET archived=0 WHERE id='@'")
+    edit("UPDATE chat SET session=NULL WHERE id='@'")
+    edit("UPDATE chat SET session='@' WHERE id='@'")
+    edit("UPDATE moved SET station='t' WHERE session='@'")
+    edit("UPDATE moved SET station='s' WHERE session='@'")
+    edit("DELETE FROM moved WHERE session='@'")
+    ov_move(db, "s", key)
+    ml_check(db, true)
+    edit("DELETE FROM chat WHERE id='@'")
+  }
+  let before = ml_read(sh, db, true)
+  mt_must(before.length() == 2, "including the unscanned live row")
+  db.close()
+  let next = css_real_db(sh, name)
+  ml_check(next, true)
+  mt_must(mt_rows(next, "SELECT 1 FROM moved_listed_fill WHERE station='s' AND session='d'").length() == 1, "cursor survived")
+  mt_must(store::maint_moved_listed(next, None, 2) is store::MaintStepped::More(true), "second page")
+  ml_check(next, true)
+  mt_must(store::maint_moved_listed(next, None, 2) is store::MaintStepped::More(true), "third page")
+  mt_must(store::maint_moved_listed(next, None, 2) is store::MaintStepped::More(false), "tail")
+  ml_check(next, false)
+  mt_must(ml_read(sh, next, false) == before, "same overlay after publication")
+  mt_exec(next, "DROP TRIGGER moved_listed_chat_drop")
+  mt_exec(next, "CREATE TRIGGER moved_listed_chat_drop AFTER DELETE ON chat BEGIN SELECT 1; END")
+  mt_run(next, "DELETE FROM chat WHERE id='1'")
+  next.close()
+  let repaired = css_real_db(sh, name)
+  ml_check(repaired, true)
+  mt_must(store::maint_moved_listed(repaired, None, 16) is store::MaintStepped::More(false), "repair")
+  ml_check(repaired, false)
+  mt_run(repaired, "DELETE FROM chat")
+  ml_check(repaired, false)
+  repaired.close()
+  sh.dispose()
+}
+
+test "moved listed keeps the last live row and costs nothing on hot updates" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("moved-listed-live")
+  let db = css_real_db(sh, "moved-listed-live")
+  let other = store::overview_fields_gen(db)
+  mt_run(db, ML_INSERT + "('s','1','b',0,1,'{}'),('s','2','b',0,2,'{}')")
+  mt_must(store::overview_fields_gen(db) == other, "first write preserves unrelated generations")
+  ov_move(db, "s", "b")
+  for edit in ["UPDATE chat SET archived=1 WHERE id='1'", "UPDATE chat SET archived=0 WHERE id='1'", "DELETE FROM chat WHERE id='2'", "UPDATE chat SET archived=1 WHERE id='1'", "UPDATE chat SET archived=0 WHERE id='1'", "DELETE FROM moved"] {
+    mt_run(db, edit)
+    ml_check(db, false)
+  }
+  let dest = store::MovedTo::{ station: "t", thread: None, there: None, at: None, came: false }
+  mt_must(dns_ok(store::put_moved(db, "s", "b", Some(dest))), "move")
+  mt_must(mt_rows(db, "SELECT 1 FROM chat").length() == 0 && ml_read(sh, db, false).length() == 0, "move removed source")
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + views::MOVED_LISTED_TABLE, [base_codec::json_str("[\"s\",\"t\"]")])
+  let lines : Array[String] = []
+  for row in plan { lines.push(sql::col_text(row, 3)) }
+  let text = lines.join(" ")
+  mt_must(text.contains("SEARCH moved_listed USING PRIMARY KEY (station=?)") && !text.contains("SCAN moved_listed") && !text.contains("TEMP B-TREE"), text)
+  mt_run(db, ML_INSERT + "('s','3','b',0,3,'{}')")
+  let hot = fn() -> Int64 {
+    let at = sh.ran.length()
+    mt_run(db, "UPDATE chat SET json=?,state=?,last_active=last_active+1 WHERE id='3'", params=[base_codec::json_str("{}"), base_codec::json_str("run")])
+    sh.ran_steps[at]
+  }
+  let _ = hot()
+  let steps = hot()
+  ml_check(db, false)
+  mt_exec(db, "DROP TRIGGER moved_listed_chat_set")
+  mt_must(steps > 0L && steps == hot(), "no extra VM steps")
+  db.close()
+  sh.dispose()
+}

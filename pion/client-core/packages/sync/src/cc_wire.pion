@@ -5,6 +5,7 @@ import "outbox"
 import "protocol"
 
 fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
+  self.pc_on_view_changed(in_view)
   if in_view {
     match self.inbox_wake_at {
       Some(t) if self.choose_now() >= t => self.inbox_check_moments()
@@ -15,11 +16,6 @@ fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
     let (topic, event) = change
     self.emit_sub_out(topic, event)
   }
-}
-
-/// Refresh an active subscription and emit incremental keyed `CoreEvent::Delta` if changed.
-pub fn ClientCore::refresh_subscription(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
-  self.router.refresh_sub(id)
 }
 
 /// Refresh all active subscriptions matching `topic_name` (`"chats"`, `"chat"`, etc.).
@@ -158,6 +154,20 @@ pub fn ClientCore::set_event_sink(
   self.event_sink = Some(sink)
 }
 
+/// Register the host's sink of a subscription's frames by topic (`core_runtime`'s typed `jobLog`), offered each first.
+pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic, protocol::CoreEvent, protocol::WireOutGen) -> Bool) -> Unit {
+  self.sub_event_sink = Some(sink)
+}
+
+/// Whether the host's sink by topic (`set_sub_event_sink`) took frame `ev` of `topic`, said under `gen` (the topic's
+/// `wire_out_gen`, taken once by the caller for this frame and any other way it is then said).
+pub fn ClientCore::try_sub_event_sink_with_gen(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+  match self.sub_event_sink {
+    Some(sink) => sink(topic, ev, gen)
+    None => false
+  }
+}
+
 /// The `WireOutGen` a subscription's frame of `topic` is stamped with (`encode_sub_event`'s).
 pub fn ClientCore::sub_wire_out_gen(self : ClientCore, topic : protocol::Topic) -> protocol::WireOutGen {
   self.auth.wire_out_gen(topic)
@@ -177,8 +187,15 @@ pub fn ClientCore::call_wire_gen_out(self : ClientCore, ev : protocol::CoreEvent
 /// Subscription frame `ev` of `topic` sent the app: to the host's event sink where it takes it, else encoded
 /// (`encode_sub_event`) and sent as JSON (`emit_wire_out`).
 pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
+  let gen = self.auth.wire_out_gen(topic)
+  if self.try_sub_event_sink_with_gen(topic, ev, gen) {
+    return
+  }
+  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
+    protocol::CoreEvent::Value(id, materialize_raw_md_history(v, self.md_store.trees()), b)
+  } else { ev }
   match self.event_sink {
-    Some(sink) => if sink(ev, Some(self.auth.wire_out_gen(topic))) { return }
+    Some(sink) => if sink(ev, Some(gen)) { return }
     None => ()
   }
   let (json, bytes) = self.encode_sub_event(topic, ev)

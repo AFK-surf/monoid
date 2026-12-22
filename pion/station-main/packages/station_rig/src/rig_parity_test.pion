@@ -49,6 +49,7 @@ fn mk_handover_rig(grants : RigGrants, ws : String, now_box : Array[Int64]) -> R
     on_join: fn(_w : String, _tok : String, _lk : Option[String], _name : String) -> Result[JoinResult, String] {
       Err("unused")
     },
+    on_software: default_on_software,
     reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_w : String, _s : String, _sess : String) -> Unit { () },
     running: fn() -> Array[RunningChat] { [] },
@@ -442,6 +443,7 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
       join_seen.push((expected_ws, tok, person))
       Ok(JoinResult::{ workspace: expected_ws, workspace_name: "New", name: "box" })
     },
+    on_software: default_on_software,
     reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_w : String, _s : String, _sess : String) -> Unit { () },
     running: fn() -> Array[RunningChat] { [] },

@@ -109,6 +109,7 @@ struct Gathering {
   bundle_keys : Array[String]
   fetched : Map[String, Bool]
   own_gits : Array[String]
+  mut skip_whole : Map[String, Bool]
   mut bytes : Double
   mut before : Map[String, (Double, Double, String)]
   mut seen : Map[String, Bool]
@@ -119,6 +120,7 @@ struct Gathering {
   mut tally : Option[Tally]
   most : Option[Int]
   mut walked : Int
+  mut current_room : Option[(String, String)]
 }
 
 fn Gathering::step(self : Gathering) -> Result[Unit, CarryError] {
@@ -148,10 +150,17 @@ fn Gathering::allowed(self : Gathering, path : String) -> Bool {
   }
 }
 
+fn is_carry_tmp_name(name : String) -> Bool {
+  str_has_prefix(name, ".sf-carry-") && str_has_suffix(name, ".tmp")
+}
+
 fn Gathering::add(self : Gathering, path : String) -> Result[Unit, CarryError] {
   match (self.list, self.tally) {
     (None, None) => return Ok(())
     _ => ()
+  }
+  if is_carry_tmp_name(self.files.base_of(path)) {
+    return Ok(())
   }
   if map_has(self.seen, path) || !self.allowed(path) {
     return Ok(())
@@ -235,6 +244,9 @@ fn Gathering::add(self : Gathering, path : String) -> Result[Unit, CarryError] {
 }
 
 fn Gathering::whole(self : Gathering, dir : String) -> Result[Unit, CarryError] {
+  if self.skip_whole.contains(dir) {
+    return Ok(())
+  }
   match self.step() {
     Ok(()) => ()
     Err(e) => return Err(e)
@@ -498,15 +510,23 @@ fn Gathering::checkout(self : Gathering, dir : String, depth : Int) -> Result[Bo
     _ => ""
   }
   let gitdir = if str_has_prefix(said, "gitdir:") {
-    Some(js_json::trim_js(str_slice(said, 7, said.to_bytes().length())))
+    Some(js_json::trim_js(str_slice(said, 7, said.length())))
   } else {
     None
   }
+  let mut is_intra = false
   let worktree = match gitdir {
     Some(g) => {
       if self.files.absolute(g) {
-        match self.linked(dir) {
-          Ok(w) => w
+        match iw_resolve_intra_room_worktree(self, dir, g) {
+          Ok(Some(entry)) => {
+            is_intra = true
+            Some(entry)
+          }
+          Ok(None) => match self.linked(dir) {
+            Ok(w) => w
+            Err(e) => return Err(e)
+          }
           Err(e) => return Err(e)
         }
       } else {
@@ -522,7 +542,11 @@ fn Gathering::checkout(self : Gathering, dir : String, depth : Int) -> Result[Bo
         Err(e) => return Err(e)
       }
     }
-    Some(w) => self.gits.push(w)
+    Some(w) => {
+      if !is_intra || self.tally is None {
+        self.gits.push(w)
+      }
+    }
   }
   match take() {
     Ok(()) => Ok(true)
@@ -558,6 +582,21 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
       Err(e) => return Err(e)
     }
   }
+  if iw_is_bare_worktree_repo(entries) {
+    for i in 0..<entries.length() {
+      let name = entries[i].0
+      if entries[i].1 == "dir" && !iw_is_bare_git_meta_dir(name) {
+        let sub = self.files.join([dir, name])
+        self.skip_whole.set(sub, true)
+        match self.tree(sub, depth + 1) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    arr_push_unique_str(self.own_gits, dir)
+    return Ok(())
+  }
   if depth <= ANY_NAME_DEPTH && self.files.rebuilt_of_any_name(dir, entries) {
     return Ok(())
   }
@@ -582,14 +621,22 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
 }
 
 fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryError] {
+  let prev = self.current_room
+  self.current_room = Some((dir, self.files.real_of(dir)))
   let entries = match self.files.listing(dir) {
     Some(es) => es
-    None => []
+    None => {
+      if c_denied(dir, true) {
+        self.cannot_read(dir)
+      }
+      self.current_room = prev
+      return Ok(())
+    }
   }
   let here = names_of(entries)
   for i in 0..<entries.length() {
     let name = entries[i].0
-    if name == "archive.lock" || str_has_suffix(name, ".writing") {
+    if name == "archive.lock" || str_has_suffix(name, ".writing") || is_carry_tmp_name(name) {
       continue
     }
     let path = self.files.join([dir, name])
@@ -597,16 +644,23 @@ fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryErr
       if rebuilt_by_name(name, here) == 0 {
         match self.tree(path, 1) {
           Ok(()) => ()
-          Err(e) => return Err(e)
+          Err(e) => {
+            self.current_room = prev
+            return Err(e)
+          }
         }
       }
     } else {
       match self.add(path) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => {
+          self.current_room = prev
+          return Err(e)
+        }
       }
     }
   }
+  self.current_room = prev
   Ok(())
 }
 
@@ -687,7 +741,7 @@ fn sessions_in_sql(home : Bool, keys : Bool) -> String {
   if keys {
     "SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key"
   } else {
-    let which = if home { "(ws = ? OR ws IS NULL)" } else { "ws = ?" }
+    let which = if home { "(ws = ? OR ws IS NULL OR ws = '')" } else { "ws = ?" }
     "SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE " + which + " ORDER BY key"
   }
 }
@@ -803,6 +857,7 @@ fn carry_gather_in(
     bundle_keys: [],
     fetched: Map::new(),
     own_gits: [],
+    skip_whole: Map::new(),
     bytes: 0.0,
     before: Map::new(),
     seen: Map::new(),
@@ -813,6 +868,7 @@ fn carry_gather_in(
     tally: None,
     most: None,
     walked: 0,
+    current_room: None,
   }
   match files.mkdir(files.join([scratch, "lists"])) {
     Ok(()) => ()
@@ -858,6 +914,7 @@ fn carry_gather_in(
       Err(e) => return Err(e)
     }
     g.seen = Map::new()
+    g.skip_whole = Map::new()
     while g.own_gits.length() > 0 {
       let _ = g.own_gits.pop()
     }
@@ -948,9 +1005,11 @@ fn carry_gather_in(
     match room {
       None => skipped.push(jval_str(key))
       Some(dir) => {
+        g.current_room = Some((dir, files.real_of(dir)))
         match g.room_walk(dir) {
           Ok(()) => ()
           Err(e) => {
+            g.current_room = None
             list.out.close()
             return Err(carry_err_msg(e))
           }
@@ -961,11 +1020,13 @@ fn carry_gather_in(
       match g.whole(g.own_gits[gi]) {
         Ok(()) => ()
         Err(e) => {
+          g.current_room = None
           list.out.close()
           return Err(carry_err_msg(e))
         }
       }
     }
+    g.current_room = None
     g.list = None
     let hash = match list.close(files) {
       Ok(h) => h
@@ -1100,6 +1161,7 @@ pub fn carry_sizes(
     bundle_keys: [],
     fetched: Map::new(),
     own_gits: [],
+    skip_whole: Map::new(),
     bytes: 0.0,
     before: Map::new(),
     seen: Map::new(),
@@ -1110,6 +1172,7 @@ pub fn carry_sizes(
     tally: None,
     most: Some(most),
     walked: 0,
+    current_room: None,
   }
   let out : Array[js_json::JValue] = []
   let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {
@@ -1128,6 +1191,10 @@ pub fn carry_sizes(
       for pi in 0..<ps.length() {
         let (key, room, transcripts) = ps[pi]
         g.seen = Map::new()
+        g.skip_whole = Map::new()
+        while g.own_gits.length() > 0 {
+          let _ = g.own_gits.pop()
+        }
         g.walked = 0
         let t = Tally::{ files: 0, bytes: 0.0 }
         g.tally = Some(t)
@@ -1185,6 +1252,18 @@ pub fn carry_sizes(
             None => ()
           }
         }
+        if complete {
+          for gi in 0..<g.own_gits.length() {
+            match g.whole(g.own_gits[gi]) {
+              Ok(()) => ()
+              Err(CarryError::Cut) => {
+                complete = false
+                break
+              }
+              Err(CarryError::Other(e)) => return Err(e)
+            }
+          }
+        }
         g.tally = None
         out.push(sized(key, room, transcripts, t, tr_bytes, complete))
       }
@@ -1231,6 +1310,10 @@ fn carry_sizes_in_db(
     let workspace = field_text(s, "workspace")
     let runtime = field_text(s, "runtime")
     g.seen = Map::new()
+    g.skip_whole = Map::new()
+    while g.own_gits.length() > 0 {
+      let _ = g.own_gits.pop()
+    }
     g.walked = 0
     let t = Tally::{ files: 0, bytes: 0.0 }
     g.tally = Some(t)
@@ -1334,6 +1417,18 @@ fn carry_sizes_in_db(
           }
         }
         None => ()
+      }
+    }
+    if complete {
+      for gi in 0..<g.own_gits.length() {
+        match g.whole(g.own_gits[gi]) {
+          Ok(()) => ()
+          Err(CarryError::Cut) => {
+            complete = false
+            break
+          }
+          Err(CarryError::Other(e)) => return Err(e)
+        }
       }
     }
     g.tally = None
@@ -1671,31 +1766,35 @@ fn carry_place_body(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      let tmp = safe_path + "." + rand + ".carrying"
+      let tmp = files.join([files.dir_of(safe_path), ".sf-carry-" + rand + ".tmp"])
+      let fail_tmp = fn(e : String) -> Result[Unit, String] {
+        let _ = files.remove(tmp)
+        Err(e)
+      }
       match put_file(files, blob, tmp) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       let safe_mode = num_of(jval_get(f, "mode")).to_int() & 511
       match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
         Ok(_) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       if c_utimes(tmp, mtime / 1000.0) != 0 {
-        return Err("cannot set the times of '" + tmp + "'")
+        return fail_tmp("cannot set the times of '" + tmp + "'")
       }
       match there {
         Some(_) => {
           match p.away(safe_path) {
             Ok(()) => ()
-            Err(e) => return Err(e)
+            Err(e) => return fail_tmp(e)
           }
         }
         None => ()
       }
       match files.rename(tmp, safe_path) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       match there {
         None => {

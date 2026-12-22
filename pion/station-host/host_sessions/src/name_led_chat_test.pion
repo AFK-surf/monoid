@@ -38,7 +38,8 @@ fn nl_refused(r : Result[(String, Int64), sql_db::SqlError], why : String) -> Un
   }
 }
 
-test "an agent's chat_create title is the agent's name, never people's" {
+test "an agent's chat_create title is the agent's name, never people's" (w : World) {
+  station_sys::set_world(w)
   let db = nl_db()
   let (key, thread) = nl_chat(db, "", 2000L)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "  Build Android ") }) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -50,7 +51,8 @@ test "an agent's chat_create title is the agent's name, never people's" {
   nl_check(may_name(db, thread, "Other").is_err(), "people have said too little since")
 }
 
-test "the chat that leads a chat renames it, as often as it likes, never over people's name" {
+test "the chat that leads a chat renames it, as often as it likes, never over people's name" (w : World) {
+  station_sys::set_world(w)
   let db = nl_db()
   let (leader, _) = nl_chat(db, "", 2000L)
   let (child, thread) = nl_chat(db, "", 2001L)
@@ -78,7 +80,8 @@ test "the chat that leads a chat renames it, as often as it likes, never over pe
   match led_title("A\u{3000}\u{00A0}B") { Ok(t) => nl_check(t == "A B", "white space beyond ASCII collapses as JavaScript's: " + t); Err(e) => panic(e.message) }
 }
 
-test "chat_list says the name a chat's agent gave it since it was opened" {
+test "chat_list says the name a chat's agent gave it since it was opened" (w : World) {
+  station_sys::set_world(w)
   let db = nl_db()
   let (key, thread) = nl_chat(db, "", 2000L)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "Opened") }) { Ok(_) => (); Err(e) => panic(e.message) }

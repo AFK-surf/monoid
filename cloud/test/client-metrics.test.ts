@@ -391,3 +391,28 @@ test("app.fresh, station.fresh, and chat_open fresh_at_open aggregate without le
   assert.ok((delta.metrics.histograms.link_connect?.reduce((a, b) => a + b, 0) ?? 0) === 1);
   assert.ok((delta.metrics.histograms.link_catch?.reduce((a, b) => a + b, 0) ?? 0) === 1);
 });
+
+test("push.received and push.bring aggregate delivery and prefetch metrics without leaking identifiers", () => {
+  const delta = extractClientMetrics(resources([
+    span("push.received", { "push.provider": "fcm", "push.show": true, "push.delivery_ms": 850, "push.reason": "shown" }, 1, 0),
+    span("push.received", { "push.provider": "apns", "push.show": false, "push.delivery_ms": 120, "push.reason": "resting" }, 1, 0),
+    span("push.received", { "push.provider": "fcm", "push.show": true, "push.delivery_ms": 9_000_000 }, 1, 0),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "ok", "push.bring_ms": 420 }, 1, 420),
+    span("push.bring", { "push.provider": "apns", "push.outcome": "timeout", "push.bring_ms": 15_000 }, 1, 15_000),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "cancelled", "push.bring_ms": 300 }, 1, 300),
+    span("push.bring", { "push.provider": "apns", "push.outcome": "stale", "push.bring_ms": 120 }, 1, 120),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "skipped", "push.bring_ms": 5 }, 1, 5),
+  ]), null)!;
+  assert.equal(delta.metrics.counts.push_received, 3);
+  assert.equal(delta.metrics.counts.push_shown, 2);
+  assert.equal(delta.metrics.counts.push_suppressed, 1);
+  assert.equal(delta.metrics.counts.push_bring_ok, 1);
+  assert.equal(delta.metrics.counts.push_bring_timeout, 1);
+  assert.equal(delta.metrics.counts.push_bring_cancelled, 1);
+  assert.equal(delta.metrics.counts.push_bring_stale, 1);
+  assert.equal(delta.metrics.counts.push_bring_skipped, 1);
+  // Two valid delivery_ms samples (850 and 120); the 9_000_000 outlier exceeds MAX_CLOCK_JUMP_MS.
+  assert.equal(delta.metrics.histograms.push_delivery?.reduce((a, b) => a + b, 0), 2);
+  // One successful push_bring sample (420 ms).
+  assert.equal(delta.metrics.histograms.push_bring?.reduce((a, b) => a + b, 0), 1);
+});

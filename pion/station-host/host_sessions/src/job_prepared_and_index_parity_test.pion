@@ -1,3 +1,4 @@
+import "station_sys"
 // Observer, edge-case & WAL-snapshot parity tests for:
 // `job-chat-latest-prepared-bounded`, `job-chat-origin-prepared-bounded`,
 // `job-workspace-up`, `job-name-first-index`, and `job-name-first-bounded`.
@@ -11,11 +12,10 @@ import "sql_db"
 import "station_store"
 
 fn jpi_open_mem() -> station_store::Store {
-  let st = jno_open_mem()
-  match read_indexes(st.db) {
-    Ok(_) => st
-    Err(e) => panic("read_indexes failed: " + e)
-  }
+  let db = mb_c_db()
+  let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  let tracker = station_store::TimedTracker::new()
+  station_store::Store::{ db, path: ":memory:", schema_version: station_store::SCHEMA_VERSION, tracker, efforts_index }
 }
 
 fn jpi_open_file(path : String) -> station_store::Store {
@@ -86,15 +86,18 @@ fn jpi_total_changes(db : sql_db::Db) -> Int64 {
 
 fn jpi_seed_own_chats_and_ext(db : sql_db::Db, own_count : Int, ext_count : Int, session_key : String) -> Unit {
   jno_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<own_count {
-      let tid = (i + 1).to_int64()
+    if own_count > 0 {
       let _ = t.run(
-        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','CHAT',?2,NULL,1,?3)",
-        [sql_db::int64_to_json(tid), base_codec::json_str("own-" + i.to_string()), base_codec::json_str(session_key)],
+        "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x + 1 < ?1) " +
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) " +
+        "SELECT x + 1, 'chat', 'CHAT', 'own-' || x, NULL, 1, ?2 FROM cnt",
+        [base_codec::json_int(own_count), base_codec::json_str(session_key)],
       )?
       let _ = t.run(
-        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(session_key)],
+        "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x + 1 < ?1) " +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+        "SELECT x + 1, ?2, 'chat', 1 FROM cnt",
+        [base_codec::json_int(own_count), base_codec::json_str(session_key)],
       )?
     }
     for i in 0..<ext_count {
@@ -126,7 +129,8 @@ fn jpi_seed_own_chats_and_ext(db : sql_db::Db, own_count : Int, ext_count : Int,
   })
 }
 
-test "parity(job-chat-latest-prepared-bounded): constant vm_steps across 40/400/4000, 0 changes, 8 vs 9 fallback, nullable surface, Unicode/NUL, WAL snapshot" {
+test "parity(job-chat-latest-prepared-bounded): constant vm_steps across 40/400/4000, 0 changes, 8 vs 9 fallback, nullable surface, Unicode/NUL, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
 
   // 1) Constant vm_steps on prepared path across 40/400/4000 own chats, 0 old-path calls, 0 total_changes
@@ -297,7 +301,8 @@ test "parity(job-chat-latest-prepared-bounded): constant vm_steps across 40/400/
   jno_rm_dir(dir)
 }
 
-test "parity(job-chat-origin-prepared-bounded): constant vm_steps across 40/400/4000, 8 vs 9 threshold, dropped index, nullable surface, WAL snapshot" {
+test "parity(job-chat-origin-prepared-bounded): constant vm_steps across 40/400/4000, 8 vs 9 threshold, dropped index, nullable surface, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
 
   // 1) Constant vm_steps on prepared probe across 40/400/4000 own chats, 0 old-path visits
@@ -593,7 +598,8 @@ test "parity(job-workspace-up): unusual stored identities (NUL/U+FFFD/surrogate/
   st.close()
 }
 
-test "parity(job-name-first-index): recursive_triggers=OFF double-chat displacement, interleaved additions convergence, WAL snapshot" {
+test "parity(job-name-first-index): recursive_triggers=OFF double-chat displacement, interleaved additions convergence, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1) PRAGMA recursive_triggers=OFF displacing first members of two tracked chats simultaneously
   let st = jpi_open_mem()
   let db = st.db
@@ -731,15 +737,17 @@ test "parity(job-name-first-bounded): constant vm_steps across 40/400/4000 peers
     jn_add_thread(db, 1L, "chat", "CHAT", "big", Some("Big Chat"), Some("a"), 1L)
     jno_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','chat',1)", [])?
-      for i in 0..<peers {
-        let sk = "peer-" + i.to_string()
+      if peers > 0 {
         let _ = t.run(
-          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by) VALUES(?1,'chat','thread','claude','cc','/w',?1,0,1,1,'ann@x')",
-          [base_codec::json_str(sk)],
+          "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by) " +
+          "SELECT 'peer-' || i,'chat','thread','claude','cc','/w','peer-' || i,0,1,1,'ann@x' FROM seq",
+          [base_codec::json_int(peers)],
         )?
         let _ = t.run(
-          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',?2)",
-          [base_codec::json_str(sk), sql_db::int64_to_json((i + 2).to_int64())],
+          "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 1,'peer-' || i,'chat',i + 2 FROM seq",
+          [base_codec::json_int(peers)],
         )?
       }
       Ok(())

@@ -2,16 +2,22 @@
 // (`web-deltas/bases.json`, `web-deltas/bases/<name>-<hash16>.wasm.zst`) and publishes them to
 // `web-deltas/<name>-<from16>-to-<to16>.delta` for `web/public/sw.js` to reconstruct and verify with SHA-256.
 // Never fails or holds back a release: any error warns and exits 0.
-//   node scripts/web-deltas.ts <mbui-dir> [--bases N] [--deadline SECONDS] [--dry-run] [--local-store DIR]
+//   node scripts/web-deltas.ts <app-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--local-store DIR]
 // Needs CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID, else the token's first account) unless --local-store is set.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { brotliCompressSync, constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { makeTreeFromBuffer } from "./delta.ts";
+import { promisify } from "node:util";
+import { zstdCompress, zstdDecompress } from "node:zlib";
+import { brotliQ11Cached } from "../shared/brotli-cache.ts";
+import { ensureNativeDelta, makeTreeFromBufferAsync } from "./delta.ts";
 import { apiWithRetry, encodeObjectKey, listKeys, parseWebDeltaBasesManifest, type ListPage, type Sleep } from "./release-prune.ts";
+
+const zstdCompressAsync = promisify(zstdCompress);
+const zstdDecompressAsync = promisify(zstdDecompress);
+const defaultJobs = () => Math.min(4, Math.max(1, availableParallelism()));
 
 const BUCKET = "stillfail-releases";
 const WEB_DELTAS_PREFIX = "web-deltas/";
@@ -36,9 +42,10 @@ export interface DeltaStore {
 }
 
 export interface WebDeltaOptions {
-  mbuiDir: string;
+  appDir: string;
   store: DeltaStore;
   bases?: number;
+  jobs?: number;
   deadlineSeconds?: number;
   deadlineMs?: number;
   dryRun?: boolean;
@@ -176,6 +183,7 @@ interface TargetPlan {
 
 export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSummary> {
   const maxBases = opts.bases ?? DEFAULT_BASES;
+  const jobs = Math.max(1, Math.floor(opts.jobs ?? defaultJobs()));
   const deadlineSeconds = opts.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS;
   const dryRun = Boolean(opts.dryRun);
   const writeManifest = opts.writeManifest ?? true;
@@ -183,6 +191,9 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
   const log = opts.log ?? console.log;
   const warn = opts.warn ?? defaultWarn;
   const deadlineMs = opts.deadlineMs ?? (nowMs() + deadlineSeconds * 1000);
+
+  // Pre-compile and cache delta-fast once before launching parallel workers.
+  ensureNativeDelta();
 
   let bases: BasesManifest = { stillfail_web: [], core: [] };
   let basesReadFailed = false;
@@ -225,23 +236,15 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
       core: [...bases.core],
     };
 
-    for (const { file, baseName } of TARGETS) {
-      const newPath = join(opts.mbuiDir, file);
+    const prepareTarget = async ({ file, baseName }: (typeof TARGETS)[number]) => {
+      const newPath = join(opts.appDir, file);
       if (!existsSync(newPath)) {
         warn(`missing ${newPath}, skipping ${baseName}`);
-        continue;
+        return null;
       }
       const newBuf = readFileSync(newPath);
       const to16 = sha256(newBuf).slice(0, 16);
       const brPath = `${newPath}.br`;
-      const fullBrSize = existsSync(brPath)
-        ? statSync(brPath).size
-        : brotliCompressSync(newBuf, {
-            params: {
-              [zlibConstants.BROTLI_PARAM_QUALITY]: 10,
-              [zlibConstants.BROTLI_PARAM_SIZE_HINT]: newBuf.length,
-            },
-          }).length;
 
       const extra = (opts.extraBases?.[baseName] ?? []).filter((h) => /^[0-9a-f]{16}$/.test(h) && h !== to16);
       const seenPrior = new Set<string>();
@@ -258,25 +261,50 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
         else if (priorBases.length > 0) priorBases[priorBases.length - 1] = pinned;
       }
 
-      const currentBaseKey = `web-deltas/bases/${baseName}-${to16}.wasm.zst`;
-      let baseReady = false;
-      try {
-        if (await opts.store.has(currentBaseKey)) {
-          baseReady = true;
-        } else {
-          const packed = zstdCompressSync(newBuf);
-          if (!dryRun) await opts.store.put(currentBaseKey, packed, "application/zstd");
-          uploadedBases.push(currentBaseKey);
-          baseReady = true;
-        }
-      } catch (err) {
-        warn(`failed to upload base ${currentBaseKey}: ${why(err)}`);
-      }
+      const computeFullBrSize = async (): Promise<number> => {
+        if (existsSync(brPath)) return statSync(brPath).size;
+        const compressed = await brotliQ11Cached(newBuf);
+        return compressed.length;
+      };
 
-      if (baseReady) {
-        nextBases[baseName] = updateBaseList(bases[baseName], to16, maxBases, pinned);
+      const currentBaseKey = `web-deltas/bases/${baseName}-${to16}.wasm.zst`;
+      const uploadCurrentBase = async (): Promise<{ baseReady: boolean; uploadedKey: string | null }> => {
+        try {
+          if (await opts.store.has(currentBaseKey)) {
+            return { baseReady: true, uploadedKey: null };
+          }
+          const packed = await zstdCompressAsync(newBuf);
+          if (!dryRun) await opts.store.put(currentBaseKey, packed, "application/zstd");
+          return { baseReady: true, uploadedKey: currentBaseKey };
+        } catch (err) {
+          warn(`failed to upload base ${currentBaseKey}: ${why(err)}`);
+          return { baseReady: false, uploadedKey: null };
+        }
+      };
+
+      const [fullBrSize, baseResult] = jobs > 1
+        ? await Promise.all([computeFullBrSize(), uploadCurrentBase()])
+        : [await computeFullBrSize(), await uploadCurrentBase()];
+
+      return {
+        plan: { file, baseName, newPath, to16, fullBrSize, priorBases } satisfies TargetPlan,
+        pinned,
+        baseReady: baseResult.baseReady,
+        uploadedKey: baseResult.uploadedKey,
+      };
+    };
+
+    const prepared = jobs > 1
+      ? await Promise.all(TARGETS.map((t) => prepareTarget(t)))
+      : [await prepareTarget(TARGETS[0]), await prepareTarget(TARGETS[1])];
+
+    for (const item of prepared) {
+      if (!item) continue;
+      if (item.uploadedKey) uploadedBases.push(item.uploadedKey);
+      if (item.baseReady) {
+        nextBases[item.plan.baseName] = updateBaseList(bases[item.plan.baseName], item.plan.to16, maxBases, item.pinned);
       }
-      plans.push({ file, baseName, newPath, to16, fullBrSize, priorBases });
+      plans.push(item.plan);
     }
 
     // Phase 2: persist updated bases.json before generating historical deltas (never overwrite on read/parse error).
@@ -291,15 +319,29 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
     bases = nextBases;
 
     // Phase 3: interleave delta generation across stillfail_web and core (newest bases first) under shared deadlineMs.
+    const tasks: { plan: TargetPlan; from16: string }[] = [];
     const maxLen = plans.reduce((m, p) => Math.max(m, p.priorBases.length), 0);
-    outer: for (let i = 0; i < maxLen; i++) {
+    for (let i = 0; i < maxLen; i++) {
       for (const plan of plans) {
         const from16 = plan.priorBases[i];
-        if (!from16) continue;
+        if (from16) tasks.push({ plan, from16 });
+      }
+    }
+
+    let nextIndex = 0;
+    let deadlineWarned = false;
+    const workerCount = Math.min(jobs, tasks.length);
+    const runWorker = async () => {
+      while (true) {
+        if (deadlineWarned || nextIndex >= tasks.length) return;
         if (nowMs() >= deadlineMs) {
-          warn(`deadline reached; skipping remaining historical deltas`);
-          break outer;
+          if (!deadlineWarned) {
+            deadlineWarned = true;
+            warn(`deadline reached; skipping remaining historical deltas`);
+          }
+          return;
         }
+        const { plan, from16 } = tasks[nextIndex++]!;
         const deltaKey = `web-deltas/${plan.baseName}-${from16}-to-${plan.to16}.delta`;
         try {
           if (await opts.store.has(deltaKey)) {
@@ -312,9 +354,9 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
             warn(`missing base ${baseKey}, skipping ${deltaKey}`);
             continue;
           }
-          const oldBuf = zstdDecompressSync(packedBase);
+          const oldBuf = await zstdDecompressAsync(packedBase);
           const outDelta = join(workDir, `${plan.baseName}-${from16}-to-${plan.to16}.delta`);
-          makeTreeFromBuffer([plan.file], [{ at: 0, len: oldBuf.length }], oldBuf, plan.newPath, outDelta);
+          await makeTreeFromBufferAsync([plan.file], [{ at: 0, len: oldBuf.length }], oldBuf, plan.newPath, outDelta);
           const deltaBuf = readFileSync(outDelta);
           rmSync(outDelta, { force: true });
           const ratio = plan.fullBrSize > 0 ? deltaBuf.length / plan.fullBrSize : 1;
@@ -331,7 +373,8 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
           warn(`failed ${deltaKey}: ${why(err)}`);
         }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -340,16 +383,18 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
 }
 
 export function parseArgs(argv: string[]): {
-  mbuiDir: string;
+  appDir: string;
   bases: number;
+  jobs: number;
   deadlineSeconds: number;
   dryRun: boolean;
   writeManifest: boolean;
   extraBases: Partial<Record<BaseName, string[]>>;
   localStore: string | null;
 } {
-  let mbuiDir = "";
+  let appDir = "";
   let bases = DEFAULT_BASES;
+  let jobs = defaultJobs();
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let writeManifest = true;
@@ -371,6 +416,10 @@ export function parseArgs(argv: string[]): {
       const raw = arg === "--bases" ? argv[++i] : arg.slice("--bases=".length);
       bases = Number(raw);
       if (!Number.isInteger(bases) || bases < 1) throw new Error(`Invalid --bases value: ${raw ?? "(missing)"}`);
+    } else if (arg === "--jobs" || arg.startsWith("--jobs=")) {
+      const raw = arg === "--jobs" ? argv[++i] : arg.slice("--jobs=".length);
+      jobs = Number(raw);
+      if (!Number.isInteger(jobs) || jobs < 1) throw new Error(`Invalid --jobs value: ${raw ?? "(missing)"}`);
     } else if (arg === "--deadline" || arg.startsWith("--deadline=")) {
       const raw = arg === "--deadline" ? argv[++i] : arg.slice("--deadline=".length);
       deadlineSeconds = Number(raw);
@@ -378,14 +427,14 @@ export function parseArgs(argv: string[]): {
     } else if (arg === "--local-store" || arg.startsWith("--local-store=")) {
       localStore = (arg === "--local-store" ? argv[++i] : arg.slice("--local-store=".length)) ?? "";
       if (!localStore) throw new Error("Missing --local-store path");
-    } else if (!arg.startsWith("-") && !mbuiDir) {
-      mbuiDir = arg;
+    } else if (!arg.startsWith("-") && !appDir) {
+      appDir = arg;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  if (!mbuiDir) throw new Error("Usage: node scripts/web-deltas.ts <mbui-dir> [--bases N] [--deadline SECONDS] [--dry-run] [--no-manifest-write] [--extra-base NAME:HASH16] [--local-store DIR]");
-  return { mbuiDir, bases, deadlineSeconds, dryRun, writeManifest, extraBases, localStore };
+  if (!appDir) throw new Error("Usage: node scripts/web-deltas.ts <app-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--no-manifest-write] [--extra-base NAME:HASH16] [--local-store DIR]");
+  return { appDir, bases, jobs, deadlineSeconds, dryRun, writeManifest, extraBases, localStore };
 }
 
 if (import.meta.main) {
@@ -401,9 +450,10 @@ if (import.meta.main) {
       store = await createR2Store(token, deadlineMs);
     }
     await runWebDeltas({
-      mbuiDir: args.mbuiDir,
+      appDir: args.appDir,
       store,
       bases: args.bases,
+      jobs: args.jobs,
       deadlineMs,
       dryRun: args.dryRun,
       writeManifest: args.writeManifest,

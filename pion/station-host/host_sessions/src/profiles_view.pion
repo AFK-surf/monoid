@@ -13,7 +13,6 @@ import "station_sys"
 // jobs are still decided for each viewer. Only the displayed email of each
 // unchanged account file can be reused on the next publish.
 struct OverviewBatch {
-  decisions : OverviewDecisions
   cfg : base_codec::Json
   cloud : base_codec::Json
   machines : Array[base_codec::Json]
@@ -31,7 +30,7 @@ fn profile_share_state(w : World, data : String) -> base_codec::Json {
 fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
   match viewer {
     None => "local"
-    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + "\u{0}" + v.workspace
+    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + (if v.managed_by_org { "\u{0}org:" + v.org_mode } else { "" }) + "\u{0}" + v.workspace
   }
 }
 
@@ -41,7 +40,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
 fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
-  let key = profile_projection_key(viewer) + if mar_available { "/mar" } else { "" }
+  let console_only = is_console_only_mode(share)
+  let key = profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -77,7 +77,8 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
   for p in ps {
     let id = field(p,"id")
-    if id == "" || (joined.is_some() && field(p,"runtime") == "acp") { continue }
+    if id == "" || (joined.is_some() && station_drivers::custom_acp(p)) { continue }
+    if console_only && !is_pool_borrowed_profile(p) { continue }
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
@@ -115,7 +116,8 @@ fn with_machine_email(view : base_codec::Json, runtime : String, machine_logins 
 // its host named, one of this station's own those not withheld from it (sessions/config.ts `allowedIn`).
 fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
   let at = match ws { Some(v) => Some(v); None => home }
-  if field(p,"runtime") == "acp" && at.is_some() && at != home { return false }
+  if kept_local(p,at.unwrap_or("")) { return false }
+  if station_drivers::custom_acp(p) && at.is_some() && at != home { return false }
   if is_borrowed(p) { return copy_serves(p,ws,home) }
   let at = at.unwrap_or("")
   match prop(p,"withheld") { Arr(held) => !string_items(base_codec::json_arr(held)).contains(at); _ => true }
@@ -136,7 +138,7 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
   let named = field(p,"model")
   // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
   // whose every model is disabled serves no connect bound to none)
-  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
+  let base = station_drivers::Profile::{..driver_profile_of_json(p),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
   let runs : Array[String] = []
   for m in string_items(base_codec::json_arr(models)) { if !station_drivers::profile_model_disabled_for(base,runtime,m) { runs.push(m) } }
   let own = if named == "" || station_drivers::profile_model_disabled_for(base,runtime,named) { None } else { Some(named) }
@@ -263,37 +265,26 @@ fn profile_view_with(
   // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
-  let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
-  // (a subscription's address: a copy's as its host told it, else its login's: accounts/index.ts `email`)
+  let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
+  // (a subscription's address: a copy's as its host told it, else its login's, each file in Node's order, the next
+  // read where one says none: accounts/index.ts `homeSaysSoon`, `accountFiles`)
+  let said = fn(path : String) -> base_codec::Json { read_profile_email(emails, path, false, read_json_fn) }
   let email = if subscription && is_borrowed(p) {
     str_or_null(field(prop(p,"share"),"email"))
-  } else if subscription && runtime == "claude" {
-    read_profile_email(emails, dir + "/.claude.json", true, read_json_fn)
-  } else if subscription && runtime == "codex" {
-    read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
-      station_drivers::codex_auth_email_of(doc).unwrap_or("")
-    })
+  } else if subscription {
+    subscription_home_email_with(runtime, field(access,"plan"), dir, read_json_fn, emails=emails)
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
-    read_profile_email(emails, dir + "/opencode-console.json", false, read_json_fn)
-  } else if ultra_h is Some(h) {
-    read_profile_email(emails, station_drivers::ultra_account_file(h, dir), false, read_json_fn)
+    said(dir + "/opencode-console.json")
+  } else if kind == "service" && svc == "colab" {
+    said(dir + "/" + COLAB_AUTH_FILE)
   } else {
     base_codec::json_null()
   }
   let raw_name = station_drivers::strip_machine_profile_name(field(p,"name"),machine)
-  let shown_name = match (ultra_h, email) {
-    (Some(h), Str(e)) if e != "" && !machine && !is_borrowed(p) => {
-      let rt_label = station_drivers::ultra_label(h)
-      let mut is_default = false
-      for l in [station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko] {
-        let w = host_upkeep::Words::{ lang: l, product: station_ops::stillfail_product() }
-        if w.tr("station.profile.ultraSubscription", [("runtime", rt_label)]) == raw_name { is_default = true; break }
-      }
-      if is_default { e } else { raw_name }
-    }
+  let shown_name = match email {
+    Str(e) if e != "" && e != raw_name && !machine && !is_borrowed(p) && is_default_subscription_name(p) => e
     _ => raw_name
   }
-  let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
@@ -337,15 +328,14 @@ fn profile_view_with(
   }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))
-    out.push(("agyFastReset",base_codec::json_bool(prop(p,"agyFastReset") is Bool(true))))
   }
   for k in ["maxConcurrentSessions","priority"] { match prop(p,k) { Num(_,_) => out.push((k,prop(p,k))); _ => () } }
   // The most context its chats that chose none run with, where its runtimes take one (context-cap.ts): 0 for the
-  // model's whole window, as config.json's within configure.pion's bounds.
+  // model's whole window, as config.json's within the runtime's bounds.
   let names = string_items(runtimes)
-  if has_name(names,"claude") || has_name(names,"codex") || has_name(names,"agy") {
-    let most = match prop(p,"contextDefault") { Num(n,_) if n >= CONTEXT_LEAST.to_double() && n <= CONTEXT_MOST.to_double() && n.to_int64().to_double() == n => n; _ => 0.0 }
-    out.push(("contextDefault",base_codec::json_num(most)))
+  if has_name(names,"claude") || has_name(names,"codex") || has_name(names,"agy") || has_name(names,"mar") {
+    let least = context_min_for(if has_name(names,"claude") { "claude" } else { "" },None)
+    out.push(("contextDefault",base_codec::json_int(context_default_of(prop(p,"contextDefault"),least~).unwrap_or(0))))
   }
   if prop(p,"newAccountProtection") is Bool(true) && prop(p,"maxConcurrentSessions") is Num(_,_) { out.push(("newAccountProtection",base_codec::json_bool(true))) }
   out.push(("fast",fast))
@@ -428,4 +418,170 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
   out.push(("reachable",base_codec::json_null()))
   out.push(("users",base_codec::json_arr(users)))
   base_codec::json_obj(out)
+}
+
+// The i18n key for a subscription runtime's generic fallback name (`accounts/index.ts` `SUBSCRIPTION_NAME_KEYS`).
+fn subscription_default_name_key(runtime : String) -> String {
+  match runtime {
+    "claude" => "station.profile.claudeSubscription"
+    "codex" => "station.profile.chatgptSubscription"
+    "grok" => "station.profile.grokSubscription"
+    "cursor" => "station.profile.cursorSubscription"
+    "devin" => "station.profile.devinSubscription"
+    "agy" => "station.profile.agySubscription"
+    "kiro" => "station.profile.kiroSubscription"
+    "vibe" => "station.profile.vibeSubscription"
+    _ => ""
+  }
+}
+
+// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
+// email on disk yet (`accounts/index.ts` `isDefaultSubscriptionName`), rather than a person's custom name.
+fn is_default_subscription_name(p : base_codec::Json) -> Bool {
+  let access = prop(p, "access")
+  if field(access, "kind") != "subscription" { return false }
+  let name = field(p, "name")
+  if name == "" { return false }
+  let runtime = field(p, "runtime")
+  if runtime == "" { return false }
+  let keys : Array[String] = []
+  let key = subscription_default_name_key(runtime)
+  if key != "" { keys.push(key) }
+  if runtime == "agy" && prop(access, "enterprise") is Bool(true) {
+    keys.push("station.profile.agyEnterpriseSubscription")
+  }
+  let ultra_h = station_drivers::ultra_plan_of(runtime, "subscription", field(access, "plan"))
+  let langs = [station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko]
+  for l in langs {
+    let words = host_upkeep::Words::{ lang: l, product: station_ops::stillfail_product() }
+    match ultra_h {
+      Some(h) => if words.tr("station.profile.ultraSubscription", [("runtime", station_drivers::ultra_label(h))]) == name { return true }
+      None => ()
+    }
+    for k in keys {
+      if words.tr(k, []) == name { return true }
+    }
+  }
+  false
+}
+
+// The address a subscription runtime's home says, each file in Node's order (`accounts/index.ts` `accountFiles`).
+fn subscription_home_email_with(
+  runtime : String,
+  plan : String,
+  dir : String,
+  read_json_fn : (String) -> Result[base_codec::Json, String],
+  emails~ : Option[ProfileEmails] = None,
+) -> base_codec::Json {
+  let said = fn(path : String) -> base_codec::Json { read_profile_email(emails, path, false, read_json_fn) }
+  let first = fn(a : base_codec::Json, b : () -> base_codec::Json) -> base_codec::Json {
+    match a { Str(e) if e != "" => a; _ => b() }
+  }
+  if runtime == "claude" {
+    first(read_profile_email(emails, dir + "/.claude.json", true, read_json_fn), fn() -> base_codec::Json { read_profile_email(emails, dir + "/claude.json", true, read_json_fn) })
+  } else if runtime == "codex" {
+    read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
+      station_drivers::codex_auth_email_of(doc).unwrap_or("")
+    })
+  } else if runtime == "vibe" {
+    let oidc_path = station_drivers::vibe_home(dir, "/") + "/oidc_tokens.json"
+    read_profile_said(emails, oidc_path, oidc_path, read_json_fn, fn(doc : base_codec::Json) -> String {
+      station_drivers::vibe_oidc_email_of(doc).unwrap_or("")
+    })
+  } else if runtime == "agy" {
+    let token = dir + "/agy/.gemini/antigravity-cli/antigravity-oauth-token"
+    first(read_profile_said(emails, token, token, read_json_fn, fn(doc : base_codec::Json) -> String { field(doc, "id_token_email") }), fn() -> base_codec::Json { said(dir + "/agy/account.json") })
+  } else if runtime == "grok" {
+    let auth = dir + "/grok/auth.json"
+    read_profile_said(emails, auth, auth, read_json_fn, fn(doc : base_codec::Json) -> String {
+      match doc { Obj(entries) => { for kv in entries { let e = field(kv.1, "email"); if e != "" { return e } } }; _ => () }
+      ""
+    })
+  } else if runtime == "cursor" {
+    said(dir + "/cursor/auth.json")
+  } else if runtime == "devin" || runtime == "kiro" {
+    said(dir + "/" + runtime + "/account.json")
+  } else {
+    match station_drivers::ultra_plan_of(runtime, "subscription", plan) {
+      Some(h) => said(station_drivers::ultra_account_file(h, dir))
+      None => base_codec::json_null()
+    }
+  }
+}
+
+fn subscription_home_email(
+  w : World,
+  runtime : String,
+  plan : String,
+  dir : String,
+  emails~ : Option[ProfileEmails] = None,
+) -> Option[String] {
+  match subscription_home_email_with(runtime, plan, dir, fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }, emails=emails) {
+    Str(e) if e != "" => Some(e)
+    _ => None
+  }
+}
+
+// Replaces untouched default subscription fallback names in config.json with the account's signed-in email once on
+// disk (`accounts/index.ts` `upgradeDefaultName`), preserving any custom name a person set by hand.
+fn upgrade_default_profile_names(
+  w : World,
+  data : String,
+  cfg : base_codec::Json,
+  share : Option[host_upkeep::ShareHandle],
+  emails~ : Option[ProfileEmails] = None,
+) -> Bool {
+  upgrade_default_profile_names_with(w, data, cfg, share, fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }, emails=emails)
+}
+
+fn upgrade_default_profile_names_with(
+  w : World,
+  data : String,
+  cfg : base_codec::Json,
+  share : Option[host_upkeep::ShareHandle],
+  read_json_fn : (String) -> Result[base_codec::Json, String],
+  emails~ : Option[ProfileEmails] = None,
+) -> Bool {
+  let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return false }
+  let renames : Map[String, String] = Map::new()
+  for p in ps {
+    if is_borrowed(p) || prop(p, "machine") is Bool(true) || !is_default_subscription_name(p) { continue }
+    let id = field(p, "id")
+    if id == "" { continue }
+    let dir = home_of_profile(data, p)
+    match subscription_home_email_with(field(p, "runtime"), field(prop(p, "access"), "plan"), dir, read_json_fn, emails=emails) {
+      Str(e) if e != "" && e != field(p, "name") => renames.set(id, e)
+      _ => ()
+    }
+  }
+  if renames.length() == 0 { return false }
+  let mut changed = false
+  let updated = host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let list = match base_codec::json_obj_get(fields, "profiles") { Some(Arr(xs)) => xs; _ => return Ok(false) }
+    let next : Array[base_codec::Json] = []
+    let mut wrote = false
+    for item in list {
+      let id = field(item, "id")
+      match (renames.get(id), item) {
+        (Some(e), Obj(pfs)) if !is_borrowed(item) && !(prop(item, "machine") is Bool(true)) && is_default_subscription_name(item) && field(item, "name") != e => {
+          let copy : Array[(String, base_codec::Json)] = []
+          for kv in pfs { copy.push(kv) }
+          base_codec::json_obj_set(copy, "name", base_codec::json_str(e))
+          next.push(base_codec::json_obj(copy))
+          wrote = true
+        }
+        _ => next.push(item)
+      }
+    }
+    if !wrote { return Ok(false) }
+    base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next))
+    changed = true
+    Ok(true)
+  })
+  if updated is Ok(_) && changed {
+    match share { Some(sh) => sh.config_changed(); None => () }
+    true
+  } else {
+    false
+  }
 }

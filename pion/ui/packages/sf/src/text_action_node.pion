@@ -7,7 +7,7 @@ import "view"
 // What a page presses that is no button of the library's own look (文字操作与可按的块), as nodes of the window's
 // tree, made once: words pressed to do something (显示全部 N 个, 换一个, 复制邀请, 复制验证码), and a block laid out by
 // its page that is pressed as a whole (a card that leads somewhere, a capsule, one row picked of several, a head that
-// opens what is under it). What each is to the hand, the keyboard and a screen reader is mbui's headless part's (a
+// opens what is under it). What each is to the hand, the keyboard and a screen reader is Invar's headless part's (a
 // button; one of several to choose between, read out selected, @headless.choice; one that opens and shuts what it
 // leads to, read out expanded, @headless.disclosure); here only their look, the page's own where it lays the block out.
 // The keyboard's focus shown on each by the theme's ring.
@@ -96,7 +96,7 @@ pub fn action_box_node(parent : view::View, label : () -> String, press : (view:
 }
 
 ///|
-/// A layout-only button anchor in `parent` for a host-drawn native control (e.g. macOS Liquid Glass): takes no mbui
+/// A layout-only button anchor in `parent` for a host-drawn native control (e.g. macOS Liquid Glass): takes no Invar
 /// press or keyboard focus, and exposes `Button` with `label` in the semantics tree so the host can place its control
 /// over the node's bounds (`@ui.tree_read_out_id`). `look` lays out and registers the node. The node.
 

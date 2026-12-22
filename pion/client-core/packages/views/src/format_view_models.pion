@@ -294,6 +294,14 @@ pub fn model_display_name(id : String) -> String {
   fv_join_space(out)
 }
 
+/// Display fields from the bound account. Its session still carries the
+/// original model ID and effort for requests and comparisons.
+pub struct AgentModelDisplay {
+  pub name : String
+  pub label : String
+  pub maker : Option[(String, String)]
+}
+
 /// Port of `client/core-ts/src/format.ts` `agentLabel(modelId, effort)`.
 pub fn format_agent_label(model_id : Option[String], effort : Option[String], lang : String = "zh") -> String {
   let m = match model_id {

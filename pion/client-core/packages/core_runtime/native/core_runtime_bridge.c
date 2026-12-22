@@ -1,8 +1,11 @@
 // Thin C bridge registering the compiled Pion `core_runtime` driver callbacks
-// into `packages/core_abi/native/core_pion.c` (`apps/mbui/src/host/core_api.h`),
+// into `packages/core_abi/native/core_pion.c` (`host/core_api.h`),
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE // RUSAGE_THREAD
+#endif
 #include "core_former_file.h"
 #include "core_worker_slot.h"
 
@@ -28,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -693,6 +697,17 @@ int64_t pion_core_thread_cpu_us(void) {
 #endif
 }
 
+// The calling thread's voluntary and involuntary context switches, 31 bits each as `nv << 31 | niv`; -1 where unknown.
+int64_t pion_core_thread_csw(void) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage ru;
+    return getrusage(RUSAGE_THREAD, &ru) != 0 ? -1
+        : (int64_t)((((uint64_t)ru.ru_nvcsw & 0x7FFFFFFFULL) << 31) | ((uint64_t)ru.ru_nivcsw & 0x7FFFFFFFULL));
+#else
+    return -1;
+#endif
+}
+
 int32_t pion_core_dscp_supported(void) {
 #if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
     return 1;
@@ -726,12 +741,15 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
 extern void pion_sql_native_install(void);
 #endif
+extern int mb_core_started_for_push(void);
 extern int32_t pion_core_runtime_start(
+    const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta);
+extern int32_t pion_core_runtime_start_mode(
     const char *data_dir,
     int64_t data_dir_len,
     const char *cloud_origin,
     int64_t cloud_origin_len,
-    int32_t beta);
+    int32_t beta, int32_t push_only);
 extern void pion_core_runtime_send(
     const char *json,
     int64_t len,
@@ -862,7 +880,9 @@ static void bridge_on_start(const char *data_dir, const char *cloud_origin, int 
     atomic_store(&g_bridge_active, 1);
     int64_t dlen = data_dir != NULL ? (int64_t)strlen(data_dir) : 0;
     int64_t clen = cloud_origin != NULL ? (int64_t)strlen(cloud_origin) : 0;
-    int32_t ok = pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
+    int32_t ok = mb_core_started_for_push()
+        ? pion_core_runtime_start_mode(data_dir, dlen, cloud_origin, clen, (int32_t)beta, 1)
+        : pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
     if (ok != 0) {
         bsh_on_wake(bridge_on_shell_wake, NULL);
         bsh_on_say(bridge_on_shell_say, NULL);

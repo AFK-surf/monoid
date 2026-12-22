@@ -94,13 +94,39 @@ struct StreamWoke {
   mut station_build : String
   mut shared_no_route_build : Option[String]
   mut shared_changes_refused_at : Option[Int64]
+  mut staged_delta_raw : Option[(String, Array[RawSharedRow])]
   mut staged_delta_changed : Option[Array[base_codec::Json]]
   mut staged_delta_gone : Array[String]
   mut staged_delta_fence : String
   mut staged_delta_reading : Int
+  mut archive_outbox : Option[LocalOutbox]
+  mut staged_archive_epoch : Option[Int]
   mut staged_delta_tag : Option[(String, String)]
   mut staged_shared_tag : Option[(String, String)]
+  // what each staged answer covers and the head it keeps once written (`shared_read_cover`)
+  mut staged_shared_wm : SharedWm
+  mut staged_delta_wm : SharedWm
+  // the list read (`shared_list_read_gen`) whose staged delta, and whose list a slice at a time, is being written
+  mut staged_delta_read_gen : Int64
+  mut shared_slice_read_gen : Int64
+  // (a list owed whole told a slice at a time has written its own rows: what is heard now is written as it comes, the
+  // frames held before it told after it, `hold_shared_rows`)
+  mut shared_slice_draining : Bool
+  // (station_shared_watermark.pion) the head of the event told now; the chats events wrote while a read was out, by
+  // head; one written not known by its chat; the head a written list holds, of the reconciliation it was written in
+  mut sse_event_id : Option[String]
+  shared_dirty_ids : Map[String, Option[String]]
+  mut shared_dirty_untracked : Bool
+  mut shared_watermark : Option[(String, Int64)]
+  // what the list a slice at a time is writing covers (`start_shared_slice`), and what of the shared rows heard is held
+  // unwritten (`SharedUnwritten`): the position heard is not written down past it
+  mut shared_slice_wm : SharedWm
+  mut shared_unwritten : SharedUnwritten
   mut overview_dirty_gen : Int
+  /// Overviews a write's answer carried kept whole (`keep_inline_overview`) and committed overview writes (clean GET
+  /// or inline reply): monotonically advance so older replies/reads never overwrite a newer overview.
+  mut overview_kept_inline : Int
+  mut overview_commit_gen : Int
   mut marks_dirty_gen : Int
   // by thread: how far the station took a read asked here, the floor of its marks (`floor_station_reads`); and a read
   // asked here it has not taken, its rows shown read over what it says meanwhile (`shown_read_mark`)
@@ -109,6 +135,9 @@ struct StreamWoke {
   mut marks_kept : Option[MarksKept]
   reads_asked : Map[Int, Int]
   mut shared_dirty_gen : Int
+  mut shared_slice_gen : Int64
+  mut shared_slice_touched : Option[Map[String, Bool]]
+  mut shared_slice_applying : Bool
   mut shared_delta_projected : Int
   mut shared_delta_written : Int
   // burst slicing for real async yield-boundary cursor flush + stale check (`event-burst.test.ts`)
@@ -123,10 +152,14 @@ struct StreamWoke {
   mut behind_in_view : Option[(() -> Unit) -> Unit]
   // where the station's log was as a resumed stream joined (`stillfail-head`): what it tells up to it is told again
   mut told_head : Option[String]
+  mut replay_ended_head : Option[String]
   // whether the event handed on now was told again (`Told.event`'s `again`)
   mut again_now : Bool
   // committed chat ids (including archived rows) notified per burst so `fleet` & `chatRow` converge immediately
   mut on_chats_changed : Option[(String, Array[String], RowCommit) -> Unit]
+  mut burst_marks_touched : Bool
+  mut committed_marks_noop : Bool
+  mut unnotified_marks_dirty : Bool
   mut on_burst_committed : Option[() -> Unit]
   mut on_burst_rolled_back : Option[() -> Unit]
   mut on_live_entries : Option[(Int, Array[Int]) -> Unit]
@@ -136,6 +169,7 @@ struct StreamWoke {
   mut may_hurry : Bool
   mut answered_at : Option[Int64]
   mut cloud_offline : Bool
+  mut hub_sleeping : Bool
   mut mesh_lock_retry_at : Option[() -> Option[Int64]]
   /// What waits out a station's lock refusal before its stream is opened again (`MeshStationTransport`'s
   /// `wait_ordinary_lock_k`): answered at once where nothing is waited for.
@@ -151,6 +185,25 @@ struct StreamWoke {
   mut cloud_down_getter : Option[() -> Bool]
   mut sse_json_parses : Int
   mut parts : Option[StreamParts]
+  // the running stream's open while still unanswered (`PendingOpen`), and how many opens were so noted
+  mut pending_open : Option[PendingOpen]
+  mut pending_opens : Int
+}
+
+/// How long away a wake must say the app was for an open begun before it, still unanswered, to be let go of and opened
+/// again at once (`shell::STREAM_AWAY_MS`, a wake that suspects the connections).
+pub let PENDING_OPEN_AWAY_MS : Int64 = 30000L
+
+/// A stream's open with no head and nothing heard yet (`no`, of `pending_opens`), begun `at` on the runtime's clock and
+/// `wall_at` on the wall's: a wake back from longer than it has been waiting finds it waiting on what froze with the
+/// process (a credential, a dial, a Hub open), and `abort` lets it go to be opened again at once (`note_wake`).
+struct PendingOpen {
+  no : Int
+  // the wakes counted as it began (`woke.gen`)
+  wake_gen : Int
+  at : Int64
+  wall_at : Int64
+  abort : () -> Unit
 }
 
 /// What a stream's chunk took on the core's thread, said to its host as it is read (`sse_fed`), its events parsed and
@@ -174,7 +227,7 @@ pub fn sse_apply_kind_label(ev_name : String) -> String {
     "overview" => "overview"
     "overview-patch" => "overview_patch"
     "chat-changed" | "chat-shared" | "chat-shared-removed" => "chat"
-    "chat-mark" | "pin" | "read" | "hidden" | "muted" | "kept" | "dismiss" | "said" => "mark"
+    "chat-mark" | "pin" | "read" | "hidden" | "muted" | "mentioned" | "kept" | "dismiss" | "said" => "mark"
     "thread" | "thread-removed" => "thread"
     "session" | "session-pending" | "session-removed" => "session"
     "job" | "job-removed" => "job"
@@ -198,18 +251,19 @@ fn StationEvents::apply_one_sse_event(
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
   entry_writes : Array[Int] = [0],
+  sub_ends : Array[Int] = [],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   let (now, note) = match self.woke.parts {
     Some(p) => match p.note_apply_kind {
       Some(note) => (p.now, note)
-      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
+      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
     }
-    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
+    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
   }
   let from = now()
-  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
+  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
   note(sse_apply_kind_label(ev_name), from, now())
   applied
 }
@@ -219,7 +273,7 @@ fn StationEvents::apply_one_sse_event(
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, staged_shared_wm: SharedWm::none(), staged_delta_wm: SharedWm::none(), staged_delta_read_gen: 0L, shared_slice_read_gen: 0L, shared_slice_draining: false, sse_event_id: None, shared_dirty_ids: Map::new(), shared_dirty_untracked: false, shared_watermark: None, shared_slice_wm: SharedWm::none(), shared_unwritten: SharedUnwritten::Unheld, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, burst_marks_touched: false, committed_marks_noop: false, unnotified_marks_dirty: false, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -233,8 +287,14 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
 fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event) -> Option[ParsedSseEvent] {
   if ev.name == "workload" { return Some(ParsedSseEvent::{ ev, payload: None }) }
   if ev.data.length() == 0 { return None }
+  // Count frames decoded, including an overview assembled from kept values and parsed slices.
   self.woke.sse_json_parses += 1
-  match base_codec::json_parse(ev.data) {
+  let sliced = if ev.name == "overview" { self.ots_read(ev.data) } else if ev.name == "chat-shared" { chat_shared_read(self.rd.hot_chats.texts, ev.data) } else { None }
+  let parsed = match sliced {
+    Some(j) => base_codec::JsonParseResult::Ok(j)
+    None => base_codec::json_parse(ev.data)
+  }
+  match parsed {
     base_codec::JsonParseResult::Err(_) => None
     base_codec::JsonParseResult::Ok(j) => {
       if ev.name == "session" { return Some(ParsedSseEvent::{ ev, payload: Some(j) }) }
@@ -244,11 +304,6 @@ fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event)
       }
     }
   }
-}
-
-/// Whether an SSE event carries valid JSON belonging to this station's workspace.
-fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event) -> Bool {
-  self.parse_sse_event_for_ws(ev).is_some()
 }
 
 /// Whether events of this name are made one with others of a chunk (`coalesce_between_parsed`), so read before.
@@ -457,6 +512,30 @@ fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
   self.woke.recorder_line = None
   self.woke.cloud_down_getter = None
   self.woke.span_collector.sink = None
+  self.woke.pending_open = None
+}
+
+/// The stream's open numbered `no` answered or ended: what would let it go is let go of (it holds the stream's state).
+fn StationEvents::drop_pending_open(self : StationEvents, no : Int) -> Unit {
+  match self.woke.pending_open {
+    Some(p) if p.no == no => self.woke.pending_open = None
+    _ => ()
+  }
+}
+
+/// A wake back from `away` (at least `PENDING_OPEN_AWAY_MS`), counted: an open still unanswered that was begun before
+/// it (before this wake by its count, and as long ago as the app was away by either clock, the runtime's may not count
+/// a freeze; or the wall clock set back since) is let go of and opened again at once, never left to its idle wait or
+/// deadline; one begun since the app came back is left be.
+fn StationEvents::abort_open_from_before(self : StationEvents, rt : effect::Runtime, away : Int64) -> Unit {
+  match self.woke.pending_open {
+    Some(p) => if p.wake_gen < self.woke.gen && (rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away || self.wall(rt) < p.wall_at) {
+      self.woke.pending_open = None
+      let abort = p.abort
+      abort()
+    }
+    None => ()
+  }
 }
 
 fn StationEvents::burst_committed(self : StationEvents) -> Unit {
@@ -486,16 +565,27 @@ pub fn StationEvents::set_page_waiting_hook(self : StationEvents, f : () -> Bool
 
 /// Clear staged `POST /changed/shared` delta state.
 fn StationEvents::clear_staged_delta(self : StationEvents) -> Unit {
+  self.woke.staged_archive_epoch = None
+  self.woke.staged_delta_raw = None
   self.woke.staged_delta_changed = None
   self.woke.staged_delta_gone = []
   self.woke.staged_delta_fence = ""
   self.woke.staged_delta_reading = 0
   self.woke.staged_delta_tag = None
+  self.woke.staged_delta_wm = SharedWm::none()
+  self.woke.staged_delta_read_gen = 0L
+}
+
+/// Clear a staged whole shared list (`apply_snapshot` waiting for marks).
+fn StationEvents::clear_staged_shared(self : StationEvents) -> Unit {
+  self.staged_shared = None
+  self.woke.staged_shared_tag = None
+  self.woke.staged_shared_wm = SharedWm::none()
 }
 
 /// Whether either a whole shared snapshot or a `POST /changed/shared` delta is currently staged waiting for marks.
 pub fn StationEvents::has_staged_shared(self : StationEvents) -> Bool {
-  self.staged_shared.is_some() || self.woke.staged_delta_changed.is_some()
+  self.staged_shared.is_some() || self.woke.staged_delta_changed.is_some() || self.woke.staged_delta_raw.is_some()
 }
 
 /// Read persisted `shared_meta.no_route_build` from SQLite (falling back to in-memory mirror when DB lacks the row).
@@ -523,12 +613,23 @@ fn StationEvents::set_shared_no_route_build(self : StationEvents, build : Option
   let _ = self.db.run("UPDATE shared_meta SET no_route_build = ? WHERE station = ?", params=[col, base_codec::json_str(self.station)])
 }
 
+fn StationEvents::set_reports(self : StationEvents, reports : ClientReports) -> Unit {
+  self.woke.reports = Some(reports)
+  reports.note_station_build(self.station, self.woke.station_build)
+}
+
 /// Update station build seen on stream/response headers; clears build-keyed `POST /changed/shared` 404 cache on upgrade.
 pub fn StationEvents::note_station_build(self : StationEvents, build : String) -> Unit {
-  if build.length() == 0 || self.woke.station_build == build {
+  if build.length() == 0 { return }
+  match self.woke.reports {
+    Some(r) => r.note_station_build(self.station, build)
+    None => ()
+  }
+  if self.woke.station_build == build {
     return
   }
   self.woke.station_build = build
+  self.legacy_rates = false
   self.woke.shared_changes_refused_at = None
   match self.read_shared_no_route_build() {
     Some(rb) if rb != build => self.set_shared_no_route_build(None)
@@ -578,10 +679,20 @@ pub fn StationEvents::stream_no(self : StationEvents) -> Int {
   self.woke.stream
 }
 
+/// Logical connection epoch that survives quiet stream handovers (`probe_opened`)
+/// and advances whenever the connection ends or opens anew.
+pub fn StationEvents::live_epoch(self : StationEvents) -> Int64 {
+  self.handoff.live_epoch
+}
+
 /// A stream opened, a seamless handover too: numbered (`link.stream = ++streamsOpened`).
-fn StationEvents::stream_numbered(self : StationEvents) -> Unit {
+/// Only a non-handover stream opens a new logical connection (`live_epoch`).
+fn StationEvents::stream_numbered(self : StationEvents, handover : Bool = false) -> Unit {
   g_streams_opened[0] = g_streams_opened[0] + 1
   self.woke.stream = g_streams_opened[0]
+  if !handover {
+    self.handoff.live_epoch += 1L
+  }
 }
 
 /// Whether the event handed on now (`on_memory_event`) was told again as the stream resumed: what came while the device
@@ -643,13 +754,26 @@ fn StationEvents::races(self : StationEvents) -> Bool {
 /// but one taken for offline (`OFFLINE_RETRY_MS`) only where `wake_offline`: the UI merely back (no network change, no
 /// retry, not this station's own wake, away less than `OFFLINE_RETRY_MS`) leaves it to its time or the cloud's, the
 /// Hub's or an answer's word that it is back (`wake_back_wait`), so a window's focus does not dial every offline
-/// station again.
-pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id : Int, counts : Bool, wake_offline : Bool = true) -> Unit {
+/// station again. One back from `away` of at least `PENDING_OPEN_AWAY_MS` lets go of an open from before it still
+/// unanswered and opens it again at once (`abort_open_from_before`).
+pub fn StationEvents::note_wake(
+  self : StationEvents,
+  rt : effect::Runtime,
+  id : Int,
+  counts : Bool,
+  wake_offline : Bool = true,
+  away : Int64 = 0L,
+) -> Unit {
   if counts && self.woke.last != id {
     self.woke.last = id
     self.woke.gen += 1
     self.woke.at = Some(rt.now())
     self.woke.wall_at = Some(self.wall(rt))
+    // (back from `away`: an open from before it still unanswered is opened again now, once a wake however often it
+    // is told, `abort_open_from_before`)
+    if away >= PENDING_OPEN_AWAY_MS {
+      self.abort_open_from_before(rt, away)
+    }
   }
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
@@ -696,7 +820,7 @@ fn StationEvents::may_post_wake_hurry(self : StationEvents, rt : effect::Runtime
 
 /// Whether a stream that ended so (`ended`, `err` the failure it ended with, if any) is opened again at once rather
 /// than after the backoff: one replaced, one let go after a freeze's grace, or, from before a wake, one ended within
-/// `POST_WAKE_HURRY_MS` of it but by a refusal with a status (`link.ts` `again`).
+/// `POST_WAKE_HURRY_MS` of it except for a status refusal or a sleeping station (`link.ts` `again`).
 fn StationEvents::again_at_once(
   self : StationEvents,
   rt : effect::Runtime,
@@ -708,6 +832,7 @@ fn StationEvents::again_at_once(
     return true
   }
   let refused = match err {
+    Some(e) if is_station_sleeping_error(e) => true
     Some(effect::EffectError::Custom(m)) => m.starts_with("events stream status ")
     _ => false
   }
@@ -857,8 +982,7 @@ fn StationEvents::run_health_watch_k(
           return
         }
         if next_up && self.link.state == "reconnecting" {
-          self.link.opened()
-          self.set_state(ConnectionState::Connected)
+          self.restore_connected()
           // (its link come back: what it was wanted for meanwhile asked now)
           self.reconcile_wants(rt)
         } else if !next_up && self.link.state == "online" {
@@ -1078,6 +1202,7 @@ fn StationEvents::drain_sse_burst_k(
   on_abort : () -> Unit,
   on_drained : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
+  on_slice : () -> Unit = fn() -> Unit {},
 ) -> Unit {
   if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
     pending_evs.clear()
@@ -1109,6 +1234,7 @@ fn StationEvents::drain_sse_burst_k(
           Ok(true) => {
             processed += 1
             burst_told[0] += 1
+            on_slice()
             if pending_head[0] < pending_evs.length() && is_waiting() {
               yielded_early = true
               break
@@ -1149,6 +1275,7 @@ fn StationEvents::drain_sse_burst_k(
         Ok(true) => {
           processed = take
           burst_told[0] += take
+          on_slice()
         }
         Ok(false) | Err(_) => {
           pending_evs.clear()
@@ -1191,7 +1318,7 @@ fn StationEvents::drain_sse_burst_k(
         }
         _ => self.drain_sse_burst_k(
           pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
-          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k,
+          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k, on_slice=on_slice,
         )
       }
     })
@@ -1227,7 +1354,10 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
+  self.rd.hot_chats.texts.clear()
   self.stream_epoch += 1L
+  self.end_live_stream()
+  self.handoff.restored_shared_pending = false
   self.clear_overview_fetch()
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
@@ -1259,6 +1389,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.woke.sql_failed_in_stream = false
   self.woke.sql_replay_wait_ms = 0
   self.link.forget()
+  self.note_back_state()
   self.paused_for_admission = false
   self.sessions.clear()
   self.session_order.clear()
@@ -1295,6 +1426,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stop_idle_watch()
   self.stop_health_watch()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {

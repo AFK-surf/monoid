@@ -42,7 +42,7 @@ function topicNameOf(raw) {
     if (!fits(value, kind)) return null;
   }
   if (raw.topic === "stationPart" && !STATION_PARTS.includes(raw.part)) return null;
-  if (raw.topic === "chats" && raw.groupBy != null && raw.groupBy !== "time" && raw.groupBy !== "project") return null;
+  if (raw.topic === "chats" && raw.groupBy != null && raw.groupBy !== "arc") return null;
   return raw.topic;
 }
 
@@ -152,9 +152,7 @@ function extractAllPionFnBodies(src, fnSignatureGlobalPattern) {
 function extractTopicDispatchNames(code) {
   const out = extractStringComparisons(code, "topic\\.name");
   for (const body of extractAllPionFnBodies(code, /\bmatch\s+topic\.name\b/g)) {
-    const armRe = /"([a-zA-Z0-9_]+)"\s*=>/g;
-    let am;
-    while ((am = armRe.exec(body)) !== null) out.add(am[1]);
+    for (const name of extractArmNames(body, "[a-zA-Z0-9_]+")) out.add(name);
   }
   return out;
 }

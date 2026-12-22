@@ -6,7 +6,8 @@ import "sql_db"
 import "station_drivers"
 import "station_sys"
 
-test "handover stop: settle_for_handover_at finishes stopping warm runner aborted and preserves switching turn for successor auto-resume" {
+test "handover stop: settle_for_handover_at finishes stopping warm runner aborted and preserves switching turn for successor auto-resume" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-settle")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -35,7 +36,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -54,7 +55,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -111,7 +112,8 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
   db.close()
 }
 
-test "handover stop: settle_for_handover_at and finish_remaining_active_stopping execute clear_after_stopped" {
+test "handover stop: settle_for_handover_at and finish_remaining_active_stopping execute clear_after_stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-clear")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -180,7 +182,8 @@ test "handover stop: settle_for_handover_at and finish_remaining_active_stopping
   db.close()
 }
 
-test "handover stop: stop-requested shared Codex runner that exits before enumeration still preserves stopRequested and avoids auto-resume" {
+test "handover stop: stop-requested shared Codex runner that exits before enumeration still preserves stopRequested and avoids auto-resume" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-dead-codex")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -237,7 +240,8 @@ test "handover stop: stop-requested shared Codex runner that exits before enumer
   db.close()
 }
 
-test "handover stop: shared Codex host follows switching A and running B across updates, only a lost A resumes cold" {
+test "handover stop: shared Codex host follows switching A and running B across updates, only a lost A resumes cold" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-codex-shared-switch")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -391,7 +395,8 @@ test "handover stop: shared Codex host follows switching A and running B across 
   db.close()
 }
 
-test "handover stop: claim_handover_file parses stopRequested flag" {
+test "handover stop: claim_handover_file parses stopRequested flag" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-claim")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -408,7 +413,8 @@ test "handover stop: claim_handover_file parses stopRequested flag" {
   claimed.settle()
 }
 
-test "handover stop: a Codex turn Node hands over as the one a switch is stopping is taken up stopping for the switch, that turn alone" {
+test "handover stop: a Codex turn Node hands over as the one a switch is stopping is taken up stopping for the switch, that turn alone" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-switch-after")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -449,7 +455,8 @@ test "handover stop: a Codex turn Node hands over as the one a switch is stoppin
   claimed.settle()
 }
 
-test "handover stop: replaying stale stopRequested snapshot for ended T1 does not stop newer open T2" {
+test "handover stop: replaying stale stopRequested snapshot for ended T1 does not stop newer open T2" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-t1")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -512,7 +519,8 @@ test "handover stop: replaying stale stopRequested snapshot for ended T1 does no
   db.close()
 }
 
-test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drops untrusted snapshot so AcpProcess::take matches T2 prompt id cleanly" {
+test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drops untrusted snapshot so AcpProcess::take matches T2 prompt id cleanly" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-live-acp")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -572,7 +580,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   let inp = RunnerInput::{ ..warm_input("sess-t2"), key: "s-acp-stale", turn: "t-2" }
   let proc = AcpProcess::new(script.io(), direct_spec, inp, AgyState::unwatched())
   let empty_snap = match base_codec::json_parse(owner.left[rid].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true, runner_proxied=Some(false))
+  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true)
   debug_assert(proc.owner == "", "AcpProcess::take cleared stale T1 owner")
   debug_assert(proc.session == "sess-t2", "AcpProcess::take fell back to DB resume sess-t2")
   debug_assert(!proc.warm.aborting, "AcpProcess::take restored aborting=false")
@@ -590,7 +598,8 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   db.close()
 }
 
-test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-old snapshot to DB profile-new T2 so take_up_left_from keeps codex-new alive" {
+test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-old snapshot to DB profile-new T2 so take_up_left_from keeps codex-new alive" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-codex-profile")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -655,7 +664,8 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   db.close()
 }
 
-test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot (agent != null, turn == null) to DB open T2 while keeping model-switch (agent == null, turn == null) excluded" {
+test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot (agent != null, turn == null) to DB open T2 while keeping model-switch (agent == null, turn == null) excluded" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-idle-warm")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -727,7 +737,7 @@ test "handover stop: a cancelled prompted turn is interrupted before detach, or 
     let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
     let state = arh_codex_state(a)
     let run = CodexRun::none()
-    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false }
+    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new() }
     state.turns.set(a.key, turn)
     state.pending.set(3, Answer::Started(turn))
     codex_follow(state, run, handover_codex_request(b), "")

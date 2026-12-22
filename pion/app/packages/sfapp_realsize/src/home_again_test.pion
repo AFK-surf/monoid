@@ -21,7 +21,7 @@ import "utf16"
 // nodes made, let go, laid out, words measured (Tester::tree_frames, a device's FrameDone counts) and why the frame was
 // built (Tester::built_why), then the most of them, the peak, as a row of the gate would be written
 // (`"<event>": (made, let_go, laid, measured),`). Its frames are a host's, `period` apart (Tester::set_frame_period):
-// each test walks them at 60 and at 120 a second itself, whatever MBUI_TEST_FPS says. Motion as a phone has it (not
+// each test walks them at 60 and at 120 a second itself, whatever INVAR_TEST_FPS says. Motion as a phone has it (not
 // reduced, as the sweep's are) unless said; how what moves goes is not judged here (it counts work, as the sweep does).
 // A place of the bar switched to and Home switched back to are held (2026-11-12, as places came to be kept): the first
 // visit of a place made as nodes makes it, Home come back to makes nothing and lays out only the stack's few (6), what
@@ -65,7 +65,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("MBUI_LOCALE", "zh")], (if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
   t.motion_unjudged(true)
   if !checks {
     t.check_looks(false)
@@ -202,7 +202,8 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // (the place come in made in a node of its own that puts it by as another comes to rest over it, sfapp covered_parked: +2 made, +1 laid)
         // (no station line on workspace rows, as the sidebar has none: shorter rows bring more of them in: 517→572 made,
         // 354→407 laid)
-        if !(home_again_peak.v == (if place == "profiles" { (572, 0, 407) } else { (479, 0, 331) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
+        // (its groups' plain headings taken again as its rows are, each in the list's slot of its kind: 572→570 made)
+        if !(home_again_peak.v == (if place == "profiles" { (570, 0, 407) } else { (479, 0, 331) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
         t.run_for(sfapptest::kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
         ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
@@ -363,9 +364,9 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       // (each place come in made in a node of its own that puts it by as another comes to rest over it, sfapp
       // covered_parked: +2 made, +1 laid; 用量, laid within its own frame too, +2)
       // (no station line on workspace rows, as the sidebar has none: shorter rows bring more of them in, 746→762 made,
-      // 505→540 laid)
+      // 505→540 laid; its groups' plain headings taken again as its rows are: 762→760 made)
       let first = if place == "profiles" {
-        (762, 0, 540)
+        (760, 0, 540)
       } else if place == "connects" {
         // (-2 made/-1 laid: a page's room under its last block its list's end_room, no block of it;
         // compact grouped Connects rows with inline session counts & metadata slots: 440→648 +47.3% made, 308→448 +45.5% laid)

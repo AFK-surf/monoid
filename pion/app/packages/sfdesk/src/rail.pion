@@ -57,7 +57,8 @@ fn rail_own(items : Array[String]) -> Array[String] {
 /// 对话列表看板视图 is on (board_rail_at), and at their end the workspace's plugins' sidebar applets while 实验性功能's
 /// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read).
 pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
-  let places = words_in(settings::items(rail_of(src, ws), "items"))
+  let kept = words_in(settings::items(rail_of(src, ws), "items"))
+  let places = collections::arr_filter(kept, fn(p) { rail_place_allowed(ws, p) })
   match board_rail_at(src, ws, places) {
     Some(at) => collections::arr_insert(places, at, "board")
     Option::None => ()
@@ -96,7 +97,7 @@ fn board_rail_key(ws : String) -> String {
 /// Where 看板 stands among workspace `ws`'s rail's other places `places` (the core's): as kept (board_rail_key), else
 /// after 对话 (board_rail_default); None where it was taken out, or 实验性功能's 对话列表看板视图 is off.
 fn board_rail_at(src : sfbase::Source, ws : String, places : Array[String]) -> Option[Int] {
-  guard sfbase::board_feature.get() else { return Option::None }
+  guard sfbase::board_feature.get() && sfbase::workspace_feature_allowed(ws, "board") else { return Option::None }
   match settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "sidebars"), board_rail_key(ws)) {
     "closed" => Option::None
     said =>
@@ -176,10 +177,9 @@ pub fn place_bare(place : String) -> Bool {
 ///|
 /// Whether the place is drawn with no sidebar of its own now: place_bare's, 看板 off the tape (大屏: the sidebar
 /// closed to its bar, the board the pane's whole; on the tape the board is the page's panel's, the chats' list beside
-/// it as ever), and 远程 with nothing open (no tab nor window of its own: its launchpad the pane's whole,
-/// sfpages' remote_sidebar_shown).
+/// it as ever). 远程's list stands beside its canvas always, as the chats' does.
 pub fn place_bare_now(place : String) -> Bool {
-  place_bare(place) || (place == "board" && !wide.tape.get()) || (place == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
+  place_bare(place) || (place == "board" && !wide.tape.get())
 }
 
 ///|
@@ -202,6 +202,8 @@ pub fn lit_place() -> String {
     match pages[k] {
       sfbase::Page::Files | .Drive(_) | .DriveRead(_) | .DrivePlay(_) => return "files"
       sfbase::Page::Place(p) => return p
+      // (连接远程: 远程's own, its page over its list)
+      sfbase::Page::RemoteConnect => return "remote"
       // (Home as the board: 看板's, board.mbt)
       // (Home as the board: 看板's, board.mbt)
       sfbase::Page::Home if k == 0 && board_bare() => return "board"
@@ -227,6 +229,9 @@ fn rail_shown(src : sfbase::Source, w : sfbase::Workspace) -> Array[String] {
 /// place taken out of the rail while it is in view is another entry at their foot, not the same moved there (Rail.tsx's
 /// `added-` key: not moved or taken out, it is not kept), so the rail closes its room where it was and opens it there.
 fn rail_shown_entries(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Bool, String)] {
+  if sfbase::workspace_gate(src, w) == .NoStation {
+    return [(true, if rail_place_allowed(w.id, "stations") { "stations" } else { "chats" })]
+  }
   // (待处理 over them all while 收件箱 is on: rail_global_attention_node, never one of the workspace's places)
   let places = if sfbase::inbox_on(src) {
     collections::arr_filter(rail_items(src, w.id), fn(p) { p != "attention" })
@@ -248,7 +253,7 @@ fn rail_lit(src : sfbase::Source, w : sfbase::Workspace, place : String) -> Bool
   let lit = lit_place()
   match place {
     "chats" | "mine" | "watching" | "hidden" | "archive" => {
-      let list = list_place(list_mode(src, w))
+      let list = rail_list_place(src, w)
       let shown_list = if rail_shown(src, w).contains(list) { list } else { "chats" }
       lit == "chats" && shown_list == place
     }
@@ -292,6 +297,22 @@ pub fn list_mode(src : sfbase::Source, w : sfbase::Workspace) -> Int {
 }
 
 ///|
+/// Whether `place` may stand in workspace `ws`'s rail: not 我参与的 where its lists are the person's own alone
+/// (`sfbase::workspace_chats_mine_only`), 对话 being that already, nor a feature its org hid from the person
+/// (`sfbase::workspace_place_allowed`).
+fn rail_place_allowed(ws : String, place : String) -> Bool {
+  !(place == "mine" && sfbase::workspace_chats_mine_only(ws)) && sfbase::workspace_place_allowed(ws, place)
+}
+
+///|
+/// The rail's place of the list shown in workspace `w`: 对话 for its `mine` where its lists are the person's own alone
+/// (`sfbase::workspace_chats_mine_only`: 我参与的 is no place of its own there, rail_items).
+fn rail_list_place(src : sfbase::Source, w : sfbase::Workspace) -> String {
+  let list = list_place(list_mode(src, w))
+  if (list == "mine" && sfbase::workspace_chats_mine_only(w.id)) || !sfbase::workspace_place_allowed(w.id, list) { "chats" } else { list }
+}
+
+///|
 /// The rail's place of the list shown (Rail.tsx listed(mode)).
 fn list_place(mode : Int) -> String {
   match mode {
@@ -319,7 +340,7 @@ fn rail_top_h(bar : Bool) -> Double {
     // out as that row's is, not read back from the frame's)
     tape_brand_under_buttons() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0
   } else if ui::window_keys_left() {
-    sf::dmax(rail_top_inset + rail_gap, ui::window_points_to_content(side_top_inset))
+    rail_keys_under()
   } else if wide.tape.get() {
     // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: pengxiao, 2026-10-25)
     sf::dmax(sf::rail_in_tape(), tape_first_row_mid() - rail_item_side / 2.0)
@@ -340,9 +361,10 @@ fn comma_under_band() -> Bool {
 ///|
 /// How far under the window's top the rail's first place and the sidebar's first row stand in Comma's look: the window
 /// bar's height and LeftRail's room under it. Out of the window's corner there, so the corner's rule no longer ties how
-/// far it is in from the window's top to how far from its side.
+/// far it is in from the window's top to how far from its side. Never less than the closed bar's top (closed_bar_top
+/// window points, at the zoom drawn) with its padding, so a zoomed-out window's buttons stay clear of it.
 fn comma_band_under() -> Double {
-  sf::wide_bar_h() + comma_under_bar
+  sf::dmax(sf::wide_bar_h() + comma_under_bar, ui::window_points_to_content_now(closed_bar_top) + rail_closed_pad)
 }
 
 ///|
@@ -393,6 +415,33 @@ fn comma_tape_brand() -> Double {
     sf::tape_bar_over() + sf::wide_bar_h() + comma_under_bar - band_new_top
   } else {
     tape_keys_line() - band_new_top - sf::band_row_h() / 2.0
+  }
+}
+
+///|
+/// How far under the window's top the rail's first place stands beside the system's window buttons at its left
+/// (macOS's inset titlebar), off Comma's look: clear of them (rail_top_inset, rail_gap), and of the closed bar's top
+/// (closed_bar_top window points) with its padding, at the zoom the frame is drawn at (followed). The closed bar's top
+/// is worked back from it (closed_bar_above), so its first place stands where the open rail's does.
+fn rail_keys_under() -> Double {
+  sf::dmax(rail_top_inset + rail_gap, ui::window_points_to_content_now(closed_bar_top) + rail_closed_pad)
+}
+
+///|
+/// Where the closed bar's top stands under the window's top (its padding, rail_closed_pad, then its first place): the
+/// open rail's first place less that padding, so the first place does not move as the sidebar folds, in Comma's look
+/// and out of it. Beside the window's buttons that is at least closed_bar_top window points at every zoom (rail_keys_under,
+/// comma_band_under); without them, the bar's own gap from the window's edge; beside the system's tabs, as it has always
+/// stood.
+fn closed_bar_above() -> Double {
+  if !ui::window_keys_left() {
+    bar_in_now()
+  } else if sf::native_on() {
+    closed_bar_top
+  } else if sf::comma_look_now() {
+    comma_band_under() - rail_closed_pad
+  } else {
+    rail_keys_under() - rail_closed_pad
   }
 }
 
@@ -531,7 +580,7 @@ pub fn apart_ground() -> Int64 {
 
 ///|
 /// The closed bar's resting ground (matches the page's theme background so the folded rail blends in)
-/// and the solid fallback when the peeking glass drawer runs under `MBUI_GLASS=solid`.
+/// and the solid fallback when the peeking glass drawer runs under `INVAR_GLASS=solid`.
 pub fn closed_ground() -> Int64 {
   sf::theme().p.bg
 }
@@ -566,20 +615,37 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
       return
     }
     "board" => board_go(src, w)
-    "chats" | "mine" | "watching" | "hidden" => {
+    "chats" | "all" | "mine" | "watching" | "hidden" => {
       // (from the board: the list again, the chat open as 看板 was gone to put back beside it: board_kept_chat)
       let from_board = sfbase::board_on_of(src, w.id)
       if from_board {
         sfbase::board_set(src, false)
       }
-      // its list in the sidebar: 对话 all of them, the others theirs
-      let f = if place == "chats" { "all" } else { place }
-      if sfbase::filter_of(src, w.id) != f {
-        sfbase::app.filters.put(w.id, f)
-        // (kept once, whichever build asked: Ctx::tell)
-        tell("rail/list-filter", fn() {
-          (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(w.id, codec::Json::String(f))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
-        })
+      // Picking a specific scope ("all"/"mine"/"watching"/"hidden") updates listFilter; returning to the
+      // "chats" rail entry preserves the workspace's remembered filter unless that scope is its own rail item.
+      // (where the workspace's lists are the person's own alone, 全部 is 我参与的: sfbase::filter_base)
+      let base = sfbase::filter_base(w.id)
+      let set_scope : Option[String] = match place {
+        "all" => Some(base)
+        "mine" | "watching" | "hidden" => Some(place)
+        _ => {
+          let cur = sfbase::filter_of(src, w.id)
+          if cur != base && lit_place() == "chats" && !sfbase::app.nav.pages().contains(.Archived) && rail_items(src, w.id).contains(cur) {
+            Some(base)
+          } else {
+            Option::None
+          }
+        }
+      }
+      match set_scope {
+        Some(f) if sfbase::filter_of(src, w.id) != f => {
+          sfbase::app.filters.put(w.id, f)
+          // (kept once, whichever build asked: Ctx::tell)
+          tell("rail/list-filter", fn() {
+            (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(w.id, codec::Json::String(f))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
+          })
+        }
+        _ => ()
       }
       // the chats again: the chat last open stays open beside the list
       if from_board && board_back_to_chat(w) {
@@ -606,7 +672,8 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
   // target_serial unset and let bar_wide_matches("archive", Archived | Chat) complete the timing (minor edge:
   // opening an unrelated Chat via Cmd+K during the wait window would also match); 待处理 lands its first alike.
   let target_serial = if (top is sfbase::Page::Home && place != "board") || top is sfbase::Page::Archived || (place == "attention" && sfbase::inbox_on(src)) { None } else { Some(sfbase::app.nav.top_stay().0) }
-  sfbase::bar_placed_wide(from, place, target_serial?=target_serial)
+  let dest = if place == "all" { "chats" } else { place }
+  sfbase::bar_placed_wide(from, dest, target_serial?=target_serial)
 }
 
 ///|
@@ -637,7 +704,7 @@ fn rail_in_view(src : sfbase::Source, w : sfbase::Workspace) -> String {
     return ""
   }
   let in_view = if lit == "chats" {
-    list_place(list_mode(src, w))
+    rail_list_place(src, w)
   } else if rail_places(src).contains(lit) {
     lit
   } else {
@@ -683,6 +750,15 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
     }
     _ => "server"
   }
+}
+
+///|
+/// A place's icon as its key draws it: in Comma's look its filled one while the place is the one shown (`on`, Comma's
+/// LeftRail's selected item), where the icons have one (`<name>-fill`); its outline otherwise. `on` is read in Comma's
+/// look alone, so still.fail's keys draw nothing again as the page changes.
+fn rail_glyph(src : sfbase::Source, place : String, on : () -> Bool) -> String {
+  let name = rail_icon(src, place)
+  if sf::comma_look() && on() && sf::icon_numbers(name + "-fill") is Some(_) { name + "-fill" } else { name }
 }
 
 ///|
@@ -794,8 +870,19 @@ fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
 fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   // (a plugin's applet is no place the core keeps: it stands where the rail_items puts it)
   let rest = collections::arr_filter(rail_own(items), fn(i) { i != "board" })
+  // (a place kept where it stood while rail_items leaves it out: 我参与的 while the workspace's lists are the person's
+  // own alone, a feature its org hides from the person; the rail changed meanwhile must not take it away for when it
+  // shows again)
+  let kept = words_in(settings::items(rail_of(src, ws), "items"))
+  for idx in 0..<kept.length() {
+    let p = kept[idx]
+    if !rest.contains(p) && p != "board" && !p.starts_with("plugin:") && !rail_place_allowed(ws, p) {
+      collections::arr_insert(rest, if idx <= rest.length() { idx } else { rest.length() }, p)
+    }
+  }
   let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(ws, codec::Json::Array(collections::arr_map(rest, fn(i) { codec::Json::String(i) })))]; collections::ordered_map_from_array(pairs) })))])
-  if sfbase::board_feature.get() {
+  // (看板's place kept as it was while the workspace's org hides it: the rail moved meanwhile never closes it)
+  if sfbase::board_feature.get() && sfbase::workspace_feature_allowed(ws, "board") {
     let at = match collections::arr_search_by(items, fn(i) { i == "board" }) {
       Some(i) if i == board_rail_default(rest) => codec::Json::Null
       Some(i) => codec::Json::String(i.to_string())

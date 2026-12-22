@@ -9,9 +9,10 @@ pub fn BrowserUse::idle_seconds(self : BrowserUse) -> Int64 {
 // The end its grant has now (another given it since, or renewed: grant_manage.pion), where it is still held.
 pub fn VaultDoor::browser_use_until(self : VaultDoor, use : BrowserUse) -> Option[Int64] {
   if use.use.locked {
-    let entries = self.actor.held.lock()
-    let found = match entries.get(held_key(use.caller.workspace, use.use.id)) { Some(Granted(_, until, _)) => Some(until); _ => None }
-    self.actor.held.unlock()
+    let found = self.actor.held.with_lock(fn(entries) {
+      let found = match entries.get(held_key(use.caller.workspace, use.use.id)) { Some(Granted(_, until, _)) => Some(until); _ => None }
+      found
+    })
     return found
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return None }

@@ -12,7 +12,7 @@ import "station_rules_bridge"
 
 // ── Trusted release signing keys (`shared/release-keys.ts`) ──
 
-pub let RELEASE_KEYS : Array[String] = [
+pub let RELEASE_KEYS : ImmArray[String] = [
   "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
   "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
 ]
@@ -158,13 +158,15 @@ fn is_all_digits(s : String) -> Bool {
 }
 
 fn parse_nonneg_i64(s : String) -> Option[Int64] {
-  if !is_all_digits(s) || s.length() > 16 {
+  if !is_all_digits(s) {
     return None
   }
   let mut acc = 0L
   let mut i = 0
   while i < s.length() {
-    acc = acc * 10L + ((s.code_unit_at(i) & 0xFF) - 48).to_int64()
+    let d = ((s.code_unit_at(i) & 0xFF) - 48).to_int64()
+    if acc > (UNTIL_SAFE_MOST - d) / 10L { return None }
+    acc = acc * 10L + d
     i = i + 1
   }
   Some(acc)
@@ -840,7 +842,7 @@ pub fn parse_wait_condition(raw : base_codec::Json) -> Option[WaitCondition] {
   let kind = cli_json_str(base_codec::json_get(raw, "kind"), "")
   if kind == "pr" || kind == "fix" {
     match cli_json_i64(base_codec::json_get(raw, "value")) {
-      Some(n) => if n > 0L {
+      Some(n) => if n > 0L && n <= UNTIL_SAFE_MOST {
         return Some(if kind == "pr" { WaitCondition::Pr(n) } else { WaitCondition::Fix(n) })
       }
       None => ()

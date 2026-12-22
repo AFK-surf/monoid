@@ -1,7 +1,7 @@
 // What a station's kept parts ask SQLite again on one account with several stations, on real SQLite (`sqlite_shell`):
-// `store::station_part_source` holds each kept part under its station's overview row and part row generations, so
-// another station's writes ask nothing again, its own write, a direct write, a rollback and a lost deferred commit
-// each ask once, and a missing part is asked every time; a station's part revisions are read again only once its own
+// `store::station_part_source` holds each kept part under what its station's overview triggers may have written and
+// its own column's generation, so another station's writes ask nothing again, its own write asks once the columns it
+// set alone, a direct write, a rollback and a lost deferred commit each ask once, and a missing part is asked every time; a station's part revisions are read again only once its own
 // rows may have moved, never for another station's projection or a projection write that changed no row.
 
 import "base_codec"
@@ -87,8 +87,8 @@ fn rpg_columns() -> Array[(String, Option[String], String)] {
     ("chat", None, "SELECT chat IS NOT NULL, chat FROM station_part WHERE"),
     ("part", None, "SELECT part IS NOT NULL, part FROM station_part WHERE"),
     ("row", None, "SELECT row IS NOT NULL, row FROM station_part WHERE"),
-    ("profiled", None, "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles WHERE"),
-    ("profiles", Some("p1"), "SELECT profiles IS NOT NULL, profiles -> ?2 FROM station_part_profiles WHERE"),
+    ("profiled", None, "SELECT profiled IS NOT NULL, profiled"),
+    ("profiles", Some("p1"), "SELECT profiles IS NOT NULL, profiles -> ?2"),
   ]
 }
 
@@ -140,10 +140,11 @@ test "real SQLite: kept parts are asked once a station, kept across another stat
   rpg_patch(b, [("automaticDecisions", base_codec::json_bool(true))])
   rpg_tell(b, "overview", rpg_doc("b", ["U9", "U8"], true))
   steps.expect("A after B's projection writes", rpg_read_all(sh, db, RPG_A), 0)
-  steps.expect("B after its own projection writes", rpg_read_all(sh, db, RPG_B), n)
-  // A's own projection written: A once a part, B nothing.
+  // (its Slack users and decisions moved: of the parts read here only `part` and `chat` are made of them)
+  steps.expect("B after its own projection writes", rpg_read_all(sh, db, RPG_B), 2)
+  // A's own projection written: A once each part its Slack users make (`part`, `chat`), B nothing.
   rpg_patch(a, [("slackUsers", base_codec::json_arr([base_codec::json_str("U1"), base_codec::json_str("U2")]))])
-  steps.expect("A after its own projection write", rpg_read_all(sh, db, RPG_A), n)
+  steps.expect("A after its own projection write", rpg_read_all(sh, db, RPG_A), 2)
   steps.check(rpg_chat(db, RPG_A).contains("U2"), "A's new chat part read")
   steps.expect("B after A's projection write", rpg_read_all(sh, db, RPG_B), 0)
   // A direct write to A's part, then to A's station row: each asked again once, the new value read.

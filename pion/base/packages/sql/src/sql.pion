@@ -38,12 +38,16 @@ pub struct Sql {
   mut occupied : Option[Int64]
   mut bin_supported : Bool
   mut closed : Bool
+  mut soon_dirty_bytes : Int64
+  mut soon_dirty_writes : Int64
   mut soon_open : Bool
   mut soon_deadline_ms : Option[Int64]
   mut soon_ready : Option[Array[Bool]]
   mut soon_commits : Int64
   mut soon_losses : Int64
   mut savepoint_seq : Int64
+  savepoint_owners : Array[Int64]
+  savepoint_undo : Array[(Int, () -> Unit)]
   mut savepoint_depth : Int
   mut in_soon_depth : Int
   mut cancel_soon : Option[() -> Unit]
@@ -65,16 +69,42 @@ pub struct Sql {
   /// `PRAGMA wal_checkpoint(PASSIVE)` has to give back, so a WAL left to grow is never written whole in a turn a
   /// person waits on. Never counted on a temporary or read-only handle.
   mut wal_dirty_writes : Int64
+  /// What those writes put in the WAL, at least: each write's text and blob parameters or `WAL_ROW_BYTES` a row it changed,
+  /// whichever is more (an `exec`'s statement text, a row). Bulk writes (many rows, a large payload) fill the WAL in few
+  /// statements. A handle opened on a large WAL left by a process that ended without checkpointing starts with
+  /// `WAL_INHERITED_SEED_BYTES` owed. Cleared and never counted as `wal_dirty_writes` is.
+  mut wal_dirty_bytes : Int64
+  /// Per-bucket `workspace_pref` write attribution (`bucket -> (rows, bound_bytes)`), connection-scoped and drained
+  /// by `store::take_pref_writes` when emitting `core.held`.
+  pub pref_writes : Map[String, (Int, Int64)]
 }
 
+/// The least a row a write changes puts in the WAL: its page's share of a 4 KB page.
+pub let WAL_ROW_BYTES : Int64 = 512L
+
+/// A WAL file this large on disk as the database opens may hold frames a process that ended never checkpointed.
+pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
+
+/// What such a handle starts owing: enough for one quiet checkpoint when the app is next idle or hidden, never one at
+/// once on a cold start.
+pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
+
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_dirty_bytes: 0L, soon_dirty_writes: 0L, soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new() }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
+/// Only the driver's own open samples the WAL file, once: no statement or commit looks at it after.
 fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
   match r {
-    Ok(id) => SqlResult::Ok(Sql::made(sh, id, temporary, true))
+    Ok(id) => {
+      let db = Sql::made(sh, id, temporary, true)
+      if !temporary {
+        let f = the_driver().open_wal_bytes
+        if f(id) >= WAL_INHERITED_MIN_BYTES { db.wal_dirty_bytes = WAL_INHERITED_SEED_BYTES }
+      }
+      SqlResult::Ok(db)
+    }
     Err(e) => SqlResult::Err(e)
   }
 }
@@ -302,6 +332,14 @@ fn sql_index_definition(s : String) -> Bool {
   depth == 0 && !quoted
 }
 
+/// Invalidate readers when a deferred row becomes visible, before its physical write.
+pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
+  self.generation += 1L
+  let old = self.table_gens.get(table).unwrap_or(0L)
+  self.table_gens.set(table, old + 1L)
+  self.any_table_gen + old
+}
+
 fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
   if is_exec {
     if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") {
@@ -326,15 +364,54 @@ pub fn Sql::wal_dirty_writes(self : Sql) -> Int64 {
   self.wal_dirty_writes
 }
 
+/// What the writes counted since the WAL was last checkpointed put in it, at least (`wal_dirty_bytes`).
+pub fn Sql::wal_dirty_bytes(self : Sql) -> Int64 {
+  self.wal_dirty_bytes
+}
+
 /// A checkpoint gave the WAL back: nothing written since is left in it.
 pub fn Sql::clear_wal_dirty_writes(self : Sql) -> Unit {
   self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
 }
 
-fn Sql::note_wal_write(self : Sql) -> Unit {
+/// A write that changed `changed` rows (0: unknown, taken as one) with `payload` bytes of text and blobs.
+fn Sql::note_wal_write(self : Sql, changed : Int, payload : Int64) -> Unit {
+  if self.soon_open {
+    self.soon_dirty_writes += 1L
+    self.soon_dirty_bytes += payload
+  }
   if !self.temporary && !self.read_only {
     self.wal_dirty_writes += 1L
+    let rows = (if changed > 0 { changed } else { 1 }).to_int64() * WAL_ROW_BYTES
+    self.wal_dirty_bytes += if payload > rows { payload } else { rows }
   }
+}
+
+/// The text and blob bytes of parameters given as JSON (UTF-16 units of text; a blob is an array of numbers).
+fn json_payload_bytes(params : Array[base_codec::Json]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      base_codec::Json::Str(s) => n += s.length().to_int64()
+      base_codec::Json::Arr(xs) => n += xs.length().to_int64()
+      _ => ()
+    }
+  }
+  n
+}
+
+/// The text and blob bytes of typed parameters.
+fn typed_payload_bytes(params : Array[SqlParam]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      SqlParam::Text(s) => n += s.length().to_int64()
+      SqlParam::Blob(b) => n += b.length().to_int64()
+      _ => ()
+    }
+  }
+  n
 }
 
 /// A transaction's own boundary: it writes no page of its own.
@@ -455,6 +532,11 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   if self.read_only {
     return SqlResult::Ok(())
   }
+  // Both in_soon_tx and a lazy Burst can start or abandon the batch.
+  if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" {
+    self.soon_dirty_writes = 0L
+    self.soon_dirty_bytes = 0L
+  }
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
@@ -478,7 +560,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
-      if !sql_tx_control(sql) { self.note_wal_write() }
+      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
     }
   }
@@ -533,13 +615,20 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
       let changed = n.to_int()
-      if changed > 0 { self.note_wal_write() }
+      if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
       SqlResult::Ok(changed)
     }
     shell::AskResult::Ok(_) => {
-      self.note_wal_write()
+      self.note_wal_write(0, payload_of(params, typed))
       SqlResult::Ok(0)
     }
+  }
+}
+
+fn payload_of(params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> Int64 {
+  match typed {
+    Some(p) => typed_payload_bytes(p)
+    None => json_payload_bytes(params)
   }
 }
 
@@ -668,7 +757,11 @@ pub fn Sql::close(self : Sql) -> Unit {
   }
   let _ = self.flush_soon()
   self.closed = true
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.savepoint_undo.clear()
   self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
   self.soon_before_commit.clear()
   self.on_failure = None
   self.on_write = None
@@ -797,5 +890,56 @@ pub fn col_bool(row : Array[base_codec::Json], i : Int) -> Bool {
     base_codec::Json::Num(n, _) => n != 0.0
     base_codec::Json::Bool(true) => true
     _ => false
+  }
+}
+
+fn Sql::find_savepoint_owner(self : Sql, id : Int64) -> Int {
+  if id <= 0L { return -1 }
+  let mut i = self.savepoint_owners.length()
+  while i > 0 {
+    i -= 1
+    if self.savepoint_owners[i] == id {
+      return i
+    }
+  }
+  -1
+}
+
+fn Sql::truncate_savepoint_owners(self : Sql, new_len : Int) -> Unit {
+  let target = if new_len < 0 { 0 } else { new_len }
+  while self.savepoint_owners.length() > target {
+    let _ = self.savepoint_owners.pop()
+  }
+  self.savepoint_depth = self.savepoint_owners.length()
+}
+
+/// Restore connection-local state if the currently open savepoint rolls back.
+pub fn Sql::on_savepoint_rollback(self : Sql, cb : () -> Unit) -> Unit {
+  if self.savepoint_depth > 0 {
+    self.savepoint_undo.push((self.savepoint_depth, cb))
+  }
+}
+
+fn Sql::promote_savepoint_undo(self : Sql, released : Int) -> Unit {
+  if self.savepoint_undo.length() == 0 { return }
+  if released <= 1 {
+    self.savepoint_undo.clear()
+    return
+  }
+  let mut i = self.savepoint_undo.length()
+  while i > 0 {
+    i -= 1
+    let (depth, cb) = self.savepoint_undo[i]
+    if depth < released { break }
+    self.savepoint_undo[i] = (released - 1, cb)
+  }
+}
+
+fn Sql::run_savepoint_undo(self : Sql, rolled : Int) -> Unit {
+  while self.savepoint_undo.length() > 0 {
+    let (depth, cb) = self.savepoint_undo[self.savepoint_undo.length() - 1]
+    if depth < rolled { break }
+    let _ = self.savepoint_undo.pop()
+    cb()
   }
 }

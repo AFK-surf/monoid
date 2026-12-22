@@ -11,7 +11,7 @@ import "station_common"
 import "station_sys"
 
 fn hp_test_dir(tag : String) -> String {
-  let dir = "/tmp/stillfail-hp-parity-" + tag + "-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-hp-parity-" + tag + "-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["heap.request", "heap.answer"] {
     let _ = station_sys::unlink(dir + "/" + f)
@@ -54,7 +54,8 @@ fn hp_snapshots(dir : String) -> Array[String] {
   out
 }
 
-test "parity(heap): heap_request_at writes 0600 snapshot, keeps only latest, samples 0 times when idle, and never unlinks valid snapshot on error" {
+test "parity(heap): heap_request_at writes 0600 snapshot, keeps only latest, samples 0 times when idle, and never unlinks valid snapshot on error" (w : World) {
+  station_sys::set_world(w)
   let dir = hp_test_dir("basic")
   let mut sample_calls = 0
   let sample = fn() -> (Int64, Int) {
@@ -139,7 +140,8 @@ test "parity(heap): heap_request_at writes 0600 snapshot, keeps only latest, sam
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(heap): real supervise_loop_with handles pre-watch request, EMFILE watch=-1, mid-run watch failure (close once + heartbeat fallback), and stop" {
+test "parity(heap): real supervise_loop_with handles pre-watch request, EMFILE watch=-1, mid-run watch failure (close once + heartbeat fallback), and stop" (w : World) {
+  station_sys::set_world(w)
   // Part A: EMFILE watch=-1 + pre-watch heap.request answered on startup.
   let dir_a = hp_test_dir("sup-emfile")
   let _ = station_sys::write_file_atomic(dir_a + "/heap.request", "77".to_bytes())

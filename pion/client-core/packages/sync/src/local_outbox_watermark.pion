@@ -1,0 +1,85 @@
+import "base_codec"
+import "store"
+
+pub enum OverlayDomain {
+  Marks
+  Shared
+}
+
+fn overlay_reconcile_domain(ov : ChangingOverlay) -> OverlayDomain {
+  match ov.op_kind {
+    "chat.pin" | "pin" | "chat.hide" | "hide" | "chat.mute" | "mute" | "chat.keep" | "keep" | "decision.dismiss" => Marks
+    _ => Shared
+  }
+}
+
+fn overlay_done_json(ov : ChangingOverlay) -> base_codec::Json {
+  let fields = [("rev", base_codec::json_int(ov.done_rev.unwrap_or(0)))]
+  if let Some(id) = ov.done_watermark { fields.push(("at", base_codec::json_str(id))) }
+  base_codec::json_obj(fields)
+}
+
+fn valid_watermark(value : Option[String]) -> Option[String] {
+  match value {
+    Some(id) if store::cursor_valid(id) => Some(id)
+    _ => None
+  }
+}
+
+fn LocalOutbox::already_committed(self : LocalOutbox, st : String, id : String) -> Bool {
+  match self.committed_cursors.get(st) {
+    Some(cur) => store::cursor_up_to(id, cur)
+    None => false
+  }
+}
+
+fn same_overlay_field(a : ChangingOverlay, b : ChangingOverlay) -> Bool {
+  if a.decision_seq != b.decision_seq { return false }
+  if a.lane_key == b.lane_key { return true }
+  let aliases = (a.is_restore || is_archive_overlay(a)) && (b.is_restore || is_archive_overlay(b)) ||
+  (is_rename_kind(a.op_kind) && is_rename_kind(b.op_kind)) || a.op_kind == b.op_kind
+  aliases && ((a.resolved_thread.is_some() && a.resolved_thread == b.resolved_thread) ||
+    (a.resolved_session.is_some() && a.resolved_session == b.resolved_session) ||
+    (a.chat_id != "" && a.chat_id == b.chat_id))
+}
+
+fn LocalOutbox::forget_restored_row(self : LocalOutbox, ov : ChangingOverlay) -> Unit {
+  if ov.is_restore {
+    self.remove_archive_row(archive_row_key(ov.station, ov.resolved_thread, ov.resolved_session, ov.chat_id))
+  }
+}
+
+fn LocalOutbox::seed_committed_cursor(self : LocalOutbox, st : String, id : String) -> Unit {
+  if !self.committed_cursors.contains(st) { self.settle_event_cursor(st, id) }
+}
+
+fn LocalOutbox::settle_event_cursor(self : LocalOutbox, st : String, id : String) -> Unit {
+  if self.committed_cursors.get(st) == Some(id) || !store::cursor_valid(id) { return }
+  if let Some(prev) = self.committed_cursors.get(st) {
+    if store::cursor_up_to(id, prev) { return }
+  }
+  self.committed_cursors.set(st, id)
+  if self.overlays_at.first(st).is_none() { return }
+  let drop_ids : Array[Int] = []
+  for ov in self.overlays_at.values(st) {
+    if let Some(wm) = ov.done_watermark {
+      if ov.done && store::cursor_up_to(wm, id) { drop_ids.push(ov.op_id) }
+    }
+  }
+  self.drop_completed_overlays(st, drop_ids)
+}
+
+// Only a whole read begun after the ACK proves that this field is current across a change of run.
+fn LocalOutbox::settle_reconciled(self : LocalOutbox, st : String, domain : OverlayDomain, start_epoch : Int) -> Unit {
+  let drop_ids : Array[Int] = []
+  for ov in self.overlays_at.values(st) {
+    if !ov.done || start_epoch < ov.done_reconcile_epoch { continue }
+    let confirmed = if ov.done_watermark.is_some() {
+      overlay_reconcile_domain(ov) == domain
+    } else {
+      domain == OverlayDomain::Shared && (is_archive_overlay(ov) || (is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, st, ov)))
+    }
+    if confirmed { drop_ids.push(ov.op_id) }
+  }
+  self.drop_completed_overlays(st, drop_ids)
+}

@@ -5,7 +5,7 @@
 // it waits a minute before it connects again; a socket that holds a heartbeat ends it (not its open: the other would
 // replace it a moment later).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -351,4 +351,54 @@ test("the station retires its presence before it carries or stops anything (main
   assert.ok(stop.indexOf("retire(false)") >= 0 && stop.indexOf("retire(false)") < stop.indexOf("Fiber.interrupt(fiber)"), "stop retires before the interrupt");
   assert.match(main, /retire = \(handover\) => plane\.retirePresence\(handover\);/);
   assert.doesNotMatch(main, /SubscriptionRef\.set\(up,\s*false\)/);
+});
+
+test("dark wake publishes offline, then reconnects without advancing the clock", async (t) => {
+  const fake = new FakeControlPlane({ provider: "stillfail" });
+  const origin = await fake.start();
+  const data = mkdtempSync(join(tmpdir(), "presence-dark-wake-"));
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await enroll(data, origin, "tok", "stillfail");
+  } finally {
+    console.log = quiet;
+  }
+  const state = new Cloud(data);
+  const key = loadKey(data);
+  const up = Effect.runSync(SubscriptionRef.make(true));
+  const paused = Effect.runSync(SubscriptionRef.make(false));
+  const plane = makeControlPlane({ state, changes: Stream.never, key, up, paused });
+  const time = testClock();
+  mkdirSync(join(data, "run"), { recursive: true });
+  const changes = watch(join(data, "run"), { persistent: false });
+  const path = join(data, "run", "presence.json");
+  const published = (online: boolean) => new Promise<void>((resolve) => {
+    const check = () => {
+      if (!existsSync(path) || JSON.parse(readFileSync(path, "utf8")).online !== online) return;
+      changes.off("change", check);
+      resolve();
+    };
+    changes.on("change", check);
+    check();
+  });
+  const fiber = Effect.runFork(plane.presence.pipe(Effect.provideService(Clock.Clock, time.clock)));
+  t.after(async () => {
+    changes.close();
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await time.close();
+    state.close();
+    await fake.close();
+    rmSync(data, { recursive: true, force: true });
+  });
+  await Promise.all([fake.when(() => fake.sockets.length === 1), published(true)]);
+  await Effect.runPromise(SubscriptionRef.set(paused, true));
+  await Promise.all([fake.when(() => fake.sockets[0]!.readyState === 3), published(false)]);
+  const status = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(status.error, "station paused during macOS dark wake");
+  assert.ok(!status.conflict);
+  await time.adjust(CONFLICT_BACKOFF_MS);
+  assert.equal(fake.sockets.length, 1);
+  await Effect.runPromise(SubscriptionRef.set(paused, false));
+  await fake.when(() => fake.sockets.length === 2);
 });

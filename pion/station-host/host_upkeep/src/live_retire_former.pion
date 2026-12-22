@@ -5,7 +5,8 @@ import "station_replica"
 import "station_sys"
 
 fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::S3Client, ws : String, owner : String,
-  backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false }) -> Result[Unit,String] {
+  backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false },
+  sink : Option[station_replica::ReplicaSink] = None) -> Result[Unit,String] {
   let outcome = match station_sys::read_file_strict(data+"/replica/restored.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => return Ok(()) }
     Err(_) => return Ok(())
@@ -15,6 +16,9 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
   match jget(outcome,"missing") { Num(n,_) if n == 0.0 => (); _ => return Ok(()) }
   let source = jget(outcome,"liveSource")
   let target = client.target
+  if target.kind == "broker" && sink.is_none() {
+    return Err("Cloud Broker target requires a ReplicaSink for former Live retirement")
+  }
   let binding = delete_target_scope(target)
   let origin = jstr(source,"origin")
   let gen = jstr(source,"gen")
@@ -32,13 +36,18 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
     let access = catalog_access(db,target,ws,origin,owner,formerly,backup)?
     match access.pin { Some(pin) if pin.owner == owner => (); _ => return Ok(false) }
     // This operation cannot claim an origin. It needs the already installed fence.
-    let cat = Catalog::open(client,ws,origin,Some(CatalogAccess::{..access,formerly:false}))?
+    let cat = Catalog::open(client,ws,origin,Some(CatalogAccess::{..access,formerly:false}),sink=sink)?
     let view = LiveView::new(client,ws,origin,cat)?
     let heads = view.all_heads()?
     let mut legacy = false
     for g in heads.keys() {
       if g != gen && gen_made(g) >= gen_made(gen) { return Ok(false) }
       if heads[g].legacy { legacy = true }
+      if !target.include_attachments {
+        let old = heads[g].head
+        let light = old.light()
+        for h in old.files.keys() { if light.get(h) != old.files.get(h) { return Ok(false) } }
+      }
       if !target.include_transcripts && heads[g].chunks.length() > 0 { return Ok(false) }
     }
     match heads.get(gen) {
@@ -60,7 +69,7 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
         for name in live_head_objects(heads)?.keys() { cat.retire(name)? }
         for name in refs.legacy.keys() { if name.starts_with(view.base) { cat.retire_legacy(name)? } }
         let check_legacy = if legacy { Some(fn() -> Result[Unit,String] {
-          let current = Catalog::open(client,ws,origin,None)?
+          let current = Catalog::open(client,ws,origin,None,sink=sink)?
           let live = LiveView::new(client,ws,origin,current)?
           let fresh = live.generations()?
           if live_revision(current) != live_revision(cat) || fresh.length() != heads.length() { return Err("The former Live catalog changed") }

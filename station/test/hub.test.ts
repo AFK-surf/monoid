@@ -2197,6 +2197,33 @@ test("claude auth's retry budget and whom the turn is for survive a handover", a
   await r.close();
 });
 
+test("a session the CMFT runtime owes a reopen is handed over stale and restart; none named, none said", async () => {
+  const r = new Rig();
+  await r.accept(message());
+  await settle();
+  const asked: string[] = [];
+  r.hub.setHandoverReopen((key) => {
+    asked.push(key);
+    return true;
+  });
+  const handed = await r.hub.handOver();
+  const live = handed.sessions.filter((s) => s.agent !== null);
+  assert.ok(live.length > 0, "a process handed over");
+  for (const s of live) {
+    assert.equal(s.stale, true, s.key);
+    assert.equal(s.restart, true, s.key);
+  }
+  for (const s of handed.sessions.filter((s) => s.agent === null)) assert.notEqual(s.stale, true, `${s.key}: no process, nothing said`);
+  assert.ok(asked.length > 0);
+  await r.close();
+  const plain = new Rig();
+  await plain.accept(message());
+  await settle();
+  const none = await plain.hub.handOver();
+  assert.ok(none.sessions.every((s) => s.stale !== true), "no reader: nothing said");
+  await plain.close();
+});
+
 test("messages that arrive while a turn cannot take them go in the next turn", async () => {
   const r = new Rig();
   const m = message();
@@ -3858,17 +3885,11 @@ test("a chat of its own restored after its agent was archived brings its agent b
   await r.close();
 });
 
-test("where only what the archive review recommended is archived on its own, an idle chat waits for its recommendation", async () => {
+test("a config.json from before the archive review went still archives an idle chat by its idle days alone", async () => {
   const r = new Rig();
   const later = Date.now() + 3 * 86_400_000;
-  const [key, thread] = await newSession(r.hub, chat());
-  r.edit((raw: any) => { raw.autoArchiveReviewed = true; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "the review is off: nothing goes");
-  r.edit((raw: any) => { raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "not recommended yet");
-  r.store.suggestArchive(key, thread.id, r.store.lastEntry(thread.id));
+  const [key] = await newSession(r.hub, chat());
+  r.edit((raw: any) => { raw.autoArchiveReviewed = true; raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
   autoArchive(r.hub, later);
   assert.equal(r.session(key).archivedBy, AUTO);
   await settle();
@@ -6725,4 +6746,48 @@ test("initial account fallback before any runtime process opens stays silent; mi
   } finally {
     await r.close();
   }
+});
+
+test("a new chat's first message, given while its process still opens, keeps the station at work until its turn ends", async () => {
+  // (a serverless station sleeps only while no session is at work: agents.ts `busy`; on beta the station slept here and
+  // its first message waited on it asleep, with nothing to wake it)
+  const r = new Rig({ maxNudges: 0 });
+  let entered: () => void = () => {};
+  let release: () => void = () => {};
+  const opening = new Promise<void>((ok) => { entered = ok; });
+  r.claude.openGate = () => { entered(); return new Promise<void>((ok) => { release = ok; }); };
+  // The app's new chat: made, warmed ahead of its message (`POST /chats`), then the message.
+  const [key, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "Ada@X.com" });
+  void r.hub.warm(key);
+  await opening;
+  assert.ok(r.hub.atWork(), "a process opening ahead of a message is work");
+  sayIn(r.hub, thread.id, "Ada@X.com", "hello");
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(r.hub.atWork(), "the message waiting on the opening process is work");
+  r.claude.openGate = undefined;
+  release();
+  await settle();
+  const session = r.claude.last();
+  assert.ok(session.prompts[0]!.includes("hello"));
+  assert.ok(r.hub.atWork(), "its turn runs");
+  session.complete();
+  await settle();
+  assert.equal(r.hub.processState(key), "warm");
+  assert.ok(!r.hub.atWork(), "idle again once the turn ended, the process kept warm");
+  await r.close();
+});
+
+test("a message whose process failed to start is left for a person and keeps no serverless station at work", async () => {
+  // (a start that failed settles its task; only the message stays, which a person answers: agents.ts `busy`)
+  const r = new Rig({ maxNudges: 0 });
+  r.claude.refuses = "the account cannot start";
+  const m = message({ text: "left for a person" });
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(!r.hub.atWork(), "a failed start is no work the station waits on");
+  await r.close();
 });

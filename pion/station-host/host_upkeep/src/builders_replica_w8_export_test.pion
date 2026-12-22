@@ -12,6 +12,7 @@ import "js_json"
 import "sql_db"
 import "sqlite_ffi"
 import "station_sys"
+import "host_shim"
 
 let RW8_PER_ROW : Array[String] = [
   "SELECT d FROM digests WHERE ws = ? AND k = ?",
@@ -84,7 +85,7 @@ fn rw8_restart_pass(root : String, chats : Int, tag : String) -> (Map[String, In
     db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 0..<chats {
         let key = "chat:" + i.to_string()
-        let tid = rw3_insert_chat(d, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 2)
+        let tid = rw3_insert_chat_in(d, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 2)
         let _ = d.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'cc',1,'claude')", [base_codec::json_str(key), base_codec::json_str("rt-" + i.to_string())])
         let _ = d.run("INSERT INTO reads(viewer,thread,n,at) VALUES('lin@example.com',?1,1,10)", [sql_db::int64_to_json(tid)])
         let _ = d.run("INSERT INTO pins(viewer,session,at) VALUES('lin@example.com',?1,11)", [base_codec::json_str(key)])
@@ -111,7 +112,8 @@ fn rw8_restart_pass(root : String, chats : Int, tag : String) -> (Map[String, In
   (by, total, rw3_jnum(p, "wrote").to_int())
 }
 
-test "w8 builders-replica: a restarted exporter reads what it asked row by row once, its statements not growing with the station" {
+test "w8 builders-replica: a restarted exporter reads what it asked row by row once, its statements not growing with the station" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w8-restart")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let (small_by, small_total, small_wrote) = rw8_restart_pass(root, 30, "chats-30")
@@ -128,7 +130,8 @@ test "w8 builders-replica: a restarted exporter reads what it asked row by row o
   host_native::release_shell()
 }
 
-test "w8 builders-replica: a restarted exporter after changes leaves export.db as one starting from nothing" {
+test "w8 builders-replica: a restarted exporter after changes leaves export.db as one starting from nothing" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w8-restart-changed")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -209,7 +212,8 @@ fn rw8_faults(raw : String) -> Option[builders_replica::TestFaults] {
   }
 }
 
-test "w8 builders-replica: a transcript budget ending in the first workspace looks at none after it, behind-cursor paths dropped or kept as before" {
+test "w8 builders-replica: a transcript budget ending in the first workspace looks at none after it, behind-cursor paths dropped or kept as before" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w8-lazy")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

@@ -185,13 +185,30 @@ fn ClientCore::moved_return_held(self : ClientCore, ws : String) -> Array[String
   }
 }
 
-/// The stations the state in force `st` names that have not said `moved-return` (`movedReturnStationsWaited`): an
-/// owner's return to a linear chain waits for them.
+/// The stations the state in force `st` names that have not said `moved-return` (`movedReturnStationsWaited`), or
+/// whose latest lock observation shows a refusal, `head: null`, or a foreign root: an owner's return to a linear chain
+/// waits for them.
 fn ClientCore::moved_return_stations_waited(self : ClientCore, ws : String, st : lock::LockState) -> Array[String] {
   let said = self.moved_return_held(ws)
+  let reads = self.lock_writes.reads.get(ws)
+  let held_genesis = self.held_genesis_of(ws)
   let out : Array[String] = []
   for id in st.stations.keys() {
-    if !said.contains(id) {
+    let observed_missing = match reads {
+      Some(p) => if p.refusals.get(id).is_some() {
+        true
+      } else if p.unreachable.get(id).unwrap_or(false) {
+        false
+      } else {
+        match p.heads.get(id) {
+          Some(None) => true
+          Some(Some(h)) => Some(h.genesis) != held_genesis
+          None => false
+        }
+      }
+      None => false
+    }
+    if !said.contains(id) || observed_missing {
       out.push(id)
     }
   }
@@ -441,6 +458,7 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
     unpinned
   }
   let serves = if base_codec::json_stringify(next) != base_codec::json_stringify(was) { Some(next) } else { None }
+  let tx_auth_epoch = self.auth.allocate_tx_auth_epoch()
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match store::put_workspace_pref_in_burst(b, ws, "lock", "{\"head\":null,\"entries\":[]}") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -459,12 +477,23 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
       None => ()
     }
     match store::delete_workspace_pref_in_burst(b, ws, "lockSafe") {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(())
   })
   match wrote {
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
+    }
     sql::SqlResult::Err(e) => {
       let msg = "failed to persist lock state: " + e.to_string()
       self.outbox.tell(CoreEvent::LockRejected(ws, msg))

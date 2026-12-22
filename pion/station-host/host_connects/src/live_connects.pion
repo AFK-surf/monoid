@@ -120,8 +120,12 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
       continue
     }
-    let ws = hc_ws_connect(ws_url.as_cstr(), 15000)
+    if host_runtime::cancelled(stop) { break }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let ws = ws_connect_cancel(ws_url, 15000, cancel_fd)
     if ws == 0L {
+      if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+      if host_runtime::cancelled(stop) { break }
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("ws connect failed"))
       sleep_cancellable(w, stop, backoff)
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
@@ -129,7 +133,6 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
     }
     backoff = 500L
     let bot_id = slack_bot_id_of(cfg.id)
-    let cancel_fd = host_runtime::subscribe(stop)
     let writer = SlackWsWriter::new(ws)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L)
     scope(w, fn(ws_scope : Scope) -> Unit {
@@ -208,10 +211,152 @@ pub fn start_live_connects(
   group_bridge : Option[GroupBridge] = None,
   group_shell : Option[GroupShellTransport] = None,
 ) -> Unit {
-  let running : Map[String, Worker] = Map::new()
-  let paused : Map[String, Bool] = Map::new()
-  let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
-  run_connects(w, s, data, handle, inbound, on_change, running, paused, Some(comma))
+  let started : Channel[Bool] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let kept : Map[String, Worker] = Map::new()
+    let held : Map[String, Bool] = Map::new()
+    let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
+    run_connects(w, s, data, handle, inbound, on_change, kept, held, Some(comma))
+    let _ = started.send(true)
+    // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
+    let reload = fn(wait_removed : Bool) -> Bool {
+      let mut all_stopped = true
+      let parsed_cfgs = match read_connects_config_path_strict(data) {
+        Ok(xs) => xs
+        Err(e) => {
+          io_eprintln(w, "connects: config.json unreadable during reload; keeping running workers: " + e)
+          return false
+        }
+      }
+      let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+        Ok(bs) => match base_codec::json_parse(bs.to_string()) {
+          Ok(j) => (
+            match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
+            match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
+          )
+          Err(_) => ("", "")
+        }
+        Err(_) => ("", "")
+      }
+      let fps : Map[String, String] = Map::new()
+      let blocked_reasons : Map[String, String] = Map::new()
+      for cfg in parsed_cfgs {
+        fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
+        if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+          match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
+            Some(why) => blocked_reasons.set(cfg.id, why)
+            None => ()
+          }
+        }
+      }
+      for id in kept.keys() {
+        let gone = !fps.contains(id)
+        let blocked = blocked_reasons.contains(id)
+        let changed = match (kept.get(id), fps.get(id)) {
+          // (a live worker whose run was ended meanwhile, as a disable written and undone before this reload, is not kept)
+          (Some(wk), Some(cur_fp)) => !held.contains(id) && (wk.fingerprint != cur_fp || (wk.ended.is_some() && host_runtime::cancelled(wk.stop)))
+          _ => false
+        }
+        if gone || changed || blocked {
+          if blocked {
+            io_eprintln(w, "connects: WARN stopping active local worker for " + id + ": " + blocked_reasons.get(id).unwrap_or("hub-hosted"))
+          }
+          match kept.get(id) {
+            Some(wk) => {
+              host_runtime::cancel(wk.stop)
+              if wait_removed || changed || blocked {
+                match wk.ended {
+                  Some(ch) => match ch.recv_timeout(5000L) { Ok(Some(_)) => (); _ => { all_stopped = false } }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+          let _ = kept.remove(id)
+          handle.unregister_channel(id)
+          if gone || blocked { connect_run_gone(data, id) }
+        }
+      }
+      // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
+      for id in registered(handle) {
+        if !fps.contains(id) {
+          handle.unregister_channel(id)
+          connect_run_gone(data, id)
+        }
+      }
+      // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
+      run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
+      slack_reconcile_upgrades(w, s, data, handle, stop)
+      match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
+      let _ = on_change.send(true)
+      all_stopped
+    }
+    while !host_runtime::cancelled(stop) {
+      match ctl.recv() {
+        Some(Reload) => if !host_runtime::cancelled(stop) { let _ = reload(false) }
+        Some(ReloadSync(done)) => {
+          let ok = if !host_runtime::cancelled(stop) { reload(true) } else { true }
+          let _ = done.send(ok)
+        }
+        Some(Resume) => if !host_runtime::cancelled(stop) {
+          // (those paused started again where config.json still has them, as new)
+          for id in held.keys() { let _ = kept.remove(id) }
+          held.clear()
+          let _ = reload(false)
+        }
+        Some(ResumeOne(id)) => if !host_runtime::cancelled(stop) && held.contains(id) {
+          let _ = held.remove(id)
+          let _ = kept.remove(id)
+          let _ = reload(false)
+        }
+        Some(Reconnect(id)) => if !host_runtime::cancelled(stop) && !held.contains(id) {
+          match kept.get(id) {
+            Some(wk) => {
+              host_runtime::cancel(wk.stop)
+              match wk.ended { Some(ch) => { let _ = ch.recv_timeout(PAUSE_WAIT_MS) }; None => () }
+              let _ = kept.remove(id)
+            }
+            None => ()
+          }
+          handle.unregister_channel(id)
+          // (the ended run stays recorded until the reload has made the next: a call in between is stopped, not unlimited)
+          // (only a reload that read config.json, and a connect neither running nor moving away, is gone)
+          if reload(false) && !kept.contains(id) && !moving_away(w, data).contains(id) { connect_run_gone(data, id) }
+        }
+        Some(Pause(ids, token)) => {
+          let mut all = true
+          for id in ids.split("\n") {
+            if id == "" { continue }
+            held.set(id, true)
+            // (its worker ended, still registered: config.json says later whether it stays here)
+            match kept.get(id) {
+              Some(wk) => {
+                host_runtime::cancel(wk.stop)
+                match wk.ended { Some(ch) => match ch.recv_timeout(PAUSE_WAIT_MS) { Ok(Some(_)) => (); _ => all = false }; None => () }
+                kept.set(id, Worker::{stop:wk.stop,ended:None,fingerprint:wk.fingerprint})
+              }
+              None => ()
+            }
+          }
+          // (told after all its workers ended: what they took is ahead of this in `inbound`; one that did not end in
+          // time told so, never as drained)
+          let _ = inbound.send(drained_event(if all { "drained" } else { "undrained" },token))
+        }
+        None => break
+      }
+    }
+    for id in kept.keys() {
+      match kept.get(id) {
+        Some(wk) => {
+          host_runtime::cancel(wk.stop)
+          connect_run_gone(data, id)
+        }
+        None => ()
+      }
+    }
+  })
+  let _ = started.recv()
   match comma_bridge {
     Some(bridge) => {
       let sup_h = handle.clone()
@@ -259,9 +404,9 @@ pub fn start_live_connects(
                     let wh = sup_h.clone()
                     let wb = sup_b.clone()
                     let whi = sup_hi
-                    let wc = c
+                    let wc = c.snapshot()
                     spawn(inner, fn() -> Unit {
-                      run_comma_worker(w, data, move wc, move whi, move wh, move wb, on_change, stop)
+                      run_comma_worker(w, data, wc.local(), move whi, move wh, move wb, on_change, stop)
                     })
                   }
                 }
@@ -345,9 +490,9 @@ pub fn start_live_connects(
                   let wh = sup_h.clone()
                   let wb = sup_gb.clone()
                   let wtr = sup_gs.clone()
-                  let wc = c
+                  let wc = c.snapshot()
                   spawn(inner, fn() -> Unit {
-                    run_group_worker(w, data, move wc, move wh, move wb, move wtr, on_change, stop)
+                    run_group_worker(w, data, wc.local(), move wh, move wb, move wtr, on_change, stop)
                   })
                 }
               }
@@ -367,126 +512,6 @@ pub fn start_live_connects(
     }
     _ => ()
   }
-  spawn(s, fn() -> Unit {
-    let kept = move running
-    let held = move paused
-    // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
-    let reload = fn(wait_removed : Bool) -> Bool {
-      let mut all_stopped = true
-      let parsed_cfgs = match read_connects_config_path_strict(data) {
-        Ok(xs) => xs
-        Err(e) => {
-          io_eprintln(w, "connects: config.json unreadable during reload; keeping running workers: " + e)
-          return false
-        }
-      }
-      let fps : Map[String, String] = Map::new()
-      for cfg in parsed_cfgs {
-        fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
-      }
-      for id in kept.keys() {
-        let gone = !fps.contains(id)
-        let changed = match (kept.get(id), fps.get(id)) {
-          // (a live worker whose run was ended meanwhile, as a disable written and undone before this reload, is not kept)
-          (Some(wk), Some(cur_fp)) => !held.contains(id) && (wk.fingerprint != cur_fp || (wk.ended.is_some() && host_runtime::cancelled(wk.stop)))
-          _ => false
-        }
-        if gone || changed {
-          match kept.get(id) {
-            Some(wk) => {
-              host_runtime::cancel(wk.stop)
-              if wait_removed || changed {
-                match wk.ended {
-                  Some(ch) => match ch.recv_timeout(5000L) { Ok(Some(_)) => (); _ => { all_stopped = false } }
-                  None => ()
-                }
-              }
-            }
-            None => ()
-          }
-          let _ = kept.remove(id)
-          handle.unregister_channel(id)
-          if gone { connect_run_gone(data, id) }
-        }
-      }
-      // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
-      for id in registered(handle) {
-        if !fps.contains(id) {
-          handle.unregister_channel(id)
-          connect_run_gone(data, id)
-        }
-      }
-      // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
-      run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
-      slack_reconcile_upgrades(w, s, data, handle, stop)
-      match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
-      let _ = on_change.send(true)
-      all_stopped
-    }
-    while !host_runtime::cancelled(stop) {
-      match ctl.recv() {
-        Some(Reload) => if !host_runtime::cancelled(stop) { let _ = reload(false) }
-        Some(ReloadSync(done)) => {
-          let ok = if !host_runtime::cancelled(stop) { reload(true) } else { true }
-          let _ = done.send(ok)
-        }
-        Some(Resume) => if !host_runtime::cancelled(stop) {
-          // (those paused started again where config.json still has them, as new)
-          for id in held.keys() { let _ = kept.remove(id) }
-          held.clear()
-          let _ = reload(false)
-        }
-        Some(ResumeOne(id)) => if !host_runtime::cancelled(stop) && held.contains(id) {
-          let _ = held.remove(id)
-          let _ = kept.remove(id)
-          let _ = reload(false)
-        }
-        Some(Reconnect(id)) => if !host_runtime::cancelled(stop) && !held.contains(id) {
-          match kept.get(id) {
-            Some(wk) => {
-              host_runtime::cancel(wk.stop)
-              match wk.ended { Some(ch) => { let _ = ch.recv_timeout(PAUSE_WAIT_MS) }; None => () }
-              let _ = kept.remove(id)
-            }
-            None => ()
-          }
-          handle.unregister_channel(id)
-          // (the ended run stays recorded until the reload has made the next: a call in between is stopped, not unlimited)
-          // (only a reload that read config.json, and a connect neither running nor moving away, is gone)
-          if reload(false) && !kept.contains(id) && !moving_away(w, data).contains(id) { connect_run_gone(data, id) }
-        }
-        Some(Pause(ids, token)) => {
-          let mut all = true
-          for id in ids.split("\n") {
-            if id == "" { continue }
-            held.set(id, true)
-            // (its worker ended, still registered: config.json says later whether it stays here)
-            match kept.get(id) {
-              Some(wk) => {
-                host_runtime::cancel(wk.stop)
-                match wk.ended { Some(ch) => match ch.recv_timeout(PAUSE_WAIT_MS) { Ok(Some(_)) => (); _ => all = false }; None => () }
-                kept.set(id, Worker::{stop:wk.stop,ended:None,fingerprint:wk.fingerprint})
-              }
-              None => ()
-            }
-          }
-          // (told after all its workers ended: what they took is ahead of this in `inbound`; one that did not end in
-          // time told so, never as drained)
-          let _ = inbound.send(drained_event(if all { "drained" } else { "undrained" },token))
-        }
-        None => break
-      }
-    }
-    for id in kept.keys() {
-      match kept.get(id) {
-        Some(wk) => {
-          host_runtime::cancel(wk.stop)
-          connect_run_gone(data, id)
-        }
-        None => ()
-      }
-    }
-  })
 }
 
 // A connect's worker: what stops it, where its end is told, and its config fingerprint for change detection.
@@ -562,6 +587,16 @@ fn run_connects(
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
+  let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) {
+      Ok(j) => (
+        match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
+        match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
+      )
+      Err(_) => ("", "")
+    }
+    Err(_) => ("", "")
+  }
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already, and calls
     // for it end at once, as for a connect that does not run)
@@ -573,6 +608,15 @@ fn run_connects(
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     if cfg.kind == "group" { continue }
     if cfg.kind == "comma" && comma is None { continue }
+    if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+      match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
+        Some(why) => {
+          io_eprintln(w, "connects: WARN skipping local activation of " + cfg.id + ": " + why)
+          continue
+        }
+        None => ()
+      }
+    }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
@@ -624,16 +668,16 @@ fn run_connects(
     match ended {
       Some(done) => {
         let h = handle.clone()
-        let c = cfg
+        let c = cfg.snapshot()
         spawn(s, fn() -> Unit {
           if slack {
-            run_slack_worker(w, s, data, move c, move h, inbound, on_change, own)
+            run_slack_worker(w, s, data, c.local(), move h, inbound, on_change, own)
           } else if weixin {
-            run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
+            run_weixin_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else if telegram {
-            run_telegram_worker(w, data, move c, move h, inbound, on_change, own)
+            run_telegram_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else {
-            run_feishu_worker(w, data, move c, move h, inbound, on_change, own)
+            run_feishu_worker(w, data, c.local(), move h, inbound, on_change, own)
           }
           let _ = done.send(true)
         })
@@ -646,12 +690,12 @@ fn run_connects(
         Some(run) => match run.bridge {
           Some(bridge) => {
             let h = handle.clone()
-            let c = cfg
+            let c = cfg.snapshot()
             let b = bridge.clone()
             let hi = run.host.unwrap_or(CommaHostInfo::default())
             let stop = run.stop
             spawn(s, fn() -> Unit {
-              run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
+              run_comma_worker(w, data, c.local(), move hi, move h, move b, on_change, stop)
             })
           }
           None => ()

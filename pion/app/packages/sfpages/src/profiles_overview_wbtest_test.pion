@@ -1,5 +1,6 @@
 import "codec"
 import "sf"
+import "sfbase"
 import "collections"
 
 // Unit tests for profiles_overview helpers.
@@ -25,6 +26,7 @@ fn ov_test_row(check_text : String, tone : String, refills : String, kind : Stri
 
 ///|
 test "ov_expiring_waste: a week's unused allowance is told in every language, by resetsAt and kind alone" {
+  sf::set_words(sfbase::fill)
   // (the week's refill in each language's words: none of them is read)
   let said : Array[(String, String, String)] = [("zh", "可用", "14 小时后恢复"), ("zh-TW", "可用", "14 小時後恢復"), ("en", "Available", "Refills in 14 hours"), ("ja", "利用可能", "14時間後に回復"), ("ko", "사용 가능", "14시간 후 회복")]
   for c in said {
@@ -49,6 +51,7 @@ test "ov_expiring_waste: a week's unused allowance is told in every language, by
 
 ///|
 test "ov_issue_short and ov_issue_action_label: a fine check never shows as the trouble, in every language" {
+  sf::set_words(sfbase::fill)
   let fine : Array[(String, String)] = [("zh", "可用"), ("zh-TW", "可用"), ("en", "Available"), ("ja", "利用可能"), ("ko", "사용 가능")]
   for c in fine {
     sf::set_language(Some(c.0))
@@ -66,6 +69,7 @@ test "ov_issue_short and ov_issue_action_label: a fine check never shows as the 
 
 ///|
 test "ov_needed_words: names the tier when known and falls back to generic wording when empty" {
+  sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
   if !(ov_needed_words(3, "Max 20x") == "按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档") { panic("assert_eq failed at profiles_overview_wbtest.mbt:87") }
   if !(ov_needed_words(28, "Pro") == "按当前消耗速度，还需约 28 个 Pro 账号才能不断档") { panic("assert_eq failed at profiles_overview_wbtest.mbt:88") }

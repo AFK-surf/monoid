@@ -25,8 +25,12 @@ def main():
         local.write_text(json.dumps({"defs": [
             item for item in definitions["defs"] if item["pkg"] == "host_sessions"
         ]}))
-        command = [compiler, "run", "-p", "codecgen", str(PACKAGE.parents[1] / "tools/codecgen"),
-                   "--", mode, "--pkg", str(PACKAGE), "--out", str(output), "--defs-json", str(local), "--pionc", compiler]
+        generator = os.environ.get("CODECGEN")
+        if generator:
+            command = [generator, mode, "--pkg", str(PACKAGE), "--out", str(output), "--defs-json", str(local), "--pionc", compiler]
+        else:
+            command = [compiler, "run", "-p", "codecgen", str(PACKAGE.parents[1] / "tools/codecgen"),
+                       "--", mode, "--pkg", str(PACKAGE), "--out", str(output), "--defs-json", str(local), "--pionc", compiler]
         paths = sorted(SOURCE.glob("*_codec_gen.pion"))
         if mode == "check":
             ordered = sorted(paths, key=lambda p: (p.name != "schema_codec_gen.pion", p.name))

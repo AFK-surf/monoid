@@ -134,8 +134,10 @@ test "an agent's model opens its model picker, where the context limit can be ch
   let t = sfapptest::decide_core(calls, "chat-agent", loc="src/sfapp_pages_test/station_peek_test.mbt:109:11-109:43@stillfail")
   t.tap_text("模型")
   t.run_for(ui::move_most_ms)
-  if !(t.find("完整 · 1M") is Some(_)) { panic("assertion failed at station_peek_test.mbt:112: the model picker offers the current context limit") }
-  t.click(.Button, label="完整 · 1M")
+  if !(t.find("完整  1M") is Some(_)) { panic("the model picker says the current context limit") }
+  t.click(.Button, label=sf::t("web-main.model.runSettings"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="上下文 完整  1M")
   t.run_for(ui::move_most_ms)
   // (the step by its name, as the pick has it on this screen: a configuration used most kept to 300K says it too,
   // 「高 · 300K」, and is no step)
@@ -145,7 +147,7 @@ test "an agent's model opens its model picker, where the context limit can be ch
     Some(role) => {
 
       t.click(role, label="300K")
-      let saved = sfapptest::named(calls, "pick.save")
+      let saved = collections::arr_filter(sfapptest::named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "context").is_some() })
       if !(saved.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:122") }
       if !(settings::text(Some(saved[0].params), "station") == "ws1/st1") { panic("assert_eq failed at station_peek_test.mbt:123") }
       if !(settings::text(Some(saved[0].params), "of") == "session:s-c1") { panic("assert_eq failed at station_peek_test.mbt:124") }
@@ -162,11 +164,13 @@ test "a chat's history opens the same model picker to change the context limit" 
   let row = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Opus 5.5" && w.2 > 60.0 }))
   t.tap(row.1 + row.3 / 2.0, row.2 + row.4 / 2.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("完整 · 1M") is Some(_)) { panic("assertion failed at station_peek_test.mbt:135: the model picker offers the current context limit") }
-  t.tap_text("完整 · 1M")
+  if !(t.find("完整  1M") is Some(_)) { panic("the model picker says the current context limit") }
+  t.click(.Button, label=sf::t("web-main.model.runSettings"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="上下文 完整  1M")
   t.run_for(ui::move_most_ms)
   t.tap_text("500K")
-  let saved = sfapptest::named(calls, "pick.save")
+  let saved = collections::arr_filter(sfapptest::named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "context").is_some() })
   if !(saved.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:140") }
   if !(settings::text(Some(saved[0].params), "station") == "ws1/st1") { panic("assert_eq failed at station_peek_test.mbt:141") }
   if !(settings::text(Some(saved[0].params), "of") == "session:s-c1") { panic("assert_eq failed at station_peek_test.mbt:142") }
@@ -734,7 +738,7 @@ fn peek_first_tester(titles : Array[Array[String]]) -> ui::Tester {
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:641:11-643:5@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:641:11-643:5@stillfail")
   t.each_frame(Some(fn() { titles.push(collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 && w.4 >= 20.0 && (w.0 == "st1" || w.0 == "Willow") }), fn(w) { w.0 })) }))
   t
 }
@@ -766,7 +770,7 @@ fn peek_core_later_tester(here : signals::Signal[Bool]) -> (ui::Tester, sfbase::
   }, tree=fn(root) {
     sf::set_words(sfbase::fill)
     sf::presented_nodes(root, loc="src/sfapp_pages_test/station_peek_test.mbt:678:7-678:32@stillfail")
-  }, w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:667:11-684:4@stillfail")
+  }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:667:11-684:4@stillfail")
   (t, src)
 }
 
@@ -919,7 +923,7 @@ test "a station's card on a phone and wide popover while stations has not answer
               let tw = ui::Tester::new(fn(_c) { () }, tree=fn(root) {
                 sf::set_words(sfbase::fill)
                 sf::presented_nodes(root, loc="src/sfapp_pages_test/station_peek_test.mbt:862:7-862:32@stillfail")
-              }, w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:858:12-868:4@stillfail")
+              }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:858:12-868:4@stillfail")
               settings::panels_frame(delayed, w.id)
               tw.frame()
               settings::open_station_peek("ws1/st1", from=.At(500.0, 30.0, 80.0, 24.0))
@@ -988,4 +992,174 @@ test "station_peek_node keeps meter row Y stable before and after stationNet arr
   let (_, y_after) = collections::opt_unwrap(t.find("28%"))
   if !((y_after - y_before).abs() < 0.5) { panic("station_peek_node meters jumped when stationNet arrived: \{dmath::format_double_shortest(y_before)} -> \{dmath::format_double_shortest(y_after)}") }
   if !(t.audit() == []) { panic("audit faults: \{repr_array(collections::arr_map(t.audit(), fn(x) { utf16::debug_quote(x) }))}") }
+}
+
+///|
+test "console_only stations show Monoid Managed tag across list, desktop sidebar, detail header, compact/wide picker, and peek card; standard stations never show it" {
+  // (words on the station's page, its peek and the overview; Monoid's mark, read out by the same words, on the compact
+  // rows: the list, the wide sidebar and the picker)
+  let check_mode = fn(mode : String, win : (String, Double, Double, Int, String), lang : String, scale : Double, co_words : Int, cm_words : Int, co_marks : Int, cm_marks : Int) {
+    let t = sfapptest::screen_in(mode, win, lang, font_scale=scale, loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+    let co_label = if lang == "zh" { "Monoid 托管" } else { "Monoid Managed" }
+    let cm_label = "Monoid Console"
+    let co_hits = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == co_label })
+    let cm_hits = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == cm_label })
+    let marks = fn(label : String) {
+      collections::arr_filter(t.all(.Image, label=label), fn(m) { m.rect.2 >= 12.0 && m.rect.3 >= 12.0 })
+    }
+    let co_marked = marks(co_label)
+    let cm_marked = marks(cm_label)
+    let count = fn(what : String, label : String, got : Int, want : Int) {
+      if want == 0 && got != 0 {
+        panic("\{mode} (\{lang}, \{win.0}): unexpected \{what} '\{label}' (\{got})")
+      } else if got < want {
+        panic("\{mode} (\{lang}, \{win.0}): expected at least \{want} \{what} '\{label}', got \{got}")
+      }
+    }
+    count("words", co_label, co_hits.length(), co_words)
+    count("words", cm_label, cm_hits.length(), cm_words)
+    count("marks", co_label, co_marked.length(), co_marks)
+    count("marks", cm_label, cm_marked.length(), cm_marks)
+    for e in collections::arr_concat(co_hits, cm_hits) {
+      let box = e.0
+      let need = ui::text_advance(e.3, size=ui::sp_at(scale, box.words_look.size), weight=box.words_look.weight)
+      if !(need <= box.w + 0.5) {
+        panic("\{mode} (\{lang}, \{win.0}): '\{e.3}' truncated (needs \{dmath::format_double_shortest(need)}, has \{dmath::format_double_shortest(box.w)})")
+      }
+    }
+    let faults = collections::arr_filter(t.audit(), fn(x) { !x.contains("edge_node.mbt:37") })
+    if !(faults == []) {
+      panic("\{mode} (\{lang}, \{win.0}) audit faults: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}")
+    }
+  }
+  let narrow320 = ("narrow320", 320.0, 568.0, 2, "")
+  let phone360 = ("phone360", 360.0, 740.0, 2, "")
+  let phone = ("phone", 390.0, 844.0, 2, "")
+  let desktop = ("desktop", 1280.0, 800.0, 0, "")
+  // Standard baselines: no Console words and no Console mark
+  check_mode("settings-stations", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("settings-station", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("place-stations", desktop, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("newchat-station", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("newchat-station-many", desktop, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("chat-peek", phone, "zh", 1.0, 0, 0, 0, 0)
+  // Two-tier Console surfaces: zh + en, including 320x568 narrow screen and 1.3x font scale
+  for lang in ["zh", "en"] {
+    check_mode("settings-stations-console-only", narrow320, lang, 1.0, 0, 0, 1, 1)
+    check_mode("settings-stations-console-only", phone360, lang, sfapptest::words_large_scale, 0, 0, 1, 1)
+    check_mode("settings-station-console-only", narrow320, lang, 1.0, 1, 0, 0, 0)
+    check_mode("settings-station-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0, 0, 0)
+    check_mode("settings-station-console-machine", phone, lang, 1.0, 0, 1, 0, 0)
+    // (the sidebar's marks beside the page's words in its head)
+    check_mode("place-stations-console-only", desktop, lang, 1.0, 1, 0, 1, 1)
+    check_mode("newchat-station-console-only", phone, lang, 1.0, 0, 0, 1, 1)
+    check_mode("newchat-station-many-console-only", desktop, lang, 1.0, 0, 0, 1, 1)
+    check_mode("chat-peek-console-only", narrow320, lang, 1.0, 1, 0, 0, 0)
+    check_mode("chat-peek-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0, 0, 0)
+    check_mode("chat-peek-console-machine", phone, lang, 1.0, 0, 1, 0, 0)
+  }
+}
+
+///|
+test "console station tags show hover tooltips across all 6 surfaces, dismiss on leave, and keep row clicks working" {
+  let co_tip = "由 Monoid Console 统一托管账号，不支持手动添加、登录或迁移账号"
+  let cm_tip = "由 Monoid Console 创建或托管的机器，仍支持自行添加与管理账号"
+  let desktop = ("desktop", 1280.0, 800.0, 0, "")
+  let desktop_tall = ("desktop_tall", 1280.0, 1050.0, 0, "")
+  let hover_check = fn(t : ui::Tester, label : String, x : Double, y : Double, want : String, ctx : String) {
+    t.move_to(x, y)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    if t.all(.Tooltip, label=want).is_empty() {
+      let seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }), fn(s) { s.label })
+      panic("\{ctx} (\{label}): expected tooltip '\{want}', got \{repr_array(seen)}")
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") && !f.contains("station_mark_at.pion") })
+    if !(faults == []) {
+      panic("\{ctx} (\{label}) audit faults with tooltip open: \{repr_array(faults)}")
+    }
+    t.move_to(2.0, 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    if !t.all(.Tooltip, label=want).is_empty() {
+      panic("\{ctx} (\{label}): tooltip did not dismiss after pointer left")
+    }
+  }
+  let center_of = fn(t : ui::Tester, words : String, pred : (Double, Double) -> Bool, ctx : String) -> (Double, Double) {
+    let hits = collections::arr_filter(t.drawn_words_found(), fn(e) {
+      let b = e.0
+      e.3 == words && pred(b.x + b.w / 2.0, b.y + b.h / 2.0)
+    })
+    if hits.is_empty() {
+      panic("\{ctx}: could not find drawn words '\{words}'")
+    }
+    let b = hits[0].0
+    (b.x + b.w / 2.0, b.y + b.h / 2.0)
+  }
+  // (Monoid's mark on a compact row, read out by its words: the middle of the first one `pred` takes)
+  let mark_center_of = fn(t : ui::Tester, label : String, pred : (Double, Double) -> Bool, ctx : String) -> (Double, Double) {
+    let hits = collections::arr_filter(t.all(.Image, label=label), fn(m) {
+      let (x, y, w, h) = m.rect
+      pred(x + w / 2.0, y + h / 2.0)
+    })
+    if hits.is_empty() {
+      panic("\{ctx}: could not find Monoid's mark read out as '\{label}'")
+    }
+    let (x, y, w, h) = hits[0].rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+
+  // 1) Stations list: hover both marks, then verify row click still opens station detail.
+  let t_list = sfapptest::screen_in("settings-stations-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (lx1, ly1) = mark_center_of(t_list, "Monoid 托管", fn(_, _) { true }, "stations_list co")
+  hover_check(t_list, "Monoid 托管", lx1, ly1, co_tip, "stations_list")
+  let (lx2, ly2) = mark_center_of(t_list, "Monoid Console", fn(_, _) { true }, "stations_list cm")
+  hover_check(t_list, "Monoid Console", lx2, ly2, cm_tip, "stations_list")
+  let (mx, my) = center_of(t_list, "Maple", fn(_, _) { true }, "stations_list click Maple")
+  t_list.tap(mx, my)
+  t_list.run_for(ui::move_most_ms)
+  if t_list.find("资源") is Option::None {
+    panic("stations_list: clicking Maple row after hover did not open station detail")
+  }
+
+  // 2) Desktop sidebar (places_side_node) + detail header (station_node)
+  let t_place = sfapptest::screen_in("place-stations-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (sx1, sy1) = mark_center_of(t_place, "Monoid 托管", fn(x, _) { x < 350.0 }, "places_side co")
+  hover_check(t_place, "Monoid 托管", sx1, sy1, co_tip, "places_side_node")
+  let (sx2, sy2) = mark_center_of(t_place, "Monoid Console", fn(x, _) { x < 350.0 }, "places_side cm")
+  hover_check(t_place, "Monoid Console", sx2, sy2, cm_tip, "places_side_node")
+  let (dx1, dy1) = center_of(t_place, "Monoid 托管", fn(x, _) { x > 350.0 }, "station_node co")
+  hover_check(t_place, "Monoid 托管", dx1, dy1, co_tip, "station_node")
+  let (smx, smy) = center_of(t_place, "Maple", fn(x, _) { x < 350.0 }, "places_side click Maple")
+  t_place.tap(smx, smy)
+  t_place.run_for(ui::move_most_ms)
+  let (dx2, dy2) = center_of(t_place, "Monoid Console", fn(x, _) { x > 350.0 }, "station_node cm")
+  hover_check(t_place, "Monoid Console", dx2, dy2, cm_tip, "station_node")
+
+  // 3) Stations overview board (stations_overview)
+  let t_ov = sfapptest::screen_in("place-stations-overview-console-only", desktop_tall, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (ox1, oy1) = center_of(t_ov, "Monoid 托管", fn(x, _) { x > 350.0 }, "stations_overview co")
+  hover_check(t_ov, "Monoid 托管", ox1, oy1, co_tip, "stations_overview")
+  let (ox2, oy2) = center_of(t_ov, "Monoid Console", fn(x, _) { x > 350.0 }, "stations_overview cm")
+  hover_check(t_ov, "Monoid Console", ox2, oy2, cm_tip, "stations_overview")
+
+  // 4) Station picker: compact & wide
+  let t_pick = sfapptest::screen_in("newchat-station-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (px1, py1) = mark_center_of(t_pick, "Monoid 托管", fn(_, _) { true }, "picker_compact co")
+  hover_check(t_pick, "Monoid 托管", px1, py1, co_tip, "station_picker compact")
+  let (px2, py2) = mark_center_of(t_pick, "Monoid Console", fn(_, _) { true }, "picker_compact cm")
+  hover_check(t_pick, "Monoid Console", px2, py2, cm_tip, "station_picker compact")
+
+  let t_wide = sfapptest::screen_in("newchat-station-many-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (wx1, wy1) = mark_center_of(t_wide, "Monoid 托管", fn(_, _) { true }, "picker_wide co")
+  hover_check(t_wide, "Monoid 托管", wx1, wy1, co_tip, "station_picker wide")
+  let (wx2, wy2) = mark_center_of(t_wide, "Monoid Console", fn(_, _) { true }, "picker_wide cm")
+  hover_check(t_wide, "Monoid Console", wx2, wy2, cm_tip, "station_picker wide")
+
+  // 5) Station peek card: console_only & console_machine
+  let t_pco = sfapptest::screen_in("chat-peek-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (k1x, k1y) = center_of(t_pco, "Monoid 托管", fn(_, _) { true }, "station_peek co")
+  hover_check(t_pco, "Monoid 托管", k1x, k1y, co_tip, "station_peek")
+
+  let t_pcm = sfapptest::screen_in("chat-peek-console-machine", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
+  let (k2x, k2y) = center_of(t_pcm, "Monoid Console", fn(_, _) { true }, "station_peek cm")
+  hover_check(t_pcm, "Monoid Console", k2x, k2y, cm_tip, "station_peek")
 }

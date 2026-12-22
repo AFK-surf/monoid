@@ -450,7 +450,7 @@ test "right clicked, someone else's offers itself to the window's menu, at the c
 
 ///|
 /// A right click on its name or its time (each pressed, neither with a menu of its own) asks outward to the first that
-/// holds it and says on_menu (mbui's Tree::asked_at): the row, as the old view's row offered it there.
+/// holds it and says on_menu (Invar's Tree::asked_at): the row, as the old view's row offered it there.
 test "right clicked on its name or its time, the row's offer: the window's tree asks out to the first that holds it and has one" {
   for words in ["Ana", "2 分钟前"] {
     sfbase::pick_reset()
@@ -699,7 +699,7 @@ test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
 }
 
 ///|
-test "mine_said_node bubble stays one tailed opaque rect on every glass material and under MBUI_GLASS=solid" {
+test "mine_said_node bubble stays one tailed opaque rect on every glass material and under INVAR_GLASS=solid" {
   let t = said_new_row(760.0, fn() { said_msg(mine=true) })
   t.run_for(ui::move_most_ms)
   let at_rest = mine_grounds(t)
@@ -712,7 +712,7 @@ test "mine_said_node bubble stays one tailed opaque rect on every glass material
   ui::set_glass_material(.Liquid)
   ui::set_glass_solid(Some(true))
   t.draw()
-  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: MBUI_GLASS=solid: the same bubble") }
+  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: INVAR_GLASS=solid: the same bubble") }
   if !(at_rest.length() == 1) { panic("assert_eq failed at message_words_node_wbtest.mbt:774") }
   if !(at_rest[0].4 == -1.0) { panic("assert_eq failed at message_words_node_wbtest.mbt:775: outgoing tail slot 23 == -1.0") }
   let faults = said_audit(t, 0)
@@ -1399,13 +1399,12 @@ test "comma look: what is said of the viewer's message is off the flow at every 
         if comma_under_seen(t, "2 分钟前") is Some(_) {
           comma_under_fail("\{w} wide, long \{long}: its time seen at rest")
         }
-        // (the pointer come straight to where it would be said, beside the bubble or under it, never over the
-        // bubble on its way: nothing there unseen takes it, nothing shown)
+        // The time beside the bubble is inside the row. The time below it is outside.
         let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
         t.move_to(px, py)
         t.run_for(ui::move_most_ms)
-        if comma_under_seen(t, "2 分钟前") is Some(_) {
-          comma_under_fail("\{w} wide, long \{long}: its time shown by the pointer where it is unseen, \{px},\{py}")
+        if (comma_under_seen(t, "2 分钟前") is Some(_)) != (w > chat_narrow_w) {
+          comma_under_fail("\{w} wide, long \{long}: wrong time visibility at \{px},\{py}")
         }
         t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
         t.run_for(ui::move_most_ms)
@@ -1449,14 +1448,14 @@ test "comma look: a file or a picture sent with no words: what is said of it und
         comma_under_fail("\{w} wide, \{a.name}: taken, the row went \{h_wait} to \{comma_under_row_h(made)}")
       }
       if platform == 0 {
-        // (at rest unseen; the pointer over the column's room left of what it holds shows nothing)
+        // The pointer over the left margin shows the time for the attachment.
         if comma_under_seen(t, "2 分钟前") is Some(_) {
           comma_under_fail("\{w} wide, \{a.name}: its time seen at rest")
         }
         t.move_to(40.0, 20.0)
         t.run_for(ui::move_most_ms)
-        if comma_under_seen(t, "2 分钟前") is Some(_) {
-          comma_under_fail("\{w} wide, \{a.name}: its time shown with the pointer on the room beside it")
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, \{a.name}: missing time beside the attachment")
         }
         // (on the file or the picture itself: its time shown under it)
         let (px, py) = match t.rect_of(a.name) {
@@ -1644,7 +1643,7 @@ test "comma look: English words at 1.3 just past chat_narrow_w go under the bubb
 }
 
 ///|
-test "comma look: what is said of it unseen at rest takes no press: a press where it would be, beside or under the bubble, goes to what is under it" {
+test "comma look: what is said of it unseen at rest takes no press: the row covers the space beside the bubble and leaves the space below it free" {
   sf::set_words(sfbase::fill)
   for w in [1280.0, 660.0] {
     let pressed = signals::ref_new(0)
@@ -1662,11 +1661,11 @@ test "comma look: what is said of it unseen at rest takes no press: a press wher
     let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
     t.tap(px, py)
     t.run_for(ui::move_most_ms)
-    if pressed.v != 1 {
+    if pressed.v != (if w > chat_narrow_w { 0 } else { 1 }) {
       comma_under_fail("\{w} wide: a press at \{px},\{py} where its time would be reached what is under it \{pressed.v} times")
     }
-    if comma_under_seen(t, "2 分钟前") is Some(_) {
-      comma_under_fail("\{w} wide: its time shown by a press where it would be")
+    if (comma_under_seen(t, "2 分钟前") is Some(_)) != (w > chat_narrow_w) {
+      comma_under_fail("\{w} wide: time should show only for a pointer inside the row")
     }
     sf::set_comma_look(false)
   }
@@ -2098,7 +2097,7 @@ test "comma look, at 1.3 in English: what is said of every kind of message of on
 }
 
 ///|
-test "comma look, a message of one's own of words and more: a pointer on any of it (its picture, film, quote, file, bubble) shows its time, on the room left of it nothing" {
+test "comma look, a message of one's own of words and more: a pointer on any of it (its picture, film, quote, file, bubble) shows its time, including the room left of it" {
   sf::set_words(sfbase::fill)
   for c in cmt_cases() {
     if c.text == "" && c.quotes.length() != 1 {
@@ -2143,8 +2142,8 @@ test "comma look, a message of one's own of words and more: a pointer on any of 
     for p in points {
       t.move_to(40.0, (p.1).1)
       t.run_for(ui::move_most_ms)
-      if comma_under_seen(t, "2 分钟前") is Some(_) {
-        cmt_fail(c, 1280.0, "its time shown with the pointer on the room left of \{p.0}")
+      if comma_under_seen(t, "2 分钟前") is Option::None {
+        cmt_fail(c, 1280.0, "its time missing with the pointer on the room left of \{p.0}")
       }
       t.move_to((p.1).0, (p.1).1)
       t.run_for(ui::move_most_ms)
@@ -2291,5 +2290,82 @@ test "comma look: words said of one quote alone are what is copied of its messag
   sf::set_comma_look(false)
   if lifted != "这句再看看" {
     panic("lifted \{lifted}")
+  }
+}
+
+///|
+test "a sent station mention leads with its device icon in primary and non-primary bubbles" {
+  let url = "https://app.still.fail/w/ws1/s/st2"
+  let raw = "[Maple](" + url + ")"
+  let words = Some(sfbase::serialized_words_runs(raw))
+  let accent = sf::theme().p.accent
+  if sf::mention_monoid_drawing() is None { panic("missing chat mark in the test host") }
+  for primary in [true, false] {
+    let runs = sfbase::person_runs(raw, words, accent, on_primary=primary, station_mark=fn(_) { ("💻", "glyph:laptop:teal", false) })
+    if runs.length() != 2 || runs[0].drawing != sf::station_glyph_drawing("laptop") || runs[0].text != "" || runs[1].text != "Maple" {
+      panic("sent station mention must lead with its station device icon")
+    }
+    for run in runs {
+      if run.link != url || run.ground.is_some() != primary {
+        panic("station must keep its link and bubble styling")
+      }
+    }
+    let fallback = sfbase::person_runs(raw, words, accent, on_primary=primary)
+    if fallback.length() != 2 || fallback[0].drawing != sf::icon_inline_drawing("server") || fallback[1].text != "Maple" {
+      panic("station without custom mark must fall back to its server icon")
+    }
+    let chat = "[Maple](" + url + "/chats/s-c2)"
+    let other = sfbase::person_runs(chat, Some(sfbase::serialized_words_runs(chat)), accent, on_primary=primary)
+    if other.is_empty() || other[0].drawing.is_none() { panic("a chat still needs its mark") }
+  }
+}
+
+///|
+test "the full message row offers its menu on both margins, but excludes the gap and the next row" {
+  sf::set_words(sfbase::fill)
+  for kind in ["mine", "person", "agent", "continuation"] {
+    let m = if kind == "mine" || kind == "person" { said_msg(mine=kind == "mine") } else { ag_msg("links") }
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = said_new(1280.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      let side = fn() { row_side((here.width)()) }
+      let top = fn() { 16.0 }
+      let offer = said_share(m, signals::ref_new(0))
+      let share = Some(offer)
+      made.v = Some(match kind {
+        "mine" => mine_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share)
+        "person" => person_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share)
+        _ => {
+          let from = if kind == "agent" { 0 } else { 1 }
+          let pc = sf::MdPiece::{ from: from, upto: from + 1, rows: Option::None, table: false, last: from == 1, kind: 0 }
+          agent_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share, piece=fn() { Some(pc) })
+        }
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    let row = collections::opt_unwrap(made.v).node.rect()
+    let y = row.1 + row.3 - 6.0
+    for x in [2.0, 1278.0, 640.0] {
+      sfbase::pick_reset()
+      t.move_to(x, y)
+      t.run_for(ui::move_most_ms)
+      if t.cursor() != .Arrow { panic("\{kind} at \{x}: expected arrow") }
+      if kind == "mine" && comma_under_seen(t, "2 分钟前") is Option::None { panic("missing time at \{x}") }
+      if (kind == "person" || kind == "agent") && said_more(t) is Option::None { panic("\{kind}: missing menu button at \{x}") }
+      t.right_click(x, y)
+      t.draw()
+      guard sfbase::share_offered.get() is Some((ox, oy, _, _, words, key)) else { panic("\{kind}: no menu at \{x}") }
+      if (ox, oy, words, key) != (x, y, m.text, "m:ts5") { panic("\{kind}: wrong menu") }
+    }
+    sfbase::pick_reset()
+    for py in [row.1 + 4.0, row.1 + row.3 + 4.0] {
+      if kind == "continuation" && py < y { continue }
+      t.move_to(2.0, py)
+      t.run_for(ui::move_most_ms)
+      t.right_click(2.0, py)
+      t.draw()
+      if sfbase::share_offered.get() is Some(_) || said_more(t) is Some(_) || comma_under_seen(t, "2 分钟前") is Some(_) { panic("\{kind}: active outside row") }
+    }
+    sf::set_comma_look(false)
   }
 }

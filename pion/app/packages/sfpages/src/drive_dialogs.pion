@@ -525,7 +525,9 @@ fn picker_filter_node(v : view::View) -> Unit {
 /// The picker's foot, in node `v`: 新建文件夹 at its start; at its end what takes the folder shown (its words given its
 /// name; disabled while it is read or cannot be, or where it is taken already).
 fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, close : () -> Unit) -> Unit {
-  sf::button_node(v, fn() { sf::t("web-pages.drive.mkdir") }, fn() { picker_mkdir(src) }, tone=.Ghost, icon="folder-plus", disabled=fn() {
+  sf::button_node(v, fn() { sf::t("web-pages.drive.mkdir") }, fn() { picker_mkdir(src) }, tone=.Ghost, icon="folder-plus", busy=fn() {
+    sfbase::core_doing(src, ["drive.mkdir"], [("station", dialogs.station.get())])
+  }, disabled=fn() {
     picker_here() == ""
   }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore

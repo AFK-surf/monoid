@@ -134,9 +134,11 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
   let old_lookup = sfbase::chats_typed_lookup.v
   let old_messages = sfbase::chat_typed_beside.v
   let old_decode = sfbase::chat_typed_decode.v
+  let old_decode_prev = sfbase::chat_typed_decode_prev.v
   sfbase::chats_typed_lookup.v = core::typed_of
   sfbase::chat_typed_beside.v = core::typed_messages_beside
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   let src = sfbase::Source::{..base,topic_read:fn(tname,params){
     if mode=="marks" && tname=="workspaceMarks" {
       let s = current().1.followed()
@@ -215,5 +217,6 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
   sfbase::chats_typed_lookup.v = old_lookup
   sfbase::chat_typed_beside.v = old_messages
   sfbase::chat_typed_decode.v = old_decode
+  sfbase::chat_typed_decode_prev.v = old_decode_prev
   summarize_samples(name,opts.mode,w,h,scale,platform,fps,samples_of(drawn),path,[summarize_phase("apply",updates)])
 }

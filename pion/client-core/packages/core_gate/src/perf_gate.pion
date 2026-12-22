@@ -47,9 +47,8 @@ fn known_plan_gaps() -> Array[(String, String)] {
     ("ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3", "SCAN said USING INDEX said_at"),
     ("slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073", "SCAN transcript USING COVERING INDEX transcript_n"),
     ("slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633", "USE TEMP B-TREE FOR ORDER BY"),
-    ("transcript.pion:SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOI #577473", "USE TEMP B-TREE FOR ORDER BY"),
+    ("transcript.pion:SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CRO #a8d1cf", "USE TEMP B-TREE FOR ORDER BY"),
     ("transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe", "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY"),
-    ("transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb", "SCAN log_use USING COVERING INDEX log_use_evicted"),
   ]
 }
 
@@ -80,13 +79,12 @@ fn partial_sort_detail(version : String) -> Result[String, String] {
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
   [
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60", "USE TEMP B-TREE FOR ORDER BY"),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #18244e", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #675305", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #9ab169", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e867f4", partial_sort + "; " + partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #d5f795", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #6e9bf4", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #adaa63", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #0de0d8", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #6bfdd0", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #263ddb", partial_sort + "; " + partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637", "USE TEMP B-TREE FOR ORDER BY"),
@@ -156,6 +154,8 @@ struct PerfGate {
   measured : Array[Array[(String, GateCount)]]
   /// The entries of the chat the first cold open showed, at 1× and 3×.
   opened : Array[Int]
+  /// The rows returned by each multi-station organize read, at 1× and 3×.
+  organized : Array[Array[(String, Int)]]
 }
 
 fn fail(msg : String) -> Result[Unit, String] {
@@ -309,6 +309,33 @@ fn count_of(m : Array[(String, GateCount)], name : String) -> GateCount {
   GateCount::new(name)
 }
 
+fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
+  for x in m {
+    if x.0 == name {
+      return x.1
+    }
+  }
+  0
+}
+
+fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
+  ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
+  // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
+  let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
+  ensure(
+    a.statements >= 1 && a.statements <= max_stmts && b.statements <= max_stmts,
+    name + " uses at most " + max_stmts.to_string() + " statement(s) (" + a.statements.to_string() + "→" + b.statements.to_string() + ")",
+  )?
+  ensure(
+    a.writes == 0 && b.writes == 0 && a.transactions == 0 && b.transactions == 0,
+    name + " must be read-only (writes " + a.writes.to_string() + "/" + b.writes.to_string() + ", transactions " + a.transactions.to_string() + "/" + b.transactions.to_string() + ")",
+  )?
+  ensure(
+    rows_a == want_rows && rows_b == want_rows,
+    name + " must return " + want_rows.to_string() + " rows (" + rows_a.to_string() + "/" + rows_b.to_string() + ")",
+  )
+}
+
 fn list_name(i : Int, l : ChatList) -> String {
   let fs : Array[(String, base_codec::Json)] = []
   if l.unread {
@@ -334,7 +361,8 @@ fn list_name(i : Int, l : ChatList) -> String {
   "chats." + i.to_string() + ":" + base_codec::json_stringify(jobj(fs))
 }
 
-/// The lists a page asks: all, unread, mine, a project, unclassified, a tag, unread of a tag, grouped by project.
+/// The lists a page asks: all, unread, mine, a project, unclassified, a tag, unread of a tag, grouped by project (the Arc
+/// sidebar's list where a workspace has no personal folders on).
 fn lists() -> Array[ChatList] {
   let all = chat_list()
   [
@@ -371,6 +399,17 @@ fn reads(g : PerfGate, k : Int) -> Result[Array[(String, GateCount)], String] {
     })?
     out.push((list_name(i, l), c))
   }
+  let org_rows : Array[(String, Int)] = []
+  let (org_personal_n, org_personal) = counted(gs, "organize.personal", fn() -> Result[Int, String] { op_organize(gs, stations, false, true, 20) })?
+  org_rows.push(("organize.personal", org_personal_n))
+  out.push(("organize.personal", org_personal))
+  let (org_unlocked_n, org_unlocked) = counted(gs, "organize.unlocked", fn() -> Result[Int, String] { op_organize(gs, stations, true, false, 20) })?
+  org_rows.push(("organize.unlocked", org_unlocked_n))
+  out.push(("organize.unlocked", org_unlocked))
+  let (org_unsorted_n, org_unsorted) = counted(gs, "organize.unsorted", fn() -> Result[Int, String] { op_organize(gs, stations, false, false, 20) })?
+  org_rows.push(("organize.unsorted", org_unsorted_n))
+  out.push(("organize.unsorted", org_unsorted))
+  g.organized.push(org_rows)
   let history = fn(what : String, n : Int) -> Result[GateCount, String] {
     let (_, c) = counted(gs, "l5real.history", fn() -> Result[Unit, String] { op_history(gs, what, st0, n, false) })?
     Ok(c)
@@ -440,6 +479,9 @@ fn t_no_read_grows(g : PerfGate, world : World) -> Result[Unit, String] {
     if name.starts_with("chats.") {
       ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
       ensure(b.statements <= 8, name + " uses at most eight statements (" + b.statements.to_string() + ")")?
+    }
+    if name.starts_with("organize.") {
+      check_organize_gate(name, a, b, organize_rows_of(g.organized[0], name), organize_rows_of(g.organized[1], name), 20)?
     }
     if b.statements > a.statements {
       gr.push("statements " + a.statements.to_string() + "→" + b.statements.to_string())
@@ -511,12 +553,33 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
   // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
+  // (made as a workspace's records are first asked of: `ws_records.pion` `ws_records_ready`)
+  for ddl in store::WS_RECORDS_TABLES { gs.exec(ddl)? }
+  // (a row's stamp by its whole key under each key asked, the live rows by the workspace's and kinds' key: never the
+  // table scanned, nor a key looked through the table)
+  let plan_of = fn(q : String, params : Array[base_codec::Json]) -> Result[String, String] {
+    let out : Array[String] = []
+    for r in gs.all("EXPLAIN QUERY PLAN " + q, params)? {
+      match cell([r], 0, 3) { base_codec::Json::Str(d) => out.push(d); _ => () }
+    }
+    Ok(out.join(" | "))
+  }
+  let stamps = plan_of(store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), base_codec::json_str("[[\"k\",\"team\",\"\",\"i\"]]")])?
+  ensure(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "ws_record stamps: " + stamps)?
+  let live = plan_of(store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"k\"]"), base_codec::json_str("v")])?
+  ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
+  let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
+  ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
+  // Both profile tables exist only while the open copies the old arrays.
+  gs.exec("CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")?
   gs.exec(made_lines(g.made, ["mdStart"]))?
   gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
   // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
   gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  gs.exec(store::MARKS_SUM_TABLE)?
   gs.exec(store::TAG_FILL_TABLE)?
   gs.exec(store::RUN_FILL_TABLE)?
   let asked : Array[StoreStatement] = []
@@ -889,7 +952,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = w.gs
   let station = w.stations[0].address
   let core = op_account_core(gs, WS, station, "alice@example.com", "s-tg")?
-  // Seed initial row so `made = 7` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // Seed initial row so `made = 8` and all derived columns + chat_counts are initialized (its agent's key there: one
   // newly named moves `agents_json`, which the row put whole writes).
   op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v0")])?
   let seen = [0, 0]
@@ -911,7 +974,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   ensure_eq_int(seen[1], 4, "4 targeted UPDATE chat statements")?
   ensure_eq_str(
     all_json(gs, "SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [js(station)])?,
-    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,7]]",
+    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,8]]",
     "the chat's columns",
   )?
   let counts = gs.all("SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0", [js(station)])?
@@ -1103,6 +1166,7 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   ts_made(g, gs, "full")?
   ts_made(g, gs, "fullAgain")?
   op_init_pion_db(gs)?
+  ensure_eq_str(all_json(gs, "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'thread_listed_id'", [])?, "[[\"thread_listed_id\"]]", "the index its read names stands")?
   ensure_eq_str(held_digests(gs, st)?, "1,5,6,7,8,9,10,11,12", "kept across a cold open of both cores")?
   let read = source_sql(world, g.root, "pion/client-core/packages/sync/src/cc_thread_list.pion", "", "SELECT d.id, d.digest FROM thread_digest")?
   let want : Array[base_codec::Json] = []
@@ -1111,7 +1175,13 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   }
   ensure_eq_str(all_json(gs, read, [js(st)])?, base_codec::json_stringify(jarr(want)), "the cold start reads every one kept")?
   let plan = gs.plan(read, [js(st)])?
-  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))
+  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))?
+  // (each `thread` row asked of `thread_listed_id` alone, never of the table, whose `json` is the most of its pages)
+  let mut covered = false
+  for d in plan {
+    if d.contains("SEARCH t USING COVERING INDEX thread_listed_id") { covered = true }
+  }
+  ensure(covered, "the cold start's read asks `thread` nothing past its index: " + strs_json(plan))
 }
 
 // Physical SQLite write-amplification and real COMMIT regression gates: on a real file-backed WAL SQLite database
@@ -1137,6 +1207,44 @@ fn t_physical(g : PerfGate, world : World) -> Result[Unit, String] {
     }
     base_codec::json_stringify(v)
   }
+  // (d) A wide row beside small writes: a 120 KB station overview told again as it is writes nothing, and 20 moves of a
+  // thread's read marks beside its chat's 32 KB record write the thread's pages alone, never that record's overflow
+  // chain (~10 pages a write). Baseline measured: 0 pages, 0 commits; 20 pages over 20 updates (1.00/update).
+  let wr = said(["wideReplay"])
+  ensure(num(ok, ["wideReplay", "station", "overviewBytes"]) >= 122880.0, "the station's overview must hold >= 120 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "station", "dirtyPages"]) == 0.0, "a 120 KB overview told again as it is must dirty 0 physical pages: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "chatJsonBytes"]) >= 32768.0, "the chat beside the thread must hold >= 32 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "threadRead"]) == 20.0, "the thread's last read mark must be kept: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "commits"]) == 20.0, "20 flushed thread mark updates must commit 20 times: " + wr)?
+  let marks_dirty = num(ok, ["wideReplay", "thread", "dirtyPages"])
+  ensure(marks_dirty > 0.0 && marks_dirty / 20.0 <= 5.0, "a thread's marks beside a 32 KB chat must dirty <= 5 pages/update: " + wr)?
+  // (e) Cold reads: the hot reads of a database whose pages are all let go of (checkpointed into its file, closed and
+  // opened again) ask the file only for their keys and the columns they show, never the overflow chains of 24 KB
+  // chats, 16 KB profiles or a 120 KB overview; each answers its rows, so an empty read cannot pass. What the file is
+  // asked is counted by `phys_meter_vfs` (`readOps`, `readBytes`), as `cacheMisses` cannot see overflow pages read past
+  // the cache. Measured: chats 15 reads (61,440 B) against 247 (1,003,382 B) for their records read whole; profiles 1
+  // (4,096 B) against 167 (668,310 B) for their `raw` read whole; the brief and the workspace's alerts 0
+  // (`PHYS_COLD_CEILING`).
+  let cold = perf_cold_read_gate(g.dir + "/physical-cold-read-gate.db", WS, WS + "/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])?
+  print_line(world, g, jobj([("coldDiskReads", cold)]))
+  let cs = base_codec::json_stringify(cold)
+  ensure(num(cold, ["kept", "chats"]) == 40.0 && num(cold, ["kept", "chatJsonMin"]) >= 24576.0, "40 chats of >= 24 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "chatRows"]) == 40.0, "the 40 chats' list rows kept beside them: " + cs)?
+  ensure(num(cold, ["kept", "profiles"]) == 40.0 && num(cold, ["kept", "profileRawMin"]) >= 16384.0, "40 profiles of >= 16 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "overviewBytes"]) >= 122880.0, "a >= 120 KB overview kept: " + cs)?
+  for want in [("chats", 40.0), ("profiles", 40.0), ("stationBrief", 1.0), ("workspaceMarks", 1.0), ("chatJsonScan", 40.0), ("profileRawScan", 40.0)] {
+    ensure(num(cold, [want.0, "rows"]) == want.1, "cold " + want.0 + " must answer " + want.1.to_string() + " rows: " + cs)?
+    ensure(num(cold, [want.0, "readOps"]) >= 0.0 && num(cold, [want.0, "readBytes"]) >= 0.0, "cold " + want.0 + "'s reads of the file must be measured: " + cs)?
+    let open_ops = num(cold, [want.0, "openReadOps"])
+    ensure(open_ops >= 0.0 && num(cold, [want.0, "openReadBytes"]) >= 0.0 && open_ops <= PHYS_COLD_OPEN_MOST.to_double() && num(cold, [want.0, "openReadBytes"]) <= (PHYS_COLD_OPEN_MOST * 4096).to_double(), "opening the account cold must read the file <= " + PHYS_COLD_OPEN_MOST.to_string() + " times before " + want.0 + ": " + cs)?
+  }
+  for read in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
+    let ops = phys_cold_ceiling(read).to_double()
+    let bytes = phys_cold_bytes_ceiling(read).to_double()
+    ensure(num(cold, [read, "readOps"]) <= ops && num(cold, [read, "readBytes"]) <= bytes, "cold " + read + " must read the file <= " + ops.to_string() + " times, <= " + bytes.to_string() + " bytes: " + cs)?
+  }
+  // (a record read whole is far past them: the gate sees overflow chains)
+  ensure(num(cold, ["chatJsonScan", "readOps"]) >= 3.0 * num(cold, ["chats", "readOps"]) && num(cold, ["chatJsonScan", "readOps"]) > phys_cold_ceiling("chats").to_double(), "the chats' records read whole must read far past the list: " + cs)?
   // (a) Identical replay zero-dirty-pages gate: replaying 30 identical entry/letter/job/thread records must write 0
   // physical dirty pages (guarded writes + targeted thread updates).
   for kind in ["entry", "letter", "job", "thread"] {
@@ -1227,7 +1335,7 @@ fn perf_main(world : World, root : String) -> Int {
     Some(v) => v.length() > 0
     None => false
   }
-  let g = PerfGate::{ root, dir, made, print, dbs: [], measured: [], opened: [] }
+  let g = PerfGate::{ root, dir, made, print, dbs: [], measured: [], opened: [], organized: [] }
   let mut failed = 0
   match gate_setup(g) {
     Ok(_) => {

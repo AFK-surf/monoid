@@ -94,6 +94,7 @@ function setupAdminAndMesh() {
     mcpUrl: "http://127.0.0.1:1/mcp",
     internal: new InternalChat(),
     runners: () => [],
+    workspaces: () => ["ws-a"],
   });
   const readers = new Readers(data, 1, REFERENCE);
   readers.processes = () => hub.processes();
@@ -115,6 +116,7 @@ function setupAdminAndMesh() {
     data,
     agents: {
       hub,
+      place: () => null,
     } as any,
   });
   const members = { cloud, admin, up: () => true } as unknown as Members;
@@ -235,6 +237,41 @@ test("Node Mesh handledOf universal ETag/304 works on /lock, /ways, /station-mar
     assert.ok(Buffer.isBuffer(person.body));
     assert.ok(person.headers.etag);
     assert.notEqual(person.headers.etag, s1aGetTag(GOLDEN_VIEWER, "/lock/person", "en", person.body));
+  } finally {
+    await rig.close();
+  }
+});
+
+test("Node Admin answers PUT /inbox-state tagged as its GET, so the read the write's own event brings on is a 304", async () => {
+  const rig = setupAdminAndMesh();
+  try {
+    const req = (method: "GET" | "PUT", headers: Record<string, string> = {}, body = ""): Request => ({
+      method,
+      path: "/inbox-state",
+      query: [],
+      search: "",
+      headers,
+      body: Buffer.from(body),
+      viewer: GOLDEN_VIEWER,
+      lang: "en",
+    });
+    // A person's inbox the size a busy one keeps (~15 KB): what every read of it carried before.
+    const dismissed: Record<string, { at: number }> = {};
+    for (let i = 0; i < 180; i++) dismissed[`fail:ws-a/station-${i % 7}/session-${i}@${1_700_000_000_000 + i}`] = { at: 1_700_000_000_000 + i };
+    const put = await rig.admin.handle(req("PUT", {}, JSON.stringify({ state: { v: 1, dismissed, snoozed: {} } })));
+    assert.equal(put.status, 200, String(put.body));
+    assert.ok(Buffer.isBuffer(put.body));
+    const tag = put.headers.etag;
+    assert.ok(tag, "a written inbox state is tagged");
+    // The echo read: tagged the same, so a core holding the write's answer is told 304 with no body.
+    const read = await rig.admin.handle(req("GET"));
+    assert.equal(read.status, 200);
+    assert.equal(read.headers.etag, tag);
+    assert.deepEqual(read.body, put.body);
+    const echo = await rig.admin.handle(req("GET", { "if-none-match": tag! }));
+    assert.equal(echo.status, 304);
+    assert.equal((echo.body as Buffer).byteLength, 0);
+    assert.equal((read.body as Buffer).byteLength, 12_354);
   } finally {
     await rig.close();
   }

@@ -6,7 +6,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { routes } from "../api/routes/copies.ts";
-import { diskTier } from "../ops/disk.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { restarter } from "../ops/restart.ts";
@@ -26,6 +25,7 @@ import { Retire } from "./retire.ts";
 import { RetireAsks, chatCards } from "./retire-asks.ts";
 import { retireTools } from "../tools/retire.ts";
 import { wall } from "../ops/fibers.ts";
+import { closeCarryProgram, peekCarryProgram } from "./carry.ts";
 import { ProgramRunner } from "./runner.ts";
 import { Handoffs, openHandoffChat } from "./handoff.ts";
 
@@ -73,7 +73,7 @@ export const CopiesLive = Layer.effectDiscard(
       taking: () => retire.takingNow(),
       backup: () => readBackupConfig(agents.config.raw()),
       traces: () => meshSide.traces ?? null,
-      diskTier: () => diskOf(data).then((d) => diskTier(d.free, d.total), () => "ok" as const),
+      diskSpace: () => diskOf(data),
       retireOldGensNeeded: (ws, targetId) => store.retireOldGensNeeded(ws, targetId),
       clearRetireOldGens: (ws, targetId, retiredAt) => {
         store.clearRetireOldGens(ws, targetId, retiredAt);
@@ -83,6 +83,8 @@ export const CopiesLive = Layer.effectDiscard(
     // Archived conversations sealed into each transcript-carrying S3/R2 target and, once archived long enough, let go of
     // the disk; brought back as they are read or shown again (cloud-archive.ts).
     const readers = yield* Readers;
+    readers.onTrim(() => peekCarryProgram()?.trimIdle() ?? 0);
+    yield* Effect.addFinalizer(() => Effect.promise(() => closeCarryProgram()));
     const hub = agents.hub;
     const cloudArchive: CloudArchive = new CloudArchive({
       wakeCleanup: () => compact.wake(),
@@ -123,6 +125,7 @@ export const CopiesLive = Layer.effectDiscard(
         return out;
       },
       s3: { pace: copies.pace },
+      diskLow: () => copies.diskPressure(),
     });
     hub.cloudArchive = cloudArchive;
     store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(agents.config.raw()), key.id, copies.formerly(), cloud.home());
@@ -275,7 +278,7 @@ export const CopiesLive = Layer.effectDiscard(
       if (c.type === "sessionRemoved") deletes.kick();
       copies.told(c);
     })), (off) => Effect.sync(off));
-    yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskTier((tier) => copies.setDiskTier(tier))), (off) => Effect.sync(off));
+    yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskSpace((tier) => copies.setDiskSpace(tier))), (off) => Effect.sync(off));
     // (the workspaces, or their stations, changed: what this station keeps and whom it tells, worked out again)
     let roster = "";
     const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)]]));

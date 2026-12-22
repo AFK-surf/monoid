@@ -1,6 +1,6 @@
 /* Fake-JavaVM unit tests for stillfail_host_android.c:
  * exercises CoreHost lookup, pion_core_secure_android_use binding, sf_shell_init_android DNS init,
- * CoreHost.dataDir() (including UTF-8 and MBUI_CORE_DATA override), exception hygiene, local-ref
+ * CoreHost.dataDir() (including UTF-8 and STILLFAIL_CORE_DATA override), exception hygiene, local-ref
  * cleanup, worker-thread attach/detach, and fail-closed paths without an Android device; and the core started
  * alone (CoreHost.startAlone / stopAlone / running), the app taking it (stillfail_host_android_core_start / stop),
  * what it says routed to AdbCore.says or the app, AdbCore.send / bound, and Pion's constants set once whichever of
@@ -245,8 +245,10 @@ static int g_sent_calls = 0;
 static int g_send_tries = 0; /* (every mb_core_send, a core up or not) */
 static char g_sent[256];
 
+static int push_start;
 void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
                    void *ctx) {
+  push_start = 0;
   atomic_fetch_add(&g_core_starts, 1);
   if (g_core_fail) {
     static const char err[] = "{\"fatal\":\"failed to start core thread\"}";
@@ -265,6 +267,12 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, hos
     static const char err[] = "{\"fatal\":\"the engine did not start\"}";
     on_message(err, sizeof err - 1, NULL, 0, ctx);
   }
+}
+
+void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
+                   void *ctx) {
+  mb_core_start(data_dir, cloud_origin, beta, on_message, ctx);
+  push_start = 1;
 }
 
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
@@ -669,7 +677,7 @@ static void reset_all(void) {
   g_shell_init_calls = 0;
   g_shell_init_vm = NULL;
   g_fake_shell_lookup_fn = fake_shell_init_android;
-  unsetenv("MBUI_CORE_DATA");
+  unsetenv("STILLFAIL_CORE_DATA");
   g_adb_missing = 0;
   g_adb_no_bound = 0;
   g_adb_bound_val = JNI_FALSE;
@@ -814,12 +822,12 @@ int main(void) {
   assert(d1_again == d1);
   assert(g_data_dir_calls == 1);
 
-  /* 2. MBUI_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
+  /* 2. STILLFAIL_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
   reset_all();
   g_vm_present = 0;
   char dir2[512];
   snprintf(dir2, sizeof(dir2), "%s/env-override/core", base);
-  assert(setenv("MBUI_CORE_DATA", dir2, 1) == 0);
+  assert(setenv("STILLFAIL_CORE_DATA", dir2, 1) == 0);
   const char *d2 = stillfail_host_android_data_dir();
   assert(d2 != NULL && strcmp(d2, dir2) == 0);
   assert(dir_exists(dir2));
@@ -921,6 +929,7 @@ int main(void) {
   assert(g_order_bad == 0);
   jstring cloud10 = fk_string("https://app.still.fail");
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud10, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && !push_start);
   assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1 && g_sql_install_calls == 1);
   Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
   fk_delete_local_ref(&g_fake_env, cloud10);
@@ -934,11 +943,11 @@ int main(void) {
   g_data_dir_val = dir11;
   jstring cloud11 = fk_string("https://youdid.wtf");
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
-  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud11, JNI_TRUE) == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud11, JNI_TRUE) > 0);
   assert(g_order_bad == 0 && g_init_consts_calls == 1 && g_entry_calls == 0);
   assert(g_secure_use_calls == 1 && g_shell_init_calls == 1);
   assert(g_core_starts == 1 && strcmp(g_core_dir, dir11) == 0 && strcmp(g_core_origin, "https://youdid.wtf") == 0);
-  assert(g_core_beta == 1);
+  assert(push_start && g_core_beta == 1);
   assert(g_adb_bound_val == JNI_TRUE);
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
   /* Second concurrent holder (e.g. FCM overlapping AdbShare/Push): core stays up until both release. */
@@ -991,7 +1000,7 @@ int main(void) {
     if (k == 2) core_says("{\"fatal\":\"the engine died\"}", NULL, 0);
     stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, NULL);
     assert(g_core_starts == 2 && g_core_stops == 1 && g_sent_calls == 0);
-    assert(strcmp(g_core_origin, "https://app.still.fail") == 0 && g_core_beta == 0);
+    assert(!push_start && strcmp(g_core_origin, "https://app.still.fail") == 0 && g_core_beta == 0);
     assert(g_adb_bound_val == JNI_TRUE);
     core_says("{\"id\":1,\"ok\":1}", NULL, 0);
     assert(g_app_calls == 1);

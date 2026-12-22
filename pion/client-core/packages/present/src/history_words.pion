@@ -206,7 +206,7 @@ fn HistNames::get(self : HistNames, key : String) -> Option[String] {
   }
 }
 
-// Input arrays can contain duplicates. As in hw_lookup, the first match wins.
+// Input arrays can contain duplicates: the first match wins.
 fn hw_names(rows : Array[(String, String)]) -> HistNames {
   let index : Map[String, Int] = Map::new()
   for i in 0..<rows.length() {
@@ -214,27 +214,6 @@ fn hw_names(rows : Array[(String, String)]) -> HistNames {
     if !index.contains(key) { index.set(key, i) }
   }
   HistNames::{ rows, index }
-}
-
-/// Single access to a caller-owned pair list (e.g. the parity driver's callbacks).
-pub fn hw_lookup(xs : Array[(String, String)], k : String) -> Option[String] {
-  for i in 0..<xs.length() {
-    if xs[i].0 == k {
-      return Some(xs[i].1)
-    }
-  }
-  None
-}
-
-/// Single update of a caller-owned pair list. Repeated updates use HistNames.
-pub fn hw_map_set(xs : Array[(String, String)], k : String, v : String) -> Unit {
-  for i in 0..<xs.length() {
-    if xs[i].0 == k {
-      xs[i] = (k, v)
-      return
-    }
-  }
-  xs.push((k, v))
 }
 
 // ── epochMs ──
@@ -314,10 +293,11 @@ fn hw_frac(digits : String) -> Double {
 // ── a station's notices ──
 
 /// What a station notice told its agent (`history.ts` `Notice`): a job's own words, or an event in a line with what
-/// more it carried.
+/// more it carried; an event of a remote task that ended well names that task's key last, so that right after the call
+/// starting it the line says only `core-logic.history.notice.remoteOutput`.
 pub enum HistNotice {
   Said(String, String)
-  Event(String, Bool, Bool, Option[String], Bool)
+  Event(String, Bool, Bool, Option[String], Bool, Option[String])
 }
 
 let g_hw_remote : regex::Regex = ts_re("^Remote task (" + TS_NS + "+) on (" + TS_NS + "+): ((?s:.)*)$")
@@ -375,11 +355,6 @@ fn hw_notice_key(k : String) -> String {
   }
 }
 
-/// `history.ts` `readNotice`: what a station notice told its agent; none for words of any other kind.
-pub fn read_notice(text : String, stations : Array[(String, String)], lang : String) -> Option[HistNotice] {
-  hw_notice(text, fn(id : String) -> Option[String] { hw_lookup(stations, id) }, lang)
-}
-
 fn hw_notice(text : String, station_name : (String) -> Option[String], lang : String) -> Option[HistNotice] {
   match g_hw_remote.captures(text) {
     Some(c) => {
@@ -400,7 +375,7 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
         Some(m) => if m.length() > 0 { Some(m) } else { None }
         None => None
       }
-      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false))
+      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false, None))
     }
     None => ()
   }
@@ -420,7 +395,7 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output)
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output, None)
   }
   if !restarted && rest.starts_with("says: ") {
     return Some(HistNotice::Said(name, rest.slice(6, rest.length())))
@@ -468,7 +443,8 @@ fn remote_notice(key : String, station : String, rest : String, lang : String) -
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some())
+    let done = if k == "exited" && !failed { Some(key) } else { None }
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some(), done)
   }
   if !rest.starts_with("{") {
     return if g_hw_lost.is_match(rest) { Some(event("lost", true, key, None, [])) } else { None }

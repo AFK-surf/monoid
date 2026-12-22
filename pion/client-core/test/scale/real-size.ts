@@ -951,7 +951,7 @@ function jobsOf(now: number, station: number): J[] {
     restarts: j === 2 ? 1 : 0,
     // (the soak tells each round, `stillfail-job notify`: as many as the station shows, station/src/jobs/jobs.ts NOTICES_SHOWN)
     notices: j === 1
-      ? [{ at: now - 20 * MIN, text: "CI 绿了：check-mbui native 5 分 12 秒" }]
+      ? [{ at: now - 20 * MIN, text: "CI 绿了：check-app native 5 分 12 秒" }]
       : j === 4
       ? [{ at: now - 2 * HOUR, text: "错误率回到 0.1% 以下" }]
       : j === 3
@@ -1305,7 +1305,7 @@ export function jobsMoved(base: number, at: number): J[] {
   const [dev, ci, , soak] = all as [J, J, J, J];
   return [
     { ...dev, state: "failed", exitCode: 1, endedAt: at, outputAt: at },
-    { ...ci, state: "exited", exitCode: 1, endedAt: at, outputAt: at, notices: [...ci.notices, { at, text: "CI 失败：check-mbui native，2 个测试没过" }] },
+    { ...ci, state: "exited", exitCode: 1, endedAt: at, outputAt: at, notices: [...ci.notices, { at, text: "CI 失败：check-app native，2 个测试没过" }] },
     { ...soak, outputAt: at, notices: [...soak.notices.slice(1), { at, text: "第 413 轮：全部通过（平均 3 分 09 秒）" }] },
   ];
 }
@@ -1978,7 +1978,7 @@ export function subchatSearchOf(now: number, seq = 2): J {
   };
 }
 
-/// The ways the app asks what of Maple moves (apps/mbui sfpages/station_move_node.mbt): its station's page (whether it
+/// The ways the app asks what of Maple moves (sfpages/station_move_node.mbt): its station's page (whether it
 /// shows 迁移), the page with its modules closed, with 聊天 open (as it opens by itself, something of it moving), and
 /// that list scrolled to the most it shows.
 export const MOVES_ASKED: { to: string; module: string; limit?: number }[] = [

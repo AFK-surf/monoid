@@ -255,7 +255,7 @@ fn tools_unreachable_switch(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home)
-  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid)
+  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid, speed=text_column(row, "speed"))
   match same_next {
     Ok(next_p) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms) {
@@ -272,7 +272,7 @@ fn tools_unreachable_switch(
     Err(_) => ()
   }
   if eff_listed.length() > 0 { return None }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=text_column(row, "speed")) {
     Ok((next_rt, next_p)) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms, next_runtime=Some(next_rt)) {
         Some(_) => {
@@ -289,7 +289,7 @@ fn tools_unreachable_switch(
   }
 }
 
-// Only a caller that resends run.prompt can carry its unwritten input in pending, as stall_reopened
+// Only a caller that resends run.prompt can carry its unwritten input in pending, as auth_reopened
 // does while run.opening. Tools retries send TOOLS_LOST with pending=None. Steers remain undelivered.
 fn start_tools_resume_turn(
   w_opt : Option[World],
@@ -311,7 +311,7 @@ fn start_tools_resume_turn(
   prompt~ : String = user_line(station_drivers::TOOLS_LOST),
 ) -> Bool {
   let k = base_codec::json_str(key)
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(r)) => r
     _ => return false
   }
@@ -429,6 +429,12 @@ fn handle_tools_unheard_turn_end(
     Some(r) => host_runtime::cancel(r.stop)
     None => ()
   }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
+  }
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
@@ -455,6 +461,7 @@ fn handle_tools_unheard_turn_end(
       if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, tried=[run.profile]) {
         return ToolsHandled
       }
+      owner.release_slot(key)
       ToolsGiveUp
     }
     None => {

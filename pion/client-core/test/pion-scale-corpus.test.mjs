@@ -95,11 +95,11 @@ const warmAt = async (realSize) => {
   return structuredClone(corpora.get(key));
 };
 
-test("each size's corpus asks every way the app asks, 97 in its two runs, and holds what its knob makes many of", async () => {
+test("each size's corpus asks every way the app asks, 96 in its two runs, and holds what its knob makes many of", async () => {
   for (const [name, realSize] of SIZES) {
     const corpus = await warmAt(realSize);
     assert.deepEqual(await corpusFaults(corpus, realSize), [], name);
-    assert.equal(Object.values(corpus.runs).reduce((n, r) => n + r.asked.length, 0), 97, name);
+    assert.equal(Object.values(corpus.runs).reduce((n, r) => n + r.asked.length, 0), 96, name);
   }
 });
 

@@ -19,6 +19,7 @@ let PC_VIEW_PART : String = "\u{1}part"
 /// accounts counts the rest a slice a turn after (`pc_settle_left`), before any station is read again.
 fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   self.pc_sync_losses()
+  self.pc_check_profile_generation()
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return
@@ -167,6 +168,31 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     self.pc.soon_losses = self.db.soon_rollback_count()
     self.pc.soon_commits = self.db.soon_commit_count()
   }
+  // (profiles written: another workspace's list whole of one of their stations is of them no more, `pc_profile` keeping
+  // a station's profiles once whichever workspace's making wrote them)
+  let profiles = self.db.table_generation("pc_profile")
+  if profiles != self.pc.profile_generation {
+    let stale : Array[String] = []
+    for w in self.pc.whole.keys() {
+      if w == ws { continue }
+      let shares = match self.pc.rosters.get(w) {
+        Some(r) => {
+          let mut any = false
+          for item in settled {
+            if r.by_address.get(item.address).is_some() { any = true }
+          }
+          any
+        }
+        None => true
+      }
+      if shares { stale.push(w) }
+    }
+    for w in stale {
+      self.pc.whole.remove(w)
+    }
+  }
+  self.pc.profile_generation = profiles
+  self.pc.account_generation = self.db.table_generation("pc_account")
   for item in settled {
     let mut kept_any = false
     match item.slice {
@@ -240,14 +266,16 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
       _ => {
         self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
         return
       }
     }
   }
+  self.puts_known_for_workspace(ws)
   // (told only once written: a making rolled back says nothing it did not keep, and one whose deferred commit is lost
   // is made again, `pc_sync_losses`)
   self.pc_settled_tell(ws, more)
-  if more {
+  if more && self.pc_should_settle(ws) {
     self.pc_settle_soon(ws)
   }
 }
@@ -288,6 +316,7 @@ fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster,
     self.pc.soon_losses = self.db.soon_rollback_count()
     self.pc.soon_commits = self.db.soon_commit_count()
   }
+  self.pc.account_generation = self.db.table_generation("pc_account")
   self.pw_note_making(ws, said, false)
   let done = left.done()
   let more = !done || marked
@@ -302,12 +331,32 @@ fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster,
       sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
       _ => {
         self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
         return
       }
     }
   }
+  self.puts_known_for_workspace(ws)
   self.pc_settled_tell(ws, more)
-  if more {
+  if more && self.pc_should_settle(ws) {
     self.pc_settle_soon(ws)
+  }
+}
+
+/// Every profile of station `address` as parsed let go of, in every workspace (all it kept let go of at once).
+fn PcState::parsed_drop_station(self : PcState, address : String) -> Unit {
+  let head = address + "\n"
+  for w in self.parsed.keys() {
+    let m = match self.parsed.get(w) {
+      Some(m) => m
+      None => continue
+    }
+    let gone : Array[String] = []
+    for k in m.keys() {
+      if k.starts_with(head) { gone.push(k) }
+    }
+    for k in gone {
+      m.remove(k)
+    }
   }
 }

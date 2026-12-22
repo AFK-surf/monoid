@@ -16,8 +16,8 @@ let dead_pings : Int = 3
 pub let probe_ms : Int = 5000
 pub let race_grace_ms : Int = 1000
 pub let retire_ms : Int = 10000
-pub let backup_keep_alive_ms : Int = 5000
-pub let backup_idle_ms : Int = 15000
+pub let backup_keep_alive_ms : Int = 15000
+pub let backup_idle_ms : Int = 45000
 
 pub struct BackupTiming {
   pub keep_alive_ms : Int
@@ -184,6 +184,11 @@ struct Opening {
   fresh : Bool
   mut first : Option[effect::Fiber[Unit]]
   mut hedge : Option[effect::Fiber[Unit]]
+  mut hedge_gen : Int
+  mut hedge_by_network : Bool
+  mut hedge_started_at : Int64
+  // the wake its hedge began in (`woke.gen`): one begun before a long wake is restarted by it
+  mut hedge_wake_gen : Int
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
@@ -210,6 +215,10 @@ fn Opening::new(
     fresh: fresh,
     first: None,
     hedge: None,
+    hedge_gen: 0,
+    hedge_by_network: false,
+    hedge_started_at: 0L,
+    hedge_wake_gen: 0,
     dials: 0,
     failure: None,
     span: None,
@@ -1015,8 +1024,12 @@ fn cancel_opening(opening : Opening) -> Unit {
     Some(f) => f.interrupt()
     None => ()
   }
+  opening.hedge_gen += 1
   match opening.hedge {
-    Some(f) => f.interrupt()
+    Some(f) => {
+      opening.hedge = None
+      f.interrupt()
+    }
     None => ()
   }
 }

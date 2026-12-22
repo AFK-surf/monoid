@@ -98,6 +98,7 @@ test "the language sweep reads both kept tables by their key indexes alone" {
 
 test "the language sweep drops what the prefix comparison dropped, no more, for every key" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-keys")
   let db = kli_open(s, "kli-keys")
   for lang in ["zh", "en", "zh-Hans", "z", ""] {
     kli_put_keys(db)
@@ -123,6 +124,7 @@ test "the language sweep drops what the prefix comparison dropped, no more, for 
 
 test "the language sweep reads nothing on a read-only handle and once a language" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-read-only")
   let db = kli_open(s, "kli-read-only")
   kli_put_keys(db)
   db.set_read_only(true)

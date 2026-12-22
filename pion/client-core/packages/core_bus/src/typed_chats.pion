@@ -14,13 +14,36 @@
 
 import "base_codec"
 
-/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`).
+/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
+/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
+/// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
+/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog or a connect's
+/// candidates (`typed_changelog.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
+  JobLog(TypedJobLogView)
+  VaultUses(TypedVaultUsesView)
+  VaultItems(TypedVaultItemsView)
+  Drive(TypedDriveView)
+  UsageWorkload(TypedWorkloadView)
+  UsageRecap(TypedUsageRecapView)
+  WsRecords(TypedWsRecordsView)
+  StationRecords(TypedStationRecordsView)
+  Notices(TypedNoticesView)
+  StationMove(TypedStationMoveView)
+  ChatThings(TypedChatThingsView)
+  ChatLetters(TypedChatLettersView)
+  Archive(TypedArchiveView)
+  History(TypedHistoryView)
+  Search(TypedSearchView)
+  ChatSearch(TypedChatSearchView)
+  Changelog(TypedChangelogView)
+  ConnectCandidates(TypedConnectCandidatesView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
+#derive(Eq)
 pub struct TypedRowAgent {
   pub key : String
   pub maker : String
@@ -29,6 +52,7 @@ pub struct TypedRowAgent {
 }
 
 /// Someone in a chat (sfbase `Person`).
+#derive(Eq)
 pub struct TypedPerson {
   pub id : String
   pub email : String
@@ -39,6 +63,7 @@ pub struct TypedPerson {
 }
 
 /// The chat a chat was opened from (sfbase `Opener`, its `chat`'s `station_name` "").
+#derive(Eq)
 pub struct TypedOpener {
   pub station : String
   pub session : String
@@ -50,6 +75,7 @@ pub struct TypedOpener {
 }
 
 /// How far a move is (sfbase `MoveProgress`).
+#derive(Eq)
 pub struct TypedMoveProgress {
   pub done : Double
   pub total : Double
@@ -58,6 +84,7 @@ pub struct TypedMoveProgress {
 }
 
 /// A chat going to another station (sfbase `ChatMoving`).
+#derive(Eq)
 pub struct TypedChatMoving {
   pub to : String
   pub text : String
@@ -67,6 +94,7 @@ pub struct TypedChatMoving {
 }
 
 /// A move that failed (sfbase `ChatItem.move_failed`: to, its name, the error, when).
+#derive(Eq)
 pub struct TypedMoveFailed {
   pub to : String
   pub to_name : String
@@ -75,6 +103,7 @@ pub struct TypedMoveFailed {
 }
 
 /// A row of the list as its JSON says it (sfbase `ChatItem`, before its station's state is put on it: `station_on`).
+#derive(Eq)
 pub struct TypedChatItem {
   pub id : String
   pub session : String
@@ -118,10 +147,12 @@ pub struct TypedChatItem {
   pub agents : ImmArray[TypedRowAgent]
   pub people : ImmArray[TypedPerson]
   pub creator : String
+  pub pin_folder : Option[String]
   pub pinned : Option[Bool]
   pub kept : Bool
   pub hidden : Option[Bool]
   pub muted : Option[Bool]
+  pub mentioned_seq : Option[Int64]
   pub client_key : String
   pub opener : Option[TypedOpener]
   pub may_share : Bool
@@ -146,6 +177,7 @@ pub struct TypedChatItem {
 }
 
 /// Where a day starts within a group (sfbase `ChatDay.day_breaks`).
+#derive(Eq)
 pub struct TypedDayBreak {
   pub at : Int
   pub label : String
@@ -212,6 +244,7 @@ pub struct TypedChatsView {
   pub note : Option[TypedListNote]
   pub syncing : Option[String]
   pub interrupted : ImmArray[TypedInterruptedStation]
+  pub folders : Bool
   pub projects : Bool
   pub projects_writable : Bool
   pub grouped : Bool
@@ -240,6 +273,16 @@ fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json
       None
     }
     _ => None
+  }
+}
+
+fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
+
+fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => bdouble_eq(x, y)
+    (None, None) => true
+    _ => false
   }
 }
 
@@ -279,13 +322,6 @@ fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
   match bfield(v, key) {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
-  }
-}
-
-fn bopt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
   }
 }
 
@@ -391,7 +427,7 @@ fn tags_of(items : Array[base_codec::Json]) -> ImmArray[String] {
 }
 
 /// The fields of a row read (`row_key_name`): the row's own fields, each by its place among them.
-let ROW_KEYS : Int = 62
+let ROW_KEYS : Int = 64
 
 /// The name of field `k` of a row (`ROW_KEYS` of them).
 fn row_key_name(k : Int) -> String {
@@ -458,6 +494,8 @@ fn row_key_name(k : Int) -> String {
     59 => "projectLocked"
     60 => "tags"
     61 => "untitled"
+    62 => "pinFolder"
+    63 => "mentionedSeq"
     _ => ""
   }
 }
@@ -560,6 +598,16 @@ fn jopt_bool(j : Option[base_codec::Json]) -> Option[Bool] {
   }
 }
 
+fn jopt_i64(j : Option[base_codec::Json]) -> Option[Int64] {
+  match j {
+    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
+      Some(v) => Some(v)
+      None => Some(n.to_int64())
+    }
+    _ => None
+  }
+}
+
 fn jitems(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
   match j {
     Some(base_codec::Json::Arr(a)) => a
@@ -625,10 +673,12 @@ fn typed_chat_item_in(r : RowFields) -> TypedChatItem {
     agents: agents_of(jitems(rf(r, 34))),
     people: people_of(jitems(rf(r, 35))),
     creator: btext(rf(r, 36), "id"),
+    pin_folder: jopt_text(rf(r, 62)),
     pinned: jopt_bool(rf(r, 37)),
     kept: jflag(rf(r, 38)),
     hidden: jopt_bool(rf(r, 39)),
     muted: jopt_bool(rf(r, 40)),
+    mentioned_seq: jopt_i64(rf(r, 63)),
     client_key: jtext(rf(r, 41)),
     opener: typed_opener(opener),
     may_share: jflag(rf(r, 43)),
@@ -709,13 +759,13 @@ fn interrupted_of(items : Array[base_codec::Json]) -> ImmArray[TypedInterruptedS
   out.take_imm()
 }
 
-/// The list's value without its rows' days and groups, as it crosses (`TypedChatsView.head`).
-fn head_of_value(j : base_codec::Json) -> BusJson {
+/// A value without its fields `rows` (a list's days and groups, an output's lines), as it crosses (`head`).
+fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
   match j {
     base_codec::Json::Obj(fields) => {
       let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
       for f in fields {
-        if f.0 == "days" || f.0 == "groups" {
+        if rows.contains(f.0) {
           continue
         }
         out.push((f.0, from_base(f.1)))
@@ -823,12 +873,13 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
     note,
     syncing: bopt_text(s, "syncing"),
     interrupted: interrupted_of(bitems(s, "interrupted")),
+    folders: bflag(s, "folders"),
     projects: bflag(s, "projects"),
     projects_writable: bflag(s, "projectsWritable"),
     grouped,
     more: bnumber(s, "more").to_int(),
     rows: next.length(),
-    head: head_of_value(j),
+    head: head_of_value(j, ["days", "groups"]),
   }
 }
 
@@ -843,7 +894,7 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
     if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
     x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
     x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
-    x.group_icon != y.group_icon || x.day_breaks.length() != y.day_breaks.length() {
+    x.group_icon != y.group_icon || x.day_breaks != y.day_breaks {
       return false
     }
     for k in 0..<x.items.length() {
@@ -851,21 +902,60 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
         return false
       }
     }
-    for k in 0..<x.day_breaks.length() {
-      if x.day_breaks[k].at != y.day_breaks[k].at || x.day_breaks[k].label != y.day_breaks[k].label {
-        return false
-      }
-    }
   }
   bus_json_equal(a.head, b.head)
+}
+
+/// Whether `a` and `b` show the same: views of one kind by its own `typed_*_same`, never two of different kinds.
+pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
+  match (a, b) {
+    (TypedView::Chats(x), TypedView::Chats(y)) => typed_chats_same(x, y)
+    (TypedView::Chat(x), TypedView::Chat(y)) => typed_chat_same(x, y)
+    (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
+    (TypedView::VaultUses(x), TypedView::VaultUses(y)) => typed_vault_uses_same(x, y)
+    (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
+    (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
+    (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => typed_workload_same(x, y)
+    (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => typed_usage_recap_same(x, y)
+    (TypedView::WsRecords(x), TypedView::WsRecords(y)) => typed_ws_records_same(x, y)
+    (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
+    (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)
+    (TypedView::StationMove(x), TypedView::StationMove(y)) => typed_station_move_same(x, y)
+    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
+    (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
+    (TypedView::Archive(x), TypedView::Archive(y)) => typed_archive_same(x, y)
+    (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
+    (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
+    (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
+    (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
+    (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
+    _ => false
+  }
+}
+
+/// Whether rows `a` and `b` are the same, a row the router kept (`physical_equal`) taken at once.
+fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false } }
+  true
+}
+
+pub impl Eq for BusJson {
+  fn equal(a : BusJson, b : BusJson) -> Bool { bus_json_equal(a, b) }
 }
 
 /// Whether two values say the same JSON.
 pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
   match (a, b) {
+    (BusJson::RawJson(x, _), BusJson::RawJson(y, _)) if x == y => true
+    (BusJson::RawJson(s, _), other) | (other, BusJson::RawJson(s, _)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => bus_json_equal(from_base(j), other)
+      _ => false
+    }
     (BusJson::Null, BusJson::Null) => true
     (BusJson::Bool(x), BusJson::Bool(y)) => x == y
-    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && (x == y || (x != x && y != y))
+    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
     (BusJson::Str(x), BusJson::Str(y)) => x == y
     (BusJson::Arr(xs), BusJson::Arr(ys)) => {
       if physical_equal(xs, ys) {

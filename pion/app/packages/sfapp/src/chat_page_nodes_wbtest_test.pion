@@ -60,7 +60,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: its last m
             t.run_for(ui::move_most_ms)
             if !(sfbase::writing(src, "ws1/st1:s-c1").text.get() == "先看第三项") { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:45: " + name) }
             // drawn in the field where it is now (the composer opened as it was focused): its words as the draw list has them
-            // (an old view's field is a node whose words are its placeholder, mbui's Ctx::editor; what is typed in it is drawn
+            // (an old view's field is a node whose words are its placeholder, Invar's Ctx::editor; what is typed in it is drawn
             // as its own runs, which Tester::find does not read)
             let mut now : Option[(Double, Double, Double, Double)] = Option::None
             for s in t.semantics() {
@@ -169,6 +169,31 @@ fn chat_nodes_calling(w : Double, h : Double, platform : Int, calls : Array[(Str
     sfbase::Topic::{ ..got, version: got.version + more, value: Some(codec::Json::Object(out)) }
   }, call: fn(name, params, done) {
     calls.push((name, params))
+    // (⌘F looking in the chat as `long` has its long messages said: the words in those, the made-up core's elsewhere)
+    let paras = long.untracked()
+    if name == "chat.find" && paras.length() > 0 {
+      let query = settings::text(Some(params), "query")
+      (base.call)(name, params, fn(res) {
+        guard res is Ok(.Object(o)) else { return done(res) }
+        let hits : Array[codec::Json] = []
+        for h in settings::items(Some(codec::Json::Object(o)), "hits") {
+          let seq = settings::number(Some(h), "seq")
+          if !collections::arr_iter(paras).any(fn(p) { p.0 == seq }) {
+            hits.push(h)
+          }
+        }
+        for p in paras {
+          let count = collections::arr_filter(p.1, fn(x) { x.contains(query) }).length()
+          if count > 0 {
+            hits.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(p.0, Option::None)), ("count", codec::Json::Number(count.to_double(), Option::None))])))
+          }
+        }
+        let out = o.copy()
+        out.set("hits", codec::Json::Array(hits))
+        done(Ok(codec::Json::Object(out)))
+      })
+      return
+    }
     // (the chat's picture asked, kept unanswered: what the test asks is that it is asked, and a picture drawn would
     // hand the host its bytes)
     if name != "chat.publishPreview" {
@@ -1041,7 +1066,7 @@ fn inline_preview_changes(short : Bool, history : Bool, w : Double, h : Double, 
   let board = "{\"title\":\"版本发布进度\",\"root\":[" + body + ",\"结果已同步\"]}"
   new_run()
   sf::presenters_reset()
-  let base = sffixture::fixture("chat-mbui")
+  let base = sffixture::fixture("chat-widget")
   let arrived = signals::signal(false)
   let files : Array[() -> Unit] = []
   let states : Array[() -> Unit] = []
@@ -1236,7 +1261,7 @@ test "inline preview switches four tabs above the unread line" {
     let (w, h, platform) = screen
     new_run()
     sf::presenters_reset()
-    let base = sffixture::fixture("chat-mbui")
+    let base = sffixture::fixture("chat-widget")
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let got = (base.topic_read)(name, params)
       guard name == "chat" && got.value is Some(.Object(chat)) else { return got }
@@ -3029,7 +3054,7 @@ test "小屏, a chat's composer: the bottom bar's liquid glass and outside shado
     new_run()
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("MBUI_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2435:13-2442:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2435:13-2442:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
     match composer_glass_drawn(t) {
@@ -3115,7 +3140,7 @@ test "大屏, composer and composer-top glass capsules cast outside-only glass_c
     new_run()
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if dark { [("MBUI_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2508:13-2515:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2508:13-2515:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
     match composer_glass_drawn(t) {

@@ -14,7 +14,7 @@
 // (lock-sync.ts, person-sync.ts, ways.ts `rigsOnly`).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { Effect, Exit, Scope, Stream } from "effect";
+import { Effect, Exit, Scope, Stream, SubscriptionRef } from "effect";
 import { log } from "../ops/log.ts";
 import { working } from "../ops/awake.ts";
 import { wall } from "../ops/fibers.ts";
@@ -657,6 +657,7 @@ export function effectiveHubSettings(
 }
 
 export type HubStart = {
+  darkWake?: SubscriptionRef.SubscriptionRef<boolean>;
   cloud: Cloud;
   station: string;
   data: string;
@@ -734,7 +735,11 @@ export const followHub = Effect.fnUntraced(function* (
       if (kind === "scope" || kind === "relays") directoryChanged?.(ws);
     });
     active = { key, scope, hub, unsubscribe };
+    if (parts.darkWake) hub.client.setPaused(SubscriptionRef.getUnsafe(parts.darkWake));
   });
+  if (parts.darkWake) yield* Effect.forkScoped(SubscriptionRef.changes(parts.darkWake).pipe(
+    Stream.runForEach((paused) => Effect.sync(() => active?.hub.client.setPaused(paused))),
+  ));
   yield* Effect.addFinalizer(() => close);
   yield* reconcile.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "initial hub reconcile failed (continuing on mesh)", { error: String(e) }))));
   yield* Effect.forkScoped(plane.changes.pipe(
@@ -810,6 +815,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
         offDisc = client.onDisconnected(notifyHub);
         clientBridge?.start();
         bridge.start();
+        if (s.darkWake) client.setPaused(SubscriptionRef.getUnsafe(s.darkWake));
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),

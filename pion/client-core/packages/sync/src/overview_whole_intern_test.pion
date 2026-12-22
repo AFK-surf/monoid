@@ -86,13 +86,6 @@ fn owi_kept_profiles(core : ClientCore) -> Array[base_codec::Json] {
   }
 }
 
-fn owi_prepared(core : ClientCore) -> views::PreparedProfiles {
-  match core.events.rd.prepared {
-    Some(p) => p
-    None => panic("overview whole intern: no accounts' rows prepared")
-  }
-}
-
 fn owi_marked(core : ClientCore) -> Bool {
   match core.db.all("SELECT count(*) FROM pc_dirty WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0) > 0
@@ -113,18 +106,18 @@ fn owi_same(core : ClientCore, fields : Array[(String, base_codec::Json)], step 
   owi_must(sab_fits(core) == whole, step + ": the fit as the whole reads it")
 }
 
-/// A station of `n` profiles, its accounts' rows kept and prepared here (as after a run's first overviews), its
+/// A station of `n` profiles, its accounts' rows invalidated here (as after a run's first overviews), its
 /// account fields settled (no mark).
 fn owi_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, n : Int) -> (ClientCore, Array[base_codec::Json]) {
   let core = owf_core(rt, sh, name)
   owi_must(core.db.verified_tables.contains("pc_dirty") && core.db.verified_tables.contains("station_part_made"), "the kept tables are verified")
   let ps = owi_profiles(n)
   owi_tell(core, owi_fields(ps, 1))
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   owi_must(owf_profile_rows(core) != "", "the accounts' rows kept")
   ps[0] = sab_profile(0, 500, "ok")
   owi_tell(core, owi_fields(ps, 1))
-  let _ = owi_prepared(core)
+  owi_must(owf_profile_rows(core) == "", "the changed row waits for a reader")
   owf_run(core, "DELETE FROM pc_dirty")
   (core, ps)
 }
@@ -136,7 +129,6 @@ test "real SQLite: an overview told whole moving one profile of 80 takes the res
   owi_must(sab_fits(core), "the overview fits, as a station's does")
   for r in 0..<4 {
     let before = owi_kept_profiles(core)
-    let prepared = owi_prepared(core)
     let borrow = core.events.rd.borrow_memo
     let at = (r * 13 + 5) % 80
     ps[at] = sab_profile(at, 300 + r, if r == 2 { "failed" } else { "ok" })
@@ -145,11 +137,10 @@ test "real SQLite: an overview told whole moving one profile of 80 takes the res
     let step = "round " + r.to_string()
     owi_same(core, fields, step)
     let after = owi_kept_profiles(core)
-    let next = owi_prepared(core)
-    owi_must(after.length() == 80 && next.items.length() == 80, step + ": every profile kept")
+    owi_must(after.length() == 80, step + ": every profile kept")
     for i in 0..<80 {
       owi_must(physical_equal(after[i], before[i]) == (i != at), step + ": profile " + i.to_string() + " taken as kept only where unmoved")
-      owi_must(physical_equal(next.items[i], prepared.items[i]) == (i != at), step + ": account row " + i.to_string() + " made again only where moved")
+
     }
     match (borrow, core.events.rd.borrow_memo) {
       (Some(old), Some(memo)) => {
@@ -180,11 +171,14 @@ test "real SQLite: an overview told whole moving none of what the pages read kee
   let agent = core.events.last_agent_overview
   let page = owi_page(core)
   owi_must(model is Some(_) && agent is Some(_) && page is Some(_), "the pages' baselines made")
+  let written = owi_fields(ps, 1)
   for r in 0..<3 {
     let fields = owi_fields(ps, 5 + r)
     owi_tell(core, fields)
     let step = "counts " + r.to_string()
-    owi_same(core, fields, step)
+    // (counts as `SH_Counts` reads them held over the row kept, nothing written: `overview_counts_held_test.pion`)
+    owi_same(core, written, step)
+    owi_must(base_codec::json_stringify(or_shown(core, "counts")) == base_codec::json_stringify(base_codec::json_obj_get(fields, "counts").unwrap_or(base_codec::Json::Null)), step + ": the counts told shown")
     owi_must(owi_held(core.events.last_model_overview, model), step + ": the models' baseline kept")
     owi_must(owi_held(core.events.last_agent_overview, agent), step + ": the agents' baseline kept")
     owi_must(owi_held(owi_page(core), page), step + ": the pages' fields kept")
@@ -281,7 +275,7 @@ test "real SQLite: an overview told whole naming a key twice, or its keys moved,
   owi_tell(core, fields)
   owf_run(core, "DELETE FROM pc_dirty")
   let held = core.events.last_model_overview
-  owf_run(core, "UPDATE station SET json = json_set(json, '$.name', 'Outside') WHERE address = 'ws/a' AND kind = 'overview'")
+  outside_name(core)
   let outside = owi_fields(ps, 3)
   owi_tell(core, outside)
   owi_same(core, outside, "a write outside")

@@ -12,6 +12,7 @@ pub struct NewProfile {
   pub mut dropped : Bool
   pub mut gen : Int
   pub login : signals::Signal[String]
+  pub active_key : signals::Signal[String]
   pub mut asked : Bool
   pub error : signals::Signal[String]
 }
@@ -34,10 +35,11 @@ pub fn new_profile_opened(core : Core, station : String, start : Option[Array[(S
     _ => {
       profile_forms.v += 1
       let n = NewProfile::{
-        form: "mbui-profile-" + profile_forms.v.to_string(),
+        form: "profile-form-" + profile_forms.v.to_string(),
         dropped: false,
         gen: 0,
         login: signals::signal(""),
+        active_key: signals::signal(""),
         asked: false,
         error: signals::signal(""),
       }
@@ -81,7 +83,17 @@ pub fn drop_login(core : Core, station : String, n : NewProfile) -> Unit {
     }
     n.login.set("")
   }
+  n.active_key.set("")
   n.asked = false
+}
+
+///|
+/// Whether `station`'s open new-profile draft currently has a plan sign-in under way.
+pub fn new_profile_signing_in(station : String) -> Bool {
+  match collections::ordered_map_get_mapkey(new_profiles, station) {
+    Some(n) if !n.dropped => n.active_key.get() != "" || n.login.get() != ""
+    _ => false
+  }
 }
 
 ///|

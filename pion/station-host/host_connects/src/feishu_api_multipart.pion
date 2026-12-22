@@ -1,0 +1,243 @@
+import "base_codec"
+import "js_json"
+import "station_sys"
+
+// Shared Feishu API multipart validation, RFC 7578 binary-safe body builder,
+// query/body splitting, and large JSON response workspace offloading (FB-205 / FB-207 / FB-212).
+
+pub let FEISHU_API_MAX_UPLOAD_BYTES : Int64 = 52428800L // 50 MiB, matches Hub web.max_file
+let FEISHU_JSON_PREVIEW_CHARS : Int = 2000
+
+pub struct FeishuMultipartSpec {
+  pub field : String
+  pub filename : String
+  pub mime : String
+  pub fields : Array[(String, String)]
+  pub query : Option[base_codec::Json]
+}
+
+/// Validates and splits `"METHOD /open-apis/..."` for `feishu_api`.
+pub fn feishu_parse_method_and_path(method_and_path : String) -> Result[(String, String), String] {
+  let trimmed = method_and_path.trim()
+  let sp = trimmed.index_of(" ")
+  let (http_method, raw_path) = if sp > 0 {
+    (trimmed.slice(0, sp).trim(), trimmed.slice(sp + 1, trimmed.length()).trim())
+  } else {
+    ("GET", trimmed)
+  }
+  if http_method != "GET" && http_method != "POST" && http_method != "PUT" && http_method != "PATCH" && http_method != "DELETE" {
+    return Err("unsupported HTTP method for feishu_api")
+  }
+  if !raw_path.starts_with("/open-apis/") || raw_path.contains("..") || raw_path.contains("://") {
+    return Err("feishu_api path must start with /open-apis/")
+  }
+  let path_no_q = match raw_path.index_of("?") {
+    i if i >= 0 => raw_path.slice(0, i)
+    _ => raw_path
+  }
+  if path_no_q.starts_with("/open-apis/auth/") || path_no_q.starts_with("/open-apis/application/") || path_no_q.starts_with("/open-apis/app_engine/") {
+    return Err(path_no_q + " is not for agents: it manages the Feishu app itself")
+  }
+  if http_method != "GET" && path_no_q.starts_with("/open-apis/im/v1/messages") && !path_no_q.contains("/reactions") {
+    return Err("use chat_post to send messages to Feishu")
+  }
+  Ok((http_method, raw_path))
+}
+
+/// Mirrors Hub `safe_part_string`: non-empty and free of CR, LF, quote, backslash, and NUL.
+pub fn feishu_safe_part_string(s : String) -> Bool {
+  if s == "" { return false }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 0 || c == 10 || c == 13 || c == 34 || c == 92 { return false }
+  }
+  true
+}
+
+pub fn feishu_has_nul(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 0 { return true }
+  }
+  false
+}
+
+fn feishu_multipart_basename(p : String) -> String {
+  let mut idx = -1
+  for i in 0..<p.length() {
+    let ch = p.code_unit_at(i)
+    if ch == 47 || ch == 92 { idx = i }
+  }
+  if idx >= 0 { p.slice(idx + 1, p.length()) } else { p }
+}
+
+/// Extracts optional `"query"` object from non-GET `params`, returning `(query_opt, remaining_body_obj)`.
+pub fn feishu_extract_non_get_query_and_body(params : base_codec::Json) -> (Option[base_codec::Json], base_codec::Json) {
+  match params {
+    Obj(pairs) => {
+      let mut q : Option[base_codec::Json] = None
+      let rest : Array[(String, base_codec::Json)] = []
+      for kv in pairs {
+        if kv.0 == "query" {
+          match kv.1 {
+            Obj(_) => q = Some(kv.1)
+            _ => ()
+          }
+        } else {
+          rest.push(kv)
+        }
+      }
+      (q, base_codec::json_obj(rest))
+    }
+    _ => (None, params)
+  }
+}
+
+/// Validates multipart upload arguments against Hub and RFC 7578 safety rules.
+pub fn feishu_validate_multipart_args(
+  http_method : String,
+  file_path : String,
+  file_field : String,
+  file_name : String,
+  mime : String,
+  params : base_codec::Json,
+) -> Result[FeishuMultipartSpec, String] {
+  if http_method != "POST" {
+    return Err("feishu_api multipart upload only supports POST")
+  }
+  let trimmed_path = file_path.trim()
+  if trimmed_path == "" {
+    return Err("feishu_api multipart upload requires file_path")
+  }
+  let field = if file_field.trim() == "" { "file" } else { file_field }
+  let filename = if file_name.trim() == "" { feishu_multipart_basename(trimmed_path) } else { file_name }
+  let mime_val = if mime.trim() == "" { "application/octet-stream" } else { mime.trim() }
+  if !feishu_safe_part_string(field) {
+    return Err("feishu_api multipart file_field contains invalid header characters")
+  }
+  if !feishu_safe_part_string(filename) {
+    return Err("feishu_api multipart file_name contains invalid header characters")
+  }
+  if !feishu_safe_part_string(mime_val) {
+    return Err("feishu_api multipart mime contains invalid header characters")
+  }
+  let fields : Array[(String, String)] = []
+  let mut query : Option[base_codec::Json] = None
+  match params {
+    Obj(pairs) => {
+      for kv in pairs {
+        let (k, v) = kv
+        if k == "query" {
+          match v {
+            Null => ()
+            Obj(_) => query = Some(v)
+            _ => return Err("feishu_api query must be a JSON object")
+          }
+        } else {
+          if !feishu_safe_part_string(k) {
+            return Err("feishu_api multipart field name contains invalid header characters: " + k)
+          }
+          match v {
+            Str(sv) => {
+              if feishu_has_nul(sv) {
+                return Err("feishu_api multipart field value cannot contain NUL: " + k)
+              }
+              fields.push((k, sv))
+            }
+            _ => return Err("feishu_api multipart field value must be a string: " + k)
+          }
+        }
+      }
+    }
+    Null => ()
+    _ => return Err("feishu_api params must be a JSON object")
+  }
+  Ok(FeishuMultipartSpec::{ field, filename, mime: mime_val, fields, query })
+}
+
+/// Reads a regular, non-symlink file strictly inside `workspace_dir`.
+pub fn feishu_read_workspace_file(workspace_dir : String, rel_path : String, max_size : Int64) -> Result[Bytes, String] {
+  if workspace_dir == "" {
+    return Err("session has no workspace directory")
+  }
+  let file = match station_sys::file_open_ro_under_nofollow(workspace_dir, rel_path) {
+    Ok(f) => f
+    Err(_) => return Err("file refused (must be a regular non-symlink file inside workspace): " + rel_path)
+  }
+  if file.size < 0L || file.size > max_size {
+    let _ = file.close()
+    return Err("feishu_api upload file exceeds size limit: " + rel_path)
+  }
+  if file.size == 0L {
+    let _ = file.close()
+    return Ok(Bytes::new(0))
+  }
+  let res = file.pread(0L, file.size)
+  let _ = file.close()
+  match res {
+    Ok(b) if b.length().to_int64() == file.size => Ok(b)
+    _ => Err("feishu_api upload file read failed: " + rel_path)
+  }
+}
+
+/// Builds a binary-safe `multipart/form-data` payload as raw `Bytes`.
+pub fn feishu_build_multipart_body(spec : FeishuMultipartSpec, file_bytes : Bytes, boundary : String) -> Bytes {
+  let parts : Array[Bytes] = []
+  let mut total = 0
+  let push_str = fn(s : String) -> Unit {
+    let b = s.to_bytes()
+    total += b.length()
+    parts.push(b)
+  }
+  for kv in spec.fields {
+    let (k, v) = kv
+    push_str("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n")
+  }
+  push_str(
+    "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + spec.field + "\"; filename=\"" + spec.filename + "\"\r\nContent-Type: " + spec.mime + "\r\n\r\n",
+  )
+  if file_bytes.length() > 0 {
+    total += file_bytes.length()
+    parts.push(file_bytes)
+  }
+  push_str("\r\n--" + boundary + "--\r\n")
+  let out = Bytes::new(total)
+  let mut off = 0
+  for p in parts {
+    for i in 0..<p.length() {
+      out[off + i] = p[i]
+    }
+    off += p.length()
+  }
+  out
+}
+
+/// Formats a Feishu JSON response for the agent tool:
+/// - `<= 60,000` characters: returned verbatim.
+/// - `> 60,000` characters with `workspace_dir != ""`: saved losslessly to `<workspace_dir>/uploads/`
+///   and returns `{"saved_to", "size", "truncated": true, "preview"}`.
+/// - `> 60,000` characters without workspace: falls back to character truncation.
+pub fn feishu_format_json_response(workspace_dir : String, text : String) -> Result[String, String] {
+  let pts = js_json::points(text)
+  if pts.length() <= FEISHU_API_MAX_JSON_CHARS {
+    return Ok(text)
+  }
+  if workspace_dir == "" {
+    return Ok(feishu_cut_json_chars(text))
+  }
+  let raw_bytes = text.to_bytes()
+  let saved_path = feishu_save_upload_bytes(workspace_dir, "feishu-response.json", raw_bytes)?
+  let psb = StringBuilder()
+  let plen = if pts.length() < FEISHU_JSON_PREVIEW_CHARS { pts.length() } else { FEISHU_JSON_PREVIEW_CHARS }
+  for i in 0..<plen {
+    psb.write_string(pts[i])
+  }
+  psb.write_string("...")
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("saved_to", base_codec::json_str(saved_path)),
+    ("size", base_codec::json_int(raw_bytes.length())),
+    ("truncated", base_codec::json_bool(true)),
+    ("preview", base_codec::json_str(psb.to_string())),
+  ])))
+}

@@ -4,8 +4,10 @@ import { join, relative, sep } from "node:path";
 
 const WASM_DELTA_ASSETS = new Set(["stillfail_web.wasm", "core.wasm"]);
 
+export type AppPackage = { version: string; imports: Record<string, string>; wasmHashes: Record<string, string>; wasmSizes: Record<string, number> };
+
 /** Name the whole app by its files. A dry run can build the page without the app. */
-export function appPackage(dir: string): { version: string; imports: Record<string, string>; wasmHashes: Record<string, string>; wasmSizes: Record<string, number> } | undefined {
+export function appPackage(dir: string): AppPackage | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((file) => file.isFile() && !file.name.endsWith(".br"))
@@ -33,4 +35,11 @@ export function appPackage(dir: string): { version: string; imports: Record<stri
     imports[path] = path + "?b=" + version;
   }
   return { version, imports, wasmHashes, wasmSizes };
+}
+
+/** Serialize build.json for the web app, carrying the /mbui/ package version when present. */
+export function buildJson(build: string, revision: string | null, app?: Pick<AppPackage, "version" | "wasmHashes">): string {
+  const appVersion = app?.version ? { appVersion: app.version } : {};
+  const wasmHashes = app?.wasmHashes && Object.keys(app.wasmHashes).length > 0 ? { wasmHashes: app.wasmHashes } : {};
+  return `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision, ...appVersion, ...wasmHashes })}\n`;
 }

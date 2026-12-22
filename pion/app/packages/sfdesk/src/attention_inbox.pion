@@ -1,11 +1,13 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 // 待处理 as an inbox of its own (收件箱: attention_side_node's on 中屏 and 大屏, attention_page_node's on a phone), one
 // stream Linear's way: what it lists as this window filters it (its filter: 全部, 仅未读 what lights the bell alone,
@@ -71,8 +73,57 @@ fn attention_snooze_presets(now_ms : Double) -> Array[(String, Double)] {
   ]
 }
 
-/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately).
-fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double) -> Unit {
+///|
+/// How long a row is put off for (attention_snooze_presets', in their order): the prefs' `snoozeFor`.
+// monoid-process-global: A constant list, never written.
+let attention_spans : Array[String] = ["1h", "3h", "tomorrow"]
+
+///|
+/// How long 延后 puts off for at one press: as last chosen on this device, 1 hour at first.
+fn attention_snooze_span(src : sfbase::Source) -> String {
+  let kept = settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "snoozeFor")
+  if attention_spans.contains(kept) { kept } else { "1h" }
+}
+
+///|
+/// What putting off for `span` is called on the key that does it.
+fn attention_snooze_words(span : String) -> String {
+  sf::t(match span {
+    "3h" => "web-main.attention.snoozeNow.3h"
+    "tomorrow" => "web-main.attention.snoozeNow.tomorrow"
+    _ => "web-main.attention.snoozeNow.1h"
+  })
+}
+
+///|
+/// When what is put off now for `span` is back.
+fn attention_snooze_until(src : sfbase::Source, span : String) -> Double {
+  attention_snooze_presets((src.now)())[collections::arr_search(attention_spans, span).unwrap_or(0)].1
+}
+
+///|
+/// Row `i` put off for `span` at once, the next press's too; the toast that says so has 撤销 (`undone` then done), none
+/// where its place says it (`told` false); `stays`: that 撤销 could not be done, the row still put off.
+fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, told? : Bool, undone? : () -> Unit, stays? : () -> Unit) -> Unit {
+  let ws = settings::text(Some(i), "workspace")
+  let until = attention_snooze_until(src, span)
+  if span != signals::untracked(fn() { attention_snooze_span(src) }) {
+    settings::set_pref_with(src.call, fn(words) { sfbase::toast_later(words) }, "snoozeFor", span)
+  }
+  attention_snooze_item(src, ws, i, until)
+  if !told.unwrap_or(true) { return }
+  sfbase::toast_later(sf::t(match span {
+    "3h" => "web-main.attention.snoozedFor.3h"
+    "tomorrow" => "web-main.attention.snoozedFor.tomorrow"
+    _ => "web-main.attention.snoozedFor.1h"
+  }), action=sf::t("android-chat.archived.undo"), run=fn() {
+    match undone { Some(f) => f(), None => () }
+    attention_snooze_item(src, ws, i, 0.0, failed?=stays)
+  })
+}
+
+/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately). `failed`: it could not be done.
+fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double, failed? : () -> Unit) -> Unit {
   let v = Some(i)
   let dk = attention_dismiss_key(i)
   let key = attention_key(i)
@@ -90,17 +141,22 @@ fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, unt
   }
   ui::haptic(.Confirm)
   sfbase::act(src, sf::t(if until_ms > 0.0 { "web-main.attention.snooze" } else { "web-main.attention.unsnooze" }), "", "inbox.snooze", codec::Json::Object(collections::ordered_map_from_array(pairs)), ok=fn(_) {
-    if until_ms > 0.0 { attention_hide_ok(key) }
+    // (woken before the inbox let it go: listed again as it was)
+    if until_ms > 0.0 { attention_hide_ok(key) } else if !attention_in_flight.contains(key) { attention.gone.remove(key, loc="src/sfdesk/attention_inbox.pion@stillfail") }
   }, failed=fn() {
     if until_ms > 0.0 { attention_hide_failed(key) }
+    match failed { Some(f) => f(), None => () }
   })
 }
 
-/// Snoozed items across visible spaces for the collapsible `已延后 · N` footer.
-fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, codec::Json)] {
-  let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+/// Snoozed items across visible spaces for the collapsible `已延后 · N` footer (`marks`: attention_groups's).
+fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, codec::Json)] {
+  let marks = match marks {
+    Some(read) => read()
+    Option::None => src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  }
   let out : Array[(String, String, codec::Json)] = []
-  let only = wide.attention_ws.get()
+  let only = attention_effective_ws(src, w)
   match settings::field(marks, "workspaces") {
     Some(codec::Json::Object(by)) => {
       let it = collections::ordered_map_iter_lazy(by)
@@ -126,17 +182,16 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 /// Persistent recent notifications timeline for the filter 最近通知记录 (`history`), newest first: a chat's notices alone, each opened
 /// beside the inbox. A station's own notices (an account to sign in again, a connect failing, a billed fallback) lead to
 /// a settings page, and the inbox never leads away, so they are kept for the notifications they were, not listed here.
-fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
-  let ws_filter = wide.attention_ws.get()
+fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[core_bus::TypedNotice] {
+  let ws_filter = attention_effective_ws(src, w)
   let params = if ws_filter != "" {
     collections::ordered_map_from_array([("workspace", codec::Json::String(ws_filter))])
   } else {
     collections::ordered_map_new()
   }
-  let _ = w
   let raw = src.topic("notices", params).get().value
-  let items = settings::items(raw, "items")
-  let out : Array[codec::Json] = []
+  let items = sfbase::notices_items_of(raw)
+  let out : Array[core_bus::TypedNotice] = []
   let mut idx = items.length() - 1
   while idx >= 0 {
     if attention_history_opens_here(items[idx]) {
@@ -148,9 +203,8 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 }
 
 /// Whether a notice of 最近通知记录 opens beside the inbox: a chat's (a session, no settings target).
-fn attention_history_opens_here(notice : codec::Json) -> Bool {
-  let v = Some(notice)
-  settings::text(v, "session") != "" && !(settings::field(v, "target") is Some(_))
+fn attention_history_opens_here(notice : core_bus::TypedNotice) -> Bool {
+  notice.session != "" && !notice.has_target
 }
 
 /// Open a system item of 待处理 over the inbox: a device's pairing (`lock_pair`), an approval waiting (`lock_pending`)
@@ -196,23 +250,19 @@ fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[(Stri
 
 /// Open a recent notification history row of 最近通知记录: its chat beside the inbox, at its exact `seq`. A notice
 /// that would lead to another page (none is listed: `attention_history_opens_here`) opens nothing.
-fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : codec::Json) -> Unit {
+fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : core_bus::TypedNotice) -> Unit {
   let _ = src
   let _ = w
-  let v = Some(notice)
   if !attention_history_opens_here(notice) {
     return
   }
   let chat = sfbase::ChatRef::{
-    station: settings::text(v, "station"),
-    session: settings::text(v, "session"),
-    title: settings::text(v, "title"),
-    station_name: settings::text(v, "stationName"),
+    station: notice.station,
+    session: notice.session,
+    title: notice.title,
+    station_name: notice.station_name,
   }
-  match settings::field(v, "seq") {
-    Some(codec::Json::Number(seq, _)) if seq > 0.0 => sfbase::go_to(chat, seq)
-    _ => ()
-  }
+  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq, ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {
@@ -229,23 +279,23 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
 
 ///|
 /// Each workspace's chats in 待处理 as this window's space shows them (wide.attention_ws: "" every workspace heard of,
-/// else that one), every filter's.
-fn attention_spaced(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, Array[codec::Json])] {
-  let ws = wide.attention_ws.get()
+/// else that one), every filter's (`marks`: attention_groups's).
+fn attention_spaced(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+  let ws = attention_effective_ws(src, w)
   if ws == "" {
-    attention_groups(src, w, true)
+    attention_groups(src, w, true, marks?=marks)
   } else {
-    attention_groups(src, w, true, only=ws)
+    attention_groups(src, w, true, only=ws, marks?=marks)
   }
 }
 
 ///|
 /// 待处理 as this window filters it (its space, then its filter: wide.attention_tab): (workspace, its name, its chats),
-/// those with none left out.
-pub fn attention_view(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, Array[codec::Json])] {
+/// those with none left out (`marks`: attention_groups's).
+pub fn attention_view(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
   let tab = wide.attention_tab.get()
   let out : Array[(String, String, Array[codec::Json])] = []
-  for g in attention_spaced(src, w) {
+  for g in attention_spaced(src, w, marks?=marks) {
     let list = collections::arr_filter(g.2, fn(i) { attention_in_tab(tab, i) })
     if list.length() > 0 {
       out.push((g.0, g.1, list))
@@ -267,11 +317,12 @@ fn attention_urgency_rank(kind : String) -> Int {
 ///|
 /// Flat list of `(ws_id, ws_name, item)` for the active filter + whether multiple workspaces exist (`multi_ws`): one
 /// stream as Linear's inbox, newest `at` first, never grouped by kind; rows come at the same moment by urgency
-/// (`alert` > `wait` > `done`), then by `attention_key`, so a row read where it is never moves.
-fn attention_flat_items(src : sfbase::Source, w : sfbase::Workspace) -> (Array[(String, String, codec::Json)], Bool) {
+/// (`alert` > `wait` > `done`), then by `attention_key`, so a row read where it is never moves (`marks`:
+/// attention_groups's).
+fn attention_flat_items(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> (Array[(String, String, codec::Json)], Bool) {
   let out : Array[(String, String, codec::Json)] = []
   let seen_ws : Array[String] = []
-  for g in attention_view(src, w) {
+  for g in attention_view(src, w, marks?=marks) {
     let (ws_id, ws_name, items) = g
     if !seen_ws.contains(ws_id) {
       seen_ws.push(ws_id)
@@ -372,20 +423,49 @@ fn attention_spaces(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
 }
 
 ///|
-/// What the space pill says now: 全部空间, 当前空间 (the one in view), or the one asked for by its name (已静音 where it is
-/// turned off).
-fn attention_space_words(src : sfbase::Source, w : sfbase::Workspace) -> String {
+/// The space the inbox is narrowed to, as everything it shows reads it (wide.attention_ws): "" for every space, and
+/// for one no longer heard of once the spaces are known (a workspace left or deleted); kept while none is known yet
+/// (the marks still coming), so a cold start never lets go of what was asked.
+fn attention_effective_ws(src : sfbase::Source, w : sfbase::Workspace) -> String {
   let ws = wide.attention_ws.get()
   if ws == "" {
-    return sf::t("web-main.attention.space.all")
+    return ""
   }
-  if ws == w.id {
-    return sf::t("web-main.attention.space.current")
+  let spaces = attention_spaces(src, w)
+  if spaces.is_empty() || collections::arr_iter(spaces).any(fn(s) { s.0 == ws }) { ws } else { "" }
+}
+
+///|
+/// Whether wide.attention_ws names a space no longer heard of while others are (attention_let_go_stale_ws).
+fn attention_ws_stale(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
+  wide.attention_ws.get() != "" && attention_effective_ws(src, w) == ""
+}
+
+///|
+/// In `v`, the space asked for let go (back to every space, its state kept) as soon as it is no longer heard of.
+fn attention_let_go_stale_ws(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Unit {
+  v.reacts(fn() { attention_ws_stale(src, w) }, fn(stale) {
+    if stale {
+      wide.attention_ws.set("")
+    }
+  })
+}
+
+///|
+/// What the space pill says now: 全部空间, or the space asked for by its name (the one in view's too; 已静音 where it is
+/// turned off).
+fn attention_space_words(src : sfbase::Source, w : sfbase::Workspace) -> String {
+  let ws = attention_effective_ws(src, w)
+  if ws == "" {
+    return sf::t("web-main.attention.space.all")
   }
   for s in attention_spaces(src, w) {
     if s.0 == ws {
       return if s.2 { sf::t("web-main.attention.space.muted", args=[("name", s.1)]) } else { s.1 }
     }
+  }
+  if ws == w.id && w.name != "" {
+    return w.name
   }
   sf::t("web-main.attention.space.all")
 }
@@ -743,20 +823,13 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
   }
   let v = Some(i)
   let chat = attention_chat(i)
-  // (an unread chat opened from the inbox, which reads it: kept there read first, where it is, before its chat reads
-  // it, so the row never leaves the list between the two)
-  match src {
-    Some(s) if sfbase::inbox_on(s) && !attention_read_kept(i) => {
-      let k = settings::text(v, "kind")
-      if k == "done" || k == "wait" || k == "alert" {
-        attention_keep(s, i, false)
-      }
-    }
-    _ => ()
+  let keep_src = match src {
+    Some(s) if attention_keep_on_open(s, i) => Some(s)
+    _ => None
   }
   wide.attention_pick.set(attention_key(i))
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
-    sfbase::go_to(chat, seq)
+    sfbase::go_to(chat, seq, ask=true)
   }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
@@ -769,6 +842,7 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
     _ => sfbase::app.nav.push(.Chat(chat))
   }
   show_page()
+  if keep_src is Some(s) { sfbase::after_page_opens(fn() { attention_keep(s, i, false) }) }
 }
 
 ///|
@@ -834,6 +908,17 @@ pub fn attention_read_open(src : sfbase::Source, w : sfbase::Workspace) -> Bool 
     }
     Option::None => ()
   }
+  attention_advance(src, w, r)
+  true
+}
+
+///|
+/// ⌘⇧S beside 待处理: the chat open put off for as long as last chosen (attention_snooze_for), on to the next. Whether it
+/// took the key.
+pub fn attention_snooze_open(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
+  guard side_place() == "attention" && wide.attention_tab.untracked() != "history" && attention_open_chat() is Some(r) else { return false }
+  guard attention_row_of(src, w, r) is Some(i) else { return false }
+  attention_snooze_for(src, i, signals::untracked(fn() { attention_snooze_span(src) }))
   attention_advance(src, w, r)
   true
 }

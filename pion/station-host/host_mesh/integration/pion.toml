@@ -3,7 +3,9 @@ name = "host_mesh_integration"
 version = "0.1.0"
 
 [dependencies]
+station_sys = { path = "../../../station-main/packages/station_sys" }
+host_shim = { path = "../../../station/packages/host_shim" }
 host_runtime = { path = "../../host_runtime" }
 host_mesh = { path = ".." }
 base_codec = { path = "../../../base/packages/base_codec" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "10198fd8af58b5c213764b79924a781911f2e7b9", subdir = "std/net" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158bce031ab671d1fab803cde", subdir = "std/net" }

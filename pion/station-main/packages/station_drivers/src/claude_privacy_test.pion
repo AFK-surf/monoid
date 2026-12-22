@@ -28,18 +28,18 @@ test "claude launch injects 8 privacy env defaults, preserves explicit overrides
     Ok(s) => s
     Err(e) => panic("build_claude_launch failed: " + e)
   }
-  expect(env_val(spec.env, "DISABLE_ERROR_REPORTING") == Some("1"), "DISABLE_ERROR_REPORTING default")
-  expect(env_val(spec.env, "BUN_ENABLE_CRASH_REPORTING") == Some("0"), "BUN_ENABLE_CRASH_REPORTING default")
-  expect(env_val(spec.env, "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY") == Some("1"), "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY default")
-  expect(env_val(spec.env, "DISABLE_BUG_COMMAND") == Some("1"), "DISABLE_BUG_COMMAND default")
-  expect(env_val(spec.env, "DISABLE_FEEDBACK_COMMAND") == Some("1"), "DISABLE_FEEDBACK_COMMAND default")
-  expect(env_val(spec.env, "CLAUDE_CODE_DISABLE_VITALS_EMITTER") == Some("1"), "CLAUDE_CODE_DISABLE_VITALS_EMITTER default")
-  expect(env_val(spec.env, "DISABLE_TELEMETRY") == Some("1"), "DISABLE_TELEMETRY default")
-  expect(env_val(spec.env, "DO_NOT_TRACK") == Some("1"), "DO_NOT_TRACK default")
+  expect(env_val(spec.env.to_array(), "DISABLE_ERROR_REPORTING") == Some("1"), "DISABLE_ERROR_REPORTING default")
+  expect(env_val(spec.env.to_array(), "BUN_ENABLE_CRASH_REPORTING") == Some("0"), "BUN_ENABLE_CRASH_REPORTING default")
+  expect(env_val(spec.env.to_array(), "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY") == Some("1"), "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY default")
+  expect(env_val(spec.env.to_array(), "DISABLE_BUG_COMMAND") == Some("1"), "DISABLE_BUG_COMMAND default")
+  expect(env_val(spec.env.to_array(), "DISABLE_FEEDBACK_COMMAND") == Some("1"), "DISABLE_FEEDBACK_COMMAND default")
+  expect(env_val(spec.env.to_array(), "CLAUDE_CODE_DISABLE_VITALS_EMITTER") == Some("1"), "CLAUDE_CODE_DISABLE_VITALS_EMITTER default")
+  expect(env_val(spec.env.to_array(), "DISABLE_TELEMETRY") == Some("1"), "DISABLE_TELEMETRY default")
+  expect(env_val(spec.env.to_array(), "DO_NOT_TRACK") == Some("1"), "DO_NOT_TRACK default")
   // Forbidden vars must NOT be set on subscription sessions.
-  expect(env_val(spec.env, "CLAUDE_CODE_ATTRIBUTION_HEADER") == None, "CLAUDE_CODE_ATTRIBUTION_HEADER unset")
-  expect(env_val(spec.env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == None, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC unset")
-  expect(env_val(spec.env, "DISABLE_AUTOUPDATER") == None, "DISABLE_AUTOUPDATER unset")
+  expect(env_val(spec.env.to_array(), "CLAUDE_CODE_ATTRIBUTION_HEADER") == None, "CLAUDE_CODE_ATTRIBUTION_HEADER unset")
+  expect(env_val(spec.env.to_array(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == None, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC unset")
+  expect(env_val(spec.env.to_array(), "DISABLE_AUTOUPDATER") == None, "DISABLE_AUTOUPDATER unset")
 
   // Explicit overrides in profile.env must NOT be overwritten.
   let override_profile = make_profile(
@@ -61,9 +61,9 @@ test "claude launch injects 8 privacy env defaults, preserves explicit overrides
     Ok(s) => s
     Err(e) => panic("build_claude_launch override failed: " + e)
   }
-  expect(env_val(spec2.env, "DISABLE_TELEMETRY") == Some("0"), "explicit DISABLE_TELEMETRY kept")
-  expect(env_val(spec2.env, "DO_NOT_TRACK") == Some("0"), "explicit DO_NOT_TRACK kept")
-  expect(env_val(spec2.env, "BUN_ENABLE_CRASH_REPORTING") == Some("1"), "explicit BUN_ENABLE_CRASH_REPORTING kept")
-  expect(env_val(spec2.env, "DISABLE_ERROR_REPORTING") == Some("1"), "unspecified privacy default still applied")
-  expect(env_val(spec2.env, "CLAUDE_CODE_ATTRIBUTION_HEADER") == None, "forbidden var still unset")
+  expect(env_val(spec2.env.to_array(), "DISABLE_TELEMETRY") == Some("0"), "explicit DISABLE_TELEMETRY kept")
+  expect(env_val(spec2.env.to_array(), "DO_NOT_TRACK") == Some("0"), "explicit DO_NOT_TRACK kept")
+  expect(env_val(spec2.env.to_array(), "BUN_ENABLE_CRASH_REPORTING") == Some("1"), "explicit BUN_ENABLE_CRASH_REPORTING kept")
+  expect(env_val(spec2.env.to_array(), "DISABLE_ERROR_REPORTING") == Some("1"), "unspecified privacy default still applied")
+  expect(env_val(spec2.env.to_array(), "CLAUDE_CODE_ATTRIBUTION_HEADER") == None, "forbidden var still unset")
 }

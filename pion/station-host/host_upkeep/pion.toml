@@ -21,7 +21,7 @@ base64 = { workspace = true }
 sql_db = { path = "../../station/packages/sql_db" }
 sqlite_ffi = { workspace = true }
 station_jobs = { path = "../../station-main/packages/station_jobs" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "10198fd8af58b5c213764b79924a781911f2e7b9", subdir = "std/proc" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158bce031ab671d1fab803cde", subdir = "std/proc" }
 station_cli = { path = "../../station-main/packages/station_cli" }
 station_drivers = { path = "../../station-main/packages/station_drivers" }
 station_common = { path = "../../station-main/packages/station_common" }
@@ -32,7 +32,7 @@ station_conv = { path = "../../station/packages/station_conv" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 js_json = { path = "../../station/packages/js_json" }
 jscase = { path = "../../station/packages/jscase" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
 host_mesh = { path = "../host_mesh" }
 host_shim = { path = "../../station/packages/host_shim" }
 host_http = { path = "../host_http" }
@@ -58,3 +58,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["ws2_32", "iphlpapi"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

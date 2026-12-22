@@ -81,7 +81,8 @@ test "parity(farview): farview_size_for, farview_input_message, and farview_agen
   debug_assert(farview_agent_decode(fv_wire_body(12, [])) is Ok(None), "decode unknown -> None")
 }
 
-test "parity(farview): migrate_legacy_farview_chat, fail-closed symlink rejection, and farview_tab_lines" {
+test "parity(farview): migrate_legacy_farview_chat, fail-closed symlink rejection, and farview_tab_lines" (w : World) {
+  station_sys::set_world(w)
   // 1. Legacy chat migration moves cookies.txt/storage.json to profile/ and url to tabs/0/.
   let data = station_sys::tmpdir() + "/sf-fv-mig-" + station_sys::random_hex(6).unwrap_or("0")
   let rel = "browser/farview/" + browser_chat_dir_name("chat:legacy")
@@ -117,7 +118,8 @@ test "parity(farview): migrate_legacy_farview_chat, fail-closed symlink rejectio
   let _ = farview_remove_clean_dir(data, rel)
 }
 
-test "parity(farview): PageChanged single-writer and farview_remove_clean_dir fail-closed on non-ENOENT" {
+test "parity(farview): PageChanged single-writer and farview_remove_clean_dir fail-closed on non-ENOENT" (w : World) {
+  station_sys::set_world(w)
   // 1. P1-2: watcher is the sole writer of latest_page; mailbox full on B still leaves latest_page at B.
   let data = station_sys::tmpdir() + "/sf-fv-p12-" + station_sys::random_hex(6).unwrap_or("0")
   let latest_page = Mutex::new(FarviewPageState::{ url: "", title: "" })

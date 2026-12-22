@@ -13,7 +13,7 @@ import "station_store"
 // the ones it lists): an entry the station keeps for the app alone is never posted by default.
 //
 // Kept first, then said: the sessions actor never waits on a platform. What a write on the actor's connection said is
-// noted in the actor connection's own temporary table (`open_station_said`) in the same transaction, so a write rolled back notes nothing; the
+// held in memory by sql_db on that connection until commit. Rolling back a transaction or savepoint discards its notes; the
 // actor takes the notes once its request is handled (`take_station_said`, nothing read while none was noted) and
 // hands each still in the store to `connect_pool`. A write on another connection (a pool's) tells the actor after it
 // commits (`Request::StationSaid`). The entry keeps the station's own `ts`: the platform's is not put back, as a
@@ -22,9 +22,6 @@ import "station_store"
 // let go, never said twice.
 
 let STATION_NOTICE_MARK : String = "\u{2063}"
-
-// Something was noted on the actor's connection since it last looked (a hint: the table says what).
-let STATION_SAID_NOTED : AtomicInt = AtomicInt::new(0)
 
 fn mark_station_notice(text : String) -> String {
   if text.ends_with(STATION_NOTICE_MARK) { text } else { text + STATION_NOTICE_MARK }
@@ -51,39 +48,22 @@ fn station_says_in_tx(
 }
 
 // The actor's connection says what it writes through `station_says_in_tx` (made once as it opens): a connection with
-// no such table (a pool's) notes nothing, its writer telling the actor after it commits.
+// notes disabled (a pool's) notes nothing, its writer telling the actor after it commits.
 fn open_station_said(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let _ = db.run("CREATE TEMP TABLE IF NOT EXISTS station_said(thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL)", [])?
+  db.enable_tx_notes()
   Ok(())
 }
 
 // Notes entry `(thread, n)` the station wrote in this transaction to be said in its platform thread (for a writer that
 // keeps more of the entry than `station_says_in_tx` takes; "" for `session`: the thread's first).
 fn note_station_said_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String) -> Result[Unit, sql_db::SqlError] {
-  match t.run("INSERT INTO temp.station_said(thread, n, session) VALUES(?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(session)]) {
-    Ok(_) => { STATION_SAID_NOTED.store(1); Ok(()) }
-    Err(e) if e.message.contains("no such table") => Ok(())
-    Err(e) => Err(e)
-  }
+  let _ = t.record_tx_note(thread, n, session)
+  Ok(())
 }
 
-// What the actor's connection noted, taken: `(thread, n, session)`. Nothing is read while nothing was noted.
+// Drain only committed notices, in order, without taking a database lock.
 fn take_station_said(db : sql_db::Db) -> Array[(Int64, Int64, String)] {
-  let out : Array[(Int64, Int64, String)] = []
-  if STATION_SAID_NOTED.load() == 0 { return out }
-  STATION_SAID_NOTED.store(0)
-  // (taken and let go of in one transaction: a note is either still there or handed on, never both or neither)
-  let taken = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for r in t.all("SELECT thread, n, session FROM temp.station_said ORDER BY rowid", [])? {
-      match (sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")) {
-        (Num(th, _), Num(n, _)) => out.push((th.to_int64(), n.to_int64(), text_column(r, "session")))
-        _ => ()
-      }
-    }
-    let _ = t.run("DELETE FROM temp.station_said", [])?
-    Ok(())
-  })
-  match taken { Ok(_) => out; Err(_) => [] }
+  db.take_tx_notes()
 }
 
 // Words for a platform thread alone (`say_station_only`): the station's (`marked`), or an agent's kept already
@@ -221,7 +201,7 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
     home_ws, is_slack, is_comma, is_group, is_weixin, is_telegram, is_plugin, session_workspace: "", channel,
     reply_ts_opt: Some(tts), explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: thread,
     to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: [].to_imm(), card_raw: None, slack_card_raw: None,
-    kind: "", state: "", why: "", about: None, turn_id: "", identity: "", is_progress: false, args_str: "{}", signin: None,
+    kind: "", state: "", why: "", about: None, turn_id: "", held_id: "", identity: "", is_progress: false, args_str: "{}", signin: None,
     rid: "null", done: host_http::Pending::waiting(Channel::new(1)),
   })
 }
@@ -246,9 +226,11 @@ fn say_station_only(w : World, actor : TurnOwner, sayer : StationSayer, said : S
   }
 }
 
-// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log.
+// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log. Each thread written
+// to is told to members' streams first, once (store.ts `addEntries`' thread change): its devices read the new rows.
 fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : StationSayer, said : Array[(Int64, Int64, String)]) -> Unit {
   if said.length() == 0 { return }
+  told_rows(actor, station_said_rows(said))
   let owner = actor.poster()
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let words = Some(host_upkeep::config_lang(w, owner.data))
@@ -310,4 +292,17 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, desc : ba
       None => ()
     }
   }
+}
+
+// One `thread` change for each thread the station's words were written to, in the order first written.
+fn station_said_rows(said : Array[(Int64, Int64, String)]) -> Array[base_codec::Json] {
+  let seen : Map[Int64, Bool] = Map::new()
+  let rows : Array[base_codec::Json] = []
+  for item in said {
+    let (thread, _, _) = item
+    if thread == 0L || seen.contains(thread) { continue }
+    seen.set(thread, true)
+    rows.push(comma_thread_row(sql_db::int64_to_json(thread)))
+  }
+  rows
 }

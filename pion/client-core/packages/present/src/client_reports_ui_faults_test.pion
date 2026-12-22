@@ -56,3 +56,27 @@ test "the categories there were and another source's words leave as before" {
   let (_, other) = client_error_said("android.decode", "effect in watch /Users/lin/secret")
   uft_must(other == "effect in watch /Users/lin/secret", "another source's words are not sorted")
 }
+
+///|
+test "a chat open's stage timings pass among a metric's attributes and an unknown key still does not" {
+  let said = client_metric_attrs(base_codec::json_obj([
+    ("mount_lag_ms", base_codec::json_int(12)), ("recv_lag_ms", base_codec::json_int(3)), ("sub_to_recv_ms", base_codec::json_int(41)),
+    ("via_frame", base_codec::json_bool(true)), ("mount_lag_secret", base_codec::json_int(9)),
+  ]))
+  uft_must(
+    base_codec::json_stringify(said) == "{\"mount_lag_ms\":12,\"recv_lag_ms\":3,\"sub_to_recv_ms\":41,\"via_frame\":true}",
+    "the stage timings leave and nothing else: " + base_codec::json_stringify(said),
+  )
+}
+
+///|
+test "all nine drag effect attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("drag_fx_ms", base_codec::json_int(9)), ("drag_fx_cpu_ms", base_codec::json_int(4)),
+    ("drag_fx_vcsw", base_codec::json_int(1)), ("drag_fx_icsw", base_codec::json_int(2)),
+    ("drag_fx_majf", base_codec::json_int(0)), ("drag_fx_kind", base_codec::json_str("slice")),
+    ("drag_fx_subs", base_codec::json_int(2)), ("drag_fx_items", base_codec::json_int(5)),
+    ("drag_fx_topic", base_codec::json_str("chats")),
+  ])
+  uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
+}

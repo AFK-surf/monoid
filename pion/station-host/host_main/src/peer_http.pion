@@ -6,6 +6,7 @@
 // (preview_ws.pion). The service is reached as jobs/preview.ts `proxyPreview(..., "peer")` reaches it: the asking
 // program's own authorization and encodings go to it, its answer's framing headers come back.
 import "base_codec"
+import "host_devices"
 import "host_mesh"
 import "host_native"
 import "host_runtime"
@@ -94,6 +95,70 @@ fn peer_http_words(data : String) -> (host_upkeep::Words, String) {
   (host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }, lang)
 }
 
+fn serve_member_peer_rig_forward(
+  w : World,
+  data : String,
+  devices : host_devices::DevicesService,
+  open : host_mesh::MemberDuplexOpen,
+) -> Unit {
+  if host_runtime::cancelled(open.cancel) {
+    open.release_aborted(w)
+    return
+  }
+  let ws = open.viewer.workspace
+  let peer = open.viewer.device
+  match devices.check_rig_station(ws, peer) {
+    Ok(_) => ()
+    Err(err) => {
+      open.reply_peer_text(w, 403, "that machine refused: " + err)
+      return
+    }
+  }
+  let head = match base_codec::json_parse(open.head_json) {
+    Ok(h) => h
+    Err(_) => { open.reply_peer_text(w, 400, "invalid request head"); return }
+  }
+  if !station_common::json_bool_field(head, "tcp").unwrap_or(false) {
+    serve_member_peer_http(w, data, open)
+    return
+  }
+  if station_common::json_bool_field(head, "probe").unwrap_or(false) {
+    open.reply_raw(w, "{\"status\":200}\n")
+    return
+  }
+  let port = station_common::json_int_field(head, "port").unwrap_or(0)
+  if port < 1 || port > 65535 {
+    open.reply_peer_text(w, 400, "port: 1 to 65535")
+    return
+  }
+  let cfd = host_runtime::subscribe(open.cancel)
+  let v4 = "127.0.0.1"
+  let mut fd = host_tcp_connect_host(v4.as_cstr(), port, cfd, 10000)
+  let _ = v4.length()
+  if fd < 0 && !host_runtime::cancelled(open.cancel) {
+    let v6 = "::1"
+    fd = host_tcp_connect_host(v6.as_cstr(), port, cfd, 10000)
+    let _ = v6.length()
+  }
+  if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }
+  if fd < 0 {
+    if host_runtime::cancelled(open.cancel) {
+      open.release_aborted(w)
+    } else {
+      open.reply_peer_text(w, 502, "nothing takes connections on port " + port.to_string() + " there: connect failed")
+    }
+    return
+  }
+  let _ = open.pump_socket(
+    w,
+    fd,
+    prefix_to_app=open.carry,
+    prefix_to_client="{\"status\":200}\n",
+    close_on_app_eof=false,
+  )
+  host_runtime::cancel(open.cancel)
+}
+
 fn serve_member_peer_http(w : World, data : String, open : host_mesh::MemberDuplexOpen) -> Unit {
   if host_runtime::cancelled(open.cancel) {
     open.release_aborted(w)
@@ -108,7 +173,7 @@ fn serve_member_peer_http(w : World, data : String, open : host_mesh::MemberDupl
   let (words, lang) = peer_http_words(data)
   if station_common::json_bool_field(head, "socket").unwrap_or(false) {
     let cfd = host_runtime::subscribe(open.cancel)
-    let opened = open_preview_ws(headers, port, open.path, lang.starts_with("zh"), cfd, asker_peer=true, lang=lang)
+    let opened = open_preview_ws(headers, port, open.path, words, cfd, asker_peer=true)
     if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }
     let ws = match opened {
       Ok(c) => c

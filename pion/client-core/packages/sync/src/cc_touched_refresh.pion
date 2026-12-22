@@ -12,19 +12,21 @@ import "protocol"
 pub struct FrameTouched {
   mut threads : Map[String, Bool]
   mut jobs : Bool
+  mut owners : JobOwners
   mut overlay_moved : Int64
   mut overlay_auth : Int
   mut archive_changed : Bool
 }
 
 pub fn FrameTouched::new() -> FrameTouched {
-  FrameTouched::{ threads: Map::new(), jobs: false, overlay_moved: -1L, overlay_auth: -1, archive_changed: false }
+  FrameTouched::{ threads: Map::new(), jobs: false, owners: JobOwners::new(), overlay_moved: -1L, overlay_auth: -1, archive_changed: false }
 }
 
 /// What the frame's events touched let go of (the core stopped, the account gone): nothing of it is read again.
 fn FrameTouched::let_go(self : FrameTouched) -> Unit {
   self.threads = Map::new()
   self.jobs = false
+  self.owners = JobOwners::new()
   self.overlay_moved = -1L
   self.overlay_auth = -1
 }
@@ -72,7 +74,15 @@ fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
     CoreEvent::OutboxQueued(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => self.page_thread_changed(st, th)
     CoreEvent::OverlayApplied(st, target, kind) | CoreEvent::OverlayRolledBack(st, target, kind, _, _) => self.page_overlay(st, target, kind)
     CoreEvent::ConnectionChanged(st, _) => self.chat_page_reads.deps.changed("station:" + self.page_station(st))
-    CoreEvent::JobChanged(_, _, _) => self.frame_touched.jobs = true
+    CoreEvent::JobChanged(st, id, _) => {
+      self.frame_touched.jobs = true
+      match self.station_events(st) {
+        Some(events) => if events.job_status(id) is Some(job) {
+          if job.session is Some(key) { self.frame_touched.owners.add(st, key) }
+        }
+        None => ()
+      }
+    }
     _ => ()
   }
 }
@@ -134,6 +144,11 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   if self.take_feedback_touched() {
     out.push(("chatFeedback", fn(_topic : protocol::Topic) -> Bool { true }))
   }
+  // a station being added by a code moved on (`cc_station_pair.pion`): that workspace's page that adds one
+  let pairings = self.take_station_pair_touched()
+  if pairings.length() > 0 {
+    out.push(("joinable", fn(topic : protocol::Topic) -> Bool { pairings.contains(topic_text(topic, "workspace")) }))
+  }
   // a job's log, a connection's figures, a preview's progress (`cc_station_cards.pion`)
   for name in self.take_station_cards_touched() {
     out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
@@ -141,8 +156,11 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   // a station's jobs as its events told them (`jobs.ts`)
   if self.frame_touched.jobs {
     self.frame_touched.jobs = false
+    let changed = self.chat_jobs_changed(self.frame_touched.owners)
+    self.frame_touched.owners = JobOwners::new()
     for name in job_topic_names() {
-      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+      if name == "chatJobs" { out.push((name, changed)) }
+      else { out.push((name, fn(_topic : protocol::Topic) -> Bool { true })) }
     }
   }
   out

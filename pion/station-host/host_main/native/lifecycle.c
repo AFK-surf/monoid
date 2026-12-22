@@ -25,9 +25,6 @@
 #include <stdatomic.h>
 #include <sys/event.h>
 #else
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #include <sys/inotify.h>
 #include <sys/signalfd.h>
 #include <sys/syscall.h>
@@ -170,6 +167,27 @@ int host_signal_fd(void) {
 #endif
 }
 
+// Under a launcher (`--launcher-fds`, `--control-fd`): the signals a launcher takes reach it, and this process hears
+// of them on its channel (Node's launcher.ts). Each is caught by a handler doing nothing, never SIG_IGN (which a child
+// would inherit through execve; a handler is reset to SIG_DFL there), and unblocked, so none ends or stops the process.
+static void host_sig_noop(int sig) { (void)sig; }
+
+int host_ignore_managed_signals(void) {
+  static const int sigs[] = { SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2 };
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = host_sig_noop;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESTART;
+  sigset_t set;
+  sigemptyset(&set);
+  for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+    if (sigaction(sigs[i], &sa, NULL) < 0) return -1;
+    sigaddset(&set, sigs[i]);
+  }
+  return sigprocmask(SIG_UNBLOCK, &set, NULL) < 0 ? -1 : 0;
+}
+
 int host_run_lock(const char *path) {
   int fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) { int busy = errno == EWOULDBLOCK; close(fd); return busy ? -2 : -1; }
@@ -277,20 +295,6 @@ int64_t host_pid_rss(int pid) {
 #endif
 }
 
-int64_t host_rss_bytes(void) { return host_pid_rss(getpid()); }
-
-// What this process costs the machine where RSS says less: macOS's physical footprint (compressed and swapped dirty
-// pages too, what Activity Monitor shows); 0 on Linux, whose trend reads RssAnon from /proc/self/status.
-int64_t host_phys_footprint_bytes(void) {
-#ifdef __APPLE__
-  struct rusage_info_v4 ru;
-  memset(&ru, 0, sizeof(ru));
-  return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ru) == 0 ? (int64_t)ru.ri_phys_footprint : 0;
-#else
-  return 0;
-#endif
-}
-
 // This process's threads on macOS; 0 on Linux, whose trend reads Threads from /proc/self/status.
 int32_t host_thread_count(void) {
 #ifdef __APPLE__
@@ -365,46 +369,6 @@ int host_launcher_pipe(const char *name) {
 
 int host_local_mode(void) { return (int)umask(0077); }
 
-// Tune glibc malloc arena cap before worker threads spawn on Linux without mutating
-// the process environment (so child processes never inherit MALLOC_ARENA_MAX).
-// Respects an explicit non-empty MALLOC_ARENA_MAX; returns 1 when applied, 0 otherwise.
-int32_t host_tune_allocator(int32_t arena_max) {
-  if (arena_max <= 0) return 0;
-  const char *env = getenv("MALLOC_ARENA_MAX");
-  if (env && env[0] != '\0') return 0;
-#if defined(__linux__) && defined(__GLIBC__) && defined(M_ARENA_MAX)
-  return mallopt(M_ARENA_MAX, (int)arena_max) == 1 ? 1 : 0;
-#else
-  return 0;
-#endif
-}
-
-// Pin glibc's mmap and trim thresholds before worker threads spawn on Linux, again without mutating the environment.
-// Left alone, glibc raises the mmap threshold to the size of each freed mmap'd block (up to 32 MiB) and the trim
-// threshold to twice that: after one large buffer is let go, every block up to its size is carved from an arena,
-// whose freed pages `malloc_trim` cannot give back while a live block sits above them. Setting either threshold
-// turns that raising off for good (glibc's `no_dyn_threshold`). Respects an explicit non-empty
-// MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_; returns bit 1 for the mmap threshold set, bit 2 for the trim one.
-int32_t host_pin_malloc_thresholds(int32_t mmap_threshold, int32_t trim_threshold) {
-  int32_t set = 0;
-#if defined(__linux__) && defined(__GLIBC__)
-  const char *env;
-#ifdef M_MMAP_THRESHOLD
-  env = getenv("MALLOC_MMAP_THRESHOLD_");
-  if (mmap_threshold > 0 && !(env && env[0] != '\0') && mallopt(M_MMAP_THRESHOLD, (int)mmap_threshold) == 1) set |= 1;
-#endif
-#ifdef M_TRIM_THRESHOLD
-  env = getenv("MALLOC_TRIM_THRESHOLD_");
-  if (trim_threshold > 0 && !(env && env[0] != '\0') && mallopt(M_TRIM_THRESHOLD, (int)trim_threshold) == 1) set |= 2;
-#endif
-  (void)env;
-#else
-  (void)mmap_threshold;
-  (void)trim_threshold;
-#endif
-  return set;
-}
-
 #if defined(__linux__) && defined(__GLIBC__)
 // glibc's `struct mallinfo2` (2.33 on), bound weakly and under no symbol version as host_shim's `sth_malloc_stats`
 // does: a release links against glibc 2.28, which lacks it.
@@ -412,12 +376,15 @@ struct host_mallinfo2 {
   size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
 };
 extern struct host_mallinfo2 host_glibc_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+// std/os's C allocator tuning, linked in with it: bit 0 arena_max, bit 1 mmap_threshold, bit 2 trim_threshold set.
+extern int32_t pion_os_tune_c_allocator(int32_t arena_max, int32_t mmap_threshold, int32_t trim_threshold);
 #endif
 
-// For tests: in a forked child (so the caller's allocator keeps its thresholds), pins the thresholds when `pin` is
-// set, frees a 2 MiB block once written (what raises glibc's thresholds when not pinned), then holds a 512 KiB one.
-// Answers -1 where it cannot tell (no glibc with `mallinfo2`, no fork), else what the child saw: bit 1 the held block
-// was mmap'd, bit 2 the mmap'd bytes fell back once it was freed, bits 4 and 8 `host_pin_malloc_thresholds`' answer.
+// For tests: in a forked child (so the caller's allocator keeps its thresholds), pins the thresholds through std/os
+// when `pin` is set, frees a 2 MiB block once written (what raises glibc's thresholds when not pinned), then holds a
+// 512 KiB one. Answers -1 where it cannot tell (no glibc with `mallinfo2`, no fork), else what the child saw: bit 1 the
+// held block was mmap'd, bit 2 the mmap'd bytes fell back once it was freed, bits 4 and 8 the mmap and trim thresholds
+// `pion_os_tune_c_allocator` set.
 int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
 #if defined(__linux__) && defined(__GLIBC__)
   if (host_glibc_mallinfo2 == NULL) return -1;
@@ -425,7 +392,7 @@ int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_thresho
   if (pid < 0) return -1;
   if (pid == 0) {
     int code = 0;
-    if (pin) code |= host_pin_malloc_thresholds(mmap_threshold, trim_threshold) << 2;
+    if (pin) code |= (pion_os_tune_c_allocator(0, mmap_threshold, trim_threshold) >> 1) << 2;
     size_t big = (size_t)2 << 20, held = (size_t)512 << 10;
     char *b = (char *)malloc(big);
     if (b == NULL) _exit(64);
@@ -675,6 +642,15 @@ int host_signal_fd(void) {
   return a;
 }
 
+// Under Windows' launcher (`--launcher-pipe`): console events are the launcher's, which asks this process to stop on
+// its pipe, so they are taken here and do nothing.
+static BOOL WINAPI on_ctrl_noop(DWORD kind) {
+  (void)kind;
+  return TRUE;
+}
+
+int host_ignore_managed_signals(void) { return SetConsoleCtrlHandler(on_ctrl_noop, TRUE) ? 0 : -1; }
+
 // The run directory's lock: Windows locks no directory, so a file of its own in it (`host.lock`, apart from the
 // launcher's station.lock), held with LockFileEx for as long as the returned socket is open. -2 when another process
 // holds it, -1 when it cannot be had.
@@ -799,17 +775,6 @@ int64_t host_pid_rss(int pid) {
   int64_t rss = K32GetProcessMemoryInfo(p, &pmc, sizeof pmc) ? (int64_t)pmc.WorkingSetSize : 0;
   if (p != GetCurrentProcess()) CloseHandle(p);
   return rss;
-}
-
-int64_t host_rss_bytes(void) { return host_pid_rss((int)GetCurrentProcessId()); }
-
-// What this process has committed of its own (private bytes, what Windows charges against the commit limit).
-int64_t host_phys_footprint_bytes(void) {
-  PROCESS_MEMORY_COUNTERS_EX pmc;
-  memset(&pmc, 0, sizeof pmc);
-  pmc.cb = sizeof pmc;
-  return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc) ? (int64_t)pmc.PrivateUsage
-                                                                                                   : 0;
 }
 
 // This process's threads, as the process snapshot counts them; 0 where it cannot be taken.
@@ -1090,17 +1055,6 @@ int host_proc_exe_basename(int pid, char *buf, int cap) {
   return len - 1;
 }
 
-int32_t host_tune_allocator(int32_t arena_max) {
-  (void)arena_max;
-  return 0;
-}
-
-int32_t host_pin_malloc_thresholds(int32_t mmap_threshold, int32_t trim_threshold) {
-  (void)mmap_threshold;
-  (void)trim_threshold;
-  return 0;
-}
-
 int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
   (void)mmap_threshold;
   (void)trim_threshold;
@@ -1113,11 +1067,3 @@ int32_t host_set_env(const char *name, const char *value, int32_t set) {
   return _putenv_s(name, (set && value) ? value : "") == 0 ? 0 : -1;
 }
 #endif
-
-extern int sqlite3_config(int, ...);
-enum { SQLITE_CONFIG_MEMSTATUS = 9 };
-
-// SQLite takes a global lock to count allocations across connections.
-int32_t host_disable_sqlite_memstatus(void) {
-  return sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
-}

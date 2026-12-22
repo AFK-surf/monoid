@@ -85,10 +85,10 @@ test "model overview cut: a row not JSON, not an object, naming none of the fiel
   ch_must(present::cj_eq(none_named, base_codec::json_obj([])), "an object naming none: {}: " + base_codec::json_stringify(none_named))
   ch_must(present::cj_eq(none_named, mc_whole(core, st)), "as projected whole")
   // (values of every kind kept as they were: booleans never numbers, nested JSON never strings, numbers as written)
-  mc_set_row(core, st, "{\"claudeTui\":false,\"sharing\":true,\"modelSpeeds\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"profiles\":[],\"other\":1}")
+  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"profiles\":[],\"other\":1}")
   let kinds = mc_cold(core, st)
   ch_must(present::cj_eq(kinds, mc_whole(core, st)), "every kind as parsed whole: " + base_codec::json_stringify(kinds))
-  ch_must(present::cj_false(kinds, "claudeTui") && present::cj_true(kinds, "sharing"), "booleans: " + base_codec::json_stringify(kinds))
+  ch_must(present::cj_false(kinds, "schedulingEnforced") && present::cj_true(kinds, "sharing"), "booleans: " + base_codec::json_stringify(kinds))
   // (gone: none, and kept as none)
   mt_run(core.db, "DELETE FROM station WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(st)])
   ch_must(mc_cold(core, st) is base_codec::Json::Null, "gone: none")
@@ -112,7 +112,7 @@ test "model overview cut: a failed read keeps nothing and is read again" {
   })
   mt_run(core.db, "ALTER TABLE station_away RENAME TO station")
   let back = core.choose_model_overview_or_null(st)
-  ch_must(present::cj_true(back, "claudeTui") && core.overview_cache.model_overviews.contains(st), "read again: kept")
+  ch_must(present::cj_true(back, "schedulingEnforced") && core.overview_cache.model_overviews.contains(st), "read again: kept")
   ch_must(present::cj_eq(back, mc_whole(core, st)), "read again: as parsed whole")
   dbs.dispose()
 }
@@ -194,8 +194,8 @@ test "model overview cut: a field named twice is read whole, its last value as a
   let (core, dbs, _) = ns_open(2)
   let st = pcs_address(1)
   let cases : Array[(String, String)] = [
-    ("named twice", "{\"profiles\":[],\"claudeTui\":true,\"claudeTui\":false}"),
-    ("named twice, escaped", "{\"profiles\":[],\"claudeTui\":true,\"claude\\u0054ui\":false}"),
+    ("named twice", "{\"profiles\":[],\"schedulingEnforced\":true,\"schedulingEnforced\":false}"),
+    ("named twice, escaped", "{\"profiles\":[],\"schedulingEnforced\":true,\"scheduling\\u0045nforced\":false}"),
   ]
   for c in cases {
     mc_set_row(core, st, c.1)
@@ -205,10 +205,10 @@ test "model overview cut: a field named twice is read whole, its last value as a
     let s0 = dbs.ran.length()
     let cold = core.choose_model_overview_or_null(st)
     let cut = pcs_asked(dbs, s0, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
-    let whole_reads = pcs_asked(dbs, s0, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+    let whole_reads = overview_reads(dbs, s0)
     ch_must(cut == 1 && whole_reads == 1 && core.overview_cache.model_slim_reads == 0 && core.overview_cache.overviews_read == 1, c.0 + ": cut, then read whole: " + cut.to_string() + "/" + whole_reads.to_string())
     ch_must(present::cj_eq(cold, mc_whole(core, st)), c.0 + ": as parsed whole: " + base_codec::json_stringify(cold))
-    ch_must(present::cj_false(cold, "claudeTui"), c.0 + ": its last value: " + base_codec::json_stringify(cold))
+    ch_must(present::cj_false(cold, "schedulingEnforced"), c.0 + ": its last value: " + base_codec::json_stringify(cold))
   }
   dbs.dispose()
 }
@@ -232,5 +232,37 @@ test "newChat: a station whose overview could not be read is read again by the p
   let runs = core.choose.runs_bound_runs
   ch_must(core.choose_runs_bound(st, pm) && core.choose.runs_bound_runs == runs, "then taken of what is kept")
   core.choose.runs_bound = None
+  dbs.dispose()
+}
+
+test "model and connects overviews: the flags every station says read by none, cut and never a change" {
+  let gone = ["accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange"]
+  let raw = match base_codec::json_parse("{\"accountSubsets\":true,\"modelSpeeds\":true,\"claudeTui\":true,\"sessionRuntimeChange\":true,\"connectRuntimeChange\":true,\"sharing\":true,\"connects\":[],\"profiles\":[]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json")
+  }
+  let model = project_model_overview(raw)
+  let connects = project_connects_overview(raw)
+  for k in gone {
+    ch_must(present::cj_get(model, k).is_none(), "model: " + k + ": " + base_codec::json_stringify(model))
+    ch_must(present::cj_get(connects, k).is_none(), "connects: " + k + ": " + base_codec::json_stringify(connects))
+  }
+  ch_must(present::cj_true(model, "sharing") && present::cj_get(connects, "connects").is_some(), "the rest kept")
+  // (only they moved: no model nor connects change)
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  for k in gone { edits.set(k, Some(base_codec::json_bool(false))) }
+  ch_must(!edits_touch_any(edits, MODEL_OVERVIEW_FIELDS) && !edits_touch_any(edits, CONNECTS_OVERVIEW_FIELDS), "edits of them alone touch neither")
+  let flipped = match base_codec::json_parse("{\"accountSubsets\":false,\"modelSpeeds\":false,\"claudeTui\":false,\"sessionRuntimeChange\":false,\"connectRuntimeChange\":false,\"sharing\":true,\"connects\":[],\"profiles\":[]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json")
+  }
+  ch_must(present::cj_eq(project_model_overview(flipped), model) && present::cj_eq(project_connects_overview(flipped), connects), "the same projections")
+  // (cut by SQLite too: none of them read cold of the row)
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  mc_set_row(core, st, base_codec::json_stringify(raw))
+  let cold = mc_cold(core, st)
+  for k in gone { ch_must(present::cj_get(cold, k).is_none(), "cold: " + k + ": " + base_codec::json_stringify(cold)) }
+  ch_must(present::cj_eq(cold, mc_whole(core, st)), "cold as parsed whole: " + base_codec::json_stringify(cold))
   dbs.dispose()
 }

@@ -39,6 +39,7 @@ let engine : Engine = Engine::{
   restarts: [],
   auths: collections::ordered_map_new(),
   next_auth: 1,
+  in_receive_said: false,
 }
 
 // origin: core.mbt:41:1:49:68
@@ -87,7 +88,7 @@ let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
 /// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
 /// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.
-let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
+let typed_heads : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
 
 /// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
 /// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
@@ -181,10 +182,37 @@ let drag_flush_due : signals::Ref[Int] = signals::ref_new(0)
 /// Whether what waited is being taken now (flush_drag_deferred).
 let drag_flushing : signals::Ref[Bool] = signals::ref_new(false)
 
+///|
+let drag_flush_items : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+let drag_flush_cleared : signals::Ref[Bool] = signals::ref_new(false)
+
 // drag_defer.pion: drag_flush_scheduler
 /// How a turn of drag_flush_tick is set `ms` from now (the app's runtime's timer); None: nothing waits while a finger
 /// drags (a test's, a replay's), every message taken as it comes.
 let drag_flush_scheduler : signals::Ref[Option[(Int, () -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_flush_kind
+let drag_flush_kind : signals::Ref[DragFlushKind] = signals::ref_new(DragFlushKind::Manual)
+
+// drag_defer.pion: drag_flush_subs
+let drag_flush_subs : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_items
+let drag_flush_top_items : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_topic
+let drag_flush_top_topic : signals::Ref[String] = signals::ref_new("")
+
+// drag_defer.pion: drag_fx_worst
+let drag_fx_worst : signals::Ref[Option[DragFxWorst]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_fx_ru_before
+let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(3, 0.0)
+
+// drag_defer.pion: drag_fx_ru_after
+let drag_fx_ru_after : FixedArray[Double] = FixedArray::make(3, 0.0)
 
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
@@ -223,7 +251,7 @@ let reports : Array[String] = ["client.focus", "client.shown", "client.reports",
   "markdown", "code.ink", "history.tool", "ref.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"]
 
 // origin: replay.mbt:160:1:31:31
-let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback", "chatGpus", "profileDetail", "profilePlaces"]
+let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback", "chatGpus", "profileDetail", "profilePlaces", "wsRecords"]
 
 // origin: replay.mbt:170:1:33:33
 let outs_said : Array[String] = []

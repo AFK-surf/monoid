@@ -357,7 +357,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       // (the station's word as the link's error: each station's transport reads its own, never another's)
       refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
       prepare=Some(fn(address : String, endpoint : base_codec::Json, trace : Option[mesh::PrepareTrace], pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
-        leaf.prepare_k(address, endpoint, pk, trace=trace)
+        leaf.prepare_dial_k(address, endpoint, pk, trace=trace)
       }),
       linked=Some(fn(address : String, link : mesh::Link, endpoint : base_codec::Json, answer : base_codec::Json, lk : (effect::Exit[Unit]) -> Unit) -> Unit {
         leaf.linked_k(address, link, endpoint, answer, lk)
@@ -456,6 +456,7 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
 /// Record an external RTT hint (from Hub welcome/pong) and forward it to the active mesh if up.
 pub fn StationMesh::note_rtt_hint(self : StationMesh, rtt_ms : Int) -> Unit {
   self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+  self.leaf.note_rtt_hint(self.rtt_hint_ms)
   match self.mesh_inst {
     Some(m) => m.note_rtt_hint(self.rtt_hint_ms)
     None => ()
@@ -505,8 +506,11 @@ pub fn StationMesh::wake(
   if self.closed {
     return false
   }
+  // A short wake invalidates old deadlines without declaring the network lost.
+  if target.length() == 0 { self.leaf.wake_gen += 1 }
   if network {
     self.rtt_hint_ms = 0
+    self.leaf.note_rtt_hint(0)
   }
   match self.mesh_inst {
     Some(m) => {

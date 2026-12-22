@@ -9,15 +9,17 @@
 // Antigravity CLI conversation the CLI keeps in a profile's home there (`cliKept`): the station's transcript alone does
 // not take it up.
 //
-// The gathering, the placing and the preview are the reader's (`--builder replica-carry`,
-// stillfail-pion), a process of its own each, so none of their walking, hashing, git or linking is on the main
-// thread; a cancel ends it at once. The program is built for every system a station runs on: there is no gathering in
+// The gathering, the placing and the preview are the reader's (`--builder replica-carry --keep-open`,
+// stillfail-pion), reusing at most one idle process across sequential asks (concurrent or cancelled asks stay on
+// isolated processes), so none of their walking, hashing, git or linking is on the main thread; a cancel ends it
+// at once. The program is built for every system a station runs on: there is no gathering in
 // TypeScript to fall back to (the one it replaced, station/test/carry-reference.ts, is the tests' only, which the
 // program is compared with: station/test/mb-replica-carry.test.ts).
 //
 // A station has a million files under `sessions/`: none of it is one object. Each session's files are a list of their
 // own on disk (a line each), and what goes along is an index of the lists (`CarryIndex`); the main thread reads the
 // index and streams the lists, and what goes between the two stations is a list's piece at a time (retire.ts).
+import type { CarriedRun } from "../store/job-runs.ts";
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -38,7 +40,7 @@ export type CarriedFile = { path: string; hash: string; size: number; mode: numb
 /// A linked git worktree of a working directory (its `.git` a file naming its repository elsewhere): where it is, the
 /// remote it came from, its branch (null: detached), its commit, and its commits no remote has (a bundle's hash; null:
 /// none).
-export type CarriedGit = { dir: string; remote: string; branch: string | null; head: string; bundle: string | null };
+export type CarriedGit = { dir: string; remote: string; branch: string | null; head: string; bundle: string | null; localAdmin?: string; localCommon?: string };
 /// A session whose things go along: its key, its working directory, its room (null: not in the station's layout, so
 /// nothing of its directory goes); its list (the hash of its file, the name it is sent by), how many files and bytes
 /// it names; `at`: where the list is on the station it was gathered on.
@@ -47,7 +49,21 @@ export type CarriedSession = { key: string; workspace: string; room: string | nu
 /// go to, as one runs again after its station restarted (jobs.ts `relaunch`): where it ran, its port (a web service),
 /// whether it is a watch (retire.ts `#startJobs`). One gathered by a station from before has only its name and command,
 /// and is not started again there (its agent is told it did not move).
-export type CarriedJob = { session: string; name: string; command: string; cwd?: string; port?: number | null; watch?: boolean };
+/// A job on its own schedule says it (`schedule`: its kept schedule, prompt, whether paused, its slot taken last and what
+/// it is for), and goes on there from its next time to come (jobs.ts `adoptSchedule`), never here after.
+export type CarriedJob = {
+  session: string; name: string; command: string; cwd?: string; port?: number | null; watch?: boolean;
+  schedule?: CarriedSchedule;
+};
+/// `id` the job's there (kept here where free, so it is the same job wherever it runs: a move asked again finds it),
+/// `runCount` and `runs` its history (store/job-runs.ts `CarriedRun`, its newest few).
+/// `restore`: one stopped here of that id (left as it moved away, then moved back or rolled back) is taken up again with
+/// what this carries, never one of another chat or kind; else only one running or paused here is taken as it is (the
+/// same move asked again).
+export type CarriedSchedule = {
+  json: string; prompt: string; paused: boolean; lastSlot: string | null; summary: string;
+  id?: string; runCount?: number; runs?: CarriedRun[]; restore?: boolean; lease?: string | null;
+};
 /// What of a workspace's agent home goes along (its MEMORY.md, presets.json and the skills people or agents made: not
 /// the station's own, nor those of the deployment linked beside them): where it is on the station gathered on, and its
 /// list as a session's (retire.ts merges it into the agent home there, agent-carry.ts).
@@ -170,80 +186,377 @@ export const listFile = (scratch: string, key: string) => join(scratch, "lists",
 /// The agent home's skills that are the station's own, which it writes again at every start: none of them goes along.
 const OWN_SKILLS = [...BUILTIN_SKILLS, FEEDBACK_SKILL, ...RETIRED_SKILLS];
 
-/// One ask of the program (`--builder replica-carry`): its answer, or its error; ended at once where `signal` says (a
-/// cancel: "called off"). `binary`: the program (readerBinary unless a test says). Settled only once the program has
-/// ended (it ends as it answers; a cancel kills it): what asked never goes on while it still runs (a test file's end
-/// found one so on Linux, setup-env.mjs's leftover, and failed the file).
+/// How long an idle `--builder replica-carry --keep-open` process is kept before being let go.
+export const CARRY_IDLE_MS = 30_000;
+
 const MISSING_CARRY_BINARY_ERROR = "the station's reader (stillfail-pion) is not here: its files cannot be gathered or placed";
 
+type CarryWorker = {
+  child: MbProcess;
+  binary: string;
+  exited: boolean;
+  closed: Promise<void>;
+};
+
+type IdleCarryWorker = {
+  worker: CarryWorker;
+  cancelTimer: () => void;
+  detach: () => void;
+};
+
+type ActiveCarryHandle = {
+  worker: CarryWorker;
+  abort: (reason: Error) => void;
+};
+
+/// Reuses at most one idle `--builder replica-carry --keep-open` worker across sequential asks
+/// (avoiding repeated `stillfail-pion` + `Shell::start()` cold starts across handover steps and
+/// different `dataDir`s, since carry never accesses `self.dir`). Concurrent and cancelled asks
+/// stay strictly isolated to one child, and a cancel resolves only after its child has exited.
+export class CarryProgram {
+  readonly #binary: (() => string) | null;
+  readonly #after: (ms: number, f: () => void) => () => void;
+  readonly #idleMs: number;
+  readonly #maxLineBytes: number | undefined;
+  #idle: IdleCarryWorker | null = null;
+  readonly #active = new Set<ActiveCarryHandle>();
+  readonly #liveWorkers = new Set<CarryWorker>();
+  #closed = false;
+  /// How many `--builder replica-carry` processes this instance has spawned (tests/benchmarks).
+  started = 0;
+
+  constructor(options: {
+    binary?: string | (() => string);
+    after?: (ms: number, f: () => void) => () => void;
+    idleMs?: number;
+    maxLineBytes?: number;
+  } = {}) {
+    this.#binary = typeof options.binary === "string"
+      ? () => options.binary as string
+      : (options.binary ?? null);
+    this.#after = options.after ?? wall.after;
+    this.#idleMs = options.idleMs ?? CARRY_IDLE_MS;
+    this.#maxLineBytes = options.maxLineBytes;
+  }
+
+  /// Whether any carry worker (active or idle) is currently running.
+  get running(): boolean {
+    return this.#idle !== null || this.#active.size > 0;
+  }
+
+  /// Whether an idle worker is parked waiting for the next ask.
+  get hasIdle(): boolean {
+    return this.#idle !== null;
+  }
+
+  #resolveBinary(override?: string): string {
+    if (override !== undefined) return override;
+    if (this.#binary !== null) return this.#binary();
+    try {
+      return readerBinary();
+    } catch {
+      throw new Error(MISSING_CARRY_BINARY_ERROR);
+    }
+  }
+
+  #spawn(binary: string, shellDir: string): CarryWorker {
+    const child = new MbProcess(
+      binary,
+      ["--builder", "replica-carry", "--sep", sep, "--keep-open", "--shell-dir", shellDir],
+      { jsonLinesOnly: true, maxLineBytes: this.#maxLineBytes },
+    );
+    this.started++;
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+    const worker: CarryWorker = { child, binary, exited: false, closed };
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      worker.exited = true;
+      this.#liveWorkers.delete(worker);
+      resolveClosed();
+    };
+    this.#liveWorkers.add(worker);
+    // Keep a process-lifetime 'error' sink so async spawn failures (e.g. ENOENT racing with abort/close)
+    // can never surface as an uncaught Node EventEmitter 'error' crash after per-request listeners detach,
+    // and settle `closed` when the child never spawned (pid === null, where Node may never emit 'close').
+    child.on("error", () => {
+      if (child.pid === null) finish();
+    });
+    child.once("exit", finish);
+    return worker;
+  }
+
+  #takeIdle(binary: string): CarryWorker | null {
+    const entry = this.#idle;
+    if (entry === null) return null;
+    this.#idle = null;
+    entry.cancelTimer();
+    entry.detach();
+    if (entry.worker.exited) return null;
+    // Reuse key is strictly `binary`: client/shell only reads `self.dir` in adb.rs/storage.rs,
+    // never in replica-carry's fs.*/crypto.random/proc.run calls.
+    if (entry.worker.binary !== binary) {
+      entry.worker.child.ref(true);
+      void entry.worker.child.terminate();
+      return null;
+    }
+    entry.worker.child.ref(true);
+    return entry.worker;
+  }
+
+  #parkIdle(worker: CarryWorker): void {
+    if (this.#closed || worker.exited || this.#idle !== null) {
+      worker.child.kill();
+      return;
+    }
+    const { child } = worker;
+    const drop = () => {
+      if (this.#idle?.worker !== worker) return;
+      const entry = this.#idle;
+      this.#idle = null;
+      entry.cancelTimer();
+      entry.detach();
+    };
+    const onUnexpectedOutput = () => {
+      if (this.#idle?.worker !== worker) return;
+      drop();
+      child.kill();
+    };
+    const onExit = () => drop();
+    const onError = () => drop();
+    const detach = () => {
+      child.off("message", onUnexpectedOutput);
+      child.off("malformed", onUnexpectedOutput);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    child.on("message", onUnexpectedOutput);
+    child.on("malformed", onUnexpectedOutput);
+    child.on("exit", onExit);
+    child.on("error", onError);
+    child.ref(false);
+    // timer: a deadline (an idle carry program let go)
+    const cancelTimer = this.#after(this.#idleMs, () => {
+      if (this.#idle?.worker === worker) this.#letGoIdle();
+    });
+    this.#idle = { worker, cancelTimer, detach };
+  }
+
+  #letGoIdle(): number {
+    const entry = this.#idle;
+    if (entry === null) return 0;
+    this.#idle = null;
+    entry.cancelTimer();
+    entry.detach();
+    if (entry.worker.exited) return 0;
+    // (waited for by the process as it ends: not left behind it)
+    entry.worker.child.ref(true);
+    void entry.worker.child.terminate();
+    return 1;
+  }
+
+  /// Lets go of any idle worker at once: 1 if one was parked, else 0.
+  trimIdle(): number {
+    if (this.#closed) return 0;
+    return this.#letGoIdle();
+  }
+
+  /// Stops idle and active workers and waits until every worker spawned by this program has finished closing.
+  async close(): Promise<void> {
+    this.#closed = true;
+    this.#letGoIdle();
+    const stopErr = new Error("station stopping");
+    for (const handle of [...this.#active]) handle.abort(stopErr);
+    const pending = [...this.#liveWorkers];
+    for (const worker of pending) {
+      if (!worker.exited) worker.child.ref(true);
+    }
+    if (pending.length > 0) await Promise.all(pending.map((w) => w.closed));
+  }
+
+  run<T>(
+    asked: Record<string, unknown> & { dataDir: string },
+    signal?: AbortSignal,
+    binary?: string,
+  ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(new Error("called off"));
+    if (this.#closed) return Promise.reject(new Error("station stopping"));
+    let resolved: string;
+    try {
+      resolved = this.#resolveBinary(binary);
+    } catch (e) {
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+    return this.#run<T>(resolved, asked, signal, true, wall.now());
+  }
+
+  #run<T>(
+    binary: string,
+    asked: Record<string, unknown> & { dataDir: string },
+    signal: AbortSignal | undefined,
+    allowReuse: boolean,
+    logicalStartedAt: number,
+  ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(new Error("called off"));
+    if (this.#closed) return Promise.reject(new Error("station stopping"));
+
+    const reusedWorker = allowReuse ? this.#takeIdle(binary) : null;
+    const reused = reusedWorker !== null;
+    let worker: CarryWorker;
+    try {
+      worker = reusedWorker ?? this.#spawn(binary, join(asked.dataDir, "shell"));
+    } catch (e) {
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+    const p = worker.child;
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onSignalAbort);
+        p.off("message", onMessage);
+        p.off("malformed", onMalformed);
+        p.off("error", onError);
+        p.off("exit", onExit);
+        this.#active.delete(handle);
+      };
+      const killAndSettle = (reason: unknown, recordFail: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        p.kill();
+        if (recordFail) readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
+        void worker.closed.then(() => reject(reason));
+      };
+      // Wait for child exit before rejecting so callers (and setup-env.mjs leftover checks)
+      // never observe a cancelled worker still alive after the promise settles.
+      const onSignalAbort = () => killAndSettle(new Error("called off"), false);
+      const handle: ActiveCarryHandle = {
+        worker,
+        abort: (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void p.terminate();
+          void worker.closed.then(() => reject(err));
+        },
+      };
+      const onMessage = (raw: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          p.kill();
+          readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
+          void worker.closed.then(() => reject(new Error("the gathering's program sent a malformed message")));
+          return;
+        }
+        const m = raw as { answer?: T; error?: unknown };
+        if (m.error !== undefined) {
+          readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
+          if (typeof m.error === "string") {
+            this.#parkIdle(worker);
+            reject(new Error(m.error));
+          } else {
+            p.kill();
+            void worker.closed.then(() => reject(new Error("the gathering's program sent a malformed error")));
+          }
+          return;
+        }
+        if (!("answer" in m)) {
+          p.kill();
+          readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
+          void worker.closed.then(() => reject(new Error("the gathering's program sent a malformed message")));
+          return;
+        }
+        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, true);
+        this.#parkIdle(worker);
+        resolve(m.answer as T);
+      };
+      const onMalformed = (err: Error) => killAndSettle(err, true);
+      const failOrRetry = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (reused && !signal?.aborted && !this.#closed) {
+          // A parked worker may have exited just before reuse (e.g. OS kill or one-shot binary);
+          // retry once on a fresh process.
+          this.#run<T>(binary, asked, signal, false, logicalStartedAt).then(resolve, reject);
+          return;
+        }
+        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
+        reject(error);
+      };
+      const onError = (e: Error) => failOrRetry(e);
+      const onExit = (code: number) => failOrRetry(new Error(`the gathering's program ended saying nothing (${code})`));
+
+      this.#active.add(handle);
+      signal?.addEventListener("abort", onSignalAbort, { once: true });
+      p.on("message", onMessage);
+      p.on("malformed", onMalformed);
+      p.on("error", onError);
+      p.on("exit", onExit);
+      try {
+        p.postMessage(asked);
+      } catch (error) {
+        killAndSettle(error instanceof Error ? error : new Error(String(error)), true);
+      }
+    });
+  }
+}
+
+let shared: CarryProgram | null = null;
+let beforeExitHooked = false;
+
+/// The shared `--builder replica-carry --keep-open` worker manager, created at its first ask.
+/// On `beforeExit`, any parked idle worker is cleanly terminated so short-lived CLI runs and test files exit promptly.
+export function carryProgram(): CarryProgram {
+  if (shared === null) {
+    shared = new CarryProgram();
+    if (!beforeExitHooked) {
+      beforeExitHooked = true;
+      process.on("beforeExit", () => void shared?.trimIdle());
+    }
+  }
+  return shared;
+}
+
+/// The shared carry worker manager, if one has been created (used by memory trim and shutdown).
+export function peekCarryProgram(): CarryProgram | null {
+  return shared;
+}
+
+/// Stops the shared carry worker (if created) and resets the singleton so subsequent tests/stations start clean.
+export async function closeCarryProgram(): Promise<void> {
+  const current = shared;
+  if (current === null) return;
+  shared = null;
+  await current.close();
+}
+
+/// One ask of the program (`--builder replica-carry --keep-open`): its answer, or its error; ended at once where
+/// `signal` says (a cancel: "called off", settled only after its child exits). `binary`: the program (readerBinary
+/// unless a test says; `null` fails with MISSING_CARRY_BINARY_ERROR).
 export function inProgram<T>(
   asked: Record<string, unknown> & { dataDir: string },
   signal?: AbortSignal,
   binary?: string | null,
 ): Promise<T> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error("called off"));
-    if (binary === null) return reject(new Error(MISSING_CARRY_BINARY_ERROR));
-
-    const spawnAndRun = (bin: string) => {
-      if (signal?.aborted) return reject(new Error("called off"));
-      const startedAt = wall.now();
-      let p: MbProcess;
-      try {
-        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")]);
-      } catch (e) {
-        return reject(e instanceof Error ? e : new Error(String(e)));
-      }
-      // (what it comes to, the first thing told: given as the program has ended)
-      let outcome: (() => void) | null = null;
-      const decide = (f: () => void, ok?: boolean) => {
-        if (outcome !== null) return;
-        outcome = f;
-        signal?.removeEventListener("abort", stop);
-        if (ok !== undefined) readerTelemetry.recordCall(p.engine, p.mode, wall.now() - startedAt, ok);
-      };
-      const stop = () => {
-        decide(() => reject(new Error("called off")));
-        p.kill();
-      };
-      signal?.addEventListener("abort", stop, { once: true });
-      p.on("message", (m: { answer?: T; error?: string }) => decide(() => (m.error !== undefined ? reject(new Error(m.error)) : resolve(m.answer as T)), m.error === undefined));
-      // (an error is one that could not be started: no end of it to wait for)
-      let ended = false;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        outcome!();
-      };
-      p.on("error", (e: Error) => {
-        decide(() => reject(e), false);
-        end();
-      });
-      p.on("exit", (code: number) => {
-        decide(() => reject(new Error(`the gathering's program ended saying nothing (${code})`)), false);
-        end();
-      });
-      try {
-        p.postMessage(asked);
-      } catch (e) {
-        decide(() => reject(e instanceof Error ? e : new Error(String(e))), false);
-        p.kill();
-      }
-    };
-
-    if (binary !== undefined) {
-      spawnAndRun(binary);
-      return;
-    }
-
-    let resolved: string;
+  if (signal?.aborted) return Promise.reject(new Error("called off"));
+  if (binary === null) return Promise.reject(new Error(MISSING_CARRY_BINARY_ERROR));
+  let resolved: string;
+  if (binary !== undefined) {
+    resolved = binary;
+  } else {
     try {
       resolved = readerBinary();
     } catch {
-      return reject(new Error(MISSING_CARRY_BINARY_ERROR));
+      return Promise.reject(new Error(MISSING_CARRY_BINARY_ERROR));
     }
-    spawnAndRun(resolved);
-  });
+  }
+  return carryProgram().run<T>(asked, signal, resolved);
 }
 
 export const gatherSoon = (

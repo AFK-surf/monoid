@@ -1,0 +1,636 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "utf16"
+import "view"
+
+/// Workspace `projects` feature capability, derived strictly from fixed-params `chats_topic(src, ws)` ("all", time mode).
+
+#derive(Eq)
+pub enum ProjectsCap {
+  Unknown
+  On
+  Off
+}
+
+pub fn projects_cap(src : Source, ws : String) -> ProjectsCap {
+  if ws == "" {
+    return ProjectsCap::Off
+  }
+  let t = chats_topic(src, ws)
+  match t.value {
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(v, "projects") { ProjectsCap::On } else { ProjectsCap::Off }
+    _ => .Unknown
+  }
+}
+
+///|
+/// True iff this workspace has at least one non-rig station advertising the `projects` feature.
+pub fn workspace_projects_on(src : Source, ws : String) -> Bool {
+  projects_cap(src, ws) == On
+}
+
+///|
+/// True iff this workspace has at least one online, non-rig, non-viewer station advertising `projects`.
+pub fn workspace_projects_writable(src : Source, ws : String) -> Bool {
+  if ws == "" {
+    return false
+  }
+  let t = chats_topic(src, ws)
+  match t.value {
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::flag(v, "projectsWritable")
+    _ => false
+  }
+}
+
+///|
+pub fn validate_tag_name(raw : String) -> Result[String, String] {
+  let s = raw.trim()
+  if s == "" {
+    return Err(sf::t("web-main.projects.err_tag_empty"))
+  }
+  if utf16::len(s) > tag_name_max {
+    return Err(sf::t("web-main.projects.err_tag_long"))
+  }
+  if has_forbidden_class_chars(s) {
+    return Err(sf::t("web-main.projects.err_forbidden_chars"))
+  }
+  Ok(s)
+}
+
+///|
+/// Trim, deduplicate (preserving order), validate each tag, and enforce <= 3 tags.
+pub fn normalize_tags(raw : Array[String]) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for r in raw {
+    let trimmed = r.trim()
+    if trimmed == "" {
+      continue
+    }
+    match validate_tag_name(trimmed) {
+      Err(e) => return Err(e)
+      Ok(valid) =>
+      if !collections::ordered_map_contains_mapkey(seen, valid) {
+        seen.set(valid, true)
+        out.push(valid)
+      }
+    }
+  }
+  if out.length() > tags_max {
+    return Err(sf::t("web-main.projects.err_tags_max"))
+  }
+  Ok(out)
+}
+
+#derive(Eq)
+pub struct TagRow {
+  pub tag : String
+  pub chat_count : Int
+  pub last_active_at : Double
+}
+
+#derive(Eq)
+pub struct TagsSnapshot {
+  pub items : Array[TagRow]
+  pub total : Int
+  pub has_more : Bool
+  pub loading : Bool
+  pub error : Option[String]
+}
+
+fn tag_row_of(j : codec::Json) -> TagRow {
+  let s = Some(j)
+  TagRow::{
+    tag: settings::text(s, "name"),
+    chat_count: settings::number(s, "chatCount").to_int(),
+    last_active_at: settings::number(s, "latestActiveAt"),
+  }
+}
+
+///|
+
+///|
+/// Park-safe paginated reader for the `tags` topic.
+pub struct TagListChain {
+  priv scope_ : String
+  priv q : String
+  priv cursors : signals::Signal[Array[Option[String]]]
+  priv retry_tick : signals::Signal[Int]
+  priv mut generation : Int
+  priv mut resting : Bool
+  priv leases : Array[TopicLease]
+  priv lease_keys : collections::OrderedMap[String, Bool]
+}
+
+///|
+pub fn TagListChain::new(scope_ : String, q? : String) -> TagListChain {
+  let q = match q { Some(v) => v, None => "" }
+
+  TagListChain::{
+    scope_: scope_,
+    q: q,
+    cursors: signals::signal([Option::None]),
+    retry_tick: signals::signal(0),
+    generation: 0,
+    resting: false,
+    leases: [],
+    lease_keys: collections::ordered_map_new(),
+  }
+}
+
+///|
+/// `shown`: whether its list is in view (a page's other tab: nothing asked of the core until it is).
+pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source, shown? : () -> Bool) -> Unit {
+  view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
+  view.owns(fn() { self.release() }) |> ignore
+  view.reacts(fn() {
+    match shown {
+      Some(f) if !f() => ChainAction::Noop
+      _ => self.plan(src)
+    }
+  }, fn(act) { self.apply_plan(src, act) })
+}
+
+///|
+pub fn TagListChain::generation(self : TagListChain) -> Int {
+  self.generation
+}
+
+///|
+pub fn TagListChain::release(self : TagListChain) -> Unit {
+  self.generation += 1
+  for l in self.leases {
+    l.release()
+  }
+  self.leases.clear()
+  self.lease_keys.clear()
+}
+
+///|
+fn TagListChain::park(self : TagListChain) -> Unit {
+  self.resting = true
+  self.release()
+}
+
+///|
+fn TagListChain::wake(self : TagListChain) -> Unit {
+  self.resting = false
+  self.generation += 1
+  self.cursors.set([Option::None])
+  self.retry_tick.set(self.retry_tick.untracked() + 1)
+}
+
+///|
+fn TagListChain::page_params(self : TagListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_))])
+  if self.q != "" {
+    p.set("q", codec::Json::String(self.q))
+  }
+  match cursor {
+    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
+    _ => ()
+  }
+  p
+}
+
+///|
+fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
+  self.retry_tick.get() |> ignore
+  if self.resting || self.scope_ == "" {
+    return .Noop
+  }
+  let cs = self.cursors.get()
+  let missing : Array[Option[String]] = []
+  for i, cur in cs {
+    let k = cur.unwrap_or("")
+    if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
+      missing.push(cur)
+    }
+    let ts = src.topic("tags", self.page_params(cur)).get()
+    { let subject = (ts.value); match subject {
+      Option::Some(_) => { let v = subject; {
+        if settings::flag(v, "staleCursor") {
+          return ChainAction::Reset
+        }
+        let page_nc = settings::opt_text(v, "nextCursor")
+        if i < cs.length() - 1 && page_nc != cs[i + 1] {
+          return ChainAction::SetCursors(collections::array_slice_clamp(cs, 0, i + 1), true)
+        }
+      } }
+      None => ()
+    } }
+  }
+  if !missing.is_empty() {
+    ChainAction::Lease(missing)
+  } else {
+    .Noop
+  }
+}
+
+///|
+fn TagListChain::apply_plan(self : TagListChain, src : Source, act : ChainAction) -> Unit {
+  if self.resting || self.scope_ == "" {
+    return
+  }
+  match act {
+    .Noop => ()
+    ChainAction::Lease(missing) =>
+    { for cur in missing {
+      let k = cur.unwrap_or("")
+      if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
+        self.lease_keys.set(k, true)
+        self.leases.push(src.lease_topic("tags", self.page_params(cur)))
+      }
+    } }
+    .LeaseAndAdvance(missing, next) => {
+      for cur in missing {
+        let k = cur.unwrap_or("")
+        if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
+          self.lease_keys.set(k, true)
+          self.leases.push(src.lease_topic("tags", self.page_params(cur)))
+        }
+      }
+      self.cursors.set(next)
+    }
+    .Reset => {
+      self.release()
+      self.cursors.set([Option::None])
+    }
+    .SetCursors(next, do_release) => {
+      if do_release {
+        self.release()
+      }
+      self.cursors.set(next)
+    }
+  }
+}
+
+///|
+pub fn TagListChain::sync(self : TagListChain, src : Source) -> Unit {
+  self.apply_plan(src, signals::untracked(fn() { self.plan(src) }))
+}
+
+///|
+pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
+  self.retry_tick.get() |> ignore
+  if self.resting || self.scope_ == "" {
+    return TagsSnapshot::{ items: [], total: 0, has_more: false, loading: false, error: Option::None }
+  }
+  let cs = self.cursors.get()
+  let out : Array[TagRow] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut total = 0
+  let mut loading = false
+  let mut error : Option[String] = Option::None
+  let mut next_cursor : Option[String] = Option::None
+  let mut stale = false
+  for i, cur in cs {
+    let p = self.page_params(cur)
+    let ts = src.topic("tags", p).get()
+    match ts.error {
+      Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
+      None => ()
+    }
+    { let subject = (ts.value); match subject {
+      None => loading = true
+      Option::Some(_) => { let v = subject; {
+        if settings::flag(v, "staleCursor") {
+          stale = true
+          break
+        }
+        if i == 0 {
+          total = settings::number(v, "total").to_int()
+        }
+        for raw in settings::items(v, "items") {
+          let row = tag_row_of(raw)
+          if row.tag != "" && !collections::ordered_map_contains_mapkey(seen, row.tag) {
+            seen.set(row.tag, true)
+            out.push(row)
+          }
+        }
+        let page_nc = settings::opt_text(v, "nextCursor")
+        if i < cs.length() - 1 {
+          if page_nc != cs[i + 1] {
+            next_cursor = page_nc
+            break
+          }
+        } else {
+          next_cursor = page_nc
+        }
+      } }
+    } }
+  }
+  if stale {
+    return TagsSnapshot::{ items: [], total: 0, has_more: false, loading: true, error: Option::None }
+  }
+  let has_more = match next_cursor {
+    Some(nc) if nc != "" => !cs.contains(Some(nc))
+    _ => false
+  }
+  TagsSnapshot::{
+    items: out,
+    total: total,
+    has_more: has_more,
+    loading: loading,
+    error: error,
+  }
+}
+
+///|
+pub fn TagListChain::load_more(self : TagListChain, src : Source) -> Unit {
+  if self.resting || self.scope_ == "" {
+    return
+  }
+  let cs = self.cursors.untracked()
+  let last_cur = cs[cs.length() - 1]
+  let ts = src.topic("tags", self.page_params(last_cur)).untracked()
+  match settings::opt_text(ts.value, "nextCursor") {
+    Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
+      let next = cs.copy()
+      next.push(Some(nc))
+      self.cursors.set(next)
+    }
+    _ => ()
+  }
+}
+
+#derive(Eq)
+pub struct ClassifyResult {
+  pub ok : Bool
+  pub error : String
+  pub info_error : String
+}
+
+/// Per-chat FIFO serialization queue for `chat.classify` so rapid tag edits never race out-of-order.
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+// moved to 00_init_order.pion: classify_queues
+
+///|
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+// moved to 00_init_order.pion: classify_inflight
+
+///|
+/// Per-chat desired tag state tied to the chat visit generation (`visit`) and sent intermediate history so we distinguish:
+/// - stale desired state from an ended/reopened chat visit (`st.visit != cur_visit`) -> drop & adopt fresh live tags;
+/// - same-visit late intermediate echoes from our own prior writes (`live in sent_sets` or `live == base_live`) -> keep `desired`;
+/// - same-visit authoritative writes from another member (`live != base_live && live not in sent_sets`) -> accept `live`!
+struct DesiredTagsState {
+  desired : Array[String]
+  base_live : Array[String]
+  sent_sets : Array[Array[String]]
+  visit : Int
+}
+
+///|
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+// moved to 00_init_order.pion: classify_desired_tags
+
+///|
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+// moved to 00_init_order.pion: classify_tag_visits
+
+///|
+// kept across runs: reset to 0 by projects_reset (pages.mbt reset)
+// moved to 00_init_order.pion: classify_visit_seq
+
+///|
+/// Mark that a chat page has opened (or woken from rest) with a fresh live subscription for `(station, thread)`.
+/// Immediately clears any completed desired tag state left over from a previous visit while preserving in-flight writes.
+pub fn classify_enter_chat(station : String, thread : Double) -> Int {
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  classify_visit_seq.v += 1
+  let v = classify_visit_seq.v
+  classify_tag_visits.set(key, v)
+  if !classify_is_busy(key) {
+    classify_desired_tags.remove(key)
+  }
+  v
+}
+
+///|
+/// Mark that a chat page visit (`visit`) has left or gone to rest.
+/// Clears any completed desired tag state for that chat; if a write is still in-flight, `classify_drain` clears it on completion.
+pub fn classify_leave_chat(station : String, thread : Double, visit : Int) -> Unit {
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  if collections::ordered_map_get_mapkey(classify_tag_visits, key) == Some(visit) {
+    classify_tag_visits.remove(key)
+  }
+  if !classify_is_busy(key) {
+    classify_desired_tags.remove(key)
+  }
+}
+
+///|
+fn classify_drain(src : Source, key : String) -> Unit {
+  if collections::ordered_map_get_mapkey(classify_inflight, key).unwrap_or(false) {
+    return
+  }
+  match collections::ordered_map_get_mapkey(classify_queues, key) {
+    Some(q) if !q.is_empty() => {
+      let (body, done) = collections::arr_remove(q, 0)
+
+      classify_inflight.set(key, true)
+      (src.call)("chat.classify", body, fn(res) {
+        classify_inflight.remove(key)
+        match res {
+          Ok(v) => {
+            let info_error = settings::text(Some(v), "infoError")
+            if info_error != "" {
+              toast_later(info_error)
+            }
+            done(ClassifyResult::{ ok: true, error: "", info_error: info_error })
+          }
+          Err(e) => {
+            let msg = settings::text(Some(e), "message")
+            let remaining = collections::opt_map_or(collections::ordered_map_get_mapkey(classify_queues, key), 0, fn(qq) { qq.length() })
+            if remaining == 0 {
+              classify_desired_tags.remove(key)
+            }
+            done(ClassifyResult::{
+              ok: false,
+              error: if msg != "" { msg } else { sf::t("web-main.projects.save_failed") },
+              info_error: "",
+            })
+          }
+        }
+        classify_drain(src, key)
+        if !classify_is_busy(key) {
+          match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
+            Some(st) if st.visit != 0 && collections::ordered_map_get_mapkey(classify_tag_visits, key) != Some(st.visit) =>
+            classify_desired_tags.remove(key)
+            _ => ()
+          }
+        }
+      })
+    }
+    _ => classify_queues.remove(key)
+  }
+}
+
+///|
+fn classify_is_busy(key : String) -> Bool {
+  collections::ordered_map_get_mapkey(classify_inflight, key).unwrap_or(false) ||
+  collections::opt_map_or(collections::ordered_map_get_mapkey(classify_queues, key), false, fn(q) { !q.is_empty() })
+}
+
+///|
+fn classify_visit_stale(key : String, st : DesiredTagsState) -> Bool {
+  let cur_visit = collections::ordered_map_get_mapkey(classify_tag_visits, key).unwrap_or(0)
+  st.visit != cur_visit
+}
+
+///|
+/// Reconcile a chat's desired tag state when no write is in-flight/queued:
+/// - previous chat visit (`st.visit != cur_visit`): stale -> clear;
+/// - `live_tags == desired`: converged -> clear;
+/// - `live_tags != base_live && live_tags not in sent_sets`: external member wrote a new authoritative set -> clear;
+/// - otherwise (`live_tags == base_live` or `live_tags` is one of our own earlier `sent_sets`): keep `desired`.
+pub fn classify_reconcile_tags(station : String, thread : Double, live_tags : Array[String]) -> Unit {
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  if classify_is_busy(key) {
+    return
+  }
+  match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
+    Some(st) =>
+    if classify_visit_stale(key, st) ||
+    live_tags == st.desired ||
+    (live_tags != st.base_live && !st.sent_sets.contains(live_tags)) {
+      classify_desired_tags.remove(key)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[String], Array[String], Array[Array[String]], Int) {
+  let cur_visit = collections::ordered_map_get_mapkey(classify_tag_visits, key).unwrap_or(0)
+  match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
+    Some(st) =>
+    if !classify_is_busy(key) &&
+    (st.visit != cur_visit ||
+      current_tags == st.desired ||
+      (current_tags != st.base_live && !st.sent_sets.contains(current_tags))) {
+      classify_desired_tags.remove(key)
+      (current_tags.copy(), current_tags.copy(), [], cur_visit)
+    } else if st.visit != cur_visit {
+      // Reopened chat while an older visit's write is still in-flight:
+      // adopt the new visit's live baseline and assign the new edit to `cur_visit` while preserving queue serialization.
+      (current_tags.copy(), current_tags.copy(), [], cur_visit)
+    } else {
+      (st.desired.copy(), st.base_live, st.sent_sets.copy(), st.visit)
+    }
+    Option::None => (current_tags.copy(), current_tags.copy(), [], cur_visit)
+  }
+}
+
+///|
+/// The list can omit the row when a tag filter no longer matches.
+pub fn acted_here_tag(r : ChatRef, tag : String, add : Bool) -> String {
+  acted_here_row("tag\u{1}" + tag, r, fn(x) { x.tags.contains(tag) == add }, absent=!add)
+}
+
+///|
+fn classify_tag_change(src : Source, station : String, thread : Double, chat : Option[ChatRef], tag : String, next : Array[String], on_done : (ClassifyResult) -> Unit) -> Unit {
+  // Use the queued target. The list can still show an earlier click.
+  let acted = collections::opt_map(chat, fn(r) { acted_here_tag(r, tag, next.contains(tag)) })
+  chat_classify(src, station, thread, next, on_done=fn(res) {
+    if acted is Some(action) { acted_here_done(action, res.ok) }
+    on_done(res)
+  })
+}
+
+///|
+/// Toggle a single tag on `(station, thread)` against the per-chat desired tag set (falling back to `current_tags`),
+/// preserving rapid clicks across late echoes while adopting authoritative external member updates and fresh chat visits.
+pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
+
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
+  let mut found = false
+  let next : Array[String] = []
+  for t in base {
+    if t == tag {
+      found = true
+    } else {
+      next.push(t)
+    }
+  }
+  if !found {
+    if next.length() >= tags_max {
+      on_done(ClassifyResult::{ ok: false, error: sf::t("web-main.projects.err_tag_count"), info_error: "" })
+      return
+    }
+    next.push(tag)
+  }
+  sent_sets.push(next.copy())
+  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
+  classify_tag_change(src, station, thread, chat, tag, next, on_done)
+}
+
+///|
+/// Remove a single tag on `(station, thread)` through the same per-chat desired tag queue as `chat_toggle_tag`.
+pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
+
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
+  let next = collections::arr_filter(base, fn(t) { t != tag })
+  sent_sets.push(next.copy())
+  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
+  classify_tag_change(src, station, thread, chat, tag, next, on_done)
+}
+
+///|
+/// Classify a chat (serialized per `(station, thread)`).
+pub fn chat_classify(src : Source, station : String, thread : Double, tags : Array[String], on_done? : (ClassifyResult) -> Unit) -> Unit {
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
+
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
+  match normalize_tags(tags) {
+    Err(e) => {
+      on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
+      return
+    }
+    Ok(valid) => params.set("tags", codec::Json::Array(collections::arr_map(valid, codec::Json::string)))
+  }
+  let key = station + "\u{1}" + thread.to_int().to_string()
+  let q = match collections::ordered_map_get_mapkey(classify_queues, key) {
+    Some(existing) => existing
+    Option::None => {
+      let arr = []
+      classify_queues.set(key, arr)
+      arr
+    }
+  }
+  q.push((codec::Json::Object(params), on_done))
+  classify_drain(src, key)
+}
+
+pub fn tag_retag(src : Source, scope_ : String, from : String, to : Option[String], on_done? : (Result[(Int, Int), String]) -> Unit) -> Unit {
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
+  let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from))]
+  match to {
+    Some(t) =>
+    match validate_tag_name(t) {
+      Err(e) => {
+        on_done(Err(e))
+        return
+      }
+      Ok(v) => pairs.push(("to", codec::Json::String(v)))
+    }
+    Option::None => ()
+  }
+  (src.call)(if to is Some(_) { "tag.rename" } else { "tag.delete" }, codec::Json::Object(collections::ordered_map_from_array(pairs)), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok((settings::number(Some(v), "changed").to_int(), settings::number(Some(v), "failed").to_int())))
+      Err(e) => {
+        let msg = settings::text(Some(e), "message")
+        on_done(Err(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") }))
+      }
+    }
+  })
+}

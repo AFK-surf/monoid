@@ -1,3 +1,4 @@
+import "station_sys"
 // `profile_status` kept by connection (profile_status_kept.pion): read once while nothing may change it, for snapshots,
 // one profile's judgment and the overview's statuses alike; read again as this connection writes the table, rolls a
 // transaction back, or another connection commits; never read from or kept inside a transaction.
@@ -85,7 +86,8 @@ test "profile_status cache: this connection's writes to the table are read at on
   db.close()
 }
 
-test "profile_status cache: another connection's commit is read at once" {
+test "profile_status cache: another connection's commit is read at once" (w : World) {
+  station_sys::set_world(w)
   let (db, file) = psc_file_db("psc-other")
   psc_put(db, "a", "ok")
   let mut said = ("", "", "")

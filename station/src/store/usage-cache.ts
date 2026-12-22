@@ -40,7 +40,7 @@ export const CACHE_KEPT_PCT = 65;
 /// write one row at a turn's end (agents/agy.ts, kiro.ts `ending`), Grok Build one of its turn's model calls
 /// (grok.ts `modelCalls`); Hermes, Cursor and Copilot as Antigravity's ACP and own-process drivers do. Devin writes
 /// one a call (devin.ts) and Claude Code, Codex, DeepSeek Harness and Pi one a call: theirs are each call's own.
-export const CACHE_TURN_RUNTIMES = ["agy", "grok", "cursor", "hermes", "copilot", "kiro", "fx", "acp"] as const;
+export const CACHE_TURN_RUNTIMES = ["agy", "grok", "cursor", "hermes", "copilot", "kiro", "fx", "vibe", "acp"] as const;
 export const CACHE_TURN_SLACK = 2_000;
 /// How long a cache written for five minutes or for an hour lives (ms).
 export const CACHE_TTL_SHORT_MS = 300_000;
@@ -232,6 +232,8 @@ const CACHE_SUMS = `SUM(c.calls) AS calls, SUM(c.total_in) AS total_in, SUM(c.ca
 /// `dirtyCache`, made in memory instead, by name so a step making one meanwhile never counts it twice)
 /// left out.
 const NOT_NOTED = "c.session NOT IN (SELECT value FROM json_each(?2))";
+export const CACHE_RAW_READ = `SELECT c.quarter, c.scope, c.session, c.profile, c.runtime, c.model, c.fast, c.calls, c.total_in, c.cache_read, c.cont, c.drop_count, c.drop_hot, c.drop_ttl, c.drop_switch, c.expected_tok, c.lost_tok, c.lost_1h, c.lost_5m, c.lost_in FROM usage_cache_15m c INDEXED BY usage_cache_15m_quarter WHERE c.quarter >= ?1 AND c.profile <> '' AND c.records > 0`;
+
 export const CACHE_HOURS_READ = `SELECT (CASE WHEN c.quarter >= 0 THEN c.quarter / 4 ELSE (c.quarter - 3) / 4 END) AS at, c.scope,
     c.profile, c.runtime, c.model, c.fast, ${CACHE_SUMS}
   FROM usage_cache_15m c INDEXED BY usage_cache_15m_quarter WHERE c.quarter >= ?1 AND c.profile <> '' AND c.records > 0 AND ${NOT_NOTED}

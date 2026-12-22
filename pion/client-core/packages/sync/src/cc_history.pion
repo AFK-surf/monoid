@@ -234,7 +234,7 @@ fn ClientCore::history_stands(self : ClientCore, st : String, f : HistoryFence) 
 }
 
 fn ClientCore::history_read_permitted(self : ClientCore, st : String, f : HistoryFence) -> Bool {
-  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.membership.has_pending_auth_confirm(f.ws) && self.station_read_open(st)
+  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.station_confirm_pending(st) && self.station_read_open(st)
 }
 
 fn ClientCore::history_link(self : ClientCore, st : String) -> HistoryLink {
@@ -265,23 +265,6 @@ pub fn ClientCore::history_catching(self : ClientCore, st : String) -> Option[In
       None => None
     }
     None => None
-  }
-}
-
-/// `sync.ts` `catchUpState(address, thread)`: whether station `st`'s stream is catching up for `thread` after an absence, and its `catching_epoch`.
-pub fn ClientCore::history_catch_up_state(self : ClientCore, st : String, thread : Option[Int]) -> (Bool, Int) {
-  match self.history.links.get(st) {
-    Some(link) => {
-      let catching = match link.catching {
-        Some(c) => !c.tallied || (match thread {
-          Some(tid) => c.behind.get(tid).is_some()
-          None => false
-        })
-        None => false
-      }
-      (catching, link.catching_epoch)
-    }
-    None => (false, 0)
   }
 }
 
@@ -430,7 +413,7 @@ pub fn ClientCore::history_stream_resumed(
   st : String,
   restored : Bool = false,
 ) -> Unit {
-  if !self.station_read_open(st) {
+  if !self.history_can_start(st) {
     return
   }
   match self.station_sync(st) {
@@ -449,7 +432,7 @@ pub fn ClientCore::history_stream_resumed(
 /// A station's stream opened (`snapshot`): caught up on from now, its threads and sessions listed, and once either
 /// came, its history swept (`#historyStart`) and what is behind tallied (`#tally`). Its lane's lull ends the catching up.
 pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit {
-  if !self.station_read_open(st) {
+  if !self.history_can_start(st) {
     return
   }
   match self.station_sync(st) {
@@ -467,14 +450,8 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
   // (which reading afresh of the station these lists are of: where the device is in its events is written down again
   // once they are read, `station_events_heard.pion`)
   let heard_epoch = match self.station_events(st) { Some(ev) => ev.heard_epoch(); None => 0 }
-  let heard = fn(list : String, ok : Bool) -> Unit {
-    match self.station_events(st) {
-      Some(ev) => if self.history_stands(st, f) { ev.heard_list_read(list, heard_epoch, ok) }
-      None => ()
-    }
-  }
   let listed = fn(ok : Bool) -> Unit {
-    if !self.history_stands(st, f) {
+    if !self.history_lists_stand(st, f) {
       return
     }
     let l = self.history_link(st)
@@ -494,15 +471,12 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     self.history_tally(st)
   }
   self.read_threads_list(st, f, turn, Some(heard_epoch), 0, listed)
-  self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
-    heard("sessions", ok)
-    listed(ok)
-  }))
+  self.read_sessions_list(st, f, turn, heard_epoch, 0, listed)
 }
 
 /// `#historyStart`: a sweep of a station's history, prepared asynchronously on the station's lane in cooperative
-/// slices (1:1 with TS `#historyStart`). Only `first` is prepared up front; `rest` stays owed (`rest_owed = true`)
-/// until `first` finishes and `history_rest` triggers `history_idle_on` while in view.
+/// slices. For priority threads, only Latest, After and Detail go in `first`.
+/// Range and Before wait in `rest` until the first reads finish and the workspace is in view.
 pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   self.history_sync_losses()
   let link = self.history_link(st)
@@ -545,8 +519,13 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
             link.each_details.clear()
             link.asked.clear()
             link.md_warmed.clear()
-            link.first.set_all(first)
-            link.rest.clear()
+            let urgent : Array[HistoryRead] = []
+            let deferred : Array[HistoryRead] = []
+            for read in first {
+              if history_is_backward_backfill(read) { deferred.push(read) } else { urgent.push(read) }
+            }
+            link.first.set_all(urgent)
+            link.rest.set_all(deferred)
             link.rest_owed = true
             self.history_enqueue(st, sweep, 0, false)
           }
@@ -694,6 +673,7 @@ fn ClientCore::history_finish_entries_page(
   idle : Bool,
   window : Array[Bool],
   caught_dirty : Option[Array[Bool]] = None,
+  writes : Int = -1,
 ) -> Option[HistoryRead] {
   match caught_dirty {
     Some(flag) => if self.history_caught_up_mark(st, id, false) { flag[0] = true }
@@ -739,21 +719,20 @@ fn ClientCore::history_finish_entries_page(
       }
     }
     if is_open || (!idle && under_budget && is_recent) {
-      // Use the O(log N) locally held max sequence (`store::log_max_n`, never remote `body.last`)
-      // so partial `After` catch-up pages warm the newest locally held entries immediately while
-      // older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
-      let local_max = match self.entry_span_cached(st, id) {
-        Some(Some((_, hi, _))) => hi
-        Some(None) => 0
-        None => match store::log_max_n(self.db, "entry", st, id) {
-          sql::SqlResult::Ok(m) => m
-          sql::SqlResult::Err(_) => 0
-        }
-      }
+      // A latest or `after=` page always warms (the thread is looked through by a later step, which reads its newest
+      // held entries itself); older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
       let is_ranged = match read { TRead::Range(_, _, _) | TRead::Before(_) => true; _ => false }
       let should_warm = if !is_ranged {
-        local_max > 0
+        true
       } else {
+        let local_max = match self.entry_span_cached(st, id) {
+          Some(Some((_, hi, _))) => hi
+          Some(None) => 0
+          None => match store::log_max_n(self.db, "entry", st, id) {
+            sql::SqlResult::Ok(m) => m
+            sql::SqlResult::Err(_) => 0
+          }
+        }
         let mut min_n = 0
         let mut max_n = 0
         for i in 0..<came {
@@ -778,14 +757,11 @@ fn ClientCore::history_finish_entries_page(
         }
         self.md_ahead_range_overlaps(st, id, min_n, max_n, local_max)
       }
-      if should_warm {
-        if !is_open {
-          match link_opt {
-            Some(l) => l.md_warmed.set(id, true)
-            None => ()
-          }
-        }
-        self.md_ahead_thread(st, id, max_n_hint=Some(local_max), entries_hint=Some(entries))
+      // (a page that wrote nothing of a thread already warmed this sweep has nothing new to look through)
+      let warmed = match link_opt { Some(l) => l.md_warmed.contains(id); None => false }
+      if should_warm && !(writes == 0 && warmed) {
+        if !is_open && link_opt is Some(l) { l.md_warmed.set(id, true) }
+        self.md_ahead_schedule_thread(st, id)
       }
     }
   }
@@ -827,7 +803,7 @@ fn ClientCore::history_apply_entries_group(
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
   let entry_writes = [0]
-  let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
+  let committed_entries : Array[(Int, TRead, Array[base_codec::Json], Int)] = []
   let tx_res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
@@ -840,7 +816,7 @@ fn ClientCore::history_apply_entries_group(
             Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
             _ => ()
           }
-          committed_entries.push((id, path, entries))
+          committed_entries.push((id, path, entries, writes))
         }
       }
     }
@@ -865,7 +841,7 @@ fn ClientCore::history_apply_entries_group(
       let caught_dirty : Array[Bool] = [false]
       for c in committed_entries {
         ev.commit_thread_entries_side_effects(c.0, c.2, before, after, true, [])
-        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window, caught_dirty=Some(caught_dirty)) {
+        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window, caught_dirty=Some(caught_dirty), writes=c.3) {
           Some(next_r) => follow.push(next_r)
           None => ()
         }
@@ -932,7 +908,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           (ev.on_entries_committed)(before_entry_gen, self.db.table_generation("entry"), [id])
           self.entry_span_committed(st, before_entry_gen, self.db.table_generation("entry"), [(id, entries)], writes~)
           ev.commit_thread_entries_side_effects(id, entries, before, self.db.write_generation(), true, [])
-          self.history_finish_entries_page(st, id, path, entries, idle, window)
+          self.history_finish_entries_page(st, id, path, entries, idle, window, writes~)
         }
       }
     }
@@ -1060,6 +1036,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let cut = self.revision_cut(st)
+  let enqueue_next = fn(after : HistoryRead) -> Unit {
+    if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
+      if !idle && history_is_backward_backfill(after) { link.rest.push(after) } else { queue.push(after) }
+    }
+  }
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
     let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
     let flush_entries = fn() -> Unit {
@@ -1069,9 +1050,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window, cut=cut)
       pending_entries.clear()
       for after in nexts {
-        if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
-          queue.push(after)
-        }
+        enqueue_next(after)
       }
     }
     for item in items {
@@ -1094,7 +1073,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         _ => {
           flush_entries()
           match self.history_apply(st, batch[at], st_code, answer, idle=idle, window=window, cut=cut) {
-            Some(after) => if self.history_stands(st, f) && link.asked.get(after.path()).is_none() { queue.push(after) }
+            Some(after) => enqueue_next(after)
             None => ()
           }
         }
@@ -1373,7 +1352,7 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
             match self.history_apply(st, read, status, body, idle=priority == effect::priority_idle(), cut=cut) {
               // (each read once a sweep: a station saying the same again is not asked again)
               Some(after) => if link.asked.get(after.path()).is_none() {
-                if priority == effect::priority_idle() { link.rest.push(after) } else { link.first.push(after) }
+                if priority == effect::priority_idle() || history_is_backward_backfill(after) { link.rest.push(after) } else { link.first.push(after) }
               }
               None => ()
             }

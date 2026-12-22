@@ -2,14 +2,14 @@
  *
  * - Resolves `dev.mbui.CoreHost` on the UI/GL thread (`stillfail_host_android_init`, called from
  *   `pion_stillfail_host_attach` before `mb_core_start` spawns the core worker thread). Finding `CoreHost`
- *   there also runs its static initializer (`MBUI_DEVICE_MODEL`, `MBUI_LOCALE`, `MBUI_DEVICE_NAME`) and lets us:
+ *   there also runs its static initializer (`STILLFAIL_DEVICE_MODEL`, `STILLFAIL_LOCALE`, `STILLFAIL_DEVICE_NAME`) and lets us:
  *     1. Hand `CoreHost` to `core_secure_android.c` via `pion_core_secure_android_use(env, cls)` so the core's
  *        worker thread (whose system class loader cannot find app classes) can reach Keystore / BiometricPrompt.
  *     2. Initialize `libstillfail_shell.so`'s Android DNS resolver once via `sf_shell_init_android(vm, app_ctx)`
- *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `apps/mbui/src/host/android_core.c`).
+ *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `host/android_core.c`).
  *        Resolved dynamically via `dlsym` so `check-native-host.sh`'s stub link does not need to export it.
  * - Supplies the core's writable data directory (`stillfail_host_android_data_dir`, called by
- *   `stillfail_host_data_dir`), honoring `MBUI_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
+ *   `stillfail_host_data_dir`), honoring `STILLFAIL_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
  *   (`<files>/core`, compatible with existing installs and `core_secure_android.c`). Fails closed (returns NULL)
  *   if unavailable rather than falling back to unwritable `/tmp/stillfail-core`.
  *
@@ -365,7 +365,7 @@ const char *stillfail_host_android_data_dir(void) {
   }
   pthread_mutex_unlock(&g_host_lock);
 
-  const char *env_dir = getenv("MBUI_CORE_DATA");
+  const char *env_dir = getenv("STILLFAIL_CORE_DATA");
   if (env_dir && *env_dir) {
     char *copy = strdup(env_dir);
     if (!copy) return NULL;
@@ -426,6 +426,8 @@ extern int stillfail_pion_main(int argc, char **argv);
 /* `pion/client-core/packages/core_abi/native/core_api.h`, as `core_pion.c` answers it. */
 typedef void (*host_core_message_fn)(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx);
 extern void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
+                          void *ctx);
+extern void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
                           void *ctx);
 extern void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void mb_core_stop(void);
@@ -609,11 +611,11 @@ static void host_android_set_app(host_core_message_fn fn, void *ctx) {
 }
 
 /* (under g_host_core_lock) */
-static void host_android_core_start_locked(const char *dir, const char *origin, int beta) {
+static void host_android_core_start_locked(int push_only, const char *dir, const char *origin, int beta) {
   char *kept = strdup(origin);
   if (!kept) return;
   atomic_store_explicit(&g_host_core_dead, 0, memory_order_release);
-  mb_core_start(dir, origin, beta, host_android_core_said, NULL);
+  (push_only ? mb_core_start_push_only : mb_core_start)(dir, origin, beta, host_android_core_said, NULL);
   /* (one that could not start, or said `fatal` as it started, before mb_core_start returned: stopped at once, its
    * thread joined where it has one, so core_pion.c starts the next for real) */
   if (atomic_load_explicit(&g_host_core_dead, memory_order_acquire)) {
@@ -664,7 +666,7 @@ void stillfail_host_android_core_start(const char *data_dir, const char *cloud_o
   }
   if (!g_host_core_running) {
     host_android_set_app(on_message, ctx);
-    host_android_core_start_locked(data_dir, cloud_origin, beta);
+    host_android_core_start_locked(0, data_dir, cloud_origin, beta);
     /* (one that could not start told the app so itself: core_pion.c's `fatal`, handed on) */
     if (!g_host_core_running) host_android_set_app(NULL, NULL);
   } else if (!atomic_load_explicit(&g_host_core_app, memory_order_acquire)) {
@@ -689,7 +691,7 @@ void stillfail_host_android_core_stop(void) {
  *   0  -> no live core (start failed)
  *  -1  -> foreground app already owns the live core (do not release/decrement any later background core)
  *  >0  -> monotonic core generation token whose background holder count was incremented */
-static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta) {
+static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta, int push_only) {
   host_android_pion_core_ready();
   stillfail_host_android_init();
   host_android_bind_adb(env);
@@ -701,7 +703,7 @@ static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolea
     const char *dir = stillfail_host_android_data_dir();
     char *origin = host_android_utf8(env, cloud);
     if (dir && origin) {
-      host_android_core_start_locked(dir, origin, beta ? 1 : 0);
+      host_android_core_start_locked(push_only, dir, origin, beta ? 1 : 0);
       if (host_android_core_live_locked()) {
         g_host_core_alone = 1;
         token = (jlong)g_host_core_gen;
@@ -735,7 +737,7 @@ static void host_android_release_alone_impl(jlong token) {
 
 JNIEXPORT jlong JNICALL Java_dev_mbui_CoreHost_acquireAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
   (void)cls;
-  return host_android_acquire_alone_impl(env, cloud, beta);
+  return host_android_acquire_alone_impl(env, cloud, beta, 1);
 }
 
 JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_releaseAlone(JNIEnv *env, jclass cls, jlong token) {
@@ -748,7 +750,7 @@ JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_releaseAlone(JNIEnv *env, jclass c
  * with no app's client yet (its files where the app keeps them, still.fail cloud at `cloud`). True when one runs. */
 JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
   (void)cls;
-  return host_android_acquire_alone_impl(env, cloud, beta) != 0 ? JNI_TRUE : JNI_FALSE;
+  return host_android_acquire_alone_impl(env, cloud, beta, 0) != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 /* The push handled: release one background holder; stop the core only when the last holder leaves and no app adopted it. */

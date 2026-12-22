@@ -50,6 +50,7 @@ pub enum Entry {
   Working(Agent)
   CacheCold(String, String, String, Bool)
   MoveFailed(String, String, String, Double)
+  SwitchStation(ChatSwitchStation)
   Archived
   /// Its station is not reached (and is not updating): said at the foot of its list, with the way on from there.
   Away
@@ -73,6 +74,7 @@ pub fn Entry::id(self : Entry) -> String {
     .Working(a) => "act:" + a.key
     .CacheCold(_, _, _, _) => "cache_cold"
     .MoveFailed(_, _, _, _) => "move_failed"
+    .SwitchStation(_) => "switch_station"
     Entry::Archived => "archived"
     Entry::Away => "away"
     .Feedback => "feedback"
@@ -641,6 +643,12 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   if !v.newer && v.moving is Option::None {
     match v.move_failed {
       Some((to_id, to_name, err, at)) => out.push(Entry::MoveFailed(to_id, to_name, err, at))
+      Option::None => ()
+    }
+  }
+  if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
+    match v.switch_station {
+      Some(sw) => out.push(Entry::SwitchStation(sw))
       Option::None => ()
     }
   }
@@ -1621,13 +1629,13 @@ pub fn flash_rest() -> Double {
 // moved to 00_init_order.pion: flash_rest_nodes
 
 ///|
-/// MBUI_CHAT_AT_END=1: a chat opens at its end, whatever the core says of where it was left (scripted runs).
+/// STILLFAIL_CHAT_AT_END=1: a chat opens at its end, whatever the core says of where it was left (scripted runs).
 // moved to 00_init_order.pion: at_end_env
 
 ///|
 pub fn at_end_asked() -> Bool {
   if at_end_env.v < 0 {
-    { let r = at_end_env; r.v = (if ui::env("MBUI_CHAT_AT_END") == "1" { 1 } else { 0 }) }
+    { let r = at_end_env; r.v = (if ui::env("STILLFAIL_CHAT_AT_END") == "1" { 1 } else { 0 }) }
   }
   at_end_env.v == 1
 }

@@ -112,7 +112,13 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "chat.derive", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "session.detailMeta", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  let moved = spec_or_panic("moved.listed")
+  maint_must(!moved.whole && moved.never && !moved.recurring && moved.after == ["index"] && moved.n == 256 && moved.least == 1, "bounded moves after indexes")
+  for name in ["session.connect", "session.connect.active"] {
+    let connect = spec_or_panic(name)
+    maint_must(!connect.whole && connect.never && !connect.recurring && connect.after == [] && connect.n == 256 && connect.least == 1, "independent bounded connect pages")
+  }
   maint_must(spec_or_panic("room.vacuum").whole && spec_or_panic("room.vacuum").never, "vacuum: whole, never forced")
   maint_must(spec_or_panic("index:thread_unread").whole && !spec_or_panic("index:thread_unread").never, "an index: whole, readers wait")
   maint_must(spec_or_panic("log.index:entry_n").whole && spec_or_panic("log.index:entry_n").never, "a large log's index: whole, never forced")

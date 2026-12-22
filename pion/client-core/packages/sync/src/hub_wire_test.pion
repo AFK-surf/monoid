@@ -74,7 +74,7 @@ struct FakeHub {
   rt : effect::Runtime
   sh : shell::Shell
   pool : HubClientPool
-  station : HubWrappedStation
+  station : Transport
   calls : Array[FakeHubCall]
   sent : Array[HubFrame]
   text : Array[base_codec::Json]
@@ -94,6 +94,8 @@ struct FakeHub {
   held_sends : Array[Int64]
   mut last_open_sid : Int64
   mut unpack_most : Int
+  mut hold_decoder : Bool
+  mut held_decoder : Int64
   mut held_unpack : Int64
 }
 
@@ -158,7 +160,7 @@ fn FakeHub::new(
       k(effect::Exit::Succeeded(()))
     },
   }
-  let station = HubWrappedStation::new(pool, workspace, "station", fn() -> Bool { allowed[0] },
+  let station = Transport::new(pool, workspace, "station", fn() -> Bool { allowed[0] },
     fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
       credentials.push(fresh)
       k(effect::Exit::Succeeded(if fresh { "fresh-credential" } else { "credential" }))
@@ -168,7 +170,7 @@ fn FakeHub::new(
     credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents,
     fallback_codes: fallback_codes, allowed: allowed,
     scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, hold_sends: false, held_sends: [],
-    last_open_sid: 0L, unpack_most: 0, held_unpack: 0L,
+    last_open_sid: 0L, unpack_most: 0, held_unpack: 0L, hold_decoder: false, held_decoder: 0L,
   }
 }
 
@@ -220,6 +222,18 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
             self.sh.answer(self.receive, base_codec::json_obj([("end", base_codec::json_bool(true))]))
             self.receive = 0L
           }
+        }
+        "zstd.open" => if self.hold_decoder {
+          self.held_decoder = call.id
+        } else {
+          self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(77))]))
+        }
+        "zstd.close" => self.sh.answer(call.id, base_codec::json_obj([]))
+        "zstd.push" => {
+          hub_must(j_int(call.args, "id") == 77 && j_int(call.args, "most") == HUB_UNPACK_LIMIT, "bounded stream")
+          let tail = call.bytes == Some("tail".to_bytes())
+          self.sh.answer(call.id, base_codec::json_obj([("whole", base_codec::json_bool(tail))]),
+            bytes=Some(if tail { Bytes::new(0) } else { "event: made\ndata: {}\n\n".to_bytes() }))
         }
         "zstd.unpack" => {
           self.unpack_most = j_int(call.args, "most")
@@ -319,7 +333,7 @@ test "hub wire signed handshake and streamed batch response with WIN" {
   hub_must(h.signed == [base_codec::hex_encode("monoid-hub:v1:nonce:test-client:0:a,b".to_bytes())], "canonical signature input")
   let hello = h.text[0]
   hub_must(j_str(hello, "publicKey").length() == 3456 && j_str(hello, "signature").length() == 6170, "base64url key and signature")
-  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1", "connectors"], "hello authenticates and advertises capabilities")
+  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1", "duplex-v1", "org-exp-v1", "connectors"], "hello authenticates and advertises capabilities")
   h.control("{\"type\":\"ping\",\"id\":\"p1\"}")
   hub_must(j_str(h.text[3], "type") == "pong" && j_str(h.text[3], "id") == "p1", "pong echoes ping id")
   hub_must(h.sent.length() == 1 && h.sent[0].kind == HUB_OPEN && h.sent[0].flags == HUB_FIN, "batch OPEN with body and FIN")
@@ -402,15 +416,15 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
 }
 
 /// A station of `h`'s Hub whose own P2P link is up as `up` says (`hub-wire.ts` `#inner.net`), allowed as `allowed` says.
-fn hub_dial_station(h : FakeHub, up : Array[Bool], allowed : Array[Bool]) -> HubWrappedStation {
-  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { allowed[0] },
+fn hub_dial_station(h : FakeHub, up : Array[Bool], allowed : Array[Bool]) -> Transport {
+  Transport::new(h.pool, "a", "station", fn() -> Bool { allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
     mesh_net=Some(fn() -> Option[base_codec::Json] { if up[0] { Some(base_codec::json_obj([])) } else { None } }))
 }
 
 fn hub_dial_ask(
-  h : FakeHub, station : HubWrappedStation, method : String, path : String, headers : Array[(String, String)],
+  h : FakeHub, station : Transport, method : String, path : String, headers : Array[(String, String)],
 ) -> effect::Exit[HttpReply] {
   let out : Array[effect::Exit[HttpReply]] = []
   let tr = station.transport()
@@ -848,7 +862,7 @@ test "hub wire reports Hub way/net with inner P2P reading, drives on demand and 
   let on_demand : Array[Bool] = []
   let mut standby = false
   let mut holds = 0
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
@@ -1003,7 +1017,7 @@ test "Hub connector negotiation gates control calls and filters status by worksp
       h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(sent, "id") + "\",\"connects\":[]}")
       hub_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "reply matched its caller")
     } else {
-      hub_must(!h.pool.connectors_available("a") && changes.length() == 0, "old Hub leaves connector views untouched")
+      hub_must(!h.pool.connectors_available("a") && changes.length() == 2 && changes[0] == ("a", false) && changes[1] == ("b", false), "old Hub notifies connectors unavailable")
       for frame in h.text { hub_must(j_str(frame, "type") != "connect.list", "old Hub receives no connector request") }
       hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(_), "old Hub refused locally")
     }
@@ -1046,7 +1060,7 @@ test "hub wire delivers only the addressed station's host and job events" {
   let h = FakeHub::new()
   let first_events : Array[Bytes] = []
   let second_events : Array[Bytes] = []
-  let second = HubWrappedStation::new(h.pool, "a", "other", fn() -> Bool { true },
+  let second = Transport::new(h.pool, "a", "other", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("other-credential")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events)
   let path = "/events?host=1&job=job&lines=50"
@@ -1228,7 +1242,7 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
   let h = FakeHub::new()
   let on_demand : Array[Bool] = []
   let mesh_ended : Array[String] = []
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams,
@@ -1765,7 +1779,7 @@ test "hub wire station_trace records actual per-request stillfail.path for Hub, 
   let core = ch_core(h.rt, ChStation::new())
   core.client_reports.enabled = true
   core.client_reports.on = Some(true)
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
@@ -1827,7 +1841,7 @@ test "hub wire station_trace releases span_paths after P2P events headers and co
   let core = ch_core(h.rt, ChStation::new())
   core.client_reports.enabled = true
   core.client_reports.on = Some(true)
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { false },
     fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams,
@@ -2072,11 +2086,11 @@ test "hub wire cold /events semaphore is scoped per SharedHubLink across distinc
   }
   let st_names_a : Array[String] = []
   for i in 0..<8 { st_names_a.push("sa" + i.to_string()) }
-  let ws_a_stations : Array[HubWrappedStation] = []
+  let ws_a_stations : Array[Transport] = []
   for s in st_names_a {
-    ws_a_stations.push(HubWrappedStation::new(pool, "wa", s, fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev))
+    ws_a_stations.push(Transport::new(pool, "wa", s, fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev))
   }
-  let st_b = HubWrappedStation::new(pool, "wb", "sb0", fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev)
+  let st_b = Transport::new(pool, "wb", "sb0", fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev)
   // Fill all 8 cold /events slots on Hub A (none receive `made`).
   for i in 0..<8 {
     let w = ws_a_stations[i]
@@ -2102,7 +2116,7 @@ test "file exchange span records actual per-request direct path while Hub is onl
   let station = FileStation::new()
   let core = dl_core(h.rt, station, KeptSim::new(h.rt))
   let mesh_sx = SxStation::new()
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, OPS_WS, "s1", fn() -> Bool { true },
     fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
     station.transport(), mesh_sx.streams(), h.station.mesh_events,
@@ -2219,7 +2233,7 @@ test "hub wire 30s timeout runs async P2P fallback on caller fiber and delivers 
     request_k: fn(_m, _p, _hs, _b, k) { started[0] += 1; mesh_reply.wait_k(k) },
     stream_k: h.station.mesh_transport.stream_k,
   }
-  let wrap = HubWrappedStation::new(h.pool, "a", "station", fn() { true },
+  let wrap = Transport::new(h.pool, "a", "station", fn() { true },
     fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, tr, h.station.mesh_streams, h.station.mesh_events)
   let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
   hub_must(hub_hold_writer(link0), "reserve outgoing for earlier traffic")
@@ -2770,7 +2784,7 @@ test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P w
       k(effect::Exit::Succeeded(()))
     },
   }
-  let station = HubWrappedStation::new(
+  let station = Transport::new(
     h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     mesh_tr, streams_over(mesh_tr), h.station.mesh_events,
@@ -3378,5 +3392,65 @@ test "hub model options read only routed profiles, then upsert refreshes the bin
       other => panic("unexpected spelling " + other)
     }
   }
+  h.stop()
+}
+
+test "hub wire SSE decodes each flush, rejects truncated FIN and closes its decoder" {
+  for cut in [false, true] {
+    let h = FakeHub::new()
+    let body : Array[Bytes] = []
+    let _ = h.events("/events", [], body)
+    h.welcome()
+    let sid = h.sent[0].sid
+    hub_must(base_codec::json_stringify(h.meta(0)).contains("stillfail-hub-sse"), "opted in")
+    h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+    h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+    hub_must(body == ["event: made\ndata: {}\n\n".to_bytes()], "no event waits for FIN")
+    if !cut { h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "tail".to_bytes())) }
+    h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO | HUB_FIN, Bytes::new(0)))
+    let ops : Array[String] = []
+    for c in h.calls { if c.op.starts_with("zstd.") { ops.push(c.op) } }
+    let expected = if cut { "zstd.open,zstd.push,zstd.close" } else { "zstd.open,zstd.push,zstd.push,zstd.close" }
+    hub_must(ops.join(",") == expected, "one decoder: " + ops.join(","))
+    hub_must((h.sent[h.sent.length() - 1].kind == HUB_RST) == cut, "only a cut stream resets")
+    h.stop()
+  }
+}
+
+test "hub wire SSE rejects a frame compression flag inside a continuous response" {
+  let h = FakeHub::new()
+  let body : Array[Bytes] = []
+  let _ = h.events("/events", [], body)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO | HUB_ZSTD, "packed".to_bytes()))
+  let rst = h.sent[h.sent.length() - 1]
+  hub_must(rst.kind == HUB_RST && rst.sid == sid && hub_be(rst.payload, 0, 2) == HUB_PROTOCOL_ERROR.to_int64(), "protocol reset")
+  hub_must(body.length() == 1 && h.unpack_most == 0, "mixed data never reached unpack or the reader")
+  h.stop()
+}
+
+test "hub wire SSE cancellation during zstd.open closes the late decoder once" {
+  let h = FakeHub::new()
+  h.hold_decoder = true
+  let body : Array[Bytes] = []
+  let fiber = h.events("/events", [], body)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+  hub_must(h.held_decoder != 0L, "decoder open is pending")
+  fiber.interrupt()
+  h.drain()
+  h.sh.answer(h.held_decoder, base_codec::json_obj([("id", base_codec::json_int(77))]))
+  h.drain()
+  let ops : Array[String] = []
+  for call in h.calls {
+    if call.op.starts_with("zstd.") { ops.push(call.op) }
+    if call.op == "zstd.close" { hub_must(j_int(call.args, "id") == 77, "late handle") }
+  }
+  hub_must(body.is_empty() && ops == ["zstd.open", "zstd.close"], "no push or leaked decoder: " + ops.join(","))
   h.stop()
 }

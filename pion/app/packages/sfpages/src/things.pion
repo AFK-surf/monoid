@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "gallery"
 import "paint"
@@ -83,18 +84,19 @@ pub fn things_params(station : String, thread : Double, q? : String) -> collecti
 ///|
 /// How many things a chat has of every kind but its pull requests (what the info's row to the page counts), and its
 /// pull requests, the latest first, as the core has them now (none until it has read them).
-pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, Array[codec::Json]) {
+pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, ImmArray[core_bus::TypedChatThing]) {
   let v = src.topic("chatThings", things_params(station, thread)).get().value
   let counts = settings::field(v, "counts")
   let n = sfbase::count(counts, "media") + sfbase::count(counts, "files") + sfbase::count(counts, "links")
-  (n, settings::items(v, "pulls"))
+  (n, sfbase::chat_things_pulls_of(v))
 }
 
 ///|
 /// What a pull request is called: its title once its card is read, else its repository and number.
-pub fn pull_title(pull : Option[codec::Json]) -> String {
-  match settings::text(pull, "title") {
-    "" => settings::text(pull, "repository") + " #" + sfbase::count(pull, "number").to_string()
+pub fn pull_title(pull : Option[core_bus::TypedChatThing]) -> String {
+  let pull = pull.unwrap_or(sfbase::chat_thing_empty())
+  match pull.title {
+    "" => pull.repository + " #" + pull.number.to_string()
     t => t
   }
 }
@@ -102,19 +104,20 @@ pub fn pull_title(pull : Option[codec::Json]) -> String {
 ///|
 /// What a pull request's line under its title says: how it stands (once it is not open), its repository and number, when it last changed
 /// (else when it was last said).
-fn pull_meta(pull : Option[codec::Json]) -> String {
+fn pull_meta(pull : Option[core_bus::TypedChatThing]) -> String {
+  let pull = pull.unwrap_or(sfbase::chat_thing_empty())
   // (how it stands where it is no longer open: open is what one is, said by nothing)
   let parts = []
-  match settings::text(pull, "state") {
+  match pull.state {
     "" | "open" => ()
     state => parts.push(sf::t(pr_state_key(state)))
   }
-  if sfbase::count(settings::field(pull, "checks"), "failed") > 0 {
-    parts.push(sf::t("web-main.preview.checks.failed", args=[("count", sfbase::count(settings::field(pull, "checks"), "failed").to_string())]))
+  if pull.checks_failed > 0 {
+    parts.push(sf::t("web-main.preview.checks.failed", args=[("count", pull.checks_failed.to_string())]))
   }
-  parts.push(settings::text(pull, "repository") + " #" + sfbase::count(pull, "number").to_string())
-  let ago = match settings::text(settings::field(settings::field(pull, "time"), "updatedAt"), "ago") {
-    "" => settings::text(settings::field(settings::field(pull, "time"), "createdAt"), "ago")
+  parts.push(pull.repository + " #" + pull.number.to_string())
+  let ago = match pull.updated_ago {
+    "" => pull.created_ago
     a => a
   }
   if ago != "" {
@@ -199,22 +202,22 @@ fn things_kind_of(chosen : String, has : Array[String]) -> String {
 
 ///|
 /// A file's, a link's or a pull request's row's name and the line under it (thing_row_node's).
-fn thing_words(kind : String, t : Option[codec::Json]) -> (String, String) {
-  let ago = settings::text(settings::field(settings::field(t, "time"), "createdAt"), "ago")
+fn thing_words(kind : String, t : core_bus::TypedChatThing) -> (String, String) {
+  let ago = t.created_ago
   let with_ago = fn(parts : Array[String]) {
     parts.push(ago)
     sf::join_meta(parts)
   }
   match kind {
     "files" => {
-      let f = settings::field(t, "file")
-      (settings::text(f, "name"), with_ago([sf::file_size(settings::number(f, "size")), settings::text(t, "by")]))
+      let f = sfbase::chat_thing_file(t)
+      (f.name, with_ago([sf::file_size(f.size), t.by]))
     }
-    "pulls" => (pull_title(t), pull_meta(t))
+    "pulls" => (pull_title(Some(t)), pull_meta(Some(t)))
     _ => {
-      let n = sfbase::count(t, "count")
-      let site = settings::text(t, "site")
-      match settings::text(t, "title") {
+      let n = t.count
+      let site = t.site
+      match t.title {
         "" => (site, with_ago([if n > 1 { "×" + n.to_string() } else { "" }]))
         title => (title, with_ago([site, if n > 1 { "×" + n.to_string() } else { "" }]))
       }
@@ -225,21 +228,21 @@ fn thing_words(kind : String, t : Option[codec::Json]) -> (String, String) {
 ///|
 /// What pressing a file's, a link's or a pull request's row does (thing_row_node's): a file in the preview, a link and a pull
 /// request in the browser.
-fn thing_open(r : sfbase::ChatRef, kind : String, t : Option[codec::Json]) -> Unit {
+fn thing_open(r : sfbase::ChatRef, kind : String, t : core_bus::TypedChatThing) -> Unit {
   if kind == "files" {
-    let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
+    let a = sfbase::chat_thing_file(t)
     sfbase::open_preview(r.station, if a.owner != "" { a.owner } else { r.session }, a)
   } else {
-    sfbase::open_link(settings::text(t, "url"))
+    sfbase::open_link(t.url)
   }
 }
 
 ///|
 /// A thing's 在侧边打开 (thing_menu_at's `beside`): a file's, or a picture's of the chat (`kind` "files", "media"), where
 /// it is offered (beside_offered), opened in a tab beside the chat; None for anything else.
-fn thing_beside(r : sfbase::ChatRef, kind : String, t : Option[codec::Json]) -> Option[() -> Unit] {
+fn thing_beside(r : sfbase::ChatRef, kind : String, t : core_bus::TypedChatThing) -> Option[() -> Unit] {
   guard kind == "files" || kind == "media" else { return Option::None }
-  let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
+  let a = sfbase::chat_thing_file(t)
   guard sfbase::beside_offered(a.path, a.name) else { return Option::None }
   let owner = if a.owner != "" { a.owner } else { r.session }
   Some(fn() { sfbase::open_preview(r.station, owner, a, beside=true) })
@@ -249,13 +252,13 @@ fn thing_beside(r : sfbase::ChatRef, kind : String, t : Option[codec::Json]) -> 
 /// A picture's or a video's width over its height as its tile shows it: its file's, else its ThumbHash's (own_size's,
 /// as the chat's; a square where neither says), kept between things_tallest and things_widest (more and its tile shows
 /// a part: a phone's long screenshot its top).
-fn media_aspect(t : codec::Json) -> Double {
-  let f = settings::field(Some(t), "file")
-  let (w, h) = (settings::number(f, "width"), settings::number(f, "height"))
+fn media_aspect(t : core_bus::TypedChatThing) -> Double {
+  let f = sfbase::chat_thing_file(t)
+  let (w, h) = (f.width, f.height)
   let a = if w > 0.0 && h > 0.0 {
     w / h
   } else {
-    thumb_ratio(settings::text(f, "thumbhash")).unwrap_or(1.0)
+    thumb_ratio(f.thumbhash).unwrap_or(1.0)
   }
   if a < things_tallest {
     things_tallest
@@ -419,39 +422,16 @@ fn media_lines(aspects : Array[Double], room : Double, high : Double, gap : Doub
 /// One of the rows of a chat's page of things made once (things_node's): the kinds and the field over them, words saying
 /// none is found, a day's heading, what a message said over its pictures, a line of its pictures (each and how high),
 /// a file, a link or a pull request (its kind's), more to come, the room at its foot.
+#derive(Eq)
 enum ThingsRow {
   RowHead
   RowNoneFound
   RowDay(String)
-  RowSaid(codec::Json)
-  RowTiles(Array[codec::Json], Double)
-  RowThing(String, codec::Json)
+  RowSaid(core_bus::TypedThingGroup)
+  RowTiles(Array[core_bus::TypedChatThing], Double)
+  RowThing(String, core_bus::TypedChatThing)
   RowMore
   RowFoot
-}
-
-///|
-/// Whether row `b` says what `a` did (a value of the core's the same one, else what it says).
-fn things_row_same(a : ThingsRow, b : ThingsRow) -> Bool {
-  let json_same = fn(x : codec::Json, y : codec::Json) { physical_equal(x, y) || x == y }
-  match (a, b) {
-    (RowHead, RowHead) | (RowNoneFound, RowNoneFound) | (RowMore, RowMore) | (RowFoot, RowFoot) => true
-    (ThingsRow::RowDay(x), ThingsRow::RowDay(y)) => x == y
-    (ThingsRow::RowSaid(x), ThingsRow::RowSaid(y)) => json_same(x, y)
-    (RowTiles(x, hx), RowTiles(y, hy)) => {
-      if hx != hy || x.length() != y.length() {
-        return false
-      }
-      for let mut i = 0; i < x.length(); i = i + 1 {
-        if !json_same(x[i], y[i]) {
-          return false
-        }
-      }
-      true
-    }
-    (RowThing(kx, x), RowThing(ky, y)) => kx == ky && json_same(x, y)
-    _ => false
-  }
 }
 
 ///|
@@ -552,30 +532,34 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         rows.set(name, row)
       }
       put("head", .RowHead)
-      let shown = settings::items(v, k)
-      if shown.length() == 0 {
+      // (the kind shown alone read out: a width or kind changing copies none of the others)
+      let shown = if k == "media" { [].take_imm() } else { sfbase::chat_things_list_of(v, k) }
+      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, [].take_imm()) }
+      if !has_media && shown.length() == 0 {
         put("none", .RowNoneFound)
       } else if k == "media" {
         let across = room()
-        for di, d in settings::items(v, "mediaDays") {
-          let day = Some(d)
-          if settings::text(day, "day") != "" {
-            put("day/\{di}/" + settings::text(day, "day"), ThingsRow::RowDay(settings::text(day, "day")))
+        for di, d in media_days {
+          if d.day != "" {
+            put("day/\{di}/" + d.day, ThingsRow::RowDay(d.day))
           }
-          for gi, g in settings::items(day, "groups") {
-            let group = Some(g)
+          for gi, g in d.groups {
             put("said/\{di}/\{gi}", ThingsRow::RowSaid(g))
-            let tiles = settings::items(group, "items")
-            for line in media_lines(collections::arr_map(tiles, media_aspect), across, things_line_high, things_gap) {
+            let tiles = g.items
+            let aspects : Array[Double] = Array::with_capacity(tiles.length())
+            for t in tiles {
+              aspects.push(media_aspect(t))
+            }
+            for line in media_lines(aspects, across, things_line_high, things_gap) {
               let (from, to, high) = line
-              let these = collections::array_slice_clamp(tiles, from, to)
+              let these = sfbase::chat_things_slice(tiles, from, to)
               put("tiles/\{di}/\{gi}/\{from}/\{to}/\{dmath::format_double_shortest(high)}", .RowTiles(these, high))
             }
           }
         }
       } else {
         for t in shown {
-          put("thing/" + k + "/" + settings::text(Some(t), "key"), .RowThing(k, t))
+          put("thing/" + k + "/" + t.key, .RowThing(k, t))
         }
       }
       // not all of the chat is here yet: more may come, older ones
@@ -584,7 +568,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       }
       put("foot", .RowFoot)
       (keys, rows)
-    }, same=fn(a, b) { rows_table_same(a, b, things_row_same) }, loc="src/sfpages/things.pion@stillfail")
+    }, same=fn(a, b) { rows_table_same(a, b, fn(x, y) { x == y }) }, loc="src/sfpages/things.pion@stillfail")
     p.scrolls_window(scroll, fn() { things_kind_read(keys_was, kind_other, table.get().0, kind()) }, comes=fn(name) { !kind_other.v && name.starts_with("thing/") }, goes=fn(name) { !kind_other.v && name.starts_with("thing/") }, fn(row, name) {
       match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, name) }) {
         Some(.RowHead) => things_head_node(row, at, value, has, kind, chosen, side, room)
@@ -595,7 +579,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         Some(ThingsRow::RowDay(day)) => things_day_node(row, side, fn() { day })
         Some(ThingsRow::RowSaid(group)) => {
           sf::style_node(row, fn() { things_said_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
-          media_said_node(row, Some(group))
+          media_said_node(row, group)
         }
         Some(.RowTiles(tiles, high)) => {
           sf::style_node(row, fn() { things_grid_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
@@ -612,8 +596,8 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           // (as the core has it now: a pull request's card read, its title)
           let tv = fn() {
             match collections::ordered_map_get_mapkey(table.get().1, name) {
-              Some(.RowThing(_, now)) => Some(now)
-              _ => Some(t)
+              Some(.RowThing(_, now)) => now
+              _ => t
             }
           }
           thing_row_node(row, src, r, k, tv, away)
@@ -656,8 +640,8 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           sf::style_node(row, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           thing_row_node(row, src, r, k, fn() {
             match now() {
-              Some(.RowThing(_, t)) => Some(t)
-              _ => Option::None
+              Some(.RowThing(_, t)) => t
+              _ => sfbase::chat_thing_empty()
             }
           }, away)
         }
@@ -726,15 +710,15 @@ fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec:
 ///|
 /// What a message sent its pictures and videos with says in `row`: when and who, then its
 /// first words, cut to the line.
-fn media_said_node(row : view::View, group : Option[codec::Json]) -> Unit {
-  let when = collections::arr_filter([settings::text(group, "clock"), settings::text(group, "by")], fn(s) { s != "" })
+fn media_said_node(row : view::View, group : core_bus::TypedThingGroup) -> Unit {
+  let when = collections::arr_filter([group.clock, group.by], fn(s) { s != "" })
   row.box(fn(b) {
     sf::style_node(b, fn() { things_said() }, loc="src/sfpages/things.pion@stillfail")
     if when.length() > 0 {
       sf::words_node(b, fn() { when.join(" · ") }, fn() { things_said_when }, loc="src/sfpages/things.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
     }
-    if settings::text(group, "words") != "" {
-      sf::words_node(b, fn() { settings::text(group, "words") }, fn() { things_said_words }, loc="src/sfpages/things.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
+    if group.words != "" {
+      sf::words_node(b, fn() { group.words }, fn() { things_said_words }, loc="src/sfpages/things.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
     }
   }, loc="src/sfpages/things.pion@stillfail")
   |> ignore
@@ -745,9 +729,8 @@ fn media_said_node(row : view::View, group : Option[codec::Json]) -> Unit {
 /// (its top where it is longer than its tile), its likeness till it is here, round as a message's file is; a video's
 /// still (the station's, else its first frame drawn here: video_still_node) and its length in its foot corner.
 /// Pressed, the preview, a picture stepping through the chat's; held or right clicked, its menu.
-fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : codec::Json, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
-  let tv = Some(t)
-  let a = sfbase::attachment_of(settings::field(tv, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
+fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : core_bus::TypedChatThing, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
+  let a = sfbase::chat_thing_file(t)
   let owner = if a.owner != "" { a.owner } else { r.session }
   let video = file_kind(a.name) == "video"
   let thumb = r.station + "/" + owner + "/" + a.path
@@ -782,10 +765,10 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     .height(.Is(Some(h)), loc="src/sfpages/things.pion@stillfail")
     // (pointed at, a shade fainter: things_tile's hovered)
     .alpha(.By(fn() { if sf::hovered_node(b) { things_tile_lit } else { 1.0 } }), loc="src/sfpages/things.pion@stillfail")
-    .on_menu(fn(m) { thing_menu_at(m.wx, m.wy, settings::number(tv, "seq"), "", away, beside=thing_beside(r, "media", tv)) })
+    .on_menu(fn(m) { thing_menu_at(m.wx, m.wy, t.seq, "", away, beside=thing_beside(r, "media", t)) })
     |> ignore
     sf::presses_held_node(b, pressed, ui::long_press_ms, fn(d) {
-      thing_held_at(d.wx, d.wy, settings::number(tv, "seq"), "", away, beside=thing_beside(r, "media", tv))
+      thing_held_at(d.wx, d.wy, t.seq, "", away, beside=thing_beside(r, "media", t))
     })
     b.box(fn(i) {
       i
@@ -836,7 +819,7 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 /// A file, a link or a pull request of the chat's in `row`: its mark, what it is called and the
 /// line under it, 在对话中查看 at its end; the pointer's ground on it. Pressed, a file opens in the preview, a link and
 /// a pull request in the browser; held or right clicked, its menu.
-fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> Option[codec::Json], away : (Double) -> Unit) -> Unit {
+fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> core_bus::TypedChatThing, away : (Double) -> Unit) -> Unit {
   let words = fn() { thing_words(kind, t()) }
   let pressed = fn() { thing_open(r, kind, signals::untracked(t)) }
   sf::action_box_node(row, fn() { words().0 }, fn(_) { pressed() }, fn(b) {
@@ -844,18 +827,18 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
     b
     .on_menu(fn(m) {
       let tn = signals::untracked(t)
-      thing_menu_at(m.wx, m.wy, settings::number(tn, "seq"), settings::text(tn, "url"), away, beside=thing_beside(r, kind, tn))
+      thing_menu_at(m.wx, m.wy, tn.seq, tn.url, away, beside=thing_beside(r, kind, tn))
     })
     |> ignore
     sf::hover_ground_node(b)
     // pointed at, a link's card over it, a pull request's as a message's link to it shows it (web_peek_node: at
     // its left, under it it would cover the rows after it)
     if kind != "files" {
-      web_peek_node(b, src, r.station, fn() { settings::text(t(), "url") }, fn() { words().0 }, side=.Left, peek=fn() { settings::text(t(), "peek") })
+      web_peek_node(b, src, r.station, fn() { t().url }, fn() { words().0 }, side=.Left, peek=fn() { t().peek })
     }
     sf::presses_held_node(b, pressed, ui::long_press_ms, fn(d) {
       let tn = signals::untracked(t)
-      thing_held_at(d.wx, d.wy, settings::number(tn, "seq"), settings::text(tn, "url"), away, beside=thing_beside(r, kind, tn))
+      thing_held_at(d.wx, d.wy, tn.seq, tn.url, away, beside=thing_beside(r, kind, tn))
     })
     b.box(fn(m) {
       sf::style_node(m, fn() { things_row_mark() }, loc="src/sfpages/things.pion@stillfail")
@@ -866,7 +849,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
           .width(.Is(Some(things_mark_side)), loc="src/sfpages/things.pion@stillfail")
           .height(.Is(Some(things_mark_side)), loc="src/sfpages/things.pion@stillfail")
           .shapes(.By(fn() {
-            let state = settings::text(t(), "state")
+            let state = t().state
             let (ink, _) = state_colours(state)
             match pr_glyph(state) {
               Some(d) => paint::vector_shapes(glyph_of(d, ink), things_mark_side, g.pixel_scale())
@@ -893,7 +876,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
       }, loc="src/sfpages/things.pion@stillfail")
     }, loc="src/sfpages/things.pion@stillfail")
     |> ignore
-    sf::icon_button_node(b, "chat", fn() { sf::t("web-main.things.show") }, fn() { away(settings::number(signals::untracked(t), "seq")) }, loc="src/sfpages/things.pion@stillfail")
+    sf::icon_button_node(b, "chat", fn() { sf::t("web-main.things.show") }, fn() { away(signals::untracked(t).seq) }, loc="src/sfpages/things.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/things.pion@stillfail")
   |> ignore

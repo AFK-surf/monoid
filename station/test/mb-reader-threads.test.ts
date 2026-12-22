@@ -14,10 +14,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads a session's page and the threads as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a session's page and the threads as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { botName: "Helper", team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "u:T1:U1": { person: { name: "Una" } }, "c:T1:C1": { channel: "general" } }));
@@ -146,7 +147,7 @@ test("the reader reads a session's page and the threads as the worker does", { s
 // its text to 300 characters (after a legacy `<cmft-event>` row is made its display text), its quotes' text and comment
 // to 200, its attachments and everything else whole; GET /entries and the store's own latest message stay whole. One
 // message of megabytes made GET /threads answer past the 16 MiB frame.
-test("the reader cuts each thread's latest message as the worker does, the rest whole", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("the reader cuts each thread's latest message as the worker does, the rest whole", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-bounded-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -229,7 +230,7 @@ test("the reader cuts each thread's latest message as the worker does, the rest 
   }
 });
 
-test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state and Slack unread, and skips both last_entry and last_said caught-up threads", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state and Slack unread, and skips both last_entry and last_said caught-up threads", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-unread-skip-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { botName: "Helper", team: { id: "T1", name: "Team" } } }] }));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -348,7 +349,7 @@ test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state an
   }
 });
 
-test("unread cap 100 boundary parity (threads + thread) and O(1) 1x/3x/10x scale gate", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("unread cap 100 boundary parity (threads + thread) and O(1) 1x/3x/10x scale gate", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-unread-cap-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -459,7 +460,7 @@ const TARGET_BYTES = 512 * 1024;
 
 type Page = { rows: { id: number }[]; next: string | null };
 
-test("the reader pages the live threads by id as the worker does, every thread once", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader pages the live threads by id as the worker does, every thread once", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-page-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

@@ -1,0 +1,108 @@
+import "base_codec"
+import "crypto"
+
+fn ref_listed(shown : base_codec::Json, lang : String) -> base_codec::Json {
+  // The top-level time labels are not row fields. Walk each selected subtree intact.
+  let picked = base_codec::json_obj(wp_picked(shown, WP_ROW_FIELDS))
+  let row = cj_fields(present_times(picked, PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }))
+  let out : Array[(String, base_codec::Json)] = []
+  for f in row {
+    match f {
+      ("workspaces", base_codec::Json::Arr(xs)) => if xs.length() > 0 { out.push(f) }
+      ("trouble", base_codec::Json::Obj(_)) => out.push(("trouble", base_codec::json_obj(wp_picked(f.1, ["title", "action"]))))
+      // (as its shapes declare them, `Access` and `ProfileShare`, plus internal pool fields `origin`/`poolName` for index & availability)
+      ("access", base_codec::Json::Obj(_)) => out.push(("access", base_codec::json_obj(wp_picked(f.1, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"]))))
+      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "hostOff", "users", "origin", "poolName"]))))
+      ("quota", base_codec::Json::Obj(_)) => {
+        let q = wp_picked(f.1, ["state", "detail", "creditsText", "windows"])
+        let quota : Array[(String, base_codec::Json)] = []
+        for g in q {
+          match g {
+            ("windows", base_codec::Json::Arr(ws)) => {
+              let windows : Array[base_codec::Json] = []
+              for w in ws {
+                windows.push(base_codec::json_obj(wp_picked(w, ["label", "scope", "mark", "left", "level", "resetsAt", "minutes", "kind"])))
+              }
+              quota.push(("windows", base_codec::json_arr(windows)))
+            }
+            other => quota.push(other)
+          }
+        }
+        out.push(("quota", base_codec::json_obj(quota)))
+      }
+      other => out.push(other)
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+test "workspace accounts preserve the complete and overview rows" {
+  let stations = wpm_base()
+  let host = fn(id : String, rule : String) -> String {
+    wpm_sub(id, id + "@example.com", "codex", ",\"share\":{\"host\":\"host\",\"role\":\"host\",\"id\":\"" + id + "\"," + rule + "}")
+  }
+  stations.push(wpm_station("host", "Host", "\"mesh\":{\"reached\":false},", [
+    host("manual", "\"allow\":[\"offline\",\"cut\",\"old\",\"auto\",\"auto\",null]"),
+    host("automatic", "\"allowAuto\":true,\"allow\":[\"offline\"]"),
+    host("all", "\"allow\":null"), host("invalid", "\"allow\":false"),
+  ].join(",")))
+  stations.push(wpm_station("auto", "Auto", "\"autoChats\":{\"enabled\":true},", ""))
+  stations.push(wpm_station("task", "Task", "\"autoChats\":{\"enabled\":true},", "", mode="tasks"))
+  stations.push(wpm_station("console", "Console", "\"profileMode\":\"console_only\",", ""))
+  stations.push(wpm_station("cut", "Cut", "\"mesh\":{\"reached\":false},", ""))
+  stations.push(wpm_station("old", "Old", "", "", unprotected=true))
+  stations.push(wpm_station("offline", "Offline", "", "", online=false))
+  for only in [false, true] {
+    let items = base_codec::json_arr(workspace_profile_items(stations, "en", "", overview_only=only))
+    let full = workspace_profiles(stations, "en", "", overview_only=only)
+    let digest = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([items, full])).to_bytes())
+    // Digests from the original projection, including member and place order.
+    let expected = if only { "bce37c2ca971f2b7072b1068db9a91e532c93254ce74bac47e235d9fd1fc910b" } else { "09d38780f1a4b777bb790b5756f5a16550c529dfe9ee5d4c4a79047008bb41ca" }
+    if !(digest == expected) { panic("changed workspace projections: " + digest) }
+  }
+}
+
+test "listed and kept profiles match the zero clock projection byte for byte" {
+  let profile = wpm_json("{\"id\":\"a\",\"name\":\"A\",\"runtime\":\"codex\",\"email\":\"lin@example.com\",\"enabled\":true,\"reauthAt\":1000,\"workspaces\":[],\"check\":{\"checkedAt\":42},\"usedBy\":[{\"seenAt\":30}],\"machine\":{\"created_at\":5,\"time\":{\"existing\":true}},\"trouble\":{\"title\":\"x\",\"action\":{\"lastSeen\":7},\"hidden\":true},\"access\":{\"kind\":\"subscription\",\"login\":true,\"provider\":\"codex\",\"hidden\":true},\"share\":{\"allow\":[\"a\"],\"users\":[{\"checkedAt\":20}],\"origin\":\"pool\",\"poolName\":\"Pool\",\"hidden\":1}}")
+  let quotas = [
+    "null", "{}", "[]", "{\"state\":\"ok\",\"creditsText\":null}",
+    "{\"windows\":null,\"credits\":{},\"state\":null}",
+    "{\"windows\":[],\"creditsText\":\"existing\",\"credits\":{}}",
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"old\",\"scope\":{\"createdAt\":3},\"resetsAt\":10,\"left\":0,\"kind\":null},null],\"scoped\":[{}]}",
+    "{\"state\":\"ok\",\"windows\":[],\"scoped\":[{\"usedPercent\":null,\"resetsAt\":12}]}",
+    "{\"state\":\"ok\",\"credits\":{\"balance\":5},\"creditsText\":\"old\",\"detail\":{\"checkedAt\":9},\"checkedAt\":10,\"resetCount\":2,\"machines\":[{}],\"scoped\":[{\"scope\":\"x\",\"usedPercent\":91,\"kind\":\"weekly\"}],\"windows\":[{\"minutes\":10080,\"usedPercent\":100,\"resetsAt\":1000},{\"minutes\":300,\"usedPercent\":44.5,\"label\":\"short\",\"kind\":\"rolling\"},{\"minutes\":300,\"usedPercent\":-1,\"scope\":null},null]}",
+  ]
+  let profiles = [profile, wpm_json("{}"), wpm_json("{\"workspaces\":[{\"updated_at\":3}],\"access\":null,\"share\":false,\"trouble\":null}")]
+  for raw in [
+    "null",
+    "[]",
+    "42",
+    "{\"access\":{\"kind\":\"env\",\"provider\":\"openai\"}}",
+    "{\"access\":{\"kind\":\"service\"},\"service\":\"colab\"}",
+    "{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\"}}",
+    "{\"enabled\":false}",
+    "{\"serving\":{\"state\":\"warm\"}}",
+    "{\"check\":{\"state\":\"ok\",\"reauthAt\":123}}",
+    "{\"enabled\":false,\"share\":{\"role\":\"user\",\"hostOff\":true}}",
+    "{\"quota\":{\"state\":\"blocked\"}}",
+    "{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"acp\",\"providerName\":\"External\"}",
+  ] { profiles.push(wpm_json(raw)) }
+  profiles.push(base_codec::json_obj([("name", base_codec::json_str("first")), ("name", base_codec::json_str("last")), ("checkTone", profile), ("checkTone", profile)]))
+  for q in quotas { profiles.push(cj_with(profile, "quota", wpm_json(q))) }
+  for lang in ["en", "zh"] {
+    for p in profiles {
+      let shown = present_profile_core(p, lang, false)
+      for v in [p, shown] {
+        if !(base_codec::json_stringify(profile_listed_row(v, lang)) == base_codec::json_stringify(ref_listed(v, lang))) {
+          panic("listed profile changed: " + base_codec::json_stringify(v))
+        }
+      }
+      let compact = base_codec::json_obj([("listed", cj_at(profile_kept(p, lang), "listed"))])
+      if base_codec::json_stringify(profile_listed_kept(p, lang)) != base_codec::json_stringify(compact) {
+        panic("expected " + base_codec::json_stringify(compact) + " got " + base_codec::json_stringify(profile_listed_kept(p, lang)))
+      }
+      let kept = cj_with(shown, "listed", ref_listed(shown, lang))
+      if !(base_codec::json_stringify(profile_kept(p, lang)) == base_codec::json_stringify(kept)) { panic("kept profile changed") }
+    }
+  }
+}

@@ -6,10 +6,11 @@
 // answer's bytes (a file, as it is read). On `stillfail/station/1` (stations from before 2026-10-29): a JSON
 // `{workspace, request}` the caller finishes, a JSON `{result}` or `{error}` back, and nothing else: files went in
 // chunks of base64 inside it, one request each.
-import { wall } from "../ops/fibers.ts";
+import type * as Clock from "effect/Clock";
+import { afterOn, wall, within as withinOn } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
-import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, LAN_ONLY, REUSE_ONLY, NoBytes, NoLink, NotLan, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
+import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, LAN_ONLY, PATH_LIMIT, NotDirect, type PathLimit, REUSE_ONLY, NoBytes, NoLink, NotLan, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
@@ -19,7 +20,7 @@ import { answerWays, waysOf } from "./ways.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
 import { Reader } from "./serve.ts";
-import { onLan } from "./lan.ts";
+import { pathTier } from "./lan.ts";
 
 export const PEER_ALPN = Buffer.from("stillfail/station/1");
 /// The station transport with bytes after a head: offered first, and listed before `/1` by a station, which picks by its
@@ -122,6 +123,15 @@ async function readAll(stream: Stream, limit: number): Promise<Buffer> {
 
 const within = wall.within;
 
+/// `wall`'s `after` and `within`, or the same on `clock` where a test gives one (its TestClock moved by the test).
+const timersOn = (clock?: Clock.Clock) =>
+  clock === undefined
+    ? { after: wall.after, within }
+    : {
+      after: (ms: number, f: () => void) => afterOn(clock, ms, f),
+      within: <A>(ms: number, what: Promise<A>, why: string) => withinOn(clock, ms, what, () => new Error(why)),
+    };
+
 /// What follows a head on `reader`'s stream, as it comes, each piece within IDLE_MS: to its end, or until its reader
 /// stops (`return`, as a `for await` left early does) or it fails, when the stream is reset so its sender stops too.
 class Incoming implements AsyncIterableIterator<Buffer> {
@@ -187,13 +197,13 @@ const STALLED = "the other station took nothing for 30 s";
 /// fail on the way (a file that changed while it was read, the other end gone). `failed`, told before the reset (at
 /// once: a read waiting on the stream is given its end as it is reset, front.ts `FrontStream.reset`) whether it was
 /// the bytes' own source that failed (reading them, `CHECK_BYTES`) or the stream taking them, and with what.
-async function sendBytes(stream: Stream, bytes: Bytes, failed?: (source: boolean, error: Error) => void, idleMs = IDLE_MS): Promise<void> {
+async function sendBytes(stream: Stream, bytes: Bytes, failed?: (source: boolean, error: Error) => void, idleMs = IDLE_MS, timers = timersOn()): Promise<void> {
   let source = true;
   try {
     for await (const piece of bytes) {
       bytes[CHECK_BYTES]?.();
       source = false;
-      await within(idleMs, stream.write(piece), STALLED);
+      await timers.within(idleMs, stream.write(piece), STALLED);
       source = true;
     }
     source = false;
@@ -233,20 +243,22 @@ export const LAN_WAIT_MS = 3_000;
 /// How often its path is asked again meanwhile.
 const LAN_ASK_MS = 250;
 
-/// Whether `conn` goes direct on the local network (mesh/lan.ts), asked of it as `pathNow` is, again every LAN_ASK_MS
-/// for `waitMs`. Its paths not given, the connection gone meanwhile, or no path chosen by then (a connection gone or
-/// dead), throws as that (`PeerGone`), never NotLan: only a path chosen off the local network is, said as what it goes
-/// by (its relay, or its address).
-async function lanWithin(conn: Connection, waitMs: number): Promise<true | string> {
+/// Sample before the first write, allowing a new connection time to turn direct.
+async function checkPath(conn: Connection, limit: PathLimit, waitMs: number, meter: Meter | null): Promise<void> {
   const until = wall.now() + waitMs;
   for (;;) {
     const paths = conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []);
-    if (onLan(paths)) return true;
+    const tier = pathTier(paths);
+    if (meter) {
+      meter.tier = tier;
+      meter.path = tier === "lan" ? "direct" : tier;
+    }
+    if (limit === "any" || tier === "lan" || (limit === "direct" && tier === "direct")) return;
     if (conn.isClosed()) throw new PeerGone();
     if (wall.now() >= until) {
-      const chosen = paths.find((p) => p.selected);
-      if (chosen === undefined) throw new PeerGone();
-      return chosen.relay ? `relay ${chosen.relay}` : chosen.ip ? chosen.ip : JSON.stringify(paths);
+      if (!paths.some((p) => p.selected)) throw new PeerGone();
+      if (limit === "direct") throw new NotDirect("that station is not reached directly");
+      throw new NotLan("that station is not reached directly on this station's local network");
     }
     await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
   }
@@ -334,6 +346,11 @@ export class PeerGone extends Error {
 const MAY_HAVE_RUN = Symbol("peer-may-have-run");
 export const mayHaveRun = (error: unknown): boolean =>
   error !== null && typeof error === "object" && (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] === true;
+/// `error` marked as thrown after its request was written (`mayHaveRun`).
+export const markMayHaveRun = <E extends object>(error: E): E => {
+  (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] = true;
+  return error;
+};
 
 /// A peer's answer to a sync it will never take (Pion host_mesh `peer_sync_unavailable`, word for word): a method it does
 /// not know (`unknown … method`, `no such method`, peer.ts's `unsupported peer method`/`request`), a station from
@@ -387,10 +404,11 @@ const received = (conn: Connection): number | null => {
 /// let go when it fails or its peer is no longer heard. `addr`: where a peer is, asked in a workspace (the relays its
 /// ways keep on and those they turn off, relays.ts `stationAddr`; tests give its sockets). `answerMs`: how long an
 /// answer is waited for, `checkMs` before its connection is asked whether it is still there, `heardMs` how long that
-/// ask takes at most, `idleMs` how long a request's bytes wait for the other end to take a piece (tests shorten them).
+/// ask takes at most, `idleMs` how long a request's bytes wait for the other end to take a piece (tests shorten them);
+/// `clock`, what `checkMs` and `idleMs` are counted on (tests give a TestClock; the machine's own time without one).
 export function peerCall(
   endpoint: Endpoint, cloud: Cloud, given?: (id: string, workspace?: string | null) => Addr, outside?: Outside, answerMs = ANSWER_MS,
-  timing: { checkMs?: number; heardMs?: number; idleMs?: number; lanWaitMs?: number } = {},
+  timing: { checkMs?: number; heardMs?: number; idleMs?: number; lanWaitMs?: number; clock?: Clock.Clock } = {},
   meshScope?: (target: string, workspace: string | null) => string | undefined,
 ): StationCall {
   const addr = given ?? ((id: string, workspace?: string | null) => stationAddr(cloud, id, workspace ?? null));
@@ -410,6 +428,7 @@ export function peerCall(
   const heardMs = timing.heardMs ?? HEARD_MS;
   const idleMs = timing.idleMs ?? IDLE_MS;
   const lanWaitMs = timing.lanWaitMs ?? LAN_WAIT_MS;
+  const timers = timersOn(timing.clock);
   const connections = new Map<string, Connection>();
   /// Each station whose dial timed out: until when a background sync is not dialed to it (`SYNC_OFFLINE_COOLDOWN_MS`).
   /// Gone as anything connects to it, either way.
@@ -456,7 +475,7 @@ export function peerCall(
     let stop = () => {};
     const gone = new Promise<never>((_, reject) => {
       let over = false;
-      const timer = wall.after(checkMs, () => { // timer: a deadline (the connection asked whether it is there)
+      const timer = timers.after(checkMs, () => { // timer: a deadline (the connection asked whether it is there)
         if (over || (before !== null && (received(conn) ?? before) > before)) return;
         void there(conn).then((yes) => {
           if (over || yes) return;
@@ -607,7 +626,7 @@ export function peerCall(
     };
     const mark = <T>(e: T): T => {
       if (wrote && !(e instanceof Refused) && !(e instanceof NoBytes) && e !== null && typeof e === "object") {
-        (e as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] = true;
+        markMayHaveRun(e as object);
       }
       return e;
     };
@@ -621,12 +640,13 @@ export function peerCall(
       try {
         const stream = body === null ? await c.openBi() : await within(answerMs, c.openBi(), late);
         opened = stream;
-        // (a request that may go only on the local network: its connection's path asked before anything is written)
-        const lan = lanOnly ? await lanWithin(c, lanWaitMs) : true;
-        if (lan !== true) {
-          log.info("mesh", `a copy not sent: its connection goes by ${lan}, not direct on the local network`, { peer: target });
-          void stream.reset(STOPPED).catch(() => {});
-          throw new NotLan("that station is not reached directly on this station's local network");
+        if (limit) {
+          try { await checkPath(c, limit, lanWaitMs, meter); }
+          catch (error) {
+            void stream.reset(STOPPED).catch(() => {});
+            throw error;
+          }
+          return meter ? metered(stream, meter) : stream;
         }
         if (meter !== null) {
           void pathNow(c).then((p) => { meter.path = p; }, () => {});
@@ -642,7 +662,7 @@ export function peerCall(
     };
     const late = lateWords(request?.method);
     const meter = meterOf(request);
-    const lanOnly = request !== null && typeof request === "object" && request[LAN_ONLY] === true;
+    const limit: PathLimit | undefined = request?.[LAN_ONLY] === true ? "lan" : request?.[PATH_LIMIT];
     // What goes after the request (a file): sent as the other end takes it, however long that is; the answer is
     // waited for answerMs once they all went.
     const body = bytesOf(request);
@@ -652,7 +672,7 @@ export function peerCall(
     // no stream on it, nothing written, so it is let go and the request dialed anew, once, as peer-http.ts does.
     // Not where its other end said it stopped (`PeerStopped` says that), nor anything open says of a connection there.
     const closedBeforeWrite = (c: Connection, error: unknown): boolean => {
-      if (wrote || cancelled || error instanceof LocalStreamHandoffError || error instanceof NotLan) return false;
+      if (wrote || cancelled || error instanceof LocalStreamHandoffError || error instanceof NotLan || error instanceof NotDirect) return false;
       const message = (error as Error)?.message;
       if (message === late || closedStopping(c)) return false;
       return c.isClosed() || message === "the connection is closed" || (typeof message === "string" && /^no handle \d+$/.test(message));
@@ -713,7 +733,7 @@ export function peerCall(
         const watched = watch(target, conn, before);
         answer = await Promise.race([reader.line(), watched.gone]).finally(watched.stop);
       } else {
-        await within(idleMs, stream.write(head), late);
+        await timers.within(idleMs, stream.write(head), late);
         // A refusal can come before they all went (the other end read none of them): the rest is not sent.
         const answered = reader.line();
         answered.catch(() => {});
@@ -724,7 +744,7 @@ export function peerCall(
         const sending = sendBytes(stream, body, (source, error) => {
           if (source) sourceFailed = error;
           log.info("mesh", source ? "a request's bytes failed at their source: its stream reset" : "a request's bytes were not taken by the stream: its stream reset", { peer: target.slice(0, 12), method: String(request?.method ?? ""), error: error.message });
-        }, idleMs).then(() => void (sent = true));
+        }, idleMs, timers).then(() => void (sent = true));
         await Promise.race([sending, answered]);
         const watched = watch(target, conn, before);
         answer = await within(answerMs, Promise.race([answered, watched.gone]), late).finally(watched.stop);
@@ -766,7 +786,7 @@ export function peerCall(
       // connection itself is healthy, so fail only this request without closing or probing/evicting the peer link.
       if (error instanceof LocalStreamHandoffError) throw mark(error);
       // (a request kept off a path not of the local network: nothing went, and its connection is as it was)
-      if (error instanceof NotLan) throw error;
+      if (error instanceof NotLan || error instanceof NotDirect) throw error;
       // (its connection found gone, by this request or another: said so, whatever the stream failed with as it closed)
       if (failed !== null && found.has(failed)) throw mark(error instanceof PeerGone ? error : new PeerGone());
       // (no stream came in time on a connection that is there: it has none left to give, whatever its other end answers;

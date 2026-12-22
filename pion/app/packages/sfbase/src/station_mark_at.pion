@@ -1,4 +1,5 @@
 import "collections"
+import "settings"
 import "sf"
 import "view"
 
@@ -104,4 +105,17 @@ pub fn station_mark_in(stations : Array[Station], address : String) -> (String, 
     Some(s) => (s.emoji, s.icon)
     None => ("", "")
   }
+}
+
+///|
+/// Station `address`'s `(emoji, icon, is_this_machine)` read live from its workspace's stations topic through `src`,
+/// for inline station mention marks in the composer, message bubbles, and Markdown.
+pub fn station_mark_for(src : Source, address : String) -> (String, String, Bool) {
+  let ws = settings::workspace_of(address)
+  let (emoji, icon) = if ws != "" {
+    station_mark_in(station_marks(src, ws), address)
+  } else {
+    ("", "")
+  }
+  (emoji, icon, address != "" && address == this_machine())
 }

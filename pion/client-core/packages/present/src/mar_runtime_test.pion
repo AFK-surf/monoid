@@ -1,7 +1,7 @@
 import "base_codec"
 
 test "MAR is last on the wire and reuses a served profile only on a station that lists it" {
-  if supported_runtimes_header() != "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp,mar" { panic("runtime order") }
+  if supported_runtimes_header() != "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp,mar" { panic("runtime order") }
   if runtime_label("mar") != "Monoid Agent Runtime" || runtime_short("mar") != "MAR" { panic("runtime label") }
   if reasoning_fallback("mar").join(",") != "low,medium,high" { panic("reasoning levels") }
   let old = base_codec::json_obj([])

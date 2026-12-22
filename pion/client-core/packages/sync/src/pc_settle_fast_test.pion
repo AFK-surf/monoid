@@ -122,7 +122,7 @@ test "pc settle fast: 35 shares' quota moved writes none of their lists, two lis
   let _ = psf_settle(core)
   let deletes = psf_asked(s, from3, "DELETE FROM pc_share_allow", "")
   let inserts = psf_asked(s, from3, "INSERT OR IGNORE INTO pc_share_allow", "")
-  pcs_must(deletes == 2 && inserts == 2, "two lists moved: " + deletes.to_string() + " deleted, " + inserts.to_string() + " inserted")
+  pcs_must(deletes == 1 && inserts == 1, "two lists moved in one batch: " + deletes.to_string() + " deleted, " + inserts.to_string() + " inserted")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-0'") == 3, "grown")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-1'") == 1, "cut short")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-2'") == 2, "as it was")

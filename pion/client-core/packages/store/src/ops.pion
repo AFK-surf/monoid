@@ -6,8 +6,14 @@
 import "base_codec"
 import "sql"
 
+let DRAFT_PUT : String = sql_guarded_upsert("draft", ["station", "chat"], ["json"])
+
+let PREF_PUT : String = sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"])
+
+let META_PUT : String = sql_guarded_upsert("meta", ["key"], ["value"])
+
 pub fn sql_draft_put() -> String {
-  "INSERT OR REPLACE INTO draft (station, chat, json) VALUES (?, ?, ?)"
+  DRAFT_PUT
 }
 
 pub fn sql_draft_delete() -> String {
@@ -31,7 +37,7 @@ pub fn sql_chat_set_unread() -> String {
 }
 
 pub fn sql_chat_set_unread_legacy_json() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 7 THEN -7 WHEN -7 THEN 7 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
 }
 
 /// The live rows of a thread a read up to `?1` covers that are unread now, with their tone: what a read asked here
@@ -96,7 +102,7 @@ pub fn sql_pref_prefix() -> String {
 }
 
 pub fn sql_pref_put() -> String {
-  "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)"
+  PREF_PUT
 }
 
 pub fn sql_pref_delete() -> String {
@@ -108,7 +114,7 @@ pub fn sql_meta_get() -> String {
 }
 
 pub fn sql_meta_put() -> String {
-  "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)"
+  META_PUT
 }
 
 pub fn sql_meta_delete() -> String {
@@ -202,7 +208,7 @@ pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, 
     Some(previous) if previous >= n => return sql::SqlResult::Ok(previous)
     _ => ()
   }
-  match b.run_typed("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)", [
+  match b.run_typed(sql_shared_mark_put(), [
     sql::SqlParam::Text(station),
     sql::SqlParam::Text("read"),
     sql::SqlParam::Text(thread.to_string()),
@@ -210,9 +216,7 @@ pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, 
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if b.db.verified_tables.contains("sync_tag") {
-        let _ = b.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = 'marks'", [sql::SqlParam::Text(station)])
-      }
+      let _ = write_sync_tag_in_burst(b, station, "marks", None)
       sql::SqlResult::Ok(n)
     }
   }
@@ -324,6 +328,7 @@ pub fn update_thread_read_detailed(
 }
 
 fn cached_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
+  if let Some(raw) = pref_pending_get(db, workspace, key) { return Some(Some(raw)) }
   match heard_pending_get(db, workspace, key) {
     Some(raw) => Some(Some(raw))
     None => row_cache_get_workspace_pref(db, workspace, key)
@@ -388,7 +393,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
   if db.is_closed() || !row_cache_trusted(db) || keys.length() == 0 { return sql::SqlResult::Ok(()) }
   let entries : Map[String, Option[String]] = Map::new()
   for k in keys {
-    if !entries.contains(k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
+    if !entries.contains(k) && !pref_pending_has(db, workspace, k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
       entries.set(k, None)
     }
   }
@@ -416,7 +421,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
 
 /// List all workspace preferences for `workspace`, ordered by `key`.
 pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written(db) {
+  match prefs_held_written_matching(db, heard_pending_has_workspace(db, workspace), pref_pending_has_workspace(db, workspace)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -432,7 +437,7 @@ pub fn list_workspace_prefs_prefix(
   prefix : String,
   end_exclusive : String,
 ) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written(db) {
+  match prefs_held_written_matching(db, heard_pending_has_in_range(db, workspace, prefix, end_exclusive), pref_pending_has_in_range(db, workspace, prefix, end_exclusive)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -443,10 +448,18 @@ pub fn list_workspace_prefs_prefix(
 
 // Positions held for the open batch's commit (`heard_stage_in_soon`) written first, so a read of the table sees them.
 fn prefs_held_written(db : sql::Sql) -> sql::SqlResult[Unit] {
-  if heard_pending_count(db) == 0 {
-    return sql::SqlResult::Ok(())
+  prefs_held_written_matching(db, true, true)
+}
+
+fn prefs_held_written_matching(db : sql::Sql, flush_heard : Bool, flush_pref : Bool) -> sql::SqlResult[Unit] {
+  let b = sql::Burst::in_step(db)
+  if flush_heard {
+    match heard_flush_pending(b, keep=db.in_savepoint()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
-  heard_flush_pending(sql::Burst::in_step(db), keep=db.in_savepoint())
+  if flush_pref { pref_flush_pending(b, keep=db.in_savepoint()) } else { sql::SqlResult::Ok(()) }
 }
 
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
@@ -491,14 +504,14 @@ fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
 
 /// Logical generation of vault/lock `workspace_pref` rows on `db`.
 /// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
-/// (jumps to `db.table_generation("workspace_pref")`) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
+/// (returns the physical table generation) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
 pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "vault_pref_gen")
 }
 
 /// Logical generation of `choice:usual:*` `workspace_pref` rows on `db`.
 /// Preserved across unrelated preference writes (`heard:*`, `place:*`, `vault*`, etc.) and fails open
-/// (jumps to `db.table_generation("workspace_pref")`) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
+/// (returns the physical table generation) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
 pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "choice_usual_pref_gen")
 }
@@ -509,7 +522,7 @@ pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
 // One that fails is left held for the commit, as it would be (what it wrote of the table lets the caches lapse).
 fn pref_settle_soon(db : sql::Sql) -> Unit {
   if db.has_soon_open() && !db.in_savepoint() {
-    let _ = heard_flush_pending(sql::Burst::in_step(db))
+    let _ = prefs_held_written(db)
   }
 }
 
@@ -518,7 +531,8 @@ fn pref_settle_soon(db : sql::Sql) -> Unit {
 /// written, and no position held for the batch says otherwise), is not written again: no statement, no commit, the
 /// table's generation unmoved; but one only in the deferred batch still open is written where that commits the batch.
 pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  let had_pending = heard_pending_forget(db, workspace, key)
+  if db.in_savepoint() { return put_workspace_pref_in_burst(sql::Burst::in_step(db), workspace, key, json) }
+  let had_pending = heard_pending_forget(db, workspace, key) || pref_pending_forget(db, workspace, key)
   if !had_pending && !db.is_closed() {
     match row_cache_get_workspace_pref_tagged(db, workspace, key) {
       Some((tag, prev)) if prev == json && row_cache_skips_same(db, tag) => return sql::SqlResult::Ok(())
@@ -527,11 +541,21 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
   }
   pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
-  match db.run_typed(sql_pref_put(), [
-    sql::SqlParam::Text(workspace),
-    sql::SqlParam::Text(key),
-    sql::SqlParam::Text(json),
-  ]) {
+  match db.run_typed(
+    sql_pref_put(),
+    [
+      sql::SqlParam::Text(workspace),
+      sql::SqlParam::Text(key),
+      sql::SqlParam::Text(json),
+    ],
+    // Attribute immediately after statement execution (`n > 0`) — before automatic `flush_soon()` commit —
+    // matching `sql_native` `write_top` even when the outer COMMIT fails, while `row_cache` advances only on Ok.
+    on_run=Some(fn(n : Int) -> Unit {
+      if n > 0 {
+        note_pref_write(db, workspace, key, json)
+      }
+    }),
+  ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       pref_written_keep(db, before_gen, workspace, key, Some(json))
@@ -542,7 +566,8 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
 
 /// Delete one workspace preference key from `workspace_pref`.
 pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(db, workspace, key)
+  if db.in_savepoint() { return delete_workspace_pref_in_burst(sql::Burst::in_step(db), workspace, key) }
+  let _ = heard_pending_forget(db, workspace, key) || pref_pending_forget(db, workspace, key)
   pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_delete(), [
@@ -763,6 +788,16 @@ pub fn parse_conn_seq_raw(raw : String) -> Int64 {
   }
 }
 
+pub fn parse_auth_epoch_raw(raw : String) -> Int64 {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "authEpoch") {
+      Some(base_codec::Json::Num(n, repr)) => parse_safe_conn_json_num(n, repr)
+      _ => 0L
+    }
+    _ => 0L
+  }
+}
+
 /// Read `account_doc("conn_seq")`, compute strictly monotonic next `conn_seq`, persist back, and return it.
 pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
   let prev : Int64 = match get_account_doc(db, "conn_seq") {
@@ -778,25 +813,72 @@ pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
 /// cache and logical generations kept across it as `put_workspace_pref` keeps them. Its rollback, whole or to its
 /// savepoint, moves every table's generation (`Sql::note_write`), so nothing kept of it outlives one.
 pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(b.db, workspace, key)
+  pref_write_in_burst(b, workspace, key, Some(json))
+}
+
+fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : Option[String]) -> sql::SqlResult[Unit] {
+  let db = b.db
+  let old = pref_pending_take(db, workspace, key)
+  let mark = db.soon_batch()
+  let old_heard = heard_pending_take(db, workspace, key)
+  if old_heard.is_none() && old.is_none() && !db.is_closed() {
+    match (json, row_cache_get_workspace_pref_tagged(db, workspace, key)) {
+      (Some(raw), Some((tag, prev))) if prev == raw && (b.is_open() || row_cache_skips_same(db, tag)) => return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
+  let params = [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)]
+  let stmt = match json {
+    Some(raw) => {
+      params.push(sql::SqlParam::Text(raw))
+      sql_pref_put()
+    }
+    None => sql_pref_delete()
+  }
   let before_gen = b.db.table_generation("workspace_pref")
-  match b.run_typed(sql_pref_put(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key), sql::SqlParam::Text(json)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      pref_written_keep(b.db, before_gen, workspace, key, Some(json))
+  match b.run_typed(stmt, params) {
+    sql::SqlResult::Err(e) => {
+      if let Some(raw) = old_heard { heard_pending_restore(db, mark, workspace, key, raw) }
+      if let Some(raw) = old { pref_pending_restore(db, mark, workspace, key, raw) }
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(n) => {
+      if n > 0 {
+        if json is Some(raw) {
+          note_pref_write(db, workspace, key, raw)
+        }
+      }
+      if let Some(raw) = old {
+        db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
+      }
+      if let Some(raw) = old_heard {
+        db.on_savepoint_rollback(fn() -> Unit { heard_pending_restore(db, mark, workspace, key, raw) })
+      }
+      pref_written_keep(db, before_gen, workspace, key, json)
       sql::SqlResult::Ok(())
     }
   }
 }
 
+/// `upsert_workspace` in a burst's transaction, its row caches kept as `put_workspace_pref_in_burst` keeps its own.
+pub fn upsert_workspace_in_burst(b : sql::Burst, id : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  run_kept_in_burst(b, "workspace", sql_workspace_put(), [sql::SqlParam::Text(id), sql::SqlParam::Text(json), opt_i64_typed(confirmed)], fn(gen) {
+    row_cache_on_workspace_upsert(b.db, gen, id, json, confirmed)
+  })
+}
+
 /// `delete_workspace_pref` in a burst's transaction, as `put_workspace_pref_in_burst`.
 pub fn delete_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(b.db, workspace, key)
-  let before_gen = b.db.table_generation("workspace_pref")
-  match b.run_typed(sql_pref_delete(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)]) {
+  pref_write_in_burst(b, workspace, key, None)
+}
+
+/// A write of `table` in a burst, `kept` handed the table's generation before it once it is written.
+fn run_kept_in_burst(b : sql::Burst, table : String, stmt : String, params : Array[sql::SqlParam], kept : (Int64) -> Unit) -> sql::SqlResult[Unit] {
+  let before_gen = b.db.table_generation(table)
+  match b.run_typed(stmt, params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      pref_written_keep(b.db, before_gen, workspace, key, None)
+      kept(before_gen)
       sql::SqlResult::Ok(())
     }
   }
@@ -810,4 +892,132 @@ fn pref_written_keep(db : sql::Sql, before_gen : Int64, workspace : String, key 
     logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
   }
   row_cache_on_workspace_pref_write(db, before_gen, workspace, key, json)
+}
+
+/// Read the requested station documents by primary key. The length separates the two parts of the map key.
+pub fn station_doc_key(address : String, kind : String) -> String {
+  address.length().to_string() + ":" + address + kind
+}
+
+pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, StationDocRow]] {
+  let out : Map[String, StationDocRow] = Map::new()
+  if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
+  let keys : Array[base_codec::Json] = []
+  let mut has_overview = false
+  for p in pairs {
+    if p.1 == "overview" { has_overview = true }
+    keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
+  }
+  let stmt = if !has_overview {
+    "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  } else {
+    "SELECT s.address, s.kind, s.json, s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", " + overview_fields_json_sql(db) +
+    " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  }
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    let row = overview_row_of(r)
+    out.set(station_doc_key(row.address, row.kind), row)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// Drive indexed point probes from the two JSON iterators, even for sparse workspaces.
+pub fn sql_pref_many_workspaces() -> String {
+  "SELECT w.key, m.key, m.json FROM json_each(?) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value"
+}
+
+// A single cold workspace needs only a flat JSON array. Keep the chunk results private until all succeed.
+fn preload_one_pref_group(db : sql::Sql, gen : Int64, ws : String, entries : Map[String, Option[String]], missing : Array[String]) -> sql::SqlResult[Unit] {
+  let mut start = 0
+  while start < missing.length() {
+    let end = if start + 512 < missing.length() { start + 512 } else { missing.length() }
+    let chunk : Array[String] = if missing.length() <= 512 { missing } else {
+      let part : Array[String] = []
+      for i in start..<end { part.push(missing[i]) }
+      part
+    }
+    match db.query_each(sql_pref_many(), [json_array_typed(chunk), sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
+      entries.set(r.col_text(0), Some(r.col_text(1)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    start = end
+  }
+  if missing.length() > 0 { row_cache_keep_pref_batch(db, gen, ws, entries) }
+  sql::SqlResult::Ok(())
+}
+
+/// Collect cold pairs in workspace order. Publish hits and misses together after the final query.
+pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Array[String]]) -> sql::SqlResult[Unit] {
+  if db.is_closed() || !row_cache_trusted(db) || by_workspace.length() == 0 { return sql::SqlResult::Ok(()) }
+  let gen = pref_table_gen(db)
+  let budget = PREF_PRELOAD_CACHE_CEILING - row_cache_workspace_pref_len(db, gen)
+  if budget <= 0 { return sql::SqlResult::Ok(()) }
+  let wss = by_workspace.keys()
+  if wss.length() == 1 {
+    let ws = wss[0]
+    let group : Map[String, Option[String]] = Map::new()
+    let missing : Array[String] = []
+    for k in by_workspace.get(ws).unwrap_or([]) {
+      if !group.contains(k) && !pref_pending_has(db, ws, k) && heard_pending_get(db, ws, k).is_none() && row_cache_get_workspace_pref(db, ws, k).is_none() {
+        group.set(k, None)
+        missing.push(k)
+        if missing.length() == budget { break }
+      }
+    }
+    return preload_one_pref_group(db, gen, ws, group, missing)
+  }
+  let entries : Map[String, Map[String, Option[String]]] = Map::new()
+  let pairs : Array[(String, String)] = []
+  wss.sort()
+  for ws in wss {
+    let group : Map[String, Option[String]] = Map::new()
+    for k in by_workspace.get(ws).unwrap_or([]) {
+      if !group.contains(k) && !pref_pending_has(db, ws, k) && heard_pending_get(db, ws, k).is_none() && row_cache_get_workspace_pref(db, ws, k).is_none() {
+        group.set(k, None)
+        pairs.push((ws, k))
+        if pairs.length() == budget { break }
+      }
+    }
+    if group.length() > 0 { entries.set(ws, group) }
+    if pairs.length() == budget { break }
+  }
+  if pairs.length() == 0 { return sql::SqlResult::Ok(()) }
+  if entries.length() == 1 {
+    let ws = pairs[0].0
+    if let Some(group) = entries.get(ws) {
+      return preload_one_pref_group(db, gen, ws, group, group.keys())
+    }
+  }
+  let mut i = 0
+  while i < pairs.length() {
+    let fields : Array[(String, base_codec::Json)] = []
+    let end = if i + 512 < pairs.length() { i + 512 } else { pairs.length() }
+    while i < end {
+      let ws = pairs[i].0
+      let keys : Array[base_codec::Json] = []
+      while i < end && pairs[i].0 == ws {
+        keys.push(base_codec::json_str(pairs[i].1))
+        i += 1
+      }
+      fields.push((ws, base_codec::json_arr(keys)))
+    }
+    let payload = base_codec::json_stringify(base_codec::json_obj(fields))
+    match db.query_each(sql_pref_many_workspaces(), [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
+      if let Some(group) = entries.get(r.col_text(0)) {
+        group.set(r.col_text(1), Some(r.col_text(2)))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  row_cache_keep_pref_many(db, gen, entries)
+  sql::SqlResult::Ok(())
 }

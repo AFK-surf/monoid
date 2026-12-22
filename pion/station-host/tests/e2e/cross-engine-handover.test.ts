@@ -156,7 +156,7 @@ test("a live Chrome keeps its process, tab and scoped cookie from Pion to Node a
     const origin = async (pid: number) => {
       // The harness interleaves the launcher's stdout and stderr. A timestamp
       // can begin immediately after the port if its newline is in a later chunk.
-      const serving = new RegExp("Node " + pid + " serves mcp on port (\\d{1,5})(?=\\r?\\n|\\d{4}-\\d{2}-\\d{2}T)");
+      const serving = new RegExp("(?:Node|Pion) " + pid + " serves mcp on port (\\d{1,5})(?=\\r?\\n|\\d{4}-\\d{2}-\\d{2}T)");
       const port = await until("the current agents door", () => station.logs().match(serving)?.[1], station.tail);
       return "http://127.0.0.1:" + port;
     };

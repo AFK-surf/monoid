@@ -81,54 +81,54 @@ fn plain_lease(req : base_codec::Json, g : base_codec::Json) -> Lease {
 // so or whose signer's device is off the lock is not listed.
 fn VaultActor::listed(self : VaultActor, db : sql_db::Db, ws : String, ls : Option[lock::LockState], now : Int64) -> Array[Listed] {
   let out : Array[Listed] = []
-  let entries = self.held.lock()
-  self.expire_held(entries, now)
-  let order = self.handover.held_order.lock()
-  // (by the order each was taken in: its place, padded so its words sort as its number)
-  let keys : Array[String] = []
-  let by_place : Map[String, String] = Map::new()
-  for k in entries.keys() {
-    if !k.starts_with(ws + ":") { continue }
-    let n = order.get(k).unwrap_or(0L).to_string()
-    let mut pad = ""
-    for _ in n.length()..<20 { pad = pad + "0" }
-    let place = pad + n + "\x00" + k
-    keys.push(place)
-    by_place.set(place, k)
-  }
-  self.handover.held_order.unlock()
-  keys.sort()
-  for place in keys {
-    let key = by_place.get(place).unwrap_or("")
-    match entries.get(key) {
-      Some(Granted(g, until, uses)) => {
-        if g.once && uses > 0 { continue }
-        // (one whose item is no longer listed so stays listed to be taken back, as Node's keeper keeps it; a sign-in's
-        // browser lets it go then: browser_grants.pion)
-        if held_session_ended(db, g.session) || (g.mode == "browser" && current_listing(db, ws, g).is_err()) { continue }
-        match ls { Some(state) if !lock_device_active_for_lease(state, g) => continue; _ => () }
-        let (_, id) = split_held_key(key)
-        out.push(Listed::{ ws, id, lease: g, until, uses, pool: false, plain: false, request: request_body(db, ws, id), kept: base_codec::json_null() })
+  self.held.with_lock(fn(entries) {
+    self.expire_held(entries, now)
+    let keys : Array[String] = []
+    let by_place : Map[String, String] = Map::new()
+    self.handover.held_order.with_lock(fn(order) {
+      // (by the order each was taken in: its place, padded so its words sort as its number)
+      for k in entries.keys() {
+        if !k.starts_with(ws + ":") { continue }
+        let n = order.get(k).unwrap_or(0L).to_string()
+        let mut pad = ""
+        for _ in n.length()..<20 { pad = pad + "0" }
+        let place = pad + n + "\x00" + k
+        keys.push(place)
+        by_place.set(place, k)
       }
-      _ => ()
-    }
-  }
-  let pool = self.handover.pool.lock()
-  self.pool_expire_told(pool, now)
-  let pkeys : Array[String] = []
-  for k in pool.keys() { pkeys.push(k) }
-  pkeys.sort()
-  for k in pkeys {
-    match pool.get(k) {
-      Some(p) if p.ws == ws => {
-        let live = match ls { Some(state) => pooled_live(db, p, now, Some(device_on_lock(state))); None => false }
-        if live { out.push(Listed::{ ws, id: p.id, lease: p.lease, until: p.until, uses: 0, pool: true, plain: false, request: request_body(db, ws, p.id), kept: base_codec::json_null() }) }
+    })
+    keys.sort()
+    for place in keys {
+      let key = by_place.get(place).unwrap_or("")
+      match entries.get(key) {
+        Some(Granted(g, until, uses)) => {
+          if g.once && uses > 0 { continue }
+          // (one whose item is no longer listed so stays listed to be taken back, as Node's keeper keeps it; a sign-in's
+          // browser lets it go then: browser_grants.pion)
+          if held_session_ended(db, g.session) || (g.mode == "browser" && current_listing(db, ws, g).is_err()) { continue }
+          match ls { Some(state) if !lock_device_active_for_lease(state, g) => continue; _ => () }
+          let (_, id) = split_held_key(key)
+          out.push(Listed::{ ws, id, lease: g, until, uses, pool: false, plain: false, request: request_body(db, ws, id), kept: base_codec::json_null() })
+        }
+        _ => ()
       }
-      _ => ()
     }
-  }
-  self.handover.pool.unlock()
-  self.held.unlock()
+    self.handover.pool.with_lock(fn(pool) {
+      self.pool_expire_told(pool, now)
+      let pkeys : Array[String] = []
+      for k in pool.keys() { pkeys.push(k) }
+      pkeys.sort()
+      for k in pkeys {
+        match pool.get(k) {
+          Some(p) if p.ws == ws => {
+            let live = match ls { Some(state) => pooled_live(db, p, now, Some(device_on_lock(state))); None => false }
+            if live { out.push(Listed::{ ws, id: p.id, lease: p.lease, until: p.until, uses: 0, pool: true, plain: false, request: request_body(db, ws, p.id), kept: base_codec::json_null() }) }
+          }
+          _ => ()
+        }
+      }
+    })
+  })
   let rows = match db.all("SELECT id, body FROM vault_grants WHERE ws=? ORDER BY rowid LIMIT 1000", [text(ws)]) { Ok(rs) => rs; Err(_) => [] }
   for row in rows {
     let kept = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
@@ -191,7 +191,7 @@ fn listed_item(db : sql_db::Db, l : Listed) -> Option[(base_codec::Json, String)
   match item { Ok(i) => Some((i.listing, i.lasts)); Err(_) => None }
 }
 
-// `g`'s timeout as its grant says it: a fixed one not kept apart (`fixed_sec` is a shared grant's and a changed one's) is
+// `g`'s timeout as its grant says it: a fixed one not kept apart (older stations kept `fixed_sec` only for shared or changed grants) is
 // its end from its approval, as every grant of a request that asked for a timeout carries one (keeper.ts `prepareAccept`).
 fn grant_timeout_json(g : Lease, request : base_codec::Json) -> Option[base_codec::Json] {
   let fixed = if g.fixed_sec > 0L { g.fixed_sec } else if g.scope_name != "once" && base_codec::json_get(request, "timeout").is_some() && g.exp > g.at { g.exp - g.at } else { 0L }
@@ -274,16 +274,18 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
     }
   } else {
     let key = held_key(l.ws, l.id)
-    let entries = self.held.lock()
-    let had = match entries.get(key) {
-      Some(Granted(g, _, _)) => {
-        let _ = entries.remove(key)
-        self.unindex_held_grant(key, g.session)
-        true
+    let had = self.held.with_lock(fn(entries) {
+      let had = match entries.get(key) {
+        Some(Granted(g, _, _)) => {
+          self.handover.ended(key,g.session,revoked_grant)
+          let _ = entries.remove(key)
+          self.unindex_held_grant(key, g.session)
+          true
+        }
+        _ => false
       }
-      _ => false
-    }
-    self.held.unlock()
+      had
+    })
     if !had { return }
   }
   taken.push(l.id)
@@ -291,15 +293,17 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
 }
 
 fn VaultActor::take_pool(self : VaultActor, l : Listed) -> Bool {
-  let _ = self.held.lock()
-  let pool = self.handover.pool.lock()
-  let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
-  let had = match pool.get(key) {
-    Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
-    _ => false
-  }
-  self.handover.pool.unlock()
-  self.held.unlock()
+  let had = self.held.with_lock(fn(_) {
+    let had = self.handover.pool.with_lock(fn(pool) {
+      let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
+      let had = match pool.get(key) {
+        Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
+        _ => false
+      }
+      had
+    })
+    had
+  })
   had
 }
 
@@ -443,9 +447,10 @@ fn VaultActor::changed_grant_any(self : VaultActor, db : sql_db::Db, ws : String
   match self.changed_grant(db, ws, v, id, false, true, now) {
     Err(e) if e.status == 404 => {
       // (held for a vault's: the encrypted route's, as Node's keeper finds it before who may see it)
-      let entries = self.held.lock()
-      let locked = entries.get(held_key(ws, id)) is Some(Granted(_, _, _))
-      self.held.unlock()
+      let locked = self.held.with_lock(fn(entries) {
+        let locked = entries.get(held_key(ws, id)) is Some(Granted(_, _, _))
+        locked
+      })
       if locked { Err(refusal(400, "vault_invalid", "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend")) } else { Err(e) }
     }
     other => other
@@ -511,24 +516,37 @@ fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_s
       _ => return Some(grant_gone())
     }
   } else if l.pool {
-    let _ = self.held.lock()
-    let pool = self.handover.pool.lock()
-    let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
-    let ok = match pool.get(key) {
-      Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
-      _ => false
-    }
-    self.handover.pool.unlock()
-    self.held.unlock()
+    let ok = self.held.with_lock(fn(_) {
+      let ok = self.handover.pool.with_lock(fn(pool) {
+        let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
+        let ok = match pool.get(key) {
+          Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
+          _ => false
+        }
+        ok
+      })
+      ok
+    })
     if !ok { return Some(grant_gone()) }
   } else {
     let key = held_key(l.ws, l.id)
-    let entries = self.held.lock()
-    let ok = match entries.get(key) {
-      Some(Granted(_, _, uses)) => { self.store_held_grant(entries, key, next, until, uses); true }
-      _ => false
-    }
-    self.held.unlock()
+    let ok = self.held.with_lock(fn(entries) {
+      let ok = match entries.get(key) {
+        Some(Granted(live, _, uses)) if live.amend_at == g.amend_at => {
+          // The pool shares the original request id but has an independent end.
+          let duration = grant_timeout_json(next, l.request).unwrap_or(base_codec::json_null())
+          let written = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+            write_request(tx, "UPDATE vault_requests SET body=json_set(body,'$.grantedAt',?,'$.grantedScope',?,'$.grantedExp',?,'$.grantedTimeout',json(?)) WHERE ws=? AND id=? AND session=? AND status='granted'",
+              [base_codec::json_int64(next.at), text(to_scope), base_codec::json_int64(until), text(base_codec::json_stringify(duration)), text(l.ws), text(l.id), text(next.session)])
+          })
+          if !(written is Ok(1)) { return false }
+          self.store_held_grant(entries, key, next, until, uses)
+          true
+        }
+        _ => false
+      }
+      ok
+    })
     if !ok { return Some(grant_gone()) }
   }
   let said_timeout = match timeout { Some((kind, s)) => " " + kind + " " + s.to_string() + "s"; None => "" }

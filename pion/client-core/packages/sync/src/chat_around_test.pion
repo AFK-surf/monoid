@@ -206,6 +206,7 @@ test "chat.around time drops replies after a database switch or a permission cha
     let before = core.db
     quote_test_ask(core, 1, "T")
     if swap {
+      seed_empty_account(sh, "gap-new")
       let fresh = match store::open_account_db(sh.sh, "gap-new") {
         sql::SqlResult::Ok(h) => h.db
         sql::SqlResult::Err(_) => panic("new database")
@@ -365,5 +366,57 @@ test "chat.around time ignores an unrelated seq on a plain GET after legacy fall
   remote.answer("GET", third, 200, cw_entries(st, 7, 1, 50).replace("\"text\":\"m27\"", "\"ts\":\"27.0\""))
   quote_test_result(core, 1, "27")
   ch_must(remote.asked.length() == 3 && page.first == Some(1) && page.last == Some(76), "resolved only the held quote")
+  sh.dispose()
+}
+
+test "chat.around seq does not short-circuit when the held window has a hole at the target seq" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (core, sh, _) = gap_core(rt, remote)
+  let st = ch_st("st1")
+  cr_thread(core, 200, [])
+  gap_seed(core, 101, 149)
+  gap_seed(core, 151, 200)
+  core.chat_page_moved(st, 7, 101, None)
+  let page = core.open_chat_page(st, 7, false)
+  // Simulate a sparse window loaded about an unread line: first=101, shown_last=200, with entry 150 missing.
+  let sparse : Array[(Int, base_codec::Json)] = []
+  for n in 101..=149 { sparse.push((n, base_codec::json_null())) }
+  for n in 151..=200 { sparse.push((n, base_codec::json_null())) }
+  page.entries = Some(sparse)
+  page.tail_changed = false
+  // Entry 150 is missing inside [101..200]: chat.around(150) must fetch from the station instead of short-circuiting.
+  ch_must(cw_call(core, 1, "chat.around", "{\"thread\":7,\"seq\":150}").is_none(), "hole at target seq must fetch from station")
+  rt.tick()
+  let path = "/threads/7/entries?from=100&to=199"
+  ch_must(pt_unanswered(remote) == path, "expected fetch for hole: " + pt_unanswered(remote))
+  remote.answer("GET", path, 200, cw_entries(st, 7, 100, 199))
+  quote_test_result(core, 1, "150")
+  ch_must(page.first == Some(100) && page.last == Some(199), "window settled around restored seq 150")
+  sh.dispose()
+}
+
+test "chat.around seq short-circuit notifies chat_window so an out-of-sync subscriber receives the window" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (core, sh, _) = gap_core(rt, remote)
+  let st = ch_st("st1")
+  cr_thread(core, 200, [])
+  gap_seed(core, 101, 200)
+  core.chat_page_moved(st, 7, 101, None)
+  let page = core.open_chat_page(st, 7, false)
+  // Populate page.entries and drain prior OverlayApplied events before short-circuiting chat.around(150).
+  let _ = core.page_entries(page, st, 7, 50, rt.now())
+  let _ = core.outbox.take()
+  ch_must(cw_now(core, 1, "chat.around", "{\"thread\":7,\"seq\":150}").contains("\"seq\":150"), "short-circuit returns seq 150")
+  let mut notified = false
+  for ev in core.outbox.take() {
+    match ev {
+      CoreEvent::OverlayApplied(at, "thread:7", "chat_window") if at == st => notified = true
+      _ => ()
+    }
+  }
+  ch_must(notified, "short-circuit chat.around must emit chat_window OverlayApplied")
+  ch_must(remote.asked.length() == 0, "no wire fetch on held short-circuit")
   sh.dispose()
 }

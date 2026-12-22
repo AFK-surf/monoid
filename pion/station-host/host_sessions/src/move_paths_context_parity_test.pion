@@ -54,7 +54,9 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
   let empty = context_view(base_codec::json_obj([]))
   debug_assert(prop(empty, "afreshWhenCold") is Bool(false), "default afreshWhenCold=false")
   debug_assert(match prop(empty, "afreshAbove") { Num(n, _) => n == 1.0; _ => false }, "default afreshAbove=1")
-  debug_assert(match prop(empty, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "default afreshAfterCompactions=0")
+  debug_assert(match prop(empty, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "default afreshAfterCompactions=0 (off)")
+  let eight = context_view(base_codec::json_obj([("afreshAfterCompactions", base_codec::json_int(8))]))
+  debug_assert(match prop(eight, "afreshAfterCompactions") { Num(n, _) => n == 8.0; _ => false }, "afreshAfterCompactions=8 kept")
 
   let both = context_view(base_codec::json_obj([
     ("afreshWhenCold", base_codec::json_bool(true)),
@@ -78,7 +80,8 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
   }
 }
 
-test "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once" {
+test "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once" (w : World) {
+  station_sys::set_world(w)
   let app_dir = station_sys::tmpdir() + "/stillfail-built-at-ov-" + host_shim::pid().to_string()
   let assets_dir = app_dir + "/station"
   let _ = station_sys::mkdir_p(assets_dir)

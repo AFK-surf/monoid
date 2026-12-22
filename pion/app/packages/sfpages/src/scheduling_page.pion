@@ -605,7 +605,7 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
           }, along_row=true, loc="src/sfpages/scheduling_page.pion@stillfail")
         }, loc="src/sfpages/scheduling_page.pion@stillfail")
         |> ignore
-        sh.show(fn() { sched.v.diverged_open.get() && !recent().is_empty() }, fn(l) {
+        sf::fold_part_node(sh, fn() { sched.v.diverged_open.get() && !recent().is_empty() }, fn(l) {
           sf::style_node(l, fn() { sc_recent() }, loc="src/sfpages/scheduling_page.pion@stillfail")
           // (which is which: where it went the old way, where the policy would have put it)
           l.box(fn(hd) {

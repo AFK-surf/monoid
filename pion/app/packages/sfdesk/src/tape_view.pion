@@ -1,9 +1,7 @@
 import "collections"
 import "dmath"
-import "hostapi"
 import "motion"
 import "paint"
-import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -13,7 +11,7 @@ import "utf16"
 import "view"
 
 // Laid out Medium with a sidebar to show (or beside the system's bars: rail_native.mbt), the wide frame's tape as nodes
-// of the window's tree (mbui's view package, the way there's 4: from the outside in), made once:
+// of the window's tree (Invar's view package, the way there's 4: from the outside in), made once:
 //
 //   - a row as wide as the tape, drawn moved as far as the tape has got (its offset, worked out as it is drawn from the
 //     tape's move, committed once at its cause: tape_goes), holding the panels side by side as the tree lays them out:
@@ -126,10 +124,9 @@ fn tape_off() -> Unit {
 /// (or beside the system's bars: an iPhone Duo's, rail_native.mbt), with a sidebar to show (not a device waiting to be
 /// confirmed in the workspace's safe mode, nor 连接 or 用量, a page across the pane).
 pub fn tape_holds(src : sfbase::Source, w : sfbase::Workspace, width : Double) -> Bool {
-  let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
+  let gated = pane_gate_kind(src, w) != .None
   let lit = lit_place()
-  // (远程 with nothing open: its launchpad the pane's whole, as a place with no sidebar)
-  let bare = place_bare(lit) || (lit == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
+  let bare = place_bare(lit)
   !gated && !bare && (sf::layout(width) is sf::Layout::Medium || sf::native_on() || sf::native_able())
 }
 
@@ -867,15 +864,14 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   tape_goes.node = Some(v)
   tape_goes.ready = ready
   tape_goes.most = most
-  let panel_raw = fn() {
+  let panel_c = signals::computed(fn(_) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => side_open_for(src, w, tape_top())
       Option::None => Option::None
     }
-  }
-  let panel_c = signals::computed(fn(_) { panel_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let panel_of = fn() { memo_get(panel_c, panel_raw) }
-  let shown_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let panel_of = fn() { panel_c.get_detached() }
+  let shown_c = signals::computed(fn(_) {
     match panel_of() {
       Some(s) => Some(s)
       None =>
@@ -884,15 +880,13 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         _ => Option::None
       }
     }
-  }
-  let shown_c = signals::computed(fn(_) { shown_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let shown_of = fn() { memo_get(shown_c, shown_raw) }
-  let room_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let shown_of = fn() { shown_c.get_detached() }
+  let room_c = signals::computed(fn(_) {
     let (w, h) = v.window()
     tape_room(w, h, v.keyboard_inset(), panel_of() is Some(_), shown_of() is Some(_))
-  }
-  let room_c = signals::computed(fn(_) { room_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let room_of = fn() { memo_get(room_c, room_raw) }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let room_of = fn() { room_c.get_detached() }
   tape_goes.panel_of = panel_of
   tape_goes.shown_side_of = Some(shown_of)
   tape_goes.room_of = Some(room_of)
@@ -902,7 +896,10 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // (the window's buttons, a Mac's, as far lower as its panels stand under the window's top: as far below the panel
   // showing at the window's left as they are in from the window's side, the side panel's edge out of the window there;
   // the user, 2026-11-09: 红绿灯位置不对. Back where they were as the tape goes; each way moved, not put there: 不要瞬移.)
-  hostapi::window_buttons_down(bar_in_now() + window_buttons_base_tape(), ui::move_ms(bar_in_now()))
+  // (said of the window this tape is made in by its id, taken as it is made: let go of as another window is in place,
+  // its own buttons put back, never that window's)
+  let wid = ui::reactive_window_id()
+  ui::window_buttons_down_for(wid, bar_in_now() + window_buttons_base_tape(), ui::move_ms(bar_in_now()))
   // (at rest where it is in use as it is made: no move from wherever another frame left it)
   tape_goes.way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
   tape_goes.rest.set(true)
@@ -929,7 +926,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     wide.tape_drag.set(0.0)
     wide.tape_backing = false
     wide.tape.set(false)
-    hostapi::window_buttons_down(window_buttons_base(), ui::move_ms(bar_in_now()))
+    ui::window_buttons_down_for(wid, window_buttons_base(), ui::move_ms(bar_in_now()))
   })
   |> ignore
   // what the page's panel shows as the page on top changes, at its cause's moment (page_wait.mbt)
@@ -1060,9 +1057,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         rail_geom_c.dispose()
       })
       |> ignore
-      let side_geom = fn() { memo_get(side_geom_c, fn() { tape_side_geom(side) }) }
-      let side_ground = fn() { memo_get(side_ground_c, fn() { tape_side_ground(side) }) }
-      let rail_geom = fn() { memo_get(rail_geom_c, fn() { rail_at_tape(apart_ground()) }) }
+      let side_geom = fn() { side_geom_c.get_detached() }
+      let side_ground = fn() { side_ground_c.get_detached() }
+      let rail_geom = fn() { rail_geom_c.get_detached() }
       // (the block, the tree's: its ground, the rail and a place's sidebar not made once in it, dock_node)
       side.box(fn(b) {
         b.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore

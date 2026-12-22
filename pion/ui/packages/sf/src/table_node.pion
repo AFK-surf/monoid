@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -169,7 +170,7 @@ fn table_runs_look(code_scale? : Double, cjk? : Option[view::CjkOverride], code_
   let t = theme()
   let p = t.p
   if comma_look() {
-    let inline_bg = if t.dark { 0x26282BFFL } else { 0xF1F1F2FFL }
+    let inline_bg = comma_ui::inline_code_ground(dark=t.dark)
     view::RunsLook::{ link: p.blue, pressed: alpha(p.blue, 0.14), code_ink: p.code_ink, code_ground: inline_bg, code_scale: 0.92 * code_scale, words: true, cjk: cjk, code_cjk: code_cjk }
   } else {
     view::RunsLook::{ link: p.blue, pressed: alpha(p.blue, 0.14), code_ink: p.code_ink, code_ground: 0L, code_scale: 0.9 * code_scale, words: true, cjk: cjk, code_cjk: code_cjk }
@@ -825,7 +826,7 @@ fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, t
           }, fn(png) { if (picture_out_now_by.v)(png, !album) && !album { said() } }, scale=dmax(slot.pixel_scale(), table_shot_scale))
         }),))
         let (x, y, w, h) = b.rect()
-        menu(items, from=Beside::At(x, y, w, h), along=view::Along::End, gone=closed)
+        menu(items, from=Beside::At(x, y, w, h), along=view::Along::End, gone=closed, opener=b)
       }
       _ => ()
     }

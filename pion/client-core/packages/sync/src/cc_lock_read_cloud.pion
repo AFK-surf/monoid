@@ -14,7 +14,7 @@ import "views"
 /// after one answered or what it brought could not be written.
 /// `held_at`: the head a view said, the cloud not read where no station's word counted but the lock is held that far
 /// by then (pulled meanwhile as the cloud told of it): nothing more to read of it.
-fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None) -> Unit {
+fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None, notify_obs : Bool = false) -> Unit {
   let f = self.lock_read_fence(ws)
   let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
@@ -67,7 +67,7 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       })
       None => cloud_read()
     }
-  })
+  }, notify_obs=notify_obs)
 }
 
 /// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).
@@ -198,15 +198,11 @@ fn ClientCore::lock_held_at(self : ClientCore, ws : String, says : String) -> Bo
 
 /// `cloudSays` of the workspace view kept now: its `lock`'s hash ("" for one with none), None where it has no `lock`.
 fn ClientCore::lock_view_cloud_says(self : ClientCore, ws : String) -> Option[String] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "lock") {
-        Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
-        None => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "lock") {
+      Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
+      None => None
     }
     _ => None
   }
@@ -387,7 +383,7 @@ fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, en
       }
     }
     let c = native_lock_crypto()
-    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
       Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
         k(nothing)
         return
@@ -547,7 +543,7 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
       return MovedTry::Stale
     }
   }
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let logs = match self.moved_logs_of(ws, false) {
     Ok(ls) => ls
     Err(_) => return MovedTry::Waiting
@@ -657,7 +653,7 @@ fn ClientCore::read_lock_cloud_take(self : ClientCore, f : LockReadFence, active
   let nothing = LockReadOut::{ got: false, err: None, cloud: false }
   let c = native_lock_crypto()
   // (checked before anything is held: the workspace's, every signature, its head its own)
-  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
     Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
       k(nothing)
       return

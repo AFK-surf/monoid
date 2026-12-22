@@ -84,10 +84,9 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
         if fd < 0 { break }
         let _ = req_count.fetch_add(1)
         let raw = read_http_req(w, fd)
-        let arr = captured.lock()
-        arr.push(raw)
-        captured.set(arr)
-        captured.unlock()
+        captured.with_lock(fn(arr) {
+          arr.push(raw)
+        })
         if i < 4 {
           let _ = tcp_write(w, fd, fast_replies[i])
           tcp_close(w, fd)
@@ -150,8 +149,7 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
   if req_count.load() != 5 {
     return Err("expected exactly 5 collector requests, got " + req_count.load().to_string())
   }
-  let seen = captured.lock()
-  captured.unlock()
+  let seen = captured.with_lock(fn(items) { items.to_imm() })
   let r2_low = lower_ascii(seen[1])
   if !seen[1].starts_with("POST /v1/telemetry/logs HTTP/1.1") { return Err("req2 wrong request line") }
   if !r2_low.contains("x-stillfail-station: st-contract") || !r2_low.contains("x-stillfail-signature:") {

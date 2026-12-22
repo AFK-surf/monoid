@@ -13,7 +13,7 @@ import "sync"
 import "views"
 
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
-fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None) -> Int {
+fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None, push_only : Bool = false) -> Int {
   if dir.length() == 0 {
     emit_fatal("missing data_dir")
     return 0
@@ -50,6 +50,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   start_runtime_on_shell(dir, origin, beta, comma, began, owner_lock, rt, sh,
     fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sh, done, timeout_ms=ms) },
     fn() -> Unit { shell_native::stop() },
+    push_only=push_only,
   )
 }
 
@@ -65,6 +66,7 @@ fn start_runtime_on_shell(
   sh : shell::Shell,
   drain_until : (() -> Bool, Int64) -> Bool,
   on_stop : () -> Unit,
+  push_only : Bool = false,
 ) -> Int {
   let shell_opened = rt.now()
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
@@ -155,7 +157,8 @@ fn start_runtime_on_shell(
   } else {
     None
   }
-  let device_conn_seq = match startup_device_conn_seq(sh, db, boot_reads) {
+  let epoch_ok = [false]
+  let device_conn_seq = match startup_device_conn_seq(sh, db, boot_reads, epoch_ok=epoch_ok) {
     Ok(v) => v
     Err(err_msg) => {
       db.close()
@@ -174,6 +177,9 @@ fn start_runtime_on_shell(
     fn() -> Unit {},
     conn_seq=Some(device_conn_seq),
   )
+  if !(comma.is_none() && is_loopback_http_url(origin)) && default_st == "st-local" { core.set_default_placeholder(true) }
+  wire_process_auth_epoch_tx(core)
+  core.push_only = push_only
   core.set_maint_web(runtime_web())
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
@@ -237,7 +243,9 @@ fn start_runtime_on_shell(
     cred_disk_delete_failed=Some(cred_disk_delete_failed),
     prefs_unread=prefs_unread,
   )
+  wire_runtime_auth_epoch(sess, g_last_device_auth_epoch[0], epoch_ok[0])
   match history { Some(job) => sess.pool.histories.set(primary_sub,job); None => () }
+  sess.push_primary_known = known_primary
   sess.slots.beta = beta
   sess.slots.verified = verified
   sess.slots.keys_shown = keys_shown
@@ -269,7 +277,7 @@ fn start_runtime_on_shell(
   match sess.cloud {
     Some(cs) => {
       wire_live_cloud_sync(sess, cs, active_sub, active_session)
-      if !is_unauth && active_access.length() > 0 {
+      if !push_only && !is_unauth && active_access.length() > 0 {
         cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
       }
     }
@@ -284,7 +292,7 @@ fn start_runtime_on_shell(
   }
   start_device_identity(sess)
   // (the other accounts signed in here: each in a slot of its own, `account_slots.pion`)
-  if !is_unauth && comma.is_none() {
+  if !push_only && !is_unauth && comma.is_none() {
     open_startup_slots(sess, known_primary)
   }
   core.client_personal_loaded(fn() { client_startup_read(sess, "own_lock_ms") })
@@ -299,6 +307,13 @@ fn start_runtime_on_shell(
   }
   let attended = rt.now()
   client_startup_step(sess, "ms.attend", attended - installed)
+  if !push_only { start_foreground_sync(sess) }
+  match sess.comma { Some(provider) => start_comma_session(sess, provider); None => () }
+  client_startup_step(sess, "ms.rest", rt.now() - attended)
+  1
+}
+
+fn start_foreground_sync(sess : RuntimeSession) -> Unit {
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
   let _ = reconcile_station_autodial(sess)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
@@ -306,9 +321,39 @@ fn start_runtime_on_shell(
   // (the accounts' pictures followed from here, `asks.follow`; what changed in still.fail read now, `changelog.read`)
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
   sess.core.changelog_start()
-  match sess.comma { Some(provider) => start_comma_session(sess, provider); None => () }
-  client_startup_step(sess, "ms.rest", rt.now() - attended)
-  1
+}
+
+/// The cold core retains its connection, storage and pending notice read.
+/// Bring up the same services a normal start would, once across all slots.
+fn promote_from_push_only(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  if !dev.core.push_only || dev.stopped { return }
+  let slots = all_slots(dev)
+  for s in slots { s.core.push_only = false }
+  pool_defer_startup(dev)
+  for s in slots {
+    let sub = slot_sub(s)
+    match s.cloud {
+      Some(cs) if sub != "" && cs.token() != "" && !cs.is_events_ws_running() =>
+      cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(s, sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(s) }))
+      _ => ()
+    }
+  }
+  if dev.core.db_account_sub.is_some() { open_startup_slots(dev, dev.push_primary_known) }
+  for s in slots {
+    if physical_equal(s, dev) {
+      start_foreground_sync(s)
+    } else {
+      let _ = reconcile_station_autodial(s)
+      s.core.personal_read_soon(None)
+    }
+    // Reconcile may have reused the only transport without dialing a new one.
+    if !s.live_sync_enabled && s.autodialed.length() > 0 {
+      s.desired_live_sync = true
+      s.live_sync_enabled = true
+      s.core.start()
+    }
+  }
 }
 
 /// Capture any non-`device` sibling rows (e.g. TS Core's `vaultOauth`) from a `device/prefs` table read
@@ -468,9 +513,12 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
   sess.core.asks_follow_app(startup_own_app(sess.prefs, sess.db, cached=Some(account_prefs)))
   if !sess.core.membership.is_unauthenticated() {
     let next_ws = resolve_account_default_workspace(sess.db, sess.prefs, core_opt=Some(sess.core), ws_rows_opt=Some(ws_rows))
-    if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
-      let next_st = resolve_default_station_for_ws(sess.db, next_ws)
-      rebind_default_told(sess, next_st, next_ws)
+    if next_ws.length() > 0 && next_ws != "ws-default" {
+      if next_ws != sess.core.workspace {
+        rebind_default_told(sess, resolve_default_station_for_ws(sess.db, next_ws), next_ws)
+      } else {
+        rebind_default_if_placeholder(sess, next_ws)
+      }
     }
   }
   for other in all_slots(sess) {
@@ -483,9 +531,12 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
       other.core.asks_follow_app(startup_own_app(sess.prefs, other.db, cached=Some(other_prefs)))
       if !other.core.membership.is_unauthenticated() {
         let other_ws = resolve_account_default_workspace(other.db, sess.prefs, core_opt=Some(other.core))
-        if other_ws.length() > 0 && other_ws != "ws-default" && other_ws != other.core.workspace {
-          let other_st = resolve_default_station_for_ws(other.db, other_ws)
-          rebind_default_told(other, other_st, other_ws)
+        if other_ws.length() > 0 && other_ws != "ws-default" {
+          if other_ws != other.core.workspace {
+            rebind_default_told(other, resolve_default_station_for_ws(other.db, other_ws), other_ws)
+          } else {
+            rebind_default_if_placeholder(other, other_ws)
+          }
         }
         other.core.refresh_prefs_topic()
         reconcile_workspace_prefs_change(other)
@@ -510,10 +561,10 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
 /// Reconcile linked stations, workspace reads, feedback sync, and delayed autodial
 /// whenever effective `workspace` or `otherWorkspaces` preferences change.
 fn reconcile_workspace_prefs_change(sess : RuntimeSession) -> Unit {
-  let _ = reconcile_station_autodial(sess)
+  let _ = reconcile_station_autodial(sess, frame_alone=true)
   read_linked_workspaces(sess, only_unfetched=true)
   sess.core.feedback_sync_linked()
-  autodial_focus_moved(sess)
+  autodial_focus_moved(sess, frame_alone=true)
 }
 
 /// Sync device-level preferences (`prefs_map`) into an account DB's `account_doc("prefs")` (or `core.prefs_override`
@@ -529,6 +580,7 @@ fn sync_device_prefs_into_account_db_result(
   prefer_dev_ws_on_err : Bool = false,
   keep_foreign_ws : Bool = false,
   force_mirror_write : Bool = false,
+  defer_commit : Bool = false,
 ) -> (base_codec::Json, Bool) {
   let mut existing_unreadable = force_mirror_write
   let existing = match existing_opt {
@@ -544,7 +596,7 @@ fn sync_device_prefs_into_account_db_result(
   let base_pairs : Array[(String, base_codec::Json)] = []
   let pairs : Array[(String, base_codec::Json)] = []
   for key in prefs_map.keys() {
-    if key == "workspace" { continue }
+    if key == "workspace" || key == "classic" { continue }
     match prefs_map.get(key) {
       Some(v) => {
         base_pairs.push((key, v))
@@ -609,7 +661,11 @@ fn sync_device_prefs_into_account_db_result(
   let mut mirror_ok = !db.is_read_only() && !existing_unreadable && !ws_failed
   if mirror_ok {
     if !json_value_equal(existing, target) {
-      match store::put_account_doc(db, "prefs", base_codec::json_stringify(target)) {
+      let put_res = match (defer_commit, core_opt) {
+        (true, Some(c)) => c.put_prefs_doc_soon(target)
+        _ => store::put_device_prefs_doc(db, target)
+      }
+      match put_res {
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(_) => { mirror_ok = false }
       }
@@ -640,6 +696,7 @@ fn sync_device_prefs_into_account_db(
   force_mirror_write : Bool = false,
   ws_unreadable : Bool = false,
   prefer_dev_ws_on_err : Bool = false,
+  defer_commit : Bool = false,
 ) -> base_codec::Json {
   let (target, _) = sync_device_prefs_into_account_db_result(
     db,
@@ -652,6 +709,7 @@ fn sync_device_prefs_into_account_db(
     force_mirror_write=force_mirror_write,
     ws_unreadable=ws_unreadable,
     prefer_dev_ws_on_err=prefer_dev_ws_on_err,
+    defer_commit=defer_commit,
   )
   target
 }
@@ -682,7 +740,7 @@ fn device_prefs_map(doc : Option[base_codec::Json]) -> Map[String, base_codec::J
 
 // Fail-open device-level `connSeq` high-water mark (`device/conn_seq_floor`), aligned 1:1 with
 // TS `client/core-ts/src/core.ts:406-414` (`Effect.ignore(flushTable("auth"))`):
-// - In-process restart monotonicity (`apps/mbui/src/core/client.mbt` `min_restart_conn`) is
+// - In-process restart monotonicity (`core/client.mbt` `min_restart_conn`) is
 //   strictly guaranteed by `g_last_device_conn_seq[0]`; cold processes start with `min_restart_conn == 0`.
 // - `parse_conn_seq_raw` rejects decimals, non-positive values, and `>= MAX_SAFE_CONN_SEQ` (`Int64::MAX`),
 //   preventing wraparound overflow.
@@ -691,7 +749,7 @@ fn device_prefs_map(doc : Option[base_codec::Json]) -> Map[String, base_codec::J
 // - `device/conn_seq_floor` corrupt / decimal / out-of-range: Pion-owned file, so warn and overwrite-repair
 //   from `max(other valid high-water marks + 1, g_last_device_conn_seq + 1, now_ms * 1000L)`.
 // - Storage write failures (disk full / read-only): warn and continue fail-open with in-memory floor + wall clock.
-fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) -> Result[Int64, String] {
+fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads, epoch_ok : Array[Bool] = [false]) -> Result[Int64, String] {
   let parse_conn_read = fn(st : sync::HostStorageRead) -> Int64 {
     match st {
       sync::HostStorageRead::Found(j) => store::parse_conn_seq_raw(base_codec::json_stringify(j))
@@ -754,7 +812,19 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
   }
 
   let mut persist_err : Option[String] = None
-  let floor_doc = base_codec::json_obj([("connSeq", base_codec::json_int64(device_conn_seq))])
+  let epoch_of = fn(read : sync::HostStorageRead) -> Int64 {
+    match read {
+      sync::HostStorageRead::Found(doc) => store::parse_auth_epoch_raw(base_codec::json_stringify(doc))
+      _ => 0L
+    }
+  }
+  let db_epoch = match store::get_account_doc(db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => 0L
+  }
+  let epoch = startup_auth_epoch(epoch_of(floor_read), epoch_of(auth_read), db_epoch)
+  g_last_device_auth_epoch[0] = epoch
+  let floor_doc = auth_floor_doc(device_conn_seq, epoch)
   // Always persist (or overwrite-repair) `device/conn_seq_floor` FIRST on every startup;
   // on disk-full/read-only failure, log warning and proceed fail-open.
   match write_storage_json(sh, "device/conn_seq_floor", floor_doc) {
@@ -765,6 +835,9 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
       log_runtime_warn(err_msg)
     }
   }
+  let floor_ok = persist_err.is_none()
+  let db_ok = db.temporary || (!db.is_read_only() && (db_epoch == epoch || write_auth_epoch(db, epoch)))
+  epoch_ok[0] = floor_ok && db_ok && epoch <= store::MAX_PERSISTED_CONN_SEQ
   // When `device/auth` is writable (`Absent` or `Found(Obj)`), merge-write `device/auth`
   // preserving all sibling fields (such as TS `capRev:*`); when `device/auth` is unreadable/corrupt
   // or non-object, preserve `device/auth` byte-for-byte untouched and continue using `device/conn_seq_floor`.
@@ -783,10 +856,11 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
       let merged_auth_fields : Array[(String, base_codec::Json)] = []
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
-        if k != "connSeq" {
+        if k != "connSeq" && k != "authEpoch" {
           merged_auth_fields.push((k, v))
         }
       }
+      merged_auth_fields.push(("authEpoch", base_codec::json_int64(epoch)))
       merged_auth_fields.push(("connSeq", base_codec::json_int64(device_conn_seq)))
       match write_storage_json(sh, "device/auth", base_codec::json_obj(merged_auth_fields)) {
         Ok(_) => ()
@@ -966,6 +1040,7 @@ fn save_primary_device_prefs(
       let mut wrote_ws = false
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
+        if k == "classic" { continue }
         if k == "workspace" && !ws_explicit && prev_dev_ws.length() > 0 {
           let kept = base_codec::json_str(prev_dev_ws)
           prefs_map.set(k, kept)
@@ -1086,7 +1161,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
-  core.set_event_sink(bus_sink)
+  install_bus_sinks(core, sess.router_typed)
   // (what the runtime answers itself made again with the router's each minute: `chat`, `stations`)
   core.set_minute_own(
     fn() -> Bool { runtime_ticks_shown(sess) },
@@ -1399,5 +1474,26 @@ fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql, cac
   match client {
     Some(c) => c.length() == 0
     None => from_db().length() == 0
+  }
+}
+
+fn startup_auth_epoch(floor : Int64, auth : Int64, db : Int64) -> Int64 {
+  let last = g_last_device_auth_epoch[0]
+  if floor > 0L && floor >= auth && floor >= db && floor >= last { return floor }
+  let mut high = last
+  for n in [floor, auth, db] {
+    if n > high { high = n }
+  }
+  store::next_monotonic_conn_seq(high, now_ms=pion_core_wall_now_ms(), floor=last)
+}
+
+fn auth_floor_doc(conn : Int64, epoch : Int64) -> base_codec::Json {
+  base_codec::json_obj([("connSeq", base_codec::json_int64(conn)), ("authEpoch", base_codec::json_int64(epoch))])
+}
+
+fn write_auth_epoch(db : sql::Sql, epoch : Int64) -> Bool {
+  match store::put_account_doc(db, "auth_epoch", epoch.to_string()) {
+    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Err(_) => false
   }
 }

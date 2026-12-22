@@ -39,14 +39,14 @@ struct BrowserScreenAsked {
 }
 
 fn BrowserScreenAsked::run(self : BrowserScreenAsked) -> Unit {
+  if self.ask.viewer.read_only() {
+    let rep = said(403,"read-only")
+    self.ask.answer(rep.status,"application/json",rep.body)
+    return
+  }
   let doc = self.ask.json()
   if self.path == "/screens/browser" {
     if let Some(from_val) = base_codec::json_get(doc,"from") {
-      if self.ask.viewer.read_only() {
-        let rep = said(403,"read-only")
-        self.ask.answer(rep.status,"application/json",rep.body)
-        return
-      }
       let from_id = match from_val {
         Str(s) if s.trim() != "" => s.trim()
         _ => {

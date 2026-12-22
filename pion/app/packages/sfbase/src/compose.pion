@@ -53,12 +53,6 @@ enum CoreSync {
 }
 
 ///|
-enum TakeExpect {
-  Rev(String, Double)
-  Manifest(String)
-}
-
-///|
 struct WritingState {
   field : ui::Field
   text : signals::Signal[String]
@@ -84,12 +78,9 @@ struct WritingState {
   mut probe_in_flight : Bool
   mut draft_id : String
   mut content_rev : Double
-  mut encoding : Int
-  mut legacy_unedited : Bool
   mut local_content_seq : Int
   mut in_flight_text : Int
-  mut on_text_settled : Option[() -> Unit]
-  mut take_expect : Option[TakeExpect]
+  mut on_non_text_settled : Option[() -> Unit]
 }
 
 ///|
@@ -282,82 +273,92 @@ fn writing_cached(src : Source, key : String) -> Writing {
       writing_cache.v[i].value
     }
     Option::None => {
-      let state : WritingState = WritingState::{
-        field: ui::Field::new(),
-        text: signals::signal("", same=fn(a, b) { a == b }),
-        quotes: signals::signal([], same=fn(a, b) { a == b }),
-        files: signals::signal([], same=fn(a, b) { a == b }),
-        focus: signals::signal("", same=fn(a, b) { a == b }),
-        starting: signals::signal(false),
-        error: signals::signal("", same=fn(a, b) { a == b }),
-        ready: signals::signal(false),
-        uploading: signals::signal(false),
-        pending: signals::signal(0),
-        acked: 0.0,
-        acked_draft_id: "",
-        acked_content_rev: -1.0,
-        seen_rev: -1.0,
-        adopted: -1,
-        generation: -1,
-        composing_base: Option::None,
-        moves_by_user: false,
-        seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
-        core_sync: .Synced,
-        pending_before_adopt: Option::None,
-        probe_in_flight: false,
-        draft_id: "",
-        content_rev: -1.0,
-        encoding: 1,
-        legacy_unedited: false,
-        local_content_seq: 0,
-        in_flight_text: 0,
-        on_text_settled: Option::None,
-        take_expect: Option::None,
-      }
-      let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-      // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
-      // field's words followed for what the core reads of them, and the core's composer topic adopted)
-      let following = signals::held_while_read(fn() {
-        // (what the core reads of its field's words: its marks, its `@` words, refs.mbt; its `/` skills, skills.mbt)
-        refs_follow(src, key, state.field)
-        skills_follow(key, state.field)
-        signals::effect(fn() {
-          let t = topic.get()
-          state.pending.get() |> ignore
-          let composing = state.field.composing()
+      // A cached draft outlives the view that first creates it, so its core topic wrapper,
+      // following node, and field computeds must not hang on the caller's lexical owner.
+      // `untracked` clears `active_sub` without blocking `lexical_owner_id`, whereas
+      // `Watch::read` blocks it; stopping the temporary watch immediately leaves no link.
+      let w : Writing = signals::untracked(fn() {
+        let ww = signals::watch_events(fn(_) {})
+        let made : Writing = ww.read(fn() {
           signals::untracked(fn() {
-            let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-            match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
-              Some(flush_words) => {
-                for cached in writing_cache.v {
-                  if physical_equal(cached.value.state, state) {
-                    writing_text(src, cached.value, flush_words)
-                    break
+            let state : WritingState = WritingState::{
+              field: ui::Field::new(),
+              text: signals::signal("", same=fn(a, b) { a == b }),
+              quotes: signals::signal([], same=fn(a, b) { a == b }),
+              files: signals::signal([], same=fn(a, b) { a == b }),
+              focus: signals::signal("", same=fn(a, b) { a == b }),
+              starting: signals::signal(false),
+              error: signals::signal("", same=fn(a, b) { a == b }),
+              ready: signals::signal(false),
+              uploading: signals::signal(false),
+              pending: signals::signal(0),
+              acked: 0.0,
+              acked_draft_id: "",
+              acked_content_rev: -1.0,
+              seen_rev: -1.0,
+              adopted: -1,
+              generation: -1,
+              composing_base: Option::None,
+              moves_by_user: false,
+              seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
+              core_sync: .Synced,
+              pending_before_adopt: Option::None,
+              probe_in_flight: false,
+              draft_id: "",
+              content_rev: -1.0,
+              local_content_seq: 0,
+              in_flight_text: 0,
+              on_non_text_settled: Option::None,
+            }
+            let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
+            // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
+            // field's words followed for what the core reads of them, and the core's composer topic adopted)
+            let following = signals::held_while_read(fn() {
+              // (what the core reads of its field's words: its marks, its `@` words, refs.mbt; its `/` skills, skills.mbt)
+              refs_follow(src, key, state.field)
+              skills_follow(key, state.field)
+              signals::effect(fn() {
+                let t = topic.get()
+                state.pending.get() |> ignore
+                let composing = state.field.composing()
+                signals::untracked(fn() {
+                  let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
+                  match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
+                    Some(flush_words) => {
+                      for cached in writing_cache.v {
+                        if physical_equal(cached.value.state, state) {
+                          writing_text(src, cached.value, flush_words)
+                          break
+                        }
+                      }
+                    }
+                    Option::None => ()
                   }
-                }
-              }
-              Option::None => ()
+                })
+              }, loc="src/sfbase/compose.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/compose.pion@stillfail")
+            Writing::{
+              key: key,
+              field: state.field,
+              text: writing_value(state.text, following, fn(a, b) { a == b }),
+              quotes: writing_value(state.quotes, following, fn(a, b) { a == b }),
+              files: writing_value(state.files, following, fn(a, b) { a == b }),
+              focus: writing_value(state.focus, following, fn(a, b) { a == b }),
+              starting: writing_value(state.starting, following, fn(a, b) { a == b }),
+              error: writing_value(state.error, following, fn(a, b) { a == b }),
+              ready: writing_value(state.ready, following, fn(a, b) { a == b }),
+              uploading: writing_value(state.uploading, following, fn(a, b) { a == b }),
+              pending: state.pending,
+              state: state,
+              following: following,
+              taken: Option::None,
             }
           })
-        }, loc="src/sfbase/compose.pion@stillfail")
-        |> ignore
-      }, loc="src/sfbase/compose.pion@stillfail")
-      let w : Writing = Writing::{
-        key: key,
-        field: state.field,
-        text: writing_value(state.text, following, fn(a, b) { a == b }),
-        quotes: writing_value(state.quotes, following, fn(a, b) { a == b }),
-        files: writing_value(state.files, following, fn(a, b) { a == b }),
-        focus: writing_value(state.focus, following, fn(a, b) { a == b }),
-        starting: writing_value(state.starting, following, fn(a, b) { a == b }),
-        error: writing_value(state.error, following, fn(a, b) { a == b }),
-        ready: writing_value(state.ready, following, fn(a, b) { a == b }),
-        uploading: writing_value(state.uploading, following, fn(a, b) { a == b }),
-        pending: state.pending,
-        state: state,
-        following: following,
-        taken: Option::None,
-      }
+        })
+        ww.stop()
+        made
+      })
       writing_cache.v.push(WritingCached::{ source: src, key: key, value: w, used: writing_cache_tick.v })
       writings.set(key, w)
       writing_cache_trim(w)
@@ -424,6 +425,7 @@ pub fn writing(src : Source, key : String) -> Writing {
 /// The core's value shown, unless the page has done something it has not answered yet; its own words (a new `rev`:
 /// read back, taken, put back, carried on) into the field.
 fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Option[String] {
+  let d_id = settings::text(v, "draftId")
   if w.generation != generation {
     // A restarting client keeps the old value visible until the new core answers. Do not count that old revision as
     // the new core's: its first value can have the same revision but different contents.
@@ -432,6 +434,8 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     }
     // A new core has its own composer version and revision sequence.
     w.generation = generation
+    w.draft_id = ""
+    w.content_rev = -1.0
     w.acked = 0.0
     w.acked_draft_id = ""
     w.acked_content_rev = -1.0
@@ -444,7 +448,6 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     w.adopted = -1
   }
   guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  let d_id = settings::text(v, "draftId")
   if w.core_sync != .Synced || w.pending.get() > 0 || settings::number(v, "version") < w.acked ||
   (d_id != "" && d_id == w.acked_draft_id && settings::number(v, "contentRev") < w.acked_content_rev) ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
@@ -498,11 +501,6 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     }
     _ => ()
   }
-  let enc = match settings::field(v, "encoding") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => 1
-  }
-  w.encoding = enc
   let rev = settings::number(v, "rev")
   if rev != w.seen_rev || content_moved || (!composing && w.composing_base is Some(_)) {
     let words = settings::text(v, "text")
@@ -524,7 +522,6 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
           w.moves_by_user = false
         }
         w.text.set(words)
-        w.legacy_unedited = enc == 0 && words != ""
         // (the field shows a message of its history meanwhile: the draft's words go back in it as it comes back)
         if field_ser != words && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
           refs_apply_serialized(key, w.field, words) |> ignore
@@ -557,9 +554,7 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
 ///|
 /// A write's answer: the version and the draft's `(draftId, contentRev)` it left. A text write advances contentRev
 /// without advancing version. Its reply may precede the topic, so dropping the last pending call must not admit the
-/// empty snapshot after a take. What a send expects the core to take (`take_expect`, outside.pion) is the draft as the
-/// last answered write left it: every `composer.*` write answers it, so it never waits on the topic to catch up (sent
-/// before that came, it expected a revision the core had passed: `draft_changed`).
+/// empty snapshot after a take. These watermarks order snapshots across windows and never hold up a send.
 fn writing_ack(w : WritingState, a : codec::Json) -> Unit {
   let version = settings::number(Some(a), "version")
   if version > w.acked { w.acked = version }
@@ -578,8 +573,7 @@ fn writing_ack(w : WritingState, a : codec::Json) -> Unit {
 ///|
 /// Whether write answer `a` follows on from what the page has of the draft: what it says the draft was at before it
 /// (`prevDraftId`, `prevContentRev`) is the page's `draft_id` and `content_rev`. Where another window wrote between, its
-/// words not shown here, it does not: the page keeps what it had, a send expecting that is refused and the draft's
-/// topic brings those words in (writing_adopt). A core that does not say follows on.
+/// words arrive with the next topic. Older cores omit these fields.
 fn writing_follows(w : WritingState, a : codec::Json) -> Bool {
   let prev_id = settings::text(Some(a), "prevDraftId")
   if prev_id == "" {
@@ -604,9 +598,9 @@ fn writing_act(src : Source, w : Writing, what : String, params : collections::O
     toast_later(read_only_words)
     return
   }
-  if what == "text" || what == "add" || what == "remove" || what == "mode" || what == "quote" || what == "comment" || what == "unquote" || what == "append" {
+  if what == "text" || what == "add" || what == "attach" || what == "remove" || what == "mode" || what == "quote" || what == "comment" || what == "unquote" || what == "append" {
     w.state.local_content_seq += 1
-    w.state.on_text_settled = Option::None
+    w.state.on_non_text_settled = Option::None
   }
   signals::start_batch()
   // (the act told whole inside its transition: what reads the draft is marked by it there, not first by `pending`)
@@ -639,9 +633,8 @@ fn writing_act(src : Source, w : Writing, what : String, params : collections::O
       Ok(a) => writing_ack(w.state, if what == "carry" { carried_from(a) } else { a })
       Err(e) => {
         w.state.adopted = -1
-        // (a send waiting on it goes no further: the draft is not what the page shows it as, which the core's says)
-        if w.state.on_text_settled is Some(_) {
-          w.state.on_text_settled = Option::None
+        if w.state.on_non_text_settled is Some(_) {
+          w.state.on_non_text_settled = Option::None
           let said = settings::text(Some(e), "message")
           settle_err = Some(if said != "" { said } else { sf::t("web-main.outside.changed") })
         }
@@ -649,23 +642,17 @@ fn writing_act(src : Source, w : Writing, what : String, params : collections::O
     }
     w.pending.set(w.pending.get() - 1)
     done(r)
-    // (a send waiting on the draft's writes (send_sharing's): once the last of them is answered, whatever it was)
-    if w.state.in_flight_text == 0 && w.pending.untracked() == 0 {
-      after_batch = w.state.on_text_settled
-      w.state.on_text_settled = Option::None
+    // Let the previous take dispatch its message before the next take replaces the saved draft.
+    if w.pending.untracked() <= w.state.in_flight_text {
+      after_batch = w.state.on_non_text_settled
+      w.state.on_non_text_settled = Option::None
     }
     signals::end_batch()
-    match settle_err {
-      Some(msg) => {
-        writing_probe_draft(src, w)
-        toast_later(msg)
-      }
-      Option::None => ()
+    if settle_err is Some(msg) {
+      writing_probe_draft(src, w)
+      toast_later(msg)
     }
-    match after_batch {
-      Some(cb) => cb()
-      Option::None => ()
-    }
+    if after_batch is Some(cb) { cb() }
   }
   // (the answer to a person's act on the draft (`moves`): what it settles of that act is the act's, on its way)
   let answered = fn(r : Result[codec::Json, codec::Json]) {
@@ -723,6 +710,11 @@ fn writing_probe_draft(src : Source, w : Writing) -> Unit {
 }
 
 ///|
+pub fn writing_attach(src : Source, w : Writing, files : Array[codec::Json]) -> Unit {
+  writing_act(src, w, "attach", collections::ordered_map_from_array([("files", codec::Json::Array(files))]))
+}
+
+///|
 /// Text writes may still be pending when a board saves the field itself.
 pub fn Writing::pending_text(self : Writing) -> Int {
   self.state.in_flight_text
@@ -746,8 +738,6 @@ pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
     return
   }
   let was_need_text = w.state.core_sync == .NeedText
-  w.state.legacy_unedited = false
-  w.state.encoding = 1
   signals::start_batch()
   w.state.text.set(words)
   w.state.in_flight_text += 1
@@ -1266,9 +1256,6 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 /// an already-completed restore.
 pub fn writing_take(src : Source, w : Writing, station? : String, words? : String, on_error? : (String) -> Unit, done : (Option[codec::Json]) -> Unit) -> Unit {
   let station = match station { Some(x) => x, None => "" }
-  // (what this send was armed to expect is its alone: a send that stops here leaves none for the next)
-  let mut expect = w.state.take_expect
-  w.state.take_expect = Option::None
   if writing_waiting(src, w) {
     writing_probe_draft(src, w)
     done(Option::None)
@@ -1347,92 +1334,13 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
     }
     done(Option::None)
   }
-  let do_take = fn(clear_ui : Bool) {
-    match expect {
-      Some(TakeExpect::Rev(did, rev)) => {
-        params.set("draftId", codec::Json::String(did))
-        params.set("contentRev", codec::Json::Number(rev, Option::None))
-      }
-      Some(TakeExpect::Manifest(did)) => {
-        if did != "" { params.set("draftId", codec::Json::String(did)) }
-        if !kept_words { params.set("expectedText", codec::Json::String(snap.0)) }
-        params.set("expectedFiles", codec::Json::Array(collections::arr_map(snap.2, fn(f) {
-          let item = collections::ordered_map_from_array([("id", codec::Json::String(settings::text(Some(f), "id")))])
-          let mode = settings::text(settings::field(Some(f), "ref"), "mode")
-          if mode != "" { item.set("mode", codec::Json::String(mode)) }
-          codec::Json::Object(item)
-        })))
-        params.set("expectedQuotes", codec::Json::Array(collections::arr_map(snap.1, fn(q) {
-          let item = collections::ordered_map_from_array([
-            ("id", codec::Json::String(settings::text(Some(q), "id"))),
-            ("comment", codec::Json::String(settings::text(Some(q), "comment"))),
-          ])
-          let own = settings::text(settings::field(Some(q), "own"), "id")
-          if own != "" { item.set("ownId", codec::Json::String(own)) }
-          codec::Json::Object(item)
-        })))
-      }
-      Option::None => ()
-    }
-    writing_act(src, w, "take", params, show=if clear_ui { clear_local } else { fn(_) { } }, done=fn(r) {
+  let do_take = fn() {
+    writing_act(src, w, "take", params, show=clear_local, done=fn(r) {
       match r {
         Ok(v) => done(Some(v))
-        Err(e) => fail_take(take_refused(src, w, e), .Synced, true)
+        Err(e) => fail_take(settings::text(Some(e), "message"), .Synced, true)
       }
     })
-  }
-  let run_take = fn() {
-    if !kept_words && w.state.legacy_unedited && w.state.draft_id != "" && w.state.content_rev >= 0.0 {
-      if src.read_only {
-        toast_later(read_only_words)
-        done(Option::None)
-        return
-      }
-      let mig_text = {
-        let cur = refs_serialized(w.key, w.field)
-        if cur != "" { cur } else { snap.0 }
-      }
-      let mig_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-        ("key", codec::Json::String(w.key)),
-        ("text", codec::Json::String(mig_text)),
-        ("encoding", codec::Json::Number(1.0, Option::None)),
-        ("ifDraftId", codec::Json::String(w.state.draft_id)),
-        ("ifContentRev", codec::Json::Number(w.state.content_rev, Option::None)),
-        ("ifLegacy", codec::Json::True),
-      ])
-      signals::start_batch()
-      w.pending.set(w.pending.get() + 1)
-      clear_local(w)
-      signals::end_batch()
-      (src.call)("composer.text", codec::Json::Object(mig_params), fn(mr) {
-        match mr {
-          Ok(mv) => {
-            signals::start_batch()
-            writing_ack(w.state, mv)
-            w.state.legacy_unedited = false
-            w.state.encoding = 1
-            match settings::field(Some(mv), "contentRev") {
-              Some(codec::Json::Number(cr, _)) => {
-                w.state.content_rev = cr
-                expect = Some(TakeExpect::Rev(w.state.draft_id, cr))
-              }
-              _ => ()
-            }
-            do_take(false)
-            w.pending.set(w.pending.get() - 1)
-            signals::end_batch()
-          }
-          Err(e) => {
-            signals::start_batch()
-            w.pending.set(w.pending.get() - 1)
-            fail_take(take_refused(src, w, e), .Synced, true)
-            signals::end_batch()
-          }
-        }
-      })
-    } else {
-      do_take(true)
-    }
   }
   if w.state.core_sync != .Synced {
     if src.read_only {
@@ -1445,28 +1353,6 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
     w.pending.set(w.pending.get() + 1)
     clear_local(w)
     signals::end_batch()
-    // (each step of it a write of the draft: the take then expects what the last one left, as legacy_unedited's
-    // does, never what was armed before it, and whether a send armed it or not: a write landing between the last
-    // step and the take (another window's) is refused, never taken unseen)
-    // The first step's answer is taken whole (the draft is out of step: what it was before is no one's); each one after
-    // only where it follows on from the step before it (`prev*`), else the take expects what was, and is refused.
-    let resynced = fn(v : codec::Json, first : Bool) {
-      writing_ack(w.state, v)
-      let id = settings::text(Some(v), "draftId")
-      let prev = settings::text(Some(v), "prevDraftId")
-      let follows = first || prev == "" || match expect {
-        Some(TakeExpect::Rev(did, rev)) => prev == did && settings::number(Some(v), "prevContentRev") == rev
-        _ => false
-      }
-      match settings::field(Some(v), "contentRev") {
-        Some(codec::Json::Number(rev, _)) if id != "" && follows => {
-          w.state.draft_id = id
-          w.state.content_rev = rev
-          expect = Some(TakeExpect::Rev(id, rev))
-        }
-        _ => ()
-      }
-    }
     let finish_sync = fn(ok : Result[Unit, String], err_sync : CoreSync, keep_attachments : Bool) {
       match ok {
         Ok(_) => {
@@ -1474,7 +1360,7 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
           // `writing_adopt` never flashes the restored text back into the cleared input field.
           signals::start_batch()
           set_core_sync_for_key(w, CoreSync::Synced)
-          do_take(true)
+          do_take()
           w.pending.set(w.pending.get() - 1)
           signals::end_batch()
         }
@@ -1486,22 +1372,15 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
         }
       }
     }
-    let sync_text_then_take = fn(first : Bool) {
+    let sync_text_then_take = fn() {
       if snap.0 != "" {
         let text_params = collections::ordered_map_from_array([("key", codec::Json::String(w.key)), ("text", codec::Json::String(snap.0)), ("encoding", codec::Json::Number(1.0, Option::None))])
-        // (after the restore: only over what it left, never over another window's words written since)
-        if !first && expect is Some(TakeExpect::Rev(expect_draft_id, expect_content_rev)) {
-          text_params.set("ifDraftId", codec::Json::String(expect_draft_id))
-          text_params.set("ifContentRev", codec::Json::Number(expect_content_rev, Option::None))
-        }
         (src.call)("composer.text", codec::Json::Object(text_params), fn(tr) {
           match tr {
             Ok(tv) => {
-              resynced(tv, first)
+              writing_ack(w.state, tv)
               finish_sync(Ok(()), .Synced, true)
             }
-            // (written meanwhile: in step with the core as it is now, what it holds shown, nothing written over it)
-            Err(e) if settings::text(Some(e), "code") == "draft_changed" => finish_sync(Err(take_refused(src, w, e)), .Synced, true)
             Err(e) => finish_sync(Err(settings::text(Some(e), "message")), .NeedText, true)
           }
         })
@@ -1526,35 +1405,19 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
             } else {
               // Core now holds the restored attachments/quotes; advance monotonically to `NeedText`
               // so a failure in `composer.text` never re-runs `composer.restore` on the next retry.
-              resynced(v, true)
+              writing_ack(w.state, v)
               set_core_sync_for_key(w, .NeedText)
-              sync_text_then_take(false)
+              sync_text_then_take()
             }
           }
         },
       )
-      .NeedText => sync_text_then_take(true)
+      .NeedText => sync_text_then_take()
       .Synced => finish_sync(Ok(()), .Synced, true)
     }
   } else {
-    run_take()
+    do_take()
   }
-}
-
-///|
-/// What is said of `composer.take`'s refusal `e`: where the draft moved past what the send expected (`draft_changed`:
-/// written since in another window, or a revision this page had not been answered yet), the draft read again from
-/// the core (its topic taken again, as legacy_unedited's refusal does) and the person told in their words to look
-/// and send again, so the next send expects what the core has; else the core's own words.
-fn take_refused(src : Source, w : Writing, e : codec::Json) -> String {
-  if settings::text(Some(e), "code") != "draft_changed" {
-    return settings::text(Some(e), "message")
-  }
-  // A failed text write leaves the same revision. Read its words again after local restore.
-  w.state.adopted = -1
-  w.state.seen_rev = -1.0
-  writing_probe_draft(src, w)
-  sf::t("web-main.outside.changed")
 }
 
 ///|

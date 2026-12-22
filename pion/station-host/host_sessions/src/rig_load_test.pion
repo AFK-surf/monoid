@@ -31,3 +31,39 @@ test "rig_heard_load: what a rig last said of its load, an object alone" {
   rgl_must(rig_heard_load(rgl_j("{\"load\":[1]}")).is_none(), "an array")
   rgl_must(rig_heard_load(rgl_j("{\"rig\":{\"load\":{\"os\":\"x\"}}}")).is_none(), "the top level's alone, not the rig's")
 }
+
+test "station_use resolves managed stations before personal approvals" {
+  let roster = rgl_j("{\"rigs\":[{\"id\":\"a\",\"name\":\"Build\",\"managed\":\"org\",\"pool_id\":\"p1\",\"vault_allow\":false},{\"id\":\"b\",\"managed\":\"org\",\"vault_allow\":true},{\"id\":\"c\"}]}")
+  for id in ["build", "b"] {
+    let tasks = match org_station_use(roster, id, None, false) { Some(j) => j; None => panic("missing task guidance") }
+    rgl_must(base_codec::json_stringify(tasks).contains("station_task") && !(prop(tasks, "isError") is Bool(true)), "preauthorized tasks")
+  }
+  for id in ["a", "b"] {
+    let dev = match org_station_use(roster, id, Some("screen"), false) { Some(j) => j; None => panic("missing device guidance") }
+    rgl_must(!(prop(dev, "isError") is Bool(true)), "preauthorized devices")
+    let done = match org_station_use(roster, id, Some("screen"), true) { Some(j) => j; None => panic("missing release guidance") }
+    rgl_must(base_codec::json_stringify(done).contains("no personal release"), "no release")
+  }
+  rgl_must(org_station_use(roster, "c", None, false).is_none(), "personal approval unchanged")
+}
+
+test "scan completion uses both the saved viewer and current organization policy" {
+  let viewer = rgl_j("{\"role\":\"owner\",\"workspace\":\"w\"}")
+  let local = Some(rgl_j("{}"))
+  let a = scan_viewer_of(viewer, local)
+  let b = scan_viewer_of(viewer, Some(rgl_j("{\"org\":{\"managed\":true}}")))
+  let c = scan_viewer_of(rgl_j("{\"role\":\"owner\",\"managedByOrg\":true}"), local)
+  rgl_must(a.manages() && !b.manages() && !c.manages() && !scan_viewer_of(viewer, None).manages(), "scan authority")
+  let agent = rgl_j("{\"role\":\"owner\",\"workspace\":\"w\",\"managedByOrg\":true,\"orgMode\":\"agent\"}")
+  let d = scan_viewer_of(agent, Some(rgl_j("{\"org\":{\"managed\":true,\"mode\":\"agent\"}}")))
+  rgl_must(d.manages() && !d.manages_station(), "agent scan")
+  let crossed = scan_viewer_of(viewer, Some(rgl_j("{\"org\":{\"managed\":true,\"mode\":\"agent\"}}")))
+  rgl_must(crossed.managed_by_org && !crossed.manages() && !crossed.manages_station(), "no manager rights across a claim")
+  rgl_must(!scan_viewer_of(agent, Some(rgl_j("{\"org\":{\"managed\":true,\"mode\":\"compute\"}}"))).manages(), "compute scan")
+  rgl_must(profile_projection_key(Some(d)) != profile_projection_key(Some(b)), "agent profile rights")
+  rgl_must(member_overview_projection(d, "en") != member_overview_projection(b, "en"), "agent overview rights")
+  rgl_must(overview_key(d, "en") != overview_key(b, "en"), "agent overview replay")
+  rgl_must(profile_projection_key(Some(a)) != profile_projection_key(Some(b)), "profile rights")
+  rgl_must(member_overview_projection(a, "en") != member_overview_projection(b, "en"), "overview rights")
+  rgl_must(overview_key(a, "en") != overview_key(b, "en"), "overview replay")
+}

@@ -54,7 +54,7 @@ fn ProfileDoor::profile_login_page(self : ProfileDoor, w : World, id : String, a
     _ => return Some(said(409,words.tr("station.loginPage.noBrowser",[])))
   }
   let request = host_connects::LoginPageAsk::{
-    id,generation:p.event_id,workspace:ask.viewer.workspace,home:p.home,url:profile_opened_url(p),life:p.page,pool:false,pool_port:None,own:login_page_own(p.home,if p.fresh { base_codec::json_null() } else { profile_entry_json(w,self.data,id) }),
+    id,generation:p.event_id,workspace:ask.viewer.workspace,home:p.home,url:profile_opened_url(p),life:p.page,pool:false,pool_port:None,own:login_page_own(p.home,if p.fresh { base_codec::json_null() } else { profile_entry_json(w,self.data,id) }),egress_source_ip:None,egress_dns:None,egress_proxy_url:None,egress_timezone:None,egress_lang:None,egress_expected_ip:None,egress_strict:false,
   }
   if request.url == "" { return Some(said(409,words.tr("station.loginPage.nothing",[]))) }
   if let Some(st) = self.logins.interactive.get(id) {

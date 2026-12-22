@@ -7,6 +7,7 @@ import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
+import "host_shim"
 
 // Wave 3 Part 2 parity tests for:
 // - station/test/mb-reader-timeline.test.ts (Test 1: Claude/Codex chain, zstd .jsonl.zst, partial line, growth/rewrite, back/fresh/unwritten/missing + Test 2: Feishu/Slack agent_identity enrichment)
@@ -22,7 +23,8 @@ fn mb_tl_zstd(client : builders_core::ShellClient, raw : Bytes) -> Bytes {
   }
 }
 
-test "mb-reader-timeline full: Claude/Codex code-mode chain, .jsonl.zst archive, partial line growth/rewrite, and Feishu/Slack agent_identity enrichment" {
+test "mb-reader-timeline full: Claude/Codex code-mode chain, .jsonl.zst archive, partial line growth/rewrite, and Feishu/Slack agent_identity enrichment" (w : World) {
+  host_shim::set_world(w)
   let data = mb_c_tmp_dir("mb2-timeline")
   mb_p2_put(data + "/config.json", "{\"profiles\":[{\"id\":\"own\",\"home\":\"homes/own\"}]}")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -228,7 +230,8 @@ test "mb-reader-timeline full: Claude/Codex code-mode chain, .jsonl.zst archive,
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "mb-reader-outflow-chats & mb-reader-shared-chats exact: ansCard/closedCard/ansNeed/ansSysCard states and letters preserve lastActiveAt" {
+test "mb-reader-outflow-chats & mb-reader-shared-chats exact: ansCard/closedCard/ansNeed/ansSysCard states and letters preserve lastActiveAt" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-outflow-shared-exact")
   mb_c_write(dir + "/config.json", "{\"connects\":[]}")
@@ -293,7 +296,8 @@ test "mb-reader-outflow-chats & mb-reader-shared-chats exact: ansCard/closedCard
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "mb-reader WAL 4-step checkpoint: >=1500 pages, idempotent empty, held back by concurrent reader, then released" {
+test "mb-reader WAL 4-step checkpoint: >=1500 pages, idempotent empty, held back by concurrent reader, then released" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("mb2-wal-4step")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }

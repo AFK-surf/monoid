@@ -86,20 +86,22 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  let drop_gone : Array[(String, String)] = []
   for x in gone {
     let (key, m) = x
     pc_push_new(left.keys, left.keys_seen, key)
-    match store::pc_drop_member(b, m.address, m.pid) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    drop_gone.push((m.address, m.pid))
+  }
+  match store::pc_drop_members_batch(b, drop_gone) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
   // A profile can return through a station or share. Read its old place only after the removals.
   match self.pc_place(b, ws, roster, plain, Map::new(), left) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  match self.pc_regroup_step(b, ws, roster, left) {
+  match self.pc_regroup_step(b, ws, roster, left, fresh=t.sums) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(left)
   }
@@ -107,7 +109,15 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
 
 /// A turn's budget of what making `left` has to do, in `b`: shares placed, then, once every share is, accounts counted
 /// again, `PC_REGROUP_KEYS` of them together. Answers the accounts it touched or counted (said to the list whole).
-fn ClientCore::pc_regroup_step(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, left : PcRegroupLeft) -> sql::SqlResult[Array[String]] {
+/// `fresh`: the profiles' sums this turn's reading wrote, by station (`PcTouched.sums`), none in a turn that read none.
+fn ClientCore::pc_regroup_step(
+  self : ClientCore,
+  b : sql::Burst,
+  ws : String,
+  roster : PcRoster,
+  left : PcRegroupLeft,
+  fresh : Map[String, Map[String, (base_codec::Json, String)]] = Map::new(),
+) -> sql::SqlResult[Array[String]] {
   let from = left.keys.length()
   let counted_from = left.keys_at
   let shares : Array[String] = []
@@ -127,7 +137,7 @@ fn ClientCore::pc_regroup_step(self : ClientCore, b : sql::Burst, ws : String, r
       keys.push(left.keys[left.keys_at])
       left.keys_at = left.keys_at + 1
     }
-    match self.pc_count_again(b, ws, roster, keys, left.heads, left.allowed) {
+    match self.pc_count_again(b, ws, roster, keys, left.heads, left.allowed, fresh) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -211,6 +221,7 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
   }
   let seen : Map[String, Bool] = Map::new()
   let member_batch = store::PcBatch::new()
+  let drop_members : Array[(String, String)] = []
   for r in rs {
     let was = previous.get(pc_row_key(r.address, r.pid))
     match was {
@@ -255,12 +266,13 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
         }
       }
       None => if was.is_some() {
-        match store::pc_drop_member(b, r.address, r.pid) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        drop_members.push((r.address, r.pid))
       }
     }
+  }
+  match store::pc_drop_members_batch(b, drop_members) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
   match member_batch.flush(b) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -270,13 +282,24 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
 
 /// Accounts `keys` of workspace `ws` counted again, in `b`, of their members as kept now (`pc_account_again`): what a
 /// making placed counted, a slice a turn. `heads`: the stations' heads read so far; `allowed`: the lists of whom their
-/// shares allow this making wrote (any other read, a batch at a time).
-fn ClientCore::pc_count_again(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, keys : Array[String], heads : Map[String, PcStationHead], allowed : Map[String, Array[String]]) -> sql::SqlResult[Unit] {
+/// shares allow this making wrote (any other read, a batch at a time); `fresh`: the sums this turn's reading wrote.
+/// Their members, ranks and stations' heads are read a batch for all (`pc_members_of_keys`, `pc_ranks_of_keys`,
+/// `pc_heads_ahead`), their twins and ranks written a batch for all, never a statement an account.
+fn ClientCore::pc_count_again(
+  self : ClientCore,
+  b : sql::Burst,
+  ws : String,
+  roster : PcRoster,
+  keys : Array[String],
+  heads : Map[String, PcStationHead],
+  allowed : Map[String, Array[String]],
+  fresh : Map[String, Map[String, (base_codec::Json, String)]],
+) -> sql::SqlResult[Unit] {
   if keys.length() == 0 {
     return sql::SqlResult::Ok(())
   }
   // Each member belongs to one key. Updating its twin count cannot affect any other group.
-  let members = match store::pc_members_sums_of_keys(self.db, ws, keys) {
+  let members = match self.pc_members_sums(ws, keys, fresh) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(x) => x
   }
@@ -284,18 +307,27 @@ fn ClientCore::pc_count_again(self : ClientCore, b : sql::Burst, ws : String, ro
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(x) => x
   }
+  let ranks = match store::pc_ranks_of_keys(self.db, ws, keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(x) => x
+  }
   // (every member of the accounts counted again whose profile moved since it was parsed, parsed ahead in a read of their
-  // JSON a batch: `pc_account_list` then reads none of them one at a time)
+  // JSON a batch: `pc_account_list` then reads none of them one at a time; and their stations' heads not read yet)
   let members_ahead : Array[(String, String, String)] = []
+  let stations : Array[String] = []
   for k in keys {
     match members.get(k) {
-      Some(group) =>
-      if group.sums.length() == group.members.length() {
-        for i in 0..<group.members.length() {
-          let m = group.members[i]
-          match group.sums[i] {
-            Some(sum) => if roster.by_address.contains(m.address) { members_ahead.push((m.address, m.pid, sum)) }
-            None => ()
+      Some(group) => {
+        for m in group.members {
+          stations.push(m.address)
+        }
+        if group.sums.length() == group.members.length() {
+          for i in 0..<group.members.length() {
+            let m = group.members[i]
+            match group.sums[i] {
+              Some(sum) => if roster.by_address.contains(m.address) { members_ahead.push((m.address, m.pid, sum)) }
+              None => ()
+            }
           }
         }
       }
@@ -306,13 +338,40 @@ fn ClientCore::pc_count_again(self : ClientCore, b : sql::Burst, ws : String, ro
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  match self.pc_heads_ahead(roster, stations, heads) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   let account_batch = store::PcBatch::new()
   // (an account whose representative's list this making did not write: its list read after with the others', a batch
   // at a time, never one an account)
   let misses : Array[PcAccountMade] = []
+  let member_batch = store::PcBatch::new()
+  let rank_batch = store::PcBatch::new()
   for k in keys {
     let group = members.get(k).unwrap_or(store::PcMembers::{ members: [], sums: [] })
-    match self.pc_account_again(b, ws, roster, k, heads, group, accounts.get(k), allowed, batch=Some(account_batch), misses=Some(misses)) {
+    match self.pc_account_again(
+      b,
+      ws,
+      roster,
+      k,
+      heads,
+      group,
+      accounts.get(k),
+      allowed,
+      batch=Some(account_batch),
+      misses=Some(misses),
+      ranks=Some(ranks.get(k).unwrap_or(Map::new())),
+      member_batch=Some(member_batch),
+      rank_batch=Some(rank_batch),
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  // (no account reads another's members or ranks: theirs written once all are counted)
+  for x in [member_batch, rank_batch] {
+    match x.flush(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -337,6 +396,59 @@ fn ClientCore::pc_count_again(self : ClientCore, b : sql::Burst, ws : String, ro
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
   }
+}
+
+/// The members of accounts `keys` of workspace `ws` and their profiles' sums as kept (`pc_members_sums_of_keys`): a
+/// station's taken as this turn's reading wrote them (`fresh`), else as the last commit of a making published them
+/// (`PcState.profile_sums`: every profile the station keeps, let go of with what is parsed), the rest read a batch
+/// at a time (`pc_profile_sums_of_pairs`). Counting again so reads no `pc_profile` page of what it holds.
+fn ClientCore::pc_members_sums(self : ClientCore, ws : String, keys : Array[String], fresh : Map[String, Map[String, (base_codec::Json, String)]]) -> sql::SqlResult[Map[String, store::PcMembers]] {
+  let rows = match store::pc_members_of_keys(self.db, ws, keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(x) => x
+  }
+  let held = fn(address : String) -> Option[Map[String, (base_codec::Json, String)]] {
+    match fresh.get(address) {
+      Some(m) => Some(m)
+      None => self.pc.profile_sums.get(address)
+    }
+  }
+  let unheld : Array[(String, String)] = []
+  for k in keys {
+    match rows.get(k) {
+      Some(ms) => {
+        for m in ms {
+          if held(m.address).is_none() { unheld.push((m.address, m.pid)) }
+        }
+      }
+      None => ()
+    }
+  }
+  let read = if unheld.length() == 0 {
+    Map::new()
+  } else {
+    match store::pc_profile_sums_of_pairs(self.db, unheld) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(x) => x
+    }
+  }
+  let out : Map[String, store::PcMembers] = Map::new()
+  for k in rows.keys() {
+    match rows.get(k) {
+      Some(ms) => {
+        let sums : Array[Option[String]] = []
+        for m in ms {
+          sums.push(match held(m.address) {
+            Some(by_pid) => match by_pid.get(m.pid) { Some((_, sum)) => Some(sum); None => None }
+            None => read.get(pc_row_key(m.address, m.pid))
+          })
+        }
+        out.set(k, store::PcMembers::{ members: ms, sums })
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// Kept profiles `want` (station, profile, what it was) of workspace `ws` parsed ahead: those not held as parsed of what

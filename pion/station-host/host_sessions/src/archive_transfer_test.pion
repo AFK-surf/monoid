@@ -7,8 +7,8 @@ import "station_sys"
 
 // This fixture uses actual transfer locks, a real copy and rollback. Only
 // the isolated callback replaces empty_workspace. No mount or chmod needed.
-fn archive_transfer_case(incoming : Bool) -> Unit {
-  let base = lw_temp_dir(if incoming { "archive-in" } else { "archive-out" })
+fn archive_transfer_case(w : World, incoming : Bool) -> Unit {
+  let base = lw_temp_dir(w, if incoming { "archive-in" } else { "archive-out" })
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -77,13 +77,13 @@ fn archive_transfer_case(incoming : Bool) -> Unit {
   lw_rm(base)
 }
 
-test "archive transfer: incoming and outgoing rooms exclude cleanup in both orders" {
-  archive_transfer_case(true)
-  archive_transfer_case(false)
+test "archive transfer: incoming and outgoing rooms exclude cleanup in both orders" (w : World) {
+  archive_transfer_case(w, true)
+  archive_transfer_case(w, false)
 }
 
-test "archive transfer: busy first room lets the next room proceed in the same page" {
-  let base = lw_temp_dir("archive-busy")
+test "archive transfer: busy first room lets the next room proceed in the same page" (w : World) {
+  let base = lw_temp_dir(w, "archive-busy")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)

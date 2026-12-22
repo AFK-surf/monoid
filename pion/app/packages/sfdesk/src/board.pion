@@ -70,9 +70,14 @@ fn board_beside_room(src : sfbase::Source, ww : Double) -> Option[sfbase::Worksp
 /// board closed as its × does, a passage picked in it let go first (chat_escape's order); what is open over or in it
 /// (a menu, the composer's list) has taken it before. Whether it took it.
 fn board_escape(src : sfbase::Source, ww : Double) -> Bool {
-  guard sfbase::board_pick.get() is Option::Some(_) && board_beside_room(src, ww) is Some(_) else { return false }
+  guard sfbase::board_pick.get() is Option::Some(r) && board_beside_room(src, ww) is Some(_) else { return false }
+  if sfpages::any_composer_composing() {
+    return false
+  }
   if sfbase::pk.ts != "" {
     sfbase::pick_clear()
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
   } else {
     sfbase::board_pick.set(Option::None)
   }

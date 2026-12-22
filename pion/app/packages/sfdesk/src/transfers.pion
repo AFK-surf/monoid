@@ -200,7 +200,7 @@ pub fn transfers_key_node(parent : view::View, src : sfbase::Source, ws : () -> 
 }
 
 ///|
-/// The list open over the sidebar's foot (a fixture's: MBUI_FIXTURE=home-transfers).
+/// The list open over the sidebar's foot (a fixture's: STILLFAIL_FIXTURE=home-transfers).
 pub fn open_transfers() -> Unit {
   ftransfers.open.set(true)
 }
@@ -465,7 +465,13 @@ fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[code
     sf::icon_node(m, if signals::untracked(failed) { "retry" } else { coming_mark(signals::untracked(j)) }, transfer_icon, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), name_now=fn() { if failed() { "retry" } else { coming_mark(j()) } }, loc="src/sfdesk/transfers.pion@stillfail")
     |> ignore
   }, fn(w) {
-    opened_title(w, j, Some(fn() { sf::t("web-pages.files.toDevice") }))
+    opened_title(w, j, Some(fn() {
+      match settings::text(j(), "purpose") {
+        "install" => sf::t("android-chat.file.install")
+        "share" => sf::t("android-misc.drive.share")
+        _ => sf::t("web-pages.files.toDevice")
+      }
+    }))
     w.show(active, fn(p) { transfer_bar(p, fn() { settings::number(j(), "progress") }) }, loc="src/sfdesk/transfers.pion@stillfail")
     transfer_words(w, fn() { settings::text(j(), "statusText") }, fn() { if failed() { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {

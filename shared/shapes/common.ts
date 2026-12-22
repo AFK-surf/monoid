@@ -3,7 +3,7 @@ import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const COMMON_SHAPES: Record<string, Shape> = {
   BoardStage: words(["wait","watch","run","done"], { doc: "A chat's column on the board for its viewer (chat-stage.ts): 等你处理, 监控中, 进行中, 待收口." }),
-  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","acp","mar"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx, ACP or Monoid Agent Runtime.", open: true }),
+  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe","acp","mar"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx, Mistral Vibe, ACP or Monoid Agent Runtime.", open: true }),
   AccessKind: words(["subscription","opencode-go","anthropic-api","env","api-provider","service"], { doc: "Whose account a profile runs on." }),
   ConnectMode: words(["multi-session","single-session"], { doc: "How a connect's conversations become sessions." }),
   Tone: words(["accent","green","blue","red","amber","neutral"], { doc: "A colour of meaning." }),
@@ -95,6 +95,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["screen", opt("String"), { doc: "For `screen`: the screen's id on the station (`/w/<workspace>/s/<station>/screen/<id>`)." }],
     ["terminal", opt("String"), { doc: "For `terminal`: the terminal's id on the station (`/w/<workspace>/s/<station>/terminal/<id>`)." }],
     ["login", opt("String"), { doc: "For `login`: the login's id on the station (`/w/<workspace>/s/<station>/login/<id>`), its card on the station's page." }],
+    ["path", opt("String"), { doc: "For a service named by an address of its own machine (`http://localhost:<port>/x` tapped in a chat): the path its page opens at." }],
   ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started. The call answers\nnull for any other link." }),
   ListNote: struct([
     ["reading", "bool"],

@@ -11,7 +11,7 @@ export type Spec = Record<string, readonly [Param, "req" | "def" | "opt" | "skip
 /// showing a line of every station reads (权限's archiving, 自动决策's policy of each, the profiles' page), or a page
 /// showing one part of a station that is not its own (关于's 本机 Station: its software, `updates`), not each
 /// station's whole page.
-export const STATION_PARTS: readonly string[] = ["archiving", "automaticDecisions", "profiles", "machineLogins", "logins", "updates", "copies"];
+export const STATION_PARTS: readonly string[] = ["archiving", "profiles", "machineLogins", "logins", "updates", "copies"];
 
 const S = ["string", "req"] as const;
 
@@ -59,12 +59,14 @@ export const TOPICS = {
     tag: ["string", "skip"],
     groupBy: ["string", "skip"],
   },
+  folders: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
+  folder: { scope: S, id: S, cursor: ["string", "skip"] },
   projects: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   project: { scope: S, name: S, cursor: ["string", "skip"] },
   tags: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   // One chat's row whole (ChatItem), as the list made it before its rows were what they draw (ListedChat): what a row
   // offers only as it is pressed, held, swiped or pointed at (its menu, its swipe's question, its time), asked as that
-  // begins and held while it is open (apps/mbui sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
+  // begins and held while it is open (sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
   chatRow: { station: S, session: S },
   // Compact watched-chat projection for native background live notifications (emitted while unseen).
   chatWatch: { station: S, session: S },
@@ -99,7 +101,7 @@ export const TOPICS = {
   // (`stations`: "auto", the workspace's allowlist, or bare station ids comma-separated; none, the connect's own), so
   // a new one (`id` "") is offered what its route runs.
   connectCandidates: { scope: S, station: S, id: S, runtime: ["string", "skip"], stations: ["string", "skip"] },
-  chat: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"] },
+  chat: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], openedSummary: ["bool", "skipFalse"] },
   history: { station: S, key: S },
   agentCard: { station: S, key: S },
   stationNet: { station: S },
@@ -114,9 +116,9 @@ export const TOPICS = {
   notify: { workspace: ["string", "skip"] },
   chatSearch: { scope: S, query: ["string", "def"], station: ["string", "skip"], exclude: ["string", "skip"], limit: ["u32", "skip"], messages: ["u32", "skip"], elsewhere: ["bool", "skipFalse"] },
   archivedRows: { station: S },
-  archive: { scope: S, q: ["string", "skip"], limit: ["u32", "skip"], project: ["string", "skip"], tag: ["string", "skip"] },
-  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], elsewhere: ["bool", "skip"] },
-  stationSearch: { station: S, q: S, kind: ["string", "skip"], limit: ["u32", "skip"], archived: ["bool", "skipFalse"] },
+  archive: { scope: S, q: ["string", "skip"], limit: ["u32", "skip"], project: ["string", "skip"], tag: ["string", "skip"], subchats: ["bool", "skipFalse"] },
+  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], offset: ["u32", "skip"], elsewhere: ["bool", "skip"], station: ["string", "skip"], archived: ["bool", "skip"], project: ["string", "skip"] },
+  stationSearch: { station: S, q: S, kind: ["string", "skip"], limit: ["u32", "skip"], offset: ["u32", "skip"], archived: ["bool", "skipFalse"] },
   linkPreview: { station: S, url: S },
   filePeek: { station: S, key: S, path: S, line: ["u32", "skip"] },
   messagePeek: { station: S, thread: ["u64", "req"], seq: ["u64", "req"] },
@@ -139,7 +141,7 @@ export const TOPICS = {
   chatFeedback: { station: S, session: S },
   chatThings: { station: S, thread: ["u64", "req"], q: ["string", "skip"] },
   chatOutline: { station: S, thread: ["u64", "req"] },
-  chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S },
+  chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S, places: ["bool", "skipFalse"] },
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
   longJobs: { scope: S, every: ["bool", "skipFalse"] },
   stationUsage: { station: S },
@@ -147,6 +149,7 @@ export const TOPICS = {
   stationRates: { station: S },
   usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
+  usageRecap: { scope: S, year: ["u32", "skip"] },
   agentRates: { scope: S },
   fleet: { scope: S },
   // The workspace's stations whose newer release waits for this person (views/station-updates.ts).
@@ -166,8 +169,6 @@ export const TOPICS = {
   previewLoad: { station: S, port: ["u16", "req"] },
   slackTokens: { station: S, form: S },
   connectFlow: { station: S, form: S },
-  decisionForm: { station: S, form: S },
-  policyForm: { station: S, form: S },
   agentEnvForm: { station: S, form: S },
   profileFlow: { station: S, form: S },
   changelog: { news: ["bool", "skipFalse"], part: ["string", "skip"], limit: ["u32", "skip"] },

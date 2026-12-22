@@ -1,9 +1,11 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "record_remote_job_notice persists on single writer, updates in-memory notices, fires on_notice_committed, and ignores non-remote jobs" {
+test "record_remote_job_notice persists on single writer, updates in-memory notices, fires on_notice_committed, and ignores non-remote jobs" (w : World) {
+  station_sys::set_world(w)
   let db = notices_store()
   let dir = scratch("remote-oom-notice")
   let remote_job = station_store::JobRecord::{

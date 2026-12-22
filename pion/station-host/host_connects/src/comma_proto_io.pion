@@ -111,7 +111,7 @@ pub struct CommaBridge {
   // sessions}`, `{ws, station, whole: true}` (any chat of that station) or `{all: true}` (any chat of any station);
   // another station's with `usage: true` when its spending changed too.
   index_moved : Mutex[Map[String, Int]]
-  workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
+  workers : Mutex[Map[String, host_runtime::BoundedChan[CommaOutboundCmd]]]
   auth_failed : Mutex[Map[String, String]]
   pub relayed_out : Channel[CommaRelayedOut]
 }

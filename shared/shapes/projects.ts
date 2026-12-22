@@ -2,6 +2,19 @@
 import { opt, struct, vec, type Shape } from "./dsl.ts";
 
 export const PROJECT_SHAPES: Record<string, Shape> = {
+  PersonalFolderSummary: struct([
+    ["id", "String"], ["name", "String"], ["icon", opt("String")],
+    ["rev", "i64", { client: "I54" }], ["updatedAt", "i64", { client: "I54" }],
+  ]),
+  PersonalFoldersView: struct([
+    ["items", vec("PersonalFolderSummary")], ["nextCursor", opt("String")],
+  ]),
+  PersonalFolderView: struct([
+    ["id", "String"], ["name", opt("String")], ["gone", opt("bool")], ["icon", opt("String")],
+    ["prompt", opt("String")], ["refs", opt(vec("String"))],
+    ["rev", opt("i64"), { client: opt("I54") }], ["updatedAt", opt("i64"), { client: opt("I54") }],
+    ["sessions", opt(vec("String"))], ["nextCursor", opt("String")],
+  ]),
   ProjectSummary: struct([
     ["name", "String"],
     ["chatCount", "i64", { client: "I54" }],

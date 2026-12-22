@@ -12,7 +12,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
   let outer_page = deps.reading
   deps.reading = None
   let answer = match topic.name {
-    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
+    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
       let outer = self.choose.record_reads
       let reads : Map[String, Bool] = Map::new()
       self.choose.record_reads = Some(reads)
@@ -72,7 +72,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "presets" => self.evaluate_presets_topic(id, topic)
     "otherPresets" => self.evaluate_other_presets_topic(id, topic)
     "preset" => self.evaluate_preset_topic(id, topic)
-    "shareIn" => self.evaluate_share_in_topic(id, topic)
+    "shareIn" => self.chat_find_answering(id, topic, fn() -> Option[protocol::CoreEvent] { self.evaluate_share_in_topic(id, topic) })
     "fonts" => self.evaluate_fonts_topic(id, topic)
     "filesTabs" => self.evaluate_files_tabs_topic(id, topic)
     "driveBrowse" => self.evaluate_drive_browse_topic(id, topic)
@@ -103,6 +103,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "fleet" => self.evaluate_fleet_topic(id, topic)
     "usage" => self.evaluate_usage_topic(id, topic)
     "usageWorkload" => self.evaluate_usage_workload_topic(id, topic)
+    "usageRecap" => self.evaluate_usage_recap_topic(id, topic)
     "agentRates" => self.evaluate_agent_rates_topic(id, topic)
     "stationRates" => self.evaluate_station_rates_topic(id, topic)
     "chatJobs" => self.evaluate_chat_jobs_topic(id, topic)
@@ -126,6 +127,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "chatRow" => self.evaluate_chat_row_topic(id, topic)
     "chatWatch" => self.evaluate_chat_watch_topic(id, topic)
     "chatPeek" => self.evaluate_chat_peek_topic(id, topic)
+    "folder" | "folders" => self.evaluate_folders_topic(id,topic)
     "projects" => self.evaluate_projects_topic(id, topic)
     "project" => self.evaluate_project_topic(id, topic)
     "tags" => self.evaluate_tags_topic(id, topic)
@@ -149,8 +151,6 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "messagePeek" => self.evaluate_card_topic(id, topic)
     "newChat" => self.evaluate_new_chat_topic(id, topic)
     "pick" => self.evaluate_pick_topic(id, topic)
-    "decisionForm" => self.evaluate_form_topic(id, topic)
-    "policyForm" => self.evaluate_form_topic(id, topic)
     "agentEnvForm" => self.evaluate_form_topic(id, topic)
     "profileFlow" => self.evaluate_form_topic(id, topic)
     "connectFlow" => self.evaluate_form_topic(id, topic)

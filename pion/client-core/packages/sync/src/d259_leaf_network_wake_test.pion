@@ -218,3 +218,131 @@ test "d259: after a wake's false alarm, an owner from before it that ends as sta
   d259_must(posts[posts.length() - 1].peer == LF_C, "asked of the standby")
   d259_must(net.count("iroh.meshRemove") == 0, "the scope is kept across the handover")
 }
+
+test "d259: a suspended handover never marks the new ingress stalled" {
+  let clock = [0L]
+  let net = lf_net(clock=Some(clock))
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  let _ = lf_connect(net, lf_station(net, sm, LF_C))
+  leaf_close_ingress(net, a)
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B)
+  net.settle(ms=20)
+  clock[0] = clock[0] + 600000L
+  net.rt.tick()
+  net.settle(ms=0)
+  let slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("lost slot")
+  }
+  d259_must(slot.owner is Some(o) && !o.stalled && !o.aborted, "healthy successor kept")
+  d259_must(d299_cause_of(out) == "leaf_wake", "stale handover ended")
+  net.answer(net.events_of(LF_C)[0], 200, d259_config([LF_C]), hold=true)
+  net.settle()
+  d259_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "successor usable")
+}
+
+test "d259: a wake during a shared POST leaves the ingress usable" {
+  let net = lf_net()
+  let (sm, _) = d259_rig(net, [], [])
+  net.post_hold = true
+  let (_, first) = d299_start_dial_prepare(net, sm, LF_B)
+  let (_, second) = d299_start_dial_prepare(net, sm, LF_B)
+  net.settle(ms=20)
+  d259_must(net.posts().length() == 1, "one shared POST")
+  let _ = sm.wake(false, false, 10000L, true)
+  net.settle(ms=ATTACH_TIMEOUT_MS)
+  d259_must(d299_cause_of(first) == "leaf_wake" && d299_cause_of(second) == "leaf_wake", "both waits ended")
+  net.post_hold = false
+  d259_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "same ingress attaches again")
+}
+
+test "d259: a suspension under the prepare lock expires neither the POST nor its ingress" {
+  let clock = [0L]
+  let net = lf_net(clock=Some(clock))
+  let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+  let slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("missing slot")
+  }
+  let release : Array[() -> Unit] = []
+  let _ = net.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    slot.lock.with_permit_k(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      release.push(fn() { k(effect::Exit::Succeeded(())) })
+    }, done)
+  })
+  net.settle(ms=0)
+  let trace = mesh::PrepareTrace::new(fn() -> Int { net.rt.now().to_int() })
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B, trace=Some(trace))
+  net.settle(ms=0)
+  d259_must(trace.stage == "lock" && out.length() == 0, "waiting for permit")
+  clock[0] = clock[0] + 600000L
+  net.rt.tick()
+  (release[0])()
+  net.settle(ms=0)
+  d259_must(d299_cause_of(out) == "leaf_wake", "expired during lock: " + d299_cause_of(out))
+  d259_must(net.posts().length() == 0 && slot.owner is Some(o) && !o.stalled && !o.aborted, "owner kept without POST")
+  d259_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "same owner serves retry")
+}
+
+test "d259: suspension during a config reattachment keeps the policy stream alive" {
+  let clock = [0L]
+  let net = lf_net(clock=Some(clock))
+  let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+  d259_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "first attachment")
+  let ev = net.events_of(LF_A)[0]
+  let slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("missing slot")
+  }
+  net.post_hold = true
+  net.give(ev.sid, lf_replace(lf_config(LF_SCOPE1), "\"credentialExpiresUnixMs\":1000", "\"credentialExpiresUnixMs\":2000").to_bytes())
+  net.settle()
+  d259_must(net.posts().length() == 2 && slot.in_flight.contains(LF_B), "config POST pending")
+  clock[0] = clock[0] + 600000L
+  net.rt.tick()
+  net.settle(ms=0)
+  d259_must(slot.owner is Some(o) && !o.stalled && !o.aborted, "config POST kept the ingress")
+  d259_must(!slot.in_flight.contains(LF_B), "stale POST released")
+  net.post_hold = false
+  net.give(ev.sid, lf_config(LF_SCOPE2).to_bytes())
+  net.settle()
+  d259_must(net.events_of(LF_A).length() == 1 && lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE2)), "same stream applied next config")
+}
+
+test "d259: targeted and short wakes leave a handover with time to attach" {
+  let net = lf_net()
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  let _ = lf_connect(net, lf_station(net, sm, LF_C))
+  leaf_close_ingress(net, a)
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B)
+  net.settle(ms=20)
+  let generation = sm.leaf().wake_gen
+  let _ = sm.wake(false, false, 0L, true, target=LF_WS + "/" + LF_A)
+  d259_must(sm.leaf().wake_gen == generation, "targeted wake left other waits alone")
+  let _ = sm.wake(false, false, 0L, true)
+  net.answer(net.events_of(LF_C)[0], 200, d259_config([LF_C]), hold=true)
+  net.settle()
+  d259_must(lf_scope_is(out, Some(LF_SCOPE1)), "short wake preserved remaining budget")
+}
+
+test "d259: repeated wakes grant a silent first config at most three fresh budgets" {
+  let net = lf_net()
+  let sm = lf_mesh(net)
+  let _ = lf_connect(net, lf_station(net, sm, LF_A))
+  let slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("missing slot")
+  }
+  let owner = match slot.owner { Some(o) => o; None => panic("missing ingress") }
+  let budget = leaf_follow_init_ms(sm.leaf().effective_state_rtt_ms(slot, owner))
+  for _ in 0..<3 {
+    let _ = sm.wake(false, false, 0L, true)
+    net.settle(ms=budget)
+    d259_must(!owner.stalled, "budget renewed")
+  }
+  let _ = sm.wake(false, false, 0L, true)
+  net.settle(ms=budget)
+  d259_must(owner.stalled, "silent ingress timed out")
+}

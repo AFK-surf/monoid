@@ -236,7 +236,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let in_use = fn() { in_use_id() == id }
     let pick = fn() {
       if signals::untracked(in_use) {
-        close()
+        switch_workspace(src, id, closes=close)
       } else {
         hold()
         switch_workspace(src, id, closes=close)
@@ -259,7 +259,11 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
     // (the account it is of under its name only where the list holds more than one: one account's own name on every
     // row says nothing, a row each taller for it)
-    let account = fn() { if accounts_many() { w().email } else { "" } }
+    let account = fn() {
+      let email = if accounts_many() { w().email } else { "" }
+      let org = sfbase::workspace_org_name(id)
+      if org == "" { email } else { settings::join([org, email], " · ") }
+    }
     sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   // (narrow or touch anchored popovers keep the title; bottom sheets draw their own title, and desktop mouse popovers
@@ -418,7 +422,7 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
       let n = fn() { collections::arr_fold(keys, 0, fn(n, x) { n + sfbase::count(m(), x) }) }
       box.show(fn() { n() > 0 }, fn(c) {
         sf::style_node(c, fn() { ws_count() }, in_row=true, loc="src/sfpages/workspace.pion@stillfail")
-        chat_mark_node(c, tone)
+        chat_mark_node(c, tone, comma_side=12.0)
         sf::words_node(c, fn() { "\{n()}" }, fn() { ws_count_words }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace.pion@stillfail")
     }
@@ -757,4 +761,94 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
       }
     }
   })
+}
+
+///|
+/// The workspace switcher shared by the home and first-station bars.
+pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], ready? : (view::View) -> Unit, desktop? : Bool) -> Unit {
+  let desktop = desktop.unwrap_or(!sf::touch_input())
+  let open = fn(s : view::View) { open_workspaces(src, sf::Anchor::Node(s), along=.End) }
+  let marks = fn() {
+    match workspace() {
+      Some(w) => settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), w.id)
+      Option::None => Option::None
+    }
+  }
+  let pill_h = if desktop { sf::bar_group_h() } else { 40.0 }
+  let pill_pad = if desktop { sf::bar_group_pad } else { 3.0 }
+  let key_h = if desktop { sf::bar_key_side() } else { 34.0 }
+  let pad = if desktop {
+    (8.0, 0.0, if sf::comma_look_now() { 10.0 } else { 12.0 }, 0.0)
+  } else {
+    (6.0, 0.0, 16.0, 0.0)
+  }
+  let chevron_size = if desktop { 14.0 } else { 16.0 }
+  let mark_size = if desktop { 16.0 } else { 20.0 }
+  let keys = if desktop { Some(key_h) } else { Option::None }
+  sf::bar_pill_group_node(ws_slot, height=pill_h, pad=pill_pad, keys?=keys, gap=0.0, adaptive=true, fn(ws_pill) {
+    sf::action_box_node(ws_pill, fn() { collections::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }, open, fn(s) {
+      s
+      .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+      .height(.Is(Some(key_h)), loc="src/sfpages/workspace.pion@stillfail")
+      .radius(.Is(key_h / 2.0), loc="src/sfpages/workspace.pion@stillfail")
+      .padding(.Is(pad), loc="src/sfpages/workspace.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/workspace.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+      sf::bar_pill_key_press_node(s)
+      workspace_pull_node(s, src)
+      if ready is Some(f) { f(s) }
+      sf::icon_node(s, "chevron-down", chevron_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/workspace.pion@stillfail") |> sf::popover_morph_chrome_node
+      s.show(fn() { collections::opt_map(workspace(), fn(w) { sf::has_station_mark(w.emoji, w.icon) }).unwrap_or(false) }, fn(m) {
+        sf::popover_morph_chrome_node(m)
+        sf::station_mark_node(m, fn() { collections::opt_map(workspace(), fn(w) { w.emoji }).unwrap_or("") }, fn() { collections::opt_map(workspace(), fn(w) { w.icon }).unwrap_or("") }, mark_size, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace.pion@stillfail")
+      }, loc="src/sfpages/workspace.pion@stillfail")
+      // (a row, its name cut short along it: what the bar keeps of it, four of its size, above)
+      let name = fn() { collections::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }
+      if desktop {
+        sf::words_node(s, name, fn() { ws_pill_desktop_words }, loc="src/sfpages/workspace.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+        |> sf::popover_morph_anchor_node
+        s.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
+          m
+          .margin(.Is((2.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail")
+          .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+          |> ignore
+          sf::popover_morph_chrome_node(m)
+          chat_mark_node(m, fn() { settings::text(marks(), "others") }, comma_side=12.0)
+        }, loc="src/sfpages/workspace.pion@stillfail")
+      } else {
+        sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, loc="src/sfpages/workspace.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+        |> sf::popover_morph_anchor_node
+      }
+    }, loc="src/sfpages/workspace.pion@stillfail")
+    |> ignore
+    if !desktop {
+      // (what the others have waiting, overlaid vertically centered inside the right semicircle of the outer r=20
+      // glass pill (inner action box r=17) so it never touches the curved rim or shifts the workspace title)
+      ws_pill.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
+        m
+        .over(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+        .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+        .lies_along(.Is(.End), loc="src/sfpages/workspace.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace.pion@stillfail")
+        .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+        |> ignore
+        m.box(fn(at) {
+          at.offset(.Is((-6.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+          sf::popover_morph_chrome_node(m)
+          chat_mark_node(at, fn() { settings::text(marks(), "others") }, comma_side=12.0)
+        }, loc="src/sfpages/workspace.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/workspace.pion@stillfail")
+    }
+  }, loc="src/sfpages/workspace.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+  |> ignore
 }

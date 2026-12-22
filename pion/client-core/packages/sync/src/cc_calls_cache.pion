@@ -357,6 +357,7 @@ fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : In
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
   self.page_thread_changed(station, th, whole=true)
+  match self.chat_pages.get(chat_page_key(station, th)) { Some(p) => self.cancel_older_prefetch(p); None => () }
   self.chat_pages.remove(chat_page_key(station, th))
   self.close_chat_open_slot(station, th)
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
@@ -380,9 +381,16 @@ fn ClientCore::call_cache_clear_all(self : ClientCore, id : Int64) -> Option[pro
   if !self.cache_signed_in() {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
+  // (every workspace's records with them, in its one transaction: store's clear_all_plan; read again of the stations,
+  // what a read begun before is answered taken as none)
   match store::clear_all_kept(self.db) {
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
-    Ok(_) => self.clear_all_held()
+    Ok(plan) => {
+      self.clear_all_held()
+      // (a document from before let go of too, its tables not made yet: what showed it told again all the same, its
+      // stations read again as their links open or they tell of their records)
+      self.ws_records_cleared(read_again=plan.ws_records)
+    }
   }
   self.maint_room_back(all=true)
   self.fill_stop_chats()
@@ -453,6 +461,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
       None => ()
     }
   }
+  self.cancel_all_older_prefetches()
   self.chat_pages.clear()
   for p in pages {
     self.page_thread_changed(p.0, p.1, whole=true)
@@ -614,6 +623,36 @@ fn ClientCore::push_gone_k(
 /// (`{registration, with: [], lang: null}`) and given to the accounts signed in here (`push_registered_k`), answered
 /// `null` once all were asked, a refusal of one said.
 fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // ActivityKit tokens belong to one explicit selection on one signed-in device. They never
+  // replace the notification credential, go to other accounts, or enter the kept push record.
+  let registration = present::cj_at(params, "registration")
+  if present::cj_string(registration, "kind") == Some("liveactivity") {
+    let sub = present::cj_string(params, "account").unwrap_or("")
+    let ws = present::cj_string(params, "workspace").unwrap_or("")
+    let clear = match present::cj_at(registration, "rows") {
+      base_codec::Json::Arr(xs) => xs.is_empty()
+      _ => false
+    }
+    let still = fn() -> Bool {
+      sub != "" && ws != "" && self.signed_in_here(sub) && (clear || self.workspace_owner(ws) == Some(sub))
+    }
+    if !still() || self.push_console(sub) { return Some(protocol::CoreEvent::Err(id, self.auth_stale_err())) }
+    let exec = match self.cloud_op_exec {
+      Some(f) => f
+      None => return Some(protocol::CoreEvent::Err(id, self.auth_stale_err()))
+    }
+    let body = base_codec::json_obj([
+      ("kind", base_codec::json_str("liveactivity")), ("workspace", base_codec::json_str(ws)),
+      ("revision", present::cj_at(params, "revision")), ("registration", registration),
+    ])
+    exec(sub, "POST", "/v1/push", Some(body), false, still, fn(result : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match result {
+        Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      }
+    })
+    return None
+  }
   let text = fn(v : Option[base_codec::Json]) -> Bool {
     match v {
       Some(base_codec::Json::Str(s)) => s.length() > 0

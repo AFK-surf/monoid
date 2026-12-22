@@ -10,9 +10,9 @@ import "words"
 // menu, a chat's sheet, an agent's history.
 
 ///|
-/// The cloud's address, for API calls (the app's MBUI_CLOUD, else the web page's origin, else still.fail's own).
+/// The cloud's address, for API calls (the app's STILLFAIL_APP_CLOUD, else the web page's origin, else still.fail's own).
 pub fn cloud_origin() -> String {
-  match ui::env("MBUI_CLOUD") {
+  match ui::env("STILLFAIL_APP_CLOUD") {
     "" =>
     match hostapi::app_said("stillfail.page.origin") {
       "" => "https://app.still.fail"
@@ -29,12 +29,12 @@ pub fn set_test_channel(said : Option[Bool]) -> Unit {
 }
 
 ///|
-/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`
+/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `STILLFAIL_APP_BETA=1`
 /// or the web host's `stillfail.page.beta`.
 pub fn is_test_channel() -> Bool {
   match test_channel_told.v {
     Some(b) => b
-    Option::None => ui::env("MBUI_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
+    Option::None => ui::env("STILLFAIL_APP_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
   }
 }
 
@@ -63,10 +63,10 @@ pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : Str
 
 ///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
-/// MBUI_BETA=1 and MBUI_OWN=1), its own host so opening a link opens the test app.
+/// STILLFAIL_APP_BETA=1 and INVAR_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {
   let cloud = cloud_origin()
-  if ui::env("MBUI_BETA") == "1" && ui::env("MBUI_OWN") == "1" {
+  if ui::env("STILLFAIL_APP_BETA") == "1" && ui::env("INVAR_OWN") == "1" {
     if cloud == "https://app.still.fail" {
       return "https://app.youdid.wtf"
     }

@@ -100,6 +100,8 @@ test("a workspace without security mode: an agent's asks decided from its owner'
     const events = { text: "" };
     void (async () => { for (;;) { const c = await reader.chunk().catch(() => null); if (c === null) return; events.text += c.toString("utf8"); } })();
     const threadEvents = () => [...events.text.matchAll(/event: thread\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1]!));
+    const chatChangedEvents = () => [...events.text.matchAll(/event: chat-changed\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1]!));
+    const chatSharedEvents = () => [...events.text.matchAll(/event: chat-shared\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1]!));
 
     // 0. Nothing yet: her vault is on, never the plain library's words.
     const empty = await mcpCall(port, token, 1, "secret_list", {});
@@ -117,11 +119,16 @@ test("a workspace without security mode: an agent's asks decided from its owner'
     assert.deepEqual(openSaved(linApp, saveReq), { value: "ghp_secret_1" }, "sealed to her device alone");
     assert.equal((store.prepare("SELECT COUNT(*) AS n FROM vault_plain").get() as { n: number }).n, 0, "nothing in the plain library");
     const item = vault.put({ id: saveReq.item, name: "GitHub", modes: ["proxy"], hosts: ["api.github.com"], about: "API calls", fields: openSaved(linApp, saveReq) });
+    await given("its card told to the device as it was posted", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.some((x: any) => x.n === saveCard.n && x.card?.vault !== undefined)), () => events.text.slice(-800));
+    await given("the shared chat waits on the posted card", () => chatSharedEvents().some((e) => e.thread === saveCard.thread && e.card?.seq === saveCard.n), () => events.text.slice(-800));
+    const changedBeforeSave = chatChangedEvents().length;
+    const sharedBeforeSave = chatSharedEvents().length;
     const keep = await call(lin, "POST", "/vault/saves", { request: saveId, vault: vault.id });
     assert.equal(keep.status, 200, keep.body);
     assert.ok(closed(saveCard.thread, saveCard.n), "its card no longer waits");
-    await given("its card told to the device as it was posted", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.some((x: any) => x.n === saveCard.n && x.card?.vault !== undefined)), () => events.text.slice(-800));
-    await given("and as it stopped waiting", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.length === 0), () => events.text.slice(-800));
+    await given("closing the card tells the device its chat changed", () => chatChangedEvents().slice(changedBeforeSave).some((e) => e.thread === saveCard.thread), () => events.text.slice(-800));
+    await given("the shared chat no longer waits on the card", () => chatSharedEvents().slice(sharedBeforeSave).some((e) => e.thread === saveCard.thread && e.card == null), () => events.text.slice(-800));
+    assert.ok(threadEvents().every((e) => e.entries.length > 0), "thread events carry entries");
     assert.match(await given("the agent told it is kept", () => told("Kept: "), detail), /Kept: 「GitHub」 is in lin@example\.com's vault now/);
     assert.equal(inChat("Kept: "), 0, "nothing in its chat");
 

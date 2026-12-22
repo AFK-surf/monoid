@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,13 +34,26 @@ def _git(repo: str, *args: str, env: dict[str, str] | None = None) -> str:
     return r.stdout
 
 
+def _tmp_base() -> str | None:
+    if sys.platform != "linux" or not os.path.isdir("/dev/shm") or not os.access("/dev/shm", os.W_OK | os.X_OK):
+        return None
+    try:
+        if os.statvfs("/dev/shm").f_flag & getattr(os, "ST_NOEXEC", 0x8):
+            return None
+        if shutil.disk_usage("/dev/shm").free < 256 * 1024 * 1024:
+            return None
+    except OSError:
+        return None
+    return "/dev/shm"
+
+
 def _run_both(
     repo: str, base: str, tree: str, msg_file: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
     args = ["sh", UNDONE_SH, base, tree]
     if msg_file is not None:
         args.append(msg_file)
-    py_res = subprocess.run(
+    py_proc = subprocess.Popen(
         args,
         cwd=repo,
         env=_clean_git_env(),
@@ -47,7 +61,7 @@ def _run_both(
         stderr=subprocess.PIPE,
         text=True,
     )
-    sh_res = subprocess.run(
+    sh_proc = subprocess.Popen(
         args,
         cwd=repo,
         env=_clean_git_env({"STILLFAIL_UNDONE_NO_PY": "1"}),
@@ -55,12 +69,16 @@ def _run_both(
         stderr=subprocess.PIPE,
         text=True,
     )
+    py_out, py_err = py_proc.communicate()
+    sh_out, sh_err = sh_proc.communicate()
+    py_res = subprocess.CompletedProcess(args, py_proc.returncode, py_out, py_err)
+    sh_res = subprocess.CompletedProcess(args, sh_proc.returncode, sh_out, sh_err)
     return py_res, sh_res
 
 
 class UndoneParityTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.repo = tempfile.mkdtemp(prefix="undone-test-")
+        self.repo = tempfile.mkdtemp(prefix="undone-test-", dir=_tmp_base())
         _git(self.repo, "init", "-q")
         _git(self.repo, "config", "user.email", "lin@example.com")
         _git(self.repo, "config", "user.name", "Lin")
@@ -214,6 +232,53 @@ class UndoneParityTest(unittest.TestCase):
             f.write(f"intentional rollback\n\nUndoes {short}\n")
         self._assert_same(base, "index", 1, msg_no_revert)
         self._assert_same(base, "index", 0, msg_with_revert)
+
+    def test_blobless_clone_fetches_once(self) -> None:
+        # A blobless clone (CI's plan job) gets every blob the diffs read in one fetch, not one for each main commit's
+        # diff, and finds what a whole clone finds.
+        self._write("a.txt", "one\n")
+        self._write("b.txt", "uno\n")
+        self._commit("init")
+        for word in ("two", "three", "four"):
+            with open(os.path.join(self.repo, "a.txt"), "a", encoding="utf-8") as f:
+                f.write(word + "\n")
+            with open(os.path.join(self.repo, "b.txt"), "a", encoding="utf-8") as f:
+                f.write(word + "\n")
+            self._commit(f"main: add {word}")
+        base = _git(self.repo, "rev-parse", "HEAD").strip()
+        self._write("a.txt", "one\ntwo\nthree\n")
+        self._write("c.txt", "new\n")
+        branch = self._commit("branch: squashed onto an older main")
+        _git(self.repo, "config", "uploadpack.allowFilter", "true")
+        _git(self.repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = tempfile.mkdtemp(prefix="undone-test-clone-", dir=_tmp_base())
+        try:
+            _git(clone, "clone", "-q", "--no-checkout", "--filter=blob:none", f"file://{self.repo}", ".")
+            trace = os.path.join(clone, ".git", "trace")
+            r = subprocess.run(
+                [sys.executable, os.path.join(REPO_ROOT, "scripts", "undone.py"), base, branch],
+                cwd=clone,
+                env=_clean_git_env({"GIT_TRACE": trace}),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            whole = subprocess.run(
+                [sys.executable, os.path.join(REPO_ROOT, "scripts", "undone.py"), base, branch],
+                cwd=self.repo,
+                env=_clean_git_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(r.stdout, whole.stdout)
+            self.assertIn("main: add four", r.stdout)
+            with open(trace, encoding="utf-8") as f:
+                fetches = [line for line in f if "built-in: git fetch " in line]
+            self.assertEqual(len(fetches), 1, "".join(fetches))
+        finally:
+            shutil.rmtree(clone, ignore_errors=True)
 
     def test_real_repo_history_parity(self) -> None:
         if not os.path.exists(os.path.join(REPO_ROOT, ".git")):

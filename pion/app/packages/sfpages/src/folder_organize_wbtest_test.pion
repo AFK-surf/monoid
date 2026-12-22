@@ -4,7 +4,7 @@
 test "folders: a new folder renamed as one there is, or as another new one, is never sent to be made" {
   organize_reset()
   og().existing.insert("board")
-  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, project: p, title: "", locked: None, prev_project: None, prev_locked: None, expect_project: None, prev_order: None, restore_order: None } }
+  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: p, title: "" } }
   og().plan.set(sfbase::OrganizePlan::{
     new_folders: [{ name: "界面打磨", note: "" }, { name: "发布与运维", note: "" }, { name: "测试", note: "" }],
     moves: [mv(1.0, "界面打磨"), mv(2.0, "发布与运维"), mv(3.0, "测试")],
@@ -16,7 +16,7 @@ test "folders: a new folder renamed as one there is, or as another new one, is n
   let p = organize_chosen()
   let names = collections::arr_map(p.new_folders, fn(f) { f.name })
   if !(names == ["设计"]) { panic("only 设计 made, once: \{names.join(",")}") }
-  let into = collections::arr_map(p.moves, fn(m) { m.project })
+  let into = collections::arr_map(p.moves, fn(m) { m.name })
   if !(into == ["board", "设计", "设计"]) { panic("moved into the folders as named: \{into.join(",")}") }
   organize_reset()
 }
@@ -26,8 +26,8 @@ test "folders: a new folder renamed as one there is, or as another new one, is n
 /// while it has a title.
 test "folders: a chat past the list's window called by the plan's title" {
   organize_reset()
-  og().rows.set("ws1/st1|7", ("首页的列表改成按天分组", "ws1/st1/c1", "", false))
-  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, project: "x", title, locked: None, prev_project: None, prev_locked: None, expect_project: None, prev_order: None, restore_order: None } }
+  og().rows.set("ws1/st1|7", ("首页的列表改成按天分组", "ws1/st1/c1"))
+  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: "x", title } }
   if organize_move_title(at(7.0, "旧标题")) != "首页的列表改成按天分组" { panic("as the list has it") }
   if organize_move_title(at(8.0, "窗口外的对话")) != "窗口外的对话" { panic("as the plan asked of it") }
   if organize_move_title(at(9.0, "")) != "ws1/st1 #9" { panic("by station and thread only with no title") }
@@ -62,33 +62,57 @@ test "folders: the tidy-up card, an act and a drag are each window's shell's own
 }
 
 ///|
-/// 撤销 of a chat the list did not hold: put back where its station said it was, as locked as it was (never "" and
-/// unlocked by guess), only while it is still where the tidy-up put it.
-test "folders: 撤销 puts back by the station's word, only while the chat is where the tidy-up put it" {
-  let taken : sfbase::OrganizeMove = {
-    station: "ws1/st1",
-    thread: 42.0,
-    project: "界面打磨",
-    title: "",
-    locked: Some(true),
-    prev_project: Some("monoid"),
-    prev_locked: Some(true),
-    expect_project: None,
-    prev_order: None,
-    restore_order: None,
+fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int) -> Unit {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:71@stillfail")
+  }, w=w, h=h, platform=platform, loc="src/sfpages/folder_organize_wbtest_test.pion:69@stillfail")
+  let moves : Array[sfbase::OrganizeMove] = []
+  for i in 0..<count {
+    moves.push({ station: "ws1/st1", thread: i.to_double() + 1.0, name: "Folder \{i / 4}", title: "Chat \{i}" })
   }
-  let (back, rows) = organize_back([taken], collections::ordered_map_new())
-  if back.length() != 1 { panic("one put back") }
-  if back[0].project != "monoid" || back[0].locked != Some(true) { panic("as the station said it was: \{back[0].project}") }
-  if back[0].expect_project != Some("界面打磨") { panic("only while still where it was put") }
-  if !rows.is_empty() { panic("no row of the list's to go back") }
-  // (where it stood by hand there, as the core said it: put back so)
-  let mark : sfbase::FolderOrderMark = { key: "ws1/st1/c42", index: 1, at: None, before: Some("ws1/st1/c7"), after: Some("ws1/st1/c3") }
-  let (back3, _) = organize_back([{ ..taken, prev_order: Some(mark) }], collections::ordered_map_new())
-  if back3[0].restore_order != Some(mark) || back3[0].prev_order is Some(_) { panic("where it stood given back as its restoreOrder") }
-  // (a station that says not: as the list had it)
-  let was : collections::OrderedMap[String, (String, String, Bool)] = collections::ordered_map_new()
-  was.set("ws1/st1|43", ("ws1/st1/c9", "", false))
-  let (back2, rows2) = organize_back([{ ..taken, thread: 43.0, prev_project: None, prev_locked: None }], was)
-  if back2[0].project != "" || back2[0].locked != Some(false) || rows2 != [("ws1/st1/c9", "")] { panic("as the list had it") }
+  og().ws.set("ws1")
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves })
+  organize_preview(sfbase::made_source(), "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  let apply = sf::t("web-main.folders.apply")
+  let footer = collections::opt_unwrap(t.rect_of(apply))
+  let (_, top, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.folders.preview_title")))
+  let last = "Chat \{count - 1}"
+  if footer.0 < 0.0 || footer.0 + footer.2 > w || footer.1 + footer.3 > h || footer.1 <= top { panic("Apply outside preview") }
+  let initial_faults = t.audit()
+  if count == 1 {
+    if footer.1 - top >= 360.0 { panic("one chat should fit without filling the panel") }
+  } else {
+    if t.rect_of(last) is Some((_, before, _, _)) && before < footer.1 { panic("last chat already visible") }
+    t.wheel(w / 2.0, (top + footer.1) / 2.0, 5000.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.rect_of(apply) == Some(footer)) { panic("Apply moved while scrolling") }
+  }
+  guard t.rect_of(last) is Some((_, y, _, height)) else { panic("cannot reach " + last) }
+  if y <= top || y + height > footer.1 || footer.1 - y - height > 100.0 { panic("last chat must sit just above Apply") }
+  if !initial_faults.is_empty() { panic(initial_faults.join(" | ")) }
+  let faults = t.audit()
+  if !faults.is_empty() { panic(faults.join(" | ")) }
+  sf::presenters_reset()
+  organize_reset()
+}
+
+///|
+test "organize preview: one chat fits on phone and desktop" {
+  check_organize_preview(390.0, 844.0, 2, 1)
+  check_organize_preview(1280.0, 800.0, 0, 1)
+}
+
+///|
+test "organize preview: desktop scrolls to the last chat above Apply" {
+  check_organize_preview(1280.0, 800.0, 0, 40)
+}
+
+///|
+test "organize preview: phone scrolls to the last chat above Apply" {
+  check_organize_preview(390.0, 844.0, 2, 40)
 }

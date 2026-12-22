@@ -1,24 +1,24 @@
 #!/bin/bash
 # pion/app's packages (the pure-Pion UI on the pure-Pion core, nothing of Hermes): still.fail preview's (fail.still.mbui: the Windows and Linux apps, the build of every push to
 # main), built, signed and put in the releases bucket as .github/workflows/preview.yml does; and the released and beta
-# Android and Mac apps' builds for scripts/release.sh (MBUI_VARIANT=stable or beta):
+# Android and Mac apps' builds for scripts/release.sh (STILLFAIL_VARIANT=stable or beta):
 #   pion/app/scripts/beta.sh tools      the APK's packer (platform/apk, built where none is from its sources)
 #   pion/app/scripts/beta.sh tools mac  nothing (the Mac app needs no tools of its own)
-#   pion/app/scripts/beta.sh build      the APK (scripts/android.sh, VARIANT=$MBUI_VARIANT: stable or beta, still.fail's
+#   pion/app/scripts/beta.sh build      the APK (scripts/android.sh, VARIANT=$STILLFAIL_VARIANT: stable or beta, still.fail's
 #                                        Android app's own): versionCode the build (git rev-list --count HEAD), signed
 #                                        with ANDROID_DEBUG_KEYSTORE_B64 (the release key),
 #                                        into $RELEASE_DIR as
 #                                        android/app-<variant>.apk (scripts/android-pion.sh); stable's and beta's with
 #                                        their libinvar_android.so's function symbols beside it,
 #                                        android/app-<variant>.syms.xz
-#   pion/app/scripts/beta.sh mac        the macOS app (scripts/mac-app.sh, MBUI_VARIANT stable or beta: still.fail's
+#   pion/app/scripts/beta.sh mac        the macOS app (scripts/mac-app.sh, STILLFAIL_VARIANT stable or beta: still.fail's
 #                                        Mac app itself, in the Electron app's place), signed with still.fail's identity
 #                                        (.github/mac_signing.py), zipped, into $RELEASE_DIR as mac/app-<variant>.zip
 #   pion/app/scripts/beta.sh win        the Windows app's installer (scripts/win.sh setup: the build, its shell and
 #                                        ghostty-vt.dll packed in it), signed, into $RELEASE_DIR as
 #                                        win/stillfail-mbui-<n>-x64-win.exe and win/mbui/latest.json (carrying its .sig),
 #                                        its raw form beside it (.raw.zst: what its deltas make, scripts/release.sh's);
-#                                        MBUI_WIN_ARCH=arm64: Windows on ARM64's (win.sh's out/setup-arm64), as
+#                                        STILLFAIL_WIN_ARCH=arm64: Windows on ARM64's (win.sh's out/setup-arm64), as
 #                                        win/stillfail-mbui-<n>-arm64-win.exe on its own feed, win-arm64/mbui/latest.json
 #                                        (its part, win-arm64: changed and publish below)
 #   pion/app/scripts/beta.sh linux      the Linux app (scripts/linux.sh's build, its shell beside it),
@@ -30,6 +30,8 @@
 #                                        build scripts, not its tests, docs, CI planners or CI) changed since the build
 #                                        that feed names now (or BEFORE_SHA for ios), else no: main's push makes and
 #                                        puts a package only then
+#   pion/app/scripts/beta.sh put-files win|win-arm64     upload and check the installer, leave the feed and receipt in $C/hand
+#   pion/app/scripts/beta.sh publish-windows win|win-arm64 [JOBS]   verify that handoff on Linux, make deltas and publish
 #   pion/app/scripts/beta.sh publish win|win-arm64|linux|linux-arm64
 #                                        what `win` or `linux` made put (scripts/release-put.sh) with the deltas to it
 #                                        from the builds before (scripts/release-deltas.ts, STILLFAIL_DELTAS_SECONDS: 60 s
@@ -43,11 +45,11 @@
 #                                        0 or less: none (scripts/beta-deadline-test.sh)
 # Built in this checkout (WORK: pion/app): what stays between runs is the Actions cache's or the machine's (APK_CACHE:
 # the APK's dependencies' dex, platform/apk's; pionc's CAS), the release in
-# MBUI_CACHE.
+# STILLFAIL_CACHE.
 set -eo pipefail
 A=$(cd "$(dirname "$0")/.." && pwd)
 REPO=$(cd "$A/../.." && pwd)
-C=${MBUI_CACHE:-$HOME/stillfail-ci/mbui}
+C=${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui}
 WORK=$A
 RELEASE_DIR=${RELEASE_DIR:-$C/release}
 # Which core the apps run (STILLFAIL_CORE): pion alone, the Pion core's, nothing of Hermes in any app it makes or puts
@@ -80,7 +82,7 @@ build_number() {
 # media's, vendor's crates), not their tests, docs, the scripts or CI (a push of those alone is no new package:
 # 2026-10-21).
 APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/app/windows pion/app/linux pion/app/macos
-  pion/app/mbui.json pion/app/pion.toml pion/app/pion.lock pion/app/TOOLCHAIN pion/app/TOOLCHAIN_SEED
+  pion/app/variants.json pion/app/pion.toml pion/app/pion.lock pion/app/TOOLCHAIN pion/app/TOOLCHAIN_SEED
   pion/client-core pion/base pion/rules pion/sched
   pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock
   pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto
@@ -157,6 +159,7 @@ changed() {
   # scripts/release-deltas.ts's: iOS's are neither, so these are theirs alone)
   local src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" scripts/release-sign.ts scripts/release-included.ts scripts/changelog.ts
     shared/release-keys.ts shared/release-signed.ts scripts/release-deltas.ts scripts/delta.ts scripts/delta-fast.c shared/delta.ts)
+  case $part in win|win-arm64) src+=(pion/app/scripts/preview-win.mjs) ;; esac
   prev=$(released "$part")
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
@@ -192,29 +195,29 @@ json.dump(feed, open(out, "w"), ensure_ascii=False)' "$n" "$name" "$(shasum -a 2
 
 build() {
   local t0=$(now) n apk badging cert
-  # (MBUI_VARIANT=stable or beta: still.fail's Android app's own, fail.still.android(.beta), for scripts/release.sh, which
+  # (STILLFAIL_VARIANT=stable or beta: still.fail's Android app's own, fail.still.android(.beta), for scripts/release.sh, which
   # puts it on that app's feed; the APK alone, in $RELEASE_DIR/android/app-<variant>.apk)
-  local variant=${MBUI_VARIANT:-} id
+  local variant=${STILLFAIL_VARIANT:-} id
   case $variant in
     stable) id=fail.still.android ;; beta) id=fail.still.android.beta ;;
     monoid) id=build.monoid.android ;; monoid-beta) id=build.monoid.android.beta ;;
-    *) echo "beta: build: MBUI_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;;
+    *) echo "beta: build: STILLFAIL_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;;
   esac
   n=$(build_number)
   rm -rf "$RELEASE_DIR/android" && mkdir -p "$RELEASE_DIR/android"
   # every still.fail Android release's key (the debug keystore $ANDROID_USER_HOME holds, as the Android Gradle plugin's
   # signingConfigs.debug had it: platform/apk signs with it)
   if [ -n "${ANDROID_DEBUG_KEYSTORE_B64:-}" ]; then
-    export ANDROID_USER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-key.XXXXXX")
+    export ANDROID_USER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-key.XXXXXX")
     printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$ANDROID_USER_HOME/debug.keystore"
   fi
   # still.fail's own app's libinvar_android.so function symbols beside its APK, android/app-<variant>.syms.xz
-  # (android-pion.sh's MBUI_SYMBOLS: none when they could not be made), for scripts/release.sh to keep (monoid's: none)
+  # (android-pion.sh's STILLFAIL_SYMBOLS: none when they could not be made), for scripts/release.sh to keep (monoid's: none)
   local syms=
   case $variant in stable|beta) syms=$RELEASE_DIR/android/app-$variant.syms.xz ;; esac
   local r=0
-  env APP=stillfail VARIANT=$variant SF_SRC="$REPO" MBUI_BUILD=$n \
-    STILLFAIL_CORE=pion MBUI_SYMBOLS="$syms" bash "$WORK/scripts/android.sh" build 2>&1 | tee "$C/build.log" || r=$?
+  env APP=stillfail VARIANT=$variant SF_SRC="$REPO" INVAR_BUILD=$n \
+    STILLFAIL_CORE=pion STILLFAIL_SYMBOLS="$syms" bash "$WORK/scripts/android.sh" build 2>&1 | tee "$C/build.log" || r=$?
   [ -z "${ANDROID_DEBUG_KEYSTORE_B64:-}" ] || rm -rf "$ANDROID_USER_HOME"
   [ $r = 0 ] || exit $r
   apk=$WORK/out/pion-ui/android/app-$variant.apk
@@ -229,22 +232,22 @@ build() {
 
 # The macOS app, built in WORK (the core's shell is still.fail's natives, scripts/core.sh shell-apple), signed under .github/mac_signing.py (still.fail's identity, its signing
 # lock held for the signing only; a caller holding it already, .github/release-desktop.sh, signs in its keychain:
-# MAC_SIGN_IDENTITY set). MBUI_VARIANT=stable or beta: still.fail's Mac app itself, in the Electron app's place
+# MAC_SIGN_IDENTITY set). STILLFAIL_VARIANT=stable or beta: still.fail's Mac app itself, in the Electron app's place
 # (mac-app.sh's variants: fail.still.desktop(.beta)), for scripts/release.sh, which puts it on that app's feeds: the
 # signed app's zip alone, in $RELEASE_DIR/mac/app-<variant>.zip.
 mac() {
-  local t0=$(now) n zip tb variant=${MBUI_VARIANT:-} sign
-  case $variant in stable|beta|monoid|monoid-beta) ;; *) echo "beta: mac: MBUI_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;; esac
+  local t0=$(now) n zip tb variant=${STILLFAIL_VARIANT:-} sign
+  case $variant in stable|beta|monoid|monoid-beta) ;; *) echo "beta: mac: STILLFAIL_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;; esac
   n=$(build_number)
   rm -rf "$RELEASE_DIR/mac" && mkdir -p "$RELEASE_DIR/mac"
-  env MBUI_BUILD=$n SF_SRC="$REPO" MBUI_SIGN_AFTER_BUILD=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
+  env INVAR_BUILD="$n" SF_SRC="$REPO" STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
     | tee "$C/mac-build.log"
   tb=$(secs $t0)
   sign=(python3 "$REPO/.github/mac_signing.py" run --)
   [ -z "${MAC_SIGN_IDENTITY:-}" ] || sign=()
-  MBUI_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
-  # (mac-app.sh's: out/mac, or MBUI_MAC_OUT)
-  local macout=${MBUI_MAC_OUT:-$WORK/out/mac}
+  INVAR_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
+  # (mac-app.sh's: out/mac, or STILLFAIL_MAC_OUT)
+  local macout=${STILLFAIL_MAC_OUT:-$WORK/out/mac}
   macout=${macout%/}
   case $variant in
     stable) zip=$macout/stillfail-$n-arm64-mac.zip ;;
@@ -269,14 +272,14 @@ mac() {
 # ghostty-vt.dll packed after it, put into %LOCALAPPDATA%\Programs\stillfail-mbui), signed (RELEASE_SIGNING_KEY: its
 # .sig, which the feed carries; the app updates itself to it as still.fail's desktop app did)
 win() {
-  local t0=$(now) n setup exe name arch=${MBUI_WIN_ARCH:-x64} part=win out=$A/out/setup
-  case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: MBUI_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
+  local t0=$(now) n setup exe name arch=${STILLFAIL_WIN_ARCH:-x64} part=win out=$A/out/setup
+  case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: STILLFAIL_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
   n=$(build_number)
   setup=$out/stillfail-setup-0.1.$n.exe
   [ -f "$setup" ] || { echo "beta: no $setup (win.sh setup)" >&2; exit 1; }
   # (what it packed, beside it: nothing of Hermes)
   sh "$WORK/scripts/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || exit 1
-  # (signed in a directory of this run's own: two runs on one MBUI_CACHE never write over each other)
+  # (signed in a directory of this run's own: two runs on one STILLFAIL_CACHE never write over each other)
   local sig
   sig=$(mktemp -d "$C/$part-sig.XXXXXX")
   local cleanup
@@ -288,7 +291,7 @@ win() {
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
   # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
-  # wrote as it packed, MBUI_SETUP_RAW, beside it)
+  # wrote as it packed, STILLFAIL_SETUP_RAW, beside it)
   local raw=
   if [ "$arch" != x64 ]; then
     [ ! -s "$setup.raw" ] || { cp "$setup.raw" "$exe.raw" && raw=$exe.raw; }
@@ -318,7 +321,7 @@ linux() {
   # (each machine's its own feed, so an app is offered only its own machine's builds: x64's the part linux, as it was)
   local part=linux
   [ "$arch" = x64 ] || part=linux-$arch
-  # (staged in a directory of this run's own: two runs on one MBUI_CACHE never write over each other)
+  # (staged in a directory of this run's own: two runs on one STILLFAIL_CACHE never write over each other)
   local stage_root
   stage_root=$(mktemp -d "$C/linux-stage.XXXXXX")
   local cleanup
@@ -329,8 +332,8 @@ linux() {
   cp "$exe" "$stage/stillfail"
   cp "$dir"/lib*.so* "$A/linux/install.sh" "$stage/"
   echo "$core" > "$stage/CORE"
-  # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
-  local updater_bin="${MBUI_UPDATER_BIN:-}"
+  # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `INVAR_UPDATER_BIN`, else build via Pion.
+  local updater_bin="${INVAR_UPDATER_BIN:-}"
   if [ -z "$updater_bin" ] || [ ! -x "$updater_bin" ]; then
     local cached_updater="$C/linux-updater/stillfail-updater-linux-$arch"
     mkdir -p "$C/linux-updater"
@@ -339,6 +342,8 @@ linux() {
   fi
   cp "$updater_bin" "$stage/stillfail-updater"
   chmod +x "$stage/stillfail-updater"
+  # The station it carries (native/station_own.h), the test channel's as the app is. STILLFAIL_NO_STATION=1: none.
+  [ "${STILLFAIL_NO_STATION:-}" = 1 ] || (cd "$REPO" && node scripts/app-station.ts "$stage" "linux-$arch" beta) || exit 1
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
   sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1
@@ -409,6 +414,55 @@ deltas_deadline() {
   echo "$dl"
 }
 
+# --files removes each uploaded file. Keep a link for check_put, including
+# retries where release-put found the same bytes and issued no new ETag.
+put_checked() {
+  local dir=$1 f
+  shift
+  mkdir -p "$C/check/win"
+  rm -rf "$C/put-receipts"
+  for f in "$@"; do ln -f "$dir/$f" "$C/check/$f"; done
+  STILLFAIL_PUT_RECEIPTS="$C/put-receipts" sh "$REPO/scripts/release-put.sh" --files "$dir"
+  for f in "$@"; do check_put "$f" "$C/check/$f"; done
+}
+
+put_files() {
+  local part=$1 dir hand=$C/hand f
+  dir=$(cd "$RELEASE_DIR/$part" && pwd)
+  local files=()
+  for f in "$dir"/win/*.exe "$dir"/win/*.exe.raw.zst; do
+    if [ -f "$f" ]; then files+=("win/${f##*/}"); fi
+  done
+  [ "${#files[@]}" -gt 0 ]
+  put_checked "$dir" "${files[@]}"
+  rm -rf "$hand"
+  mkdir -p "$hand"
+  cp "$dir/$part/mbui/latest.json" "$hand/latest.json"
+  {
+    shasum -a 256 "$hand/latest.json"
+    for f in "${files[@]}"; do shasum -a 256 "$C/check/$f"; done
+  } | cut -d' ' -f1 > "$hand/receipt"
+}
+
+publish_windows() {
+  local part=$1 dir dl f
+  local files=()
+  dir=$(mktemp -d "$C/publish.XXXXXX")
+  (cd "$REPO" && node pion/app/scripts/preview-win.mjs "$part" "$C/hand" "$dir")
+  dl=$(deltas_deadline)
+  if [ "$dl" -gt 0 ]; then
+    node "$REPO/scripts/release-deltas.ts" "$dir" --releases "$ORIGIN/releases" --deadline "$dl" --jobs "${2:-2}" || echo "beta: no deltas" >&2
+  fi
+  # The installer and raw form are already in R2. Only the new deltas go up.
+  rm -f "$dir"/win/*.exe "$dir"/win/*.exe.raw.zst
+  for f in "$dir"/win/*.delta; do
+    if [ -f "$f" ]; then files+=("win/${f##*/}"); fi
+  done
+  if [ "${#files[@]}" -gt 0 ]; then put_checked "$dir" "${files[@]}"; fi
+  sh "$REPO/scripts/release-put.sh" --feeds "$dir"
+  summary "- published $ORIGIN/releases/$part/mbui/latest.json, $ORIGIN/releases/latest/$part-mbui"
+}
+
 publish() {
   local part=${1:-} t0=$(now) name n dir dl
   dir=$RELEASE_DIR/$part
@@ -446,6 +500,10 @@ case "${1:-}" in
   win) win ;;
   linux) linux ;;
   changed) changed "$2" "${3:-}" ;;
+  put-files|publish-windows)
+    case $2 in win|win-arm64) ;; *) exit 1 ;; esac
+    C=$(cd "$C" && pwd)
+    if [ "$1" = put-files ]; then put_files "$2"; else publish_windows "$2" "${3:-2}"; fi ;;
   publish) publish "$2" ;;
   deltas-deadline) deltas_deadline "${2:-}" ;;
   *) sed -n '2,20p' "$0"; exit 1 ;;

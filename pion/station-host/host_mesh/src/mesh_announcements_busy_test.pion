@@ -54,7 +54,8 @@ fn locked_unlink(path : String) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(mesh-announcements): a newer batch under another connection's write lock fails at once and is kept on retry" {
+test "parity(mesh-announcements): a newer batch under another connection's write lock fails at once and is kept on retry" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts "a newer mesh announcement batch under another connection's
   // write lock fails at once and is kept on retry".
   let st = md_station(65, "busy")
@@ -218,7 +219,8 @@ fn pulled_round(dir : MeshDir, plane : PlaneInbox, peer : String, versions : bas
   }
 }
 
-test "parity(mesh-announcements): a newer announcement pulled while another writer holds the store is not taken as done, and is kept once the lock is gone" {
+test "parity(mesh-announcements): a newer announcement pulled while another writer holds the store is not taken as done, and is kept once the lock is gone" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts "a newer announcement pulled while another writer holds the store
   // is not taken as done, and is kept once the lock is gone": the directory's own pump, plane and replies, a peer's
   // signed announcement pulled, the store's write lock held by another connection as the record is handed over.
@@ -369,7 +371,8 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
   mep_cleanup_md_db("pulled")
 }
 
-test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short backoff before peer warning and non-busy errors warn immediately" {
+test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short backoff before peer warning and non-busy errors warn immediately" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(70, "peer-busy")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let peer = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"

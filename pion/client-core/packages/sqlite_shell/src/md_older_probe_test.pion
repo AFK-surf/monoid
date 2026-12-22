@@ -117,6 +117,7 @@ test "the older readings' scan seeks the (station, key) index alone, read of a r
 
 test "a station keeping no older reading asks no older key, scanning once while nothing else writes" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-steady")
   let db = mop_db(s, "mop-steady")
   for k in mop_keys("kept", 200) { mop_put(db, "st", k) }
   let ms = store::MdStore::new(db, "st")
@@ -172,6 +173,7 @@ test "in an upgrade only the older readings kept are asked, the newest of them f
 
 test "what is known is read again as others write, of the station alone, past keys of no reading, with puts not written" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-edges")
   let db = mop_db(s, "mop-edges")
   mop_put(db, "a", "17.1.x.y")
   mop_put(db, "b", "16.1.x.y")
@@ -209,6 +211,7 @@ test "what is known is read again as others write, of the station alone, past ke
 
 test "a table not seen made asks every older reading as before, and is never scanned" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-unseen")
   let db = mop_db(s, "mop-unseen")
   db.verified_tables.remove("md_kept")
   mop_put(db, "st", "17.1.x.y")

@@ -4,17 +4,18 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "ui"
 
 // The wide frame on a tablet's screen (an opened fold's inner one: the system's size classes regular both ways), pointed
 // at with a finger: the desktop's layout, the finger's hand (@ui.pointing).
 
 ///|
-fn touch_wide_tester() -> ui::Tester {
+fn touch_wide_tester(native~ : ui::Pointing = .Finger) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=860.0, h=950.0, platform=2, loc="src/sfapp/touch_wide_wbtest.mbt:9:11-9:100@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=860.0, h=950.0, platform=2, pointing=.Finger, native=native, loc="src/sfapp/touch_wide_wbtest.mbt:9:11-9:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 发消息\n")
   if !(log.contains("EXIT 0")) { panic("assertion failed at touch_wide_wbtest.mbt:11: " + log.join("\n")) }
   t
@@ -121,4 +122,65 @@ test "touch wide: the sidebar drawn on its own ground, a step under the page's b
   let grounds = collections::arr_map(t.drawn_rects(), fn(r) { r.4 })
   if !(grounds.contains(p.sidebar)) { panic("assertion failed at touch_wide_wbtest.mbt:114: no rect on the sidebar's ground") }
   if !(grounds.contains(p.bg)) { panic("assertion failed at touch_wide_wbtest.mbt:115: no rect on the page's ground") }
+}
+
+///|
+fn touch_sidebar_preview(crowded : Bool, native~ : ui::Pointing = .Finger) -> ui::Tester {
+  let t = touch_wide_tester(native=native)
+  if crowded {
+    sfdesk::wide.side_w.set(sfdesk::side_max)
+  }
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.crowded != crowded { panic("unexpected tablet layout") }
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::wide.peeking.get() { panic("the Chats button did not show the preview") }
+  t
+}
+
+///|
+test "touch sidebar: only a tap outside the floating list closes it" {
+  for crowded in [true, false] {
+    let t = touch_sidebar_preview(crowded)
+    // The empty part of the day heading, then the blank area beside the messages.
+    t.tap(180.0, 82.0)
+    if !sfdesk::wide.peeking.get() { panic("a tap inside the list closed it") }
+    t.tap(790.0, 460.0)
+    if sfdesk::wide.peeking.get() { panic("a tap in the chat left the preview open, crowded=\{crowded}") }
+  }
+}
+
+///|
+test "touch sidebar: scrolling the chat leaves the preview open" {
+  let t = touch_sidebar_preview(false)
+  t.drag(790.0, 460.0, 790.0, 350.0)
+  if !sfdesk::wide.peeking.get() { panic("a drag closed the list") }
+}
+
+///|
+test "touch sidebar: dismissing a menu or finishing a rename leaves the preview open" {
+  for mode in ["menu", "dialog", "inline"] {
+    // Inline rename is available on a mouse-native device with touch input.
+    let inline = mode == "inline"
+    let t = touch_sidebar_preview(false, native=if inline { .Mouse } else { .Finger })
+    let title = "首页的列表改成按天分组"
+    if inline {
+      let (x, y) = collections::opt_unwrap(t.find(title))
+      t.right_click(x, y)
+    } else {
+      hold_on(t, title) |> ignore
+    }
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("the chat menu did not open") }
+    if mode != "menu" {
+      open_chat_group(t, "标题")
+      t.tap_text("重命名")
+      t.run_for(ui::move_most_ms)
+      if inline && !sfpages::renaming() { panic("the title editor did not open") }
+      if !inline && !sf::presenting() { panic("the rename dialog did not open") }
+    }
+    t.tap(790.0, 460.0)
+    if !sfdesk::wide.peeking.get() { panic("the same tap closed the preview, mode=\{mode}") }
+  }
 }

@@ -59,6 +59,7 @@ pub struct SchedSignal {
 pub struct WsConn {
   pub id : Int64
   pub url : String
+  parsed_url : proto::ParsedUrl
   pub handshake : Array[proto::Header]
   mut open : Bool
   /// Text messages sent, in order.
@@ -262,7 +263,12 @@ pub fn Harness::set_secret(self : Harness, key : String, value : String) -> Resu
 fn Harness::secret_values(self : Harness) -> Array[String] {
   let out : Array[String] = []
   for k in self.secrets.keys() {
-    out.push(self.secrets.get(k).unwrap_or(""))
+    let v = self.secrets.get(k).unwrap_or("")
+    for form in proto::ws_secret_echo_forms(v) {
+      if !out.contains(form) {
+        out.push(form)
+      }
+    }
   }
   out
 }
@@ -817,19 +823,46 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       }
       let conn = self.next_conn
       self.next_conn = self.next_conn + 1L
-      self.conns.push(WsConn::{ id: conn, url: full, handshake: hs, open: true, sent: [], binary: [] })
+      self.conns.push(WsConn::{ id: conn, url: full, parsed_url: u, handshake: hs, open: true, sent: [], binary: [] })
       proto::AsyncResult::WsOpened(id, conn)
     }
-    proto::Effect::WsSend(id, conn, payload, binary) =>
+    proto::Effect::WsSend(id, conn, payload, binary, secret_ref) =>
     match self.conn(conn) {
       Some(c) =>
       if c.open {
-        if binary {
-          c.binary.push(proto::b64_decode(payload).unwrap_or(""))
+        if secret_ref.length() > 0 {
+          let plan = match proto::check_ws_send_secret(self.manifest, secret_ref, c.parsed_url, payload, binary) {
+            Ok(p) => p
+            Err(pe) => {
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          let v = match self.secrets.get(plan.secret_key) {
+            Some(v) => v
+            None => {
+              let pe = proto::policy_err("secret_unset", "secret `" + secret_ref + "` has no value on this host")
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          let (out, _) = match proto::apply_ws_send_secret(payload, v) {
+            Ok(pair) => pair
+            Err(pe) => {
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          c.sent.push(out)
+          proto::AsyncResult::Ack(id)
         } else {
-          c.sent.push(payload)
+          if binary {
+            c.binary.push(proto::b64_decode(payload).unwrap_or(""))
+          } else {
+            c.sent.push(payload)
+          }
+          proto::AsyncResult::Ack(id)
         }
-        proto::AsyncResult::Ack(id)
       } else {
         proto::AsyncResult::Failed(id, "ws_closed", "connection is closed")
       }

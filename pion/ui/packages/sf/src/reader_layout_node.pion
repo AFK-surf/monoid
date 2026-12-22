@@ -65,6 +65,8 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -100,6 +102,7 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
       title_one_line: false,
       solid_ground: Option::None,
       compact_head: false,
+      close_on_words: false,
     },
   }
   let shut = fn() {

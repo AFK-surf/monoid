@@ -34,8 +34,8 @@ import java.util.Map;
  * for the code.
  *
  * The app's 共享调试 page and a chat's card of the phone (src/sfapp/settings/station_parts.mbt adb_settings, phone_ask.mbt)
- * ask through mbui's native calls
- * (@ui.native_call; dev.mbui.Natives), put here as the app starts (StillfailApp):
+ * ask through Invar's native calls
+ * (@ui.native_call; dev.invar.Natives), put here as the app starts (StillfailApp):
  *   adb.phone    what the phone has for it: {supported, developer, wireless, wifi, canSwitch, switchRefused}; said
  *                again by itself on "native:adb.phone" as Wireless debugging is switched and as the app comes back
  *   adb.open     {what: "wireless", beside} Developer options at Wireless debugging (beside the app, split),

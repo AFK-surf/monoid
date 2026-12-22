@@ -124,7 +124,7 @@ fn pf_transport(net : PfNet, i : Int) -> sync::StationTransport {
 
 /// Whether statement `q` writes what is kept of the accounts (a mark asked, `INSERT OR IGNORE INTO pc_dirty`, is not).
 fn pf_kept_write(q : String) -> Bool {
-  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
+  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("INSERT INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
   q.starts_with("INSERT OR IGNORE INTO pc_share_allow")
 }
 
@@ -153,9 +153,15 @@ fn pf_send(json : String) -> Unit {
 }
 
 /// A signed-in session on real SQLite over a workspace of `n` stations up, each its whole overview told by its stream.
-fn pf_open(n : Int, many : Int = 0) -> PfFix {
+fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None) -> PfFix {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
+  if wal_path is Some(path) {
+    sqlite_shell::seed_empty_account_file(path)
+    s.keep_wal_file("account-u-a", path)
+  } else {
+    s.seed_empty_account("account-u-a")
+  }
   let h = Harness::{ ..base, sh: s.sh }
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(db) => db.db

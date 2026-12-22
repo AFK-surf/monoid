@@ -107,19 +107,20 @@ fn Memory::shared_skill(self : Memory, name : String) -> Bool {
 
 // The workspace a page's write is of ("": the home's), refused for a station not enrolled.
 fn Memory::page_ws(self : Memory, given_ws : String) -> Result[String, (Int, String)] {
-  if given_ws != "" { return Ok(given_ws) }
-  match self.home_ws() { Some(h) => Ok(h); None => Err(said_error(503, "station not enrolled")) }
+  let home = match self.home_ws() { Some(h) => h; None => return Err(said_error(503, "station not enrolled")) }
+  Ok(if given_ws != "" { given_ws } else { home })
 }
 
 // `#pageHome`: no link on the way to `ws`'s files (the agents' home, a joined workspace's), and its files looked at
 // where they now are; where they are.
 fn Memory::page_home(self : Memory, ws : String) -> Result[String, (Int, String)] {
+  let home_ws = match self.home_ws() { Some(h) => h; None => return Err(said_error(503, "station not enrolled")) }
   let agent_home = self.agent_home()
-  let joined = match self.home_ws() { Some(h) => h != ws; None => false }
+  let joined = home_ws != ws
   let outer = if joined { [agent_home, agent_home + "/workspaces", agent_home + "/workspaces/" + ws] } else { [agent_home] }
   for d in outer { if is_link_or_not_dir(d) { return Err(said_error(403, "the memory's directory is a link")) } }
   match self.look(ws) { Ok(_) => (); Err(e) => return Err(said_error(500, e)) }
-  Ok(self.home(ws))
+  match self.home(ws) { Ok(h) => Ok(h); Err(_) => Err(said_error(503, "station not enrolled")) }
 }
 
 // `#skillDirs`: skills/ and skill `skill`'s directory in `home`, each there and no link; where the skill's is.
@@ -127,7 +128,7 @@ fn skill_dirs(home : String, skill : String) -> Result[String, (Int, String)] {
   let dirs = [home, home + "/skills", home + "/skills/" + skill]
   for i in 0..<dirs.length() {
     match mem_stat(dirs[i]) {
-      None => return Err(said_error(404, if i == dirs.length() - 1 { "no such skill" } else { "no skills here" }))
+      None => return Err(skill_gone_refusal(if i == dirs.length() - 1 { "no such skill" } else { "no skills here" }))
       Some(st) if st.kind != "dir" => return Err(linked_refusal())
       Some(_) => ()
     }
@@ -136,6 +137,9 @@ fn skill_dirs(home : String, skill : String) -> Result[String, (Int, String)] {
 }
 
 fn linked_refusal() -> (Int, String) { said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill") }
+fn skill_gone_refusal(text : String) -> (Int, String) { said_coded_error(404, text, "station.refused.memory.skillGone") }
+fn file_gone_refusal() -> (Int, String) { said_coded_error(404, "no such file", "station.refused.memory.fileGone") }
+fn bad_name_refusal() -> (Int, String) { said_coded_error(400, "not a name of a skill a person makes", "station.refused.memory.badName") }
 fn private_refusal() -> (Int, String) { said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile") }
 fn changed_refusal() -> (Int, String) { said_coded_error(409, "the file changed since it was read", "station.refused.memory.changed") }
 fn exists_refusal() -> (Int, String) { said_coded_error(409, "a skill of that name is there already", "station.refused.memory.exists") }
@@ -201,7 +205,7 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
 // something of that name is there already (in another case too), never written over.
 fn Memory::create(self : Memory, given_ws : String, name : String, text : String) -> (Int, String) {
   let ws = match self.page_ws(given_ws) { Ok(w) => w; Err(r) => return r }
-  if !skill_name(name) { return said_error(400, "not a name of a skill a person makes") }
+  if !skill_name(name) { return bad_name_refusal() }
   let bytes = text.to_bytes()
   if bytes.length() > MEMORY_FILE_MOST { return too_large_refusal() }
   let home = match self.page_home(ws) { Ok(h) => h; Err(r) => return r }
@@ -244,7 +248,7 @@ fn Memory::remove(self : Memory, given_ws : String, path : String, base_hash : O
   } else {
     let full = dir + "/" + parts[2]
     match mem_stat(full) {
-      None => return said_error(404, "no such file")
+      None => return file_gone_refusal()
       Some(st) if st.kind != "file" => return said_error(403, "not a plain file")
       Some(st) if private_mode(st.mode) => return private_refusal()
       _ => ()

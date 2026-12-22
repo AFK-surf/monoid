@@ -5,7 +5,7 @@ import "settings"
 import "ui"
 import "utf16"
 
-// A made-up microphone and dictation for films and tests (sffilm's `MBUI_FILM_SPEECH`): the app's speech calls
+// A made-up microphone and dictation for films and tests (sffilm's `STILLFAIL_FILM_SPEECH`): the app's speech calls
 // (sfbase's speech_input.pion) answered as a host would, what it hears posted on the `speech` channel between frames
 // at moments of its own (`ui::later_between_frames`, a Tester's fake clock), so a film of it is the same every run.
 // `how`: `ok` hears `words` a piece at a time (a level each 50 ms, a partial guess each 300 ms, the whole as final as it
@@ -97,7 +97,7 @@ fn speech_fixture_words(run : Array[Int], mine : Int, words : String, n : Int) -
 
 ///|
 /// The prefs' voice input of the made-up core (`speechMode`, `speechPlugin`, `speechStation`, `speechPorts`): none at
-/// first but as `MBUI_FILM_SPEECH_PREFS` says (`key=value;…`, read as a fixture is first drawn), then as `prefs.set`
+/// first but as `STILLFAIL_FILM_SPEECH_PREFS` says (`key=value;…`, read as a fixture is first drawn), then as `prefs.set`
 /// says.
 // monoid-process-global: the made-up core's own prefs, one a process as a core's are
 let fix_speech_prefs : Map[String, String] = Map::new()
@@ -112,7 +112,7 @@ fn fix_speech_seed() -> Unit {
     return
   }
   fix_speech_seeded[0] = true
-  for part in ui::env("MBUI_FILM_SPEECH_PREFS").split(";") {
+  for part in ui::env("STILLFAIL_FILM_SPEECH_PREFS").split(";") {
     match utf16::find(part, "=") {
       Some(k) if k > 0 => fix_speech_prefs.set(utf16::substr(part, start=0, end=k), utf16::substr(part, start=k + 1, end=utf16::len(part)))
       _ => ()
@@ -146,12 +146,12 @@ pub fn fix_speech_prefs_set(params : codec::Json) -> Unit {
 }
 
 ///|
-/// `plugin.stt.device.secretStatus` of the made-up core: the keys `MBUI_FILM_SPEECH_KEYS` names (comma-separated)
+/// `plugin.stt.device.secretStatus` of the made-up core: the keys `STILLFAIL_FILM_SPEECH_KEYS` names (comma-separated)
 /// kept, the others not; `.setSecret` and `.clearSecret` taken.
 pub fn fix_speech_secret_call(name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
   match name {
     "plugin.stt.device.secretStatus" => {
-      let saved = ui::env("MBUI_FILM_SPEECH_KEYS").split(",")
+      let saved = ui::env("STILLFAIL_FILM_SPEECH_KEYS").split(",")
       let out : Array[(String, codec::Json)] = []
       for k in settings::strings(Some(params), "keys") {
         out.push((k, if saved.contains(k) { codec::Json::True } else { codec::Json::False }))

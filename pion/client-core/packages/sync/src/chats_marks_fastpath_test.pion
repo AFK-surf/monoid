@@ -6,7 +6,7 @@ import "store"
 
 fn cm_state(core : ClientCore) -> String {
   let out : Array[String] = []
-  for table in ["chat", "thread", "shared_sidecar", "shared_mark", "shared_meta", "list", "chat_counts", "chat_tag", "chat_agent", "chat_find", "chat_opened_named"] {
+  for table in ["chat", "thread", "shared_sidecar", "shared_mark", "shared_meta", "list", "chat_counts", "chat_tag", "chat_agent", "chat_find", "chat_opened_named", "chat_marks_row"] {
     for row in pcb_ok(core.db.all("SELECT * FROM " + table)) {
       out.push(table + base_codec::json_stringify(base_codec::json_arr(row)))
     }
@@ -32,10 +32,10 @@ test "chats marks agent completion updates status with unread and keeps trigger 
     let _ = ctu_upsert(fast, TS_ST, idle)
     let _ = ctu_force_full_upsert(full, TS_ST, idle)
     let ran = ctu_ran_slice(a, from)
-    let stmt = if active { sql_chat_update_json_active_status_unread } else { sql_chat_update_json_status_unread }
+    let stmt = if active { sql_chat_targeted_update(["last_active", "state", "running", "tone", "unread"]) } else { sql_chat_targeted_update(["state", "running", "tone", "unread"]) }
     cue_must(ctu_has_stmt(ran, stmt) && !ctu_has_insert_chat(ran), "combined template")
     cue_must(cm_state(fast) == cm_state(full), "completion parity")
-    pcb_plan(fast.db, stmt, if active { 12 } else { 11 }, "SEARCH chat")
+    pcb_plan(fast.db, stmt, if active { 10 } else { 9 }, "SEARCH chat")
   }
   a.dispose()
   b.dispose()
@@ -136,7 +136,7 @@ test "chats marks digest guards and indexed metadata" {
   for stmt in ran { cue_must(!stmt.starts_with("INSERT INTO shared_sidecar"), "unchanged row skipped") }
   cue_raw(core, "UPDATE chat SET made=0")
   check([row], [], [], 1)
-  cue_raw(core, "UPDATE chat SET made=-7")
+  cue_raw(core, "UPDATE chat SET made=-8")
   check([row], [], [], 0)
   cue_raw(core, "INSERT INTO moved(station,session,there_station) VALUES ('" + TS_ST + "','s-c-1','station-b')")
   check([row], [], [], 1)
@@ -195,7 +195,7 @@ test "chats marks whole batches agree with single writes and repeated thread rea
   let mut drops = 0
   let mut loads = 0
   for stmt in ctu_ran_slice(a, from) {
-    if stmt.starts_with(whole_insert) { puts += 1 }
+    if stmt.starts_with("INSERT INTO shared_mark (station, kind, k, v) VALUES ") { puts += 1 }
     if stmt.starts_with(whole_delete) {
       drops += 1
       pcb_plan(fast.db, stmt, stmt.split("?").length() - 1, "SEARCH shared_mark USING PRIMARY KEY")

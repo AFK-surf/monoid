@@ -1,0 +1,8 @@
+// station_store `fresh_schema.pion`: this package's test processes give a fresh store a copy of what the steps made in
+// a private `:memory:` template (the `let` below, run as each test binary starts), as host_sessions' do; host_sessions'
+// `fresh_schema_test.pion` checks the store given is the store the steps make. A store that is not empty, or that
+// another connection holds, still runs the steps.
+
+import "station_store"
+
+let FRESH_SCHEMAS_KEPT : Bool = station_store::keep_fresh_schemas_in_tests()

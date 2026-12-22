@@ -108,7 +108,7 @@ final class BarTiming {
         }
     }
 
-    /** Every touch of the activity, through its window's callback (mbui's MainActivity is the host's): the last
+    /** Every touch of the activity, through its window's callback (Invar's MainActivity is the host's): the last
      *  finger lifted is where a switch from the bar begins. */
     static void start(Application app) {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
@@ -244,7 +244,7 @@ final class BarTiming {
                 if (s.decodeMs != null) e.put("core_decode_ms", s.decodeMs);
                 e.put("touched", s.touched);
                 put(e, "place_ms", ms(s.tap, s.placed));
-                // the end of the first frame's build that had the page (mbui builds a frame on its app thread, draws it on its GL thread),
+                // the end of the first frame's build that had the page (Invar builds a frame on its app thread, draws it on its GL thread),
                 // and the main thread's next frame after it
                 put(e, "composed_ms", ms(s.tap, s.built));
                 put(e, "frame_ms", ms(s.tap, s.frame));

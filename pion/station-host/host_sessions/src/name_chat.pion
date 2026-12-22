@@ -42,10 +42,13 @@ fn name_chat(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], thre
       let had = match station_store::auto_title(db, thread) { Ok(g) => g.title.is_some(); Err(_) => false }
       match station_store::set_auto_title(db, thread, title, had) { Ok(_) => (); Err(e) => return " Title not changed: " + e.message + "." }
       thread_told(box, thread, [])
-      " Titled the chat \"" + title + "\"."
+      TITLED_PREFIX + "\"" + title + "\"."
     }
   }
 }
+
+// (what the reply says of a chat titled: a post's caller tells its thread changed by it)
+let TITLED_PREFIX : String = " Titled the chat "
 
 // conversations.ts: what a post's `title` named (`nameChat` after it was posted), for the reply; "" for none. Both
 // posts' paths say it alike (post.pion, connects_post_state.pion).
@@ -115,7 +118,7 @@ fn is_manually_archived(db : sql_db::Db, thread : Int64) -> Bool {
 fn name_opened_chat(t : sql_db::Db, key : String, thread : Int64, title : String) -> Result[Unit, sql_db::SqlError] {
   let given = title.trim()
   if given == "" { return Ok(()) }
-  let _ = t.run("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(given), base_codec::json_str(key)])?
+  let _ = t.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(given), base_codec::json_str(key)], key, false)?
   station_store::set_auto_title(t, thread, given, false)
 }
 
@@ -123,8 +126,9 @@ fn name_opened_chat(t : sql_db::Db, key : String, thread : Int64, title : String
 let LED_TITLE_LONGEST : Int = 120
 
 // The white space JavaScript's `\s` takes beyond ASCII's.
-let LED_TITLE_SPACES : Array[String] = [
+let LED_TITLE_SPACES : ImmArray[String] = [
   "\u{00A0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}",
+  // non-ui: white space characters a title is cleaned of, matched on input
   "\u{2008}", "\u{2009}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",
 ]
 
@@ -174,9 +178,9 @@ fn name_led_chat(db : sql_db::Db, child : String, parent_station : String, paren
   let thread = row.id
   let had = station_store::auto_title(db, thread)?
   if had.title != Some(title) { station_store::set_auto_title(db, thread, title, false)? }
-  let _ = db.run("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(title), k])?
+  let _ = db.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(title), k], child, false)?
   // (a row with no title reads the chat's as it is: chat_configure `for: "me"`'s)
-  let _ = db.run("UPDATE opened_chats SET title=?1 WHERE child_station='' AND child=?2 AND title IS NOT NULL AND title IS NOT ?1", [base_codec::json_str(title), k])?
+  let _ = db.run_opened_view_child("UPDATE opened_chats SET title=?1 WHERE child_station='' AND child=?2 AND title IS NOT NULL AND title IS NOT ?1", [base_codec::json_str(title), k], child, false)?
   Ok(("Titled the chat \"" + title + "\".", thread))
 }
 

@@ -17,6 +17,18 @@ import "view"
 // their words included); confirming a device, taking a station in and turning it off asked first (the presenters).
 // Turning it on is a page of its own (SecurityOpen).
 
+fn security_org_name(w : Option[codec::Json], ws : String) -> String {
+  if w is None { return sfbase::workspace_org_name(ws) }
+  settings::text(settings::field(w, "org"), "name")
+}
+
+fn security_org_node(b : view::View, org : () -> String) -> Unit {
+  sf::page_card_node(b, fn(k) {
+    sf::words_node(k, fn() { sfbase::fill("web-pages.rigs.orgManaged", [("org", org())]) }, fn() { sf::full_words }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    sf::words_node(k, fn() { sf::t("web-pages.security.orgNote") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+  }, loc="src/sfpages/security.pion@stillfail")
+}
+
 ///|
 /// 安全 (SecuritySettings, SecurityScreen), made once in node `v` as wide as `width` gives it, in the frame it is given:
 /// the workspace's lock as the core's `lock` says it (the person's own lock is no row of its own: to people there is one
@@ -51,11 +63,13 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       }
     }
   }
+  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
   sf::page_node(v, fn() { sf::t("web-pages.security.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.lead") }, fn() {
     lock_live(core, ws())
     let out : Array[String] = []
     let l = lock()
     match l {
+      _ if org() != "" && !settings::flag(l, "locked") && !settings::flag(l, "available") => out.push("org")
       None => out.push("waiting")
       Some(_) if !settings::flag(l, "available") => out.push("unavailable")
       Some(_) if settings::flag(l, "locked") => {
@@ -131,13 +145,18 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         own_into(out)
         pending_approval_keys(prompts(), out)
         pending_keys(l, out)
-        out.push("off")
-        out.push("signing")
+        if org() != "" {
+          out.push("org")
+        } else {
+          out.push("off")
+          out.push("signing")
+        }
       }
     }
     out
   }, fn(b, key) {
     match key {
+      "org" => security_org_node(b, org)
       "waiting" =>
       // (read the first time: the page as it is while the lock is off, the commonest, in its bones)
       sf::waiting_node(b, fn(s) {
@@ -186,7 +205,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
       "upgrade-ask" => upgrade_ask_node(b, core, ws, here, lock)
       // (a return waiting for stations: one row, how many are left; pressed, their dialog: security_upgrade_wait.pion)
-      "upgrade-wait" => upgrade_wait_node(b, core, lock)
+      "upgrade-wait" => upgrade_wait_node(b, core, ws, lock)
       // (why the upgrade is offered and what it brings, under what it waits for: the core's `noteText`)
       "upgrade-note" => sf::page_section_note_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "noteText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
@@ -634,7 +653,7 @@ fn upgrade_update(core : settings::Core, station : String, sending : signals::Si
 ///|
 /// 以下改动还没有生效, as the page's list's blocks (`out`, after what is there): its heading, then each change this
 /// device made that no station took yet (the core's `pending`, oldest first, of the workspace's lock and the person's
-/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: apps/mbui/AGENTS.md),
+/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: the MoonBit app's AGENTS.md),
 /// so one going leaves the others where they are; none while there are none.
 fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let rows = settings::items(l, "pending")
@@ -1239,11 +1258,15 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
-  sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() {
+  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
+  sf::page_node(v, fn() { if org() != "" { sf::t("web-pages.security.title") } else { sf::t("web-pages.security.openTitle") } }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if org() != "" { sf::t("web-pages.security.lead") } else { sf::t("web-pages.security.openLead") } }, fn() {
+    if org() != "" { return ["org"] }
     lock_live(core, ws())
     if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] }
   }, fn(b, key) {
-    if key == "waiting" {
+    if key == "org" {
+      security_org_node(b, org)
+    } else if key == "waiting" {
       sf::waiting_node(b, fn(s) {
         for k in ["members", "devices", "stations", "foot"] {
           open_block_node(s, core.quiet(), ws, fn() { Some(open_sample()) }, k)

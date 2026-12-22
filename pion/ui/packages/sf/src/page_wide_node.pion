@@ -52,7 +52,7 @@ impl collections::MapKey for WideItem {
 /// edges: desk_block's 16 in; the first 16 under the head), then 80 at its foot and the frame's room; each part in its
 /// lane (lane_node) and made only while it shows (as desk_lanes' old list builds only the rows in view).
 
-fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], loc~ : String = "") -> Unit {
+fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String], loc~ : String = "") -> Unit {
   v.lends(page_top_lent, fn() { frame().top }) |> ignore
   // (its blocks as last read, and whether their last change put another set in their place: pg_blocks_read)
   let was : signals::Ref[collections::OrderedSet[String]] = signals::ref_new(collections::ordered_set_from_array([]))
@@ -80,7 +80,12 @@ fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[Str
     // (a block of the page's come or gone by data makes its way, the list's (View::comes); what the frame keeps over it
     // (a status bar's room, its head as the frame's bar names it or not) there and gone at once, as the window and the
     // frame are no cause of a way)
-    sc.scrolls_window(scroll, items, bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { desk_foot_h + frame().foot }, reused?=collections::opt_map(reused, fn(r) {
+    let place : Option[view::ListPlace[WideItem]] = collections::opt_map(curtain, fn(pred) {
+      let place : view::ListPlace[WideItem] = view::ListPlace::new()
+      place.set_curtain(fn(item) { match item { .WideBlock(k) => pred(k), _ => false } }, blur=fold_blur, zoom=fold_zoom)
+      place
+    })
+    sc.scrolls_window(scroll, items, place?=place, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .WideBlock(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { desk_foot_h + frame().foot }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { WideItem::WideBlock(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
       fn(item) {
         match item {
           .WideBlock(k) => r(k)
@@ -632,11 +637,11 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
       let flush = !card && flush_list_card(k)
       if card {
         k
-        .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/page_wide_node.pion@ui")
+        .padding(.Is((card_pad_now(), card_pad_now(), card_pad_now(), card_pad_now())), loc="src/controls/page_wide_node.pion@ui")
         .gap(.Is(page_card_gap), loc="src/controls/page_wide_node.pion@ui")
         .radius(.By(page_card_corner), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
-        corner_card_node(k, page_card_corner, inset=fn() { card_pad })
+        corner_card_node(k, page_card_corner, inset=fn() { card_pad_now() })
       } else if flush {
         // (in Comma's look its settings card: its rows across all of it, one against the next, a hairline between each
         // and the next (list_row_rule_node), the card's corners cutting the first and the last, a hairline round it and
@@ -653,13 +658,13 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         // (in a panel of its own a card of the panel's: its rows the ladder's inset in, a card's corner; desk_list_card)
         let (pad, corner) = list_card_in(k)
         // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane)
-        let ends = if in_pane_node(k) { card_pad - wide_row_over } else { pad }
+        let ends = if in_pane_node(k) { card_pad_now() - wide_row_over } else { pad }
         k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(page_list_corner(k, corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
         corner_card_node(k, fn() { page_list_corner(k, corner) }, inset=fn() { pad })
       }
       let comma_made = comma_look_set.untracked()
-      k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_wide_node.pion@ui").lends(part_at, PartAt::{ ..at, list: !card, card: card }) |> ignore
+      k.ground(.By(card_fill_by(comma_made)), loc="src/controls/page_wide_node.pion@ui").lends(part_at, PartAt::{ ..at, list: !card, card: card }) |> ignore
       if comma_made && !flush {
         k
         .edge(.By(fn() { surface_outline() }), loc="src/controls/page_wide_node.pion@ui")
@@ -983,7 +988,7 @@ fn wide_control_row_node(parent : view::View, title : () -> String, note : () ->
       // (on a card of words, its padding in: what is at its end on the title's line held out of its corner where
       // that is rounder, as far in as the corner is round)
       if at.card {
-        let end = dmax(0.0, card_corner - card_pad)
+        let end = dmax(0.0, look_corner(card_corner) - card_pad_now())
         if end > 0.0 {
           r.padding(.Is((0.0, 0.0, end, 0.0)), loc="src/controls/page_wide_node.pion@ui") |> ignore
         }

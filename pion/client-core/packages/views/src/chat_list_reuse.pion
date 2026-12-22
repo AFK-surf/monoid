@@ -22,13 +22,37 @@ struct ListMade {
   gens : Array[Int64]
   /// The viewer's marks of every row the list read (`marks_fingerprint`) and its own ids.
   marks : String
-  /// The rows read, each `(station, id, thread)`.
-  rows : Array[(String, String, Option[Int])]
+  /// The rows read, each `(station, id, thread, db_unread)`.
+  rows : Array[(String, String, Option[Int], Option[Int])]
   /// The body before `prepare_body`.
   raw : base_codec::Json
-  /// The rows handed to `row_openers` and what it answered, where some named an opener.
+  /// Visible rows with an opener or a model name that depends on a profile.
   opener_in : Array[base_codec::Json]
   opener_out : Array[base_codec::Json]
+}
+
+/// Only some rows need a second lookup. The text is a cheap filter here.
+/// The raw model ID and provider must still match before changing a mark.
+pub fn row_needs_model_profile(row : base_codec::Json) -> Bool {
+  for a in j_arr(row, "agents") {
+    if j_str(a, "runtime") == "acp" || j_str(a, "agentText").starts_with("k3") { return true }
+  }
+  false
+}
+
+/// Recheck rows that can change without a chat write, even if their
+/// opener or model profile was missing on the previous read.
+fn keep_opener_pairs(in_rows : Array[base_codec::Json], out_rows : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  if in_rows.length() != out_rows.length() { return (in_rows, out_rows) }
+  let ins : Array[base_codec::Json] = []
+  let outs : Array[base_codec::Json] = []
+  for i in 0..<out_rows.length() {
+    if !physical_equal(in_rows[i], out_rows[i]) || base_codec::json_get(in_rows[i], "opener").is_some() || row_needs_model_profile(in_rows[i]) {
+      ins.push(in_rows[i])
+      outs.push(out_rows[i])
+    }
+  }
+  (ins, outs)
 }
 
 /// Whether reads of `db` may be reused across calls by its table generations.
@@ -49,13 +73,13 @@ fn same_gens(a : Array[Int64], b : Array[Int64]) -> Bool {
 }
 
 /// The viewer's marks of `rows` (their slack users said apart, `ListReads::note_slack_users`).
-fn rows_marks(rows : Array[(String, String, Option[Int])], marks : ViewerMarks) -> String {
+fn rows_marks(rows : Array[(String, String, Option[Int], Option[Int])], marks : ViewerMarks) -> String {
   let sb = StringBuilder::new()
   sb.write_string(marks.me)
   for s in marks.selves { sb.write_string("\u{02}"); sb.write_string(s) }
   for r in rows {
     sb.write_string("\u{01}")
-    sb.write_string(marks_fingerprint(r.0, r.1, r.2, marks, ""))
+    sb.write_string(marks_fingerprint(r.0, r.1, r.2, marks, "", r.3))
   }
   sb.to_string()
 }

@@ -17,7 +17,7 @@ test "MAR Kimi login uses a key file and never adds a grant to the launch" {
   match d::build_mar_launch(opts) {
     Ok(spec) => {
       debug_assert(spec.program == "/example/mar" && spec.args.length() == 1 && spec.args[0] == "monoid-rpc")
-      debug_assert(d::env_get(spec.env,"OTHER") == Some("unused") && spec.setup_json.is_none())
+      debug_assert(spec.env_var("OTHER") == Some("unused") && spec.setup_json.is_none())
     }
     Err(_) => debug_assert(false)
   }

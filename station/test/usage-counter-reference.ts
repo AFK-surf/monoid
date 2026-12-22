@@ -342,7 +342,7 @@ export function callsOf(runtime: Runtime, text: string, subagent: boolean, state
       runtime === "claude" ? line.includes('"usage"')
       : runtime === "dsh" ? (line.startsWith('{"type":"assistant/message"') && line.includes('"usage"')) || line.startsWith('{"type":"request/context"')
       : runtime === "grok" ? line.startsWith('{"type":"stillfail/usage"')
-      : runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "acp" ? line.includes('"type":"usage"')
+      : runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "vibe" || runtime === "acp" ? line.includes('"type":"usage"')
       : runtime === "agy" ? line.includes('"type":"usage"') || line.includes('"type":"user"') || line.includes('"type":"tool"') || line.includes('"type":"end"')
       : line.includes("token_count") || line.includes("turn_context") || line.includes("session_meta") || line.includes("thread_settings_applied");
     if (!wanted) continue;
@@ -365,7 +365,7 @@ export function callsOf(runtime: Runtime, text: string, subagent: boolean, state
         input: n(get(usage, "input")), cacheRead: n(get(usage, "cacheRead")), cacheWrite: n(get(usage, "cacheWrite")), cacheWriteLong: 0,
         output: n(get(usage, "output")), calls: Math.max(1, n(get(usage, "calls"))), context: told(get(r, "context")), window: told(get(r, "window")),
       });
-    } else if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "acp") {
+    } else if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "vibe" || runtime === "acp") {
       // What the station's driver kept of each Cursor turn (agents/cursor-bridge.mjs): the SDK's counts, input apart
       // from the cache's, the whole run's (no context); of each Devin call (or an earlier turn told at once,
       // agents/devin.ts), with how many calls it counts, the context it left and the model's window where Devin said them.
@@ -1140,7 +1140,7 @@ export class ReferenceUsageCounter {
     // station kept of its turns beside each one's transcript (grok.ts); Cursor and Devin: their transcripts, the
     // station's own (cursor.ts, devin.ts).
     for (const s of sessions) {
-      if (s.runtime !== "dsh" && s.runtime !== "grok" && s.runtime !== "cursor" && s.runtime !== "devin" && s.runtime !== "hermes" && s.runtime !== "agy" && s.runtime !== "copilot" && s.runtime !== "kiro" && s.runtime !== "fx" && s.runtime !== "acp") continue;
+      if (s.runtime !== "dsh" && s.runtime !== "grok" && s.runtime !== "cursor" && s.runtime !== "devin" && s.runtime !== "hermes" && s.runtime !== "agy" && s.runtime !== "copilot" && s.runtime !== "kiro" && s.runtime !== "fx" && s.runtime !== "vibe" && s.runtime !== "acp") continue;
       const runtime = s.runtime;
       for (const { id } of store.runtimeSessionSources(s.key, s).filter((source) => source.runtime === runtime)) {
         const transcript = transcriptPaths(runtime, config.dataDir, homes, [id]).paths[0];
@@ -1182,6 +1182,8 @@ export class ReferenceUsageCounter {
     if (this.#counted.size > 0) {
       if (last === 0 && only === null) log.info("usage", "usage read from recent transcripts", { calls: added, ms: this.#clock.currentTimeMillisUnsafe() - started });
       store.usageChanged([...this.#counted], Number.isFinite(this.#from) ? this.#from : undefined);
+    } else if (last === 0 && only === null) {
+      store.usageChanged([], undefined, true);
     }
     return added;
   }

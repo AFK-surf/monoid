@@ -139,9 +139,7 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
             Some(rpc) => {
               match rpc.kind {
                 host_connects::GroupRpcKind::LatePost(_, _, _, _, _, ts, text, cr, _, _) => {
-                  let arr = late_cards.lock()
-                  arr.push((ts, text, cr))
-                  late_cards.unlock()
+                  late_cards.with_lock(fn(arr) { arr.push((ts, text, cr)) })
                 }
                 _ => ()
               }
@@ -211,15 +209,16 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
     Some(e) => return Err(e)
     None => ()
   }
-  let got = late_cards.lock()
-  let n = got.length()
-  let ok = n == 1 && got[0].0 == "42" && got[0].1.contains("1. Yes") && got[0].2 == Some(card_raw_str)
-  let detail = if n > 0 {
-    "ts=" + got[0].0 + " card_some=" + got[0].2.is_some().to_string()
-  } else {
-    "no LatePost received"
-  }
-  late_cards.unlock()
+  let (ok, detail) = late_cards.with_lock(fn(got) {
+    let n = got.length()
+    let ok = n == 1 && got[0].0 == "42" && got[0].1.contains("1. Yes") && got[0].2 == Some(card_raw_str)
+    let detail = if n > 0 {
+      "ts=" + got[0].0 + " card_some=" + got[0].2.is_some().to_string()
+    } else {
+      "no LatePost received"
+    }
+    (ok, detail)
+  })
   if !ok {
     return Err("group_late_card: expected LatePost preserving card_raw, got: " + detail)
   }

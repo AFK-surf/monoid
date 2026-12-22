@@ -90,7 +90,7 @@ fn ClientCore::overlay_chat(self : ClientCore, t : ChatTally, hint : Option[Int]
     return
   }
   if !self.overlay_stable(at) || hint.is_none() ||
-  !(kind == "upload" || kind == "rename" || kind == "pin" || kind == "archive" ||
+  !(kind == "session.delete" || kind == "upload" || kind == "rename" || kind == "pin" || kind == "archive" ||
     kind == "chat.rename" || kind == "chat.pin" || kind == "chat.archive" || kind == "chat.unarchive" ||
     kind == "chat.hide" || kind == "chat.mute" || kind == "chat.keep" || kind == "decision.dismiss" || kind == "decision.close") {
     t.chat_all = true

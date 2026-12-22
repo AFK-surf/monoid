@@ -27,19 +27,30 @@ fn sap_set(key : String, v : base_codec::Json) -> String {
 /// The reference station written as `ws/a` is now (its triggers project it), and its accounts' rows made of it.
 fn sap_reference(core : ClientCore, refdb : sql::Sql) -> Unit {
   mt_run(refdb, "UPDATE station SET json = ? WHERE address = 'ws/a' AND kind = 'overview'", params=[base_codec::json_str(owf_kept_text(core))])
-  let _ = views::rewrite_kept_profiles(refdb, "ws/a", sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(refdb, "ws/a", sab_key(), "en", present::fm_served, sab_decorate)
 }
 
 fn sap_rows(db : sql::Sql, address : String) -> Option[(String, String)] {
-  match db.all("SELECT rows, profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
+  match db.all("SELECT " + pir_rows_of("profile_row") + ", profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => Some((sql::col_text(rs[0], 0), sql::col_text(rs[0], 1)))
     _ => None
   }
 }
 
-/// Every part's column and revision of `ws/a` in `db` as of `ws/a` in `refdb`.
+/// Every part's column and revision of `ws/a` in `db` as of `ws/a` in `refdb`: the profiles' as read (kept slim here,
+/// their profiles of `station_profile`; whole there), each revision kept.
 fn sap_parts_match(db : sql::Sql, refdb : sql::Sql, step : String) -> Unit {
-  for cold in [false, true] {
+  for col in ["profiles", "profiled"] {
+    let read = fn(d : sql::Sql) -> Option[String] {
+      match store::station_part_source(d, "ws/a", col) {
+        sql::SqlResult::Ok((text, true)) => text
+        _ => panic("sse apply profiles: " + step + ": " + col + " not kept")
+      }
+    }
+    sab_must(read(db) == read(refdb), step + ": " + col + " read byte for byte")
+    sab_must(pcb_ok(db.all("SELECT 1 FROM station_part_profiles WHERE address = 'ws/a' AND typeof(" + col + "_rev) = 'integer'")).length() == 1, step + ": " + col + " revision")
+  }
+  for cold in [false] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
     let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let fields : Array[String] = []
@@ -113,7 +124,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   let refdb = or_core(rt, sh, "sap-refdb").db
   owf_whole(core, sab_fields(ps))
   mt_run(refdb, "INSERT INTO station (address, kind, json, confirmed) VALUES ('ws/a', 'overview', ?, 7)", params=[base_codec::json_str(owf_kept_text(core))])
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   sap_reference(core, refdb)
   sap_parts_match(core.db, refdb, "made whole")
   // (one profile's quota: the accounts' rows written again, none of `station_part`, the alerts read kept)
@@ -166,7 +177,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   let some = sap_step(core, refdb, sh, "some again", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
   sab_must(some.part_updates == 1 && sap_connects(core).contains("\"profiled\":true"), "some again wrote its connects")
   // (the accounts' rows read again, as the list does: kept from here on)
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   sab_must(sap_rows(core.db, OR_ST) is Some(_), "the accounts' rows kept again")
   // (`profiles` not a list, and a list again)
   let _ = sap_step(core, refdb, sh, "profiles null", "overview-patch", sap_set("profiles", base_codec::json_null()))
@@ -194,7 +205,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   // (a rollback, the older writer's write, the parts written outside, the baselines let go of: each made alike)
   owf_roll_back(core)
   let _ = sap_step(core, refdb, sh, "after a rollback", "overview-patch", sab_profiles_patch(sab_profile(8, 99, "ok")))
-  mt_run(core.db, "UPDATE station SET json = json_set(json, '$.name', 'Outside') WHERE address = 'ws/a' AND kind = 'overview'")
+  outside_name(core)
   let _ = sap_step(core, refdb, sh, "after the older writer's", "overview-patch", sab_profiles_patch(sab_profile(8, 100, "ok")))
   mt_run(core.db, "UPDATE profile_row SET rows = rows WHERE address = 'ws/a'")
   let _ = sap_step(core, refdb, sh, "after the rows written outside", "overview-patch", sab_profiles_patch(sab_profile(8, 101, "ok")))

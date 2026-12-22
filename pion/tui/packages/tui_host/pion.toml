@@ -6,10 +6,11 @@ version = "0.1.0"
 core = { path = "../../../app/packages/core" }
 core_runtime = { path = "../../../client-core/packages/core_runtime" }
 sql_native = { path = "../../../client-core/packages/sql_native" }
-collections = { git = "https://github.com/AFK-surf/invar.git", rev = "6c594b48870b6dca3714ea59589d32e9a9d6e980", subdir = "packages/collections" }
-codec = { git = "https://github.com/AFK-surf/invar.git", rev = "6c594b48870b6dca3714ea59589d32e9a9d6e980", subdir = "packages/codec" }
-utf16 = { git = "https://github.com/AFK-surf/invar.git", rev = "6c594b48870b6dca3714ea59589d32e9a9d6e980", subdir = "packages/utf16" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "4c15c605dc0c89c733ae96a8a6db240b32b319ac", subdir = "packages/collections" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "4c15c605dc0c89c733ae96a8a6db240b32b319ac", subdir = "packages/codec" }
+utf16 = { git = "https://github.com/AFK-surf/invar.git", rev = "4c15c605dc0c89c733ae96a8a6db240b32b319ac", subdir = "packages/utf16" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
+tui_words = { path = "../tui_words" }
 
 [link.linux]
 c_sources = [

@@ -57,6 +57,11 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["owner", "String", { doc: "Its person: the account that added it." }],
     ["ownerEmail", "String"],
     ["ownerName", "String", { said: true }],
+    ["managed", opt("String"), { doc: "org for a station managed by its organization." }],
+    ["poolId", opt("String"), { doc: "An organization's compute node: the pool it is of." }],
+    ["poolName", opt("String"), { said: true, doc: "An organization's compute node: its pool's name." }],
+    ["isolationMode", opt("String"), { doc: "An organization's compute node: sandboxed, or shared_os (one OS with the pool's other work)." }],
+    ["vaultAllow", opt("bool"), { doc: "An organization's compute node: whether its pool's binding lets it take this workspace's secrets." }],
     ["mine", "bool", { doc: "Whether it is the viewer's own: they alone grant it, change it and take it out." }],
     ["code", "String", { doc: "Its security code, as the machine printed it when it joined (`rig.vouch`)." }],
     ["vouched", "bool", { doc: "Taken into the workspace: always outside security mode; there, once its person signed for it." }],
@@ -66,6 +71,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["grants", vec("RigGrant")],
     ["requests", vec("RigRequestRow")],
     ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
+    ["software", opt("SoftwareVersion"), { doc: "Its own station software as it last said it (version, latest, auto-update); absent from a rig before software reporting." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
   DeviceGrant: struct([
     ["request", "String"],
@@ -407,7 +413,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["reason", opt("String"), { doc: "Why it is down: `escape` (Esc twice on the Mac), `ended` (its helper's end) or `refused` (asked up, its\nhelper would not)." }],
   ], { doc: "A Mac's privacy curtain, while driving it (`ScreenViewState.curtain`)." }),
   ScreenViewState: struct([
-    ["phase", "String", { doc: "`connecting`, `live`, `reconnecting`, `ended` (the station ended it, or the screen went), `outdated` (the\nstation is from before screens), `gone` (no such screen), `denied` (it cannot be seen now: no permission to\ncapture, no display) or `failed`." }],
+    ["phase", "String", { doc: "`connecting`, `live`, `reconnecting`, `ended` (the station ended it, or the screen went), `outdated` (the\nstation is from before screens), `gone` (no such screen), `away` (an Android\nscreen whose device is disconnected: the view stays open and is opened again as it is listed), `denied` (it cannot be seen now: no permission to\ncapture, no display) or `failed`." }],
     ["message", opt("String"), { doc: "Why, in the viewer's words, for a phase that is not `connecting` or `live`." }],
     ["title", "String"],
     ["kind", opt("String")],

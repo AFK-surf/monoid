@@ -214,8 +214,7 @@ test "a list's stations' chat parts are read in one statement and shown as each 
   // (one whose part is not kept)
   mt_run(db, "DELETE FROM station_part WHERE address = ?", params=[base_codec::json_str(r.addrs[4])])
   let memo = r.core.overview_cache.station_rows
-  memo.chat_parts.clear()
-  memo.chat_parts_gen = (-1, -1L, -1L)
+  memo.clear_chat_parts()
   db.row_caches.remove("station_part_hot_val")
   let readable : Array[String] = []
   for a in r.addrs {
@@ -287,12 +286,33 @@ test "a kept chat row whose station's inputs moved is read as its record in the 
   csp_must(moved.json_reads == 50 && moved.rows_reused == 0, "every record read: " + moved.json_reads.to_string())
   csp_must(csp_ran(s, moved_at, "LEFT JOIN chat_row r") == 1, "one statement of the kept rows and records")
   csp_must(csp_ran(s, moved_at, store::sql_chat_window_payloads()) == 0, "no record read twice")
-  // (the station as it was, a read mark moved: the one row it holds read again by key, the rest kept)
+  // (the station as it was, a read mark moved: the explicit unread still holds)
   let mark = views::RowsMemo::new()
   let mark_at = s.ran.length()
   csp_must(csp_list(db, mark, read_marks, "Maple") == marked, "the marked list as a list of nothing kept")
-  csp_must(mark.rows_reused == 49 && mark.json_reads == 1, "one row read again: " + mark.rows_reused.to_string() + "/" + mark.json_reads.to_string())
-  csp_must(csp_ran(s, mark_at, store::sql_chat_window_payloads()) == 1, "its record read after")
+  csp_must(mark.rows_reused == 50 && mark.json_reads == 0, "all rows kept: " + mark.rows_reused.to_string() + "/" + mark.json_reads.to_string())
+  csp_must(csp_ran(s, mark_at, store::sql_chat_window_payloads()) == 0, "no second read")
+  // Without a stored unread the read mark counts. A pin or hidden mark always counts.
+  mt_run(db, "DELETE FROM chat_row")
+  mt_run(db, "UPDATE chat SET unread=NULL,json=json_set(json,'$.last.seq',8) WHERE id='c-45'")
+  let pin = views::ViewerMarks::new("me@example.com")
+  pin.set_pin(LR_ST, "c-45", Some(8000L))
+  let hidden = views::ViewerMarks::new("me@example.com")
+  hidden.hidden.set(LR_ST + ":145", true)
+  let changes = [read_marks, pin, hidden]
+  let answers : Array[String] = []
+  for m in changes { answers.push(csp_list(db, views::RowsMemo::new(), m, "Maple")) }
+  let warm = views::RowsMemo::new()
+  let prior = csp_list(db, warm, marks, "Maple")
+  warm.flush_listed(db)
+  for i in 0..<changes.length() {
+    let changed = views::RowsMemo::new()
+    let from = s.ran.length()
+    let shown = csp_list(db, changed, changes[i], "Maple")
+    csp_must(shown == answers[i] && shown != prior, "changed row as read without kept rows: " + i.to_string())
+    csp_must(changed.rows_reused == 49 && changed.json_reads == 1, "only the changed row read again")
+    csp_must(csp_ran(s, from, store::sql_chat_window_payloads()) == 1, "one lookup by key")
+  }
   s.dispose()
 }
 

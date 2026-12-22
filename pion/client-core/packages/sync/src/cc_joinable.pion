@@ -6,19 +6,14 @@ import "i18n"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// A workspace's list of `field` (`stations`, `rigs`) as the cloud lists it there, held; none while it is not read.
 fn ClientCore::joinable_listed(self : ClientCore, ws : String, field : String) -> Option[Array[base_codec::Json]] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) =>
-      match base_codec::json_get(v, field) {
-        Some(base_codec::Json::Arr(xs)) => Some(xs)
-        _ => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) =>
+    match base_codec::json_get(v, field) {
+      Some(base_codec::Json::Arr(xs)) => Some(xs)
+      _ => None
     }
     _ => None
   }
@@ -233,9 +228,14 @@ fn ClientCore::joinable_value(self : ClientCore, ws : String) -> base_codec::Jso
       items.push(item(p, r, sid, online, true))
     }
   }
-  base_codec::json_obj([
+  let out = [
     ("offered", base_codec::json_bool(has_source && can_add_here)),
     ("loading", base_codec::json_bool(loading)),
     ("items", base_codec::json_arr(items)),
-  ])
+  ]
+  match self.station_pair_value(ws) {
+    base_codec::Json::Null => ()
+    pairing => out.push(("pairing", pairing))
+  }
+  base_codec::json_obj(out)
 }

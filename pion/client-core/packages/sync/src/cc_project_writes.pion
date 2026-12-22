@@ -81,13 +81,15 @@ struct ProjectLane {
   reading : Map[String, Bool]
   mut counts : Option[ProjectTotals]
   mut snapshot : Option[(String, Map[String, views::ProjectInfo])]
+  /// The workspace's tags renamed or taken off from here, in the order asked (`cc_tag_writes.pion`).
+  mut tag_writes : Array[TagWrite]
 }
 
 fn ClientCore::project_lane(self : ClientCore, ws : String) -> ProjectLane {
   match self.project_lanes.get(ws) {
     Some(lane) => lane
     None => {
-      let lane = ProjectLane::{ writes: [], following: [], preparing: ProjectPreparation::Idle, reading: Map::new(), counts: None, snapshot: None }
+      let lane = ProjectLane::{ writes: [], following: [], preparing: ProjectPreparation::Idle, reading: Map::new(), counts: None, snapshot: None, tag_writes: [] }
       self.project_lanes.set(ws, lane)
       lane
     }
@@ -223,7 +225,7 @@ fn ClientCore::project_write_live(self : ClientCore, w : ProjectWrite) -> Bool {
   if w.stage is ProjectStage::Done { return false }
   self.account_epoch == w.epoch && self.membership.effective_sub() == w.sub &&
   self.auth.workspace_auth_gen(w.ws) == w.gen && self.can_read_workspace(w.ws) &&
-  !self.membership.has_pending_auth_confirm(w.ws)
+  !self.workspace_cloud_confirm_pending(w.ws) && (w.station == "" || !self.station_confirm_pending(w.station))
 }
 
 fn ProjectWrite::project_move(self : ProjectWrite, to : String, totals : ProjectTotals, rows : views::ProjectRows, preparing : ProjectPreparation) -> Bool {
@@ -297,6 +299,7 @@ fn ClientCore::drop_project_lanes(self : ClientCore, ws_scope : Option[String]) 
           match w.stage { ProjectStage::Waiting | ProjectStage::Sending | ProjectStage::ChangingLink => ids.push(w.id); _ => () }
           w.stage = ProjectStage::Done
         }
+        for id in lane.tag_calls_waiting() { ids.push(id) }
         self.project_lanes.remove(ws)
       }
       None => ()
@@ -309,14 +312,14 @@ fn ClientCore::drop_project_lanes(self : ClientCore, ws_scope : Option[String]) 
 /// picks again. After dispatch only the original transport can settle the write.
 fn ClientCore::project_transport_changed(self : ClientCore, ws : String, st : String) -> Unit {
   let lane = self.project_lanes.get(ws)
-  match self.projects_info.get(ws) {
+  match self.projects_info_cached(ws) {
     Some(info) => {
       info.loaded.remove(st)
       let seq = info.req_seq.get(st).unwrap_or(0) + 1
       info.req_seq.set(st, seq)
       if self.project_needs_read(ws, st) {
         let _ = self.rt.fork_quiet_named("projects:read-link", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-          match self.projects_info.get(ws) {
+          match self.projects_info_cached(ws) {
             Some(now) if physical_equal(now, info) && info.req_seq.get(st) == Some(seq) && self.project_needs_read(ws, st) => self.fetch_projects_info(st)
             _ => ()
           }

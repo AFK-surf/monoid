@@ -614,7 +614,29 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
       sf::style_node(page, fn() { ui::style(bg=.Bg) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       match said {
         Some(told) => page.reacts(title, fn(t) { told({ title: t, about: "", back: "" }) })
-        Option::None => sf::nav_bar_node(page, fn() { frame().back.unwrap_or("") }, title, on_back, top=fn() { frame().top }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+        Option::None => {
+          let bar_look = match width {
+            Some(w) => fn() { sf::look_for(w()) }
+            Option::None => fn() { sf::Look::Narrow }
+          }
+          page.pick(at_once=true, bar_look, fn(bar, look) {
+            match look {
+              sf::Look::Wide => {
+                bar.height(.By(fn() { Some(frame().top + sf::viewer_bar_h_now()) }), loc="src/sfpages/plugin_workspace.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/plugin_workspace.pion@stillfail") |> ignore
+                let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+                let own_tips = match tips { Some(t) => t, Option::None => sf::TipLayer::new(fn() { tips_at.v }) }
+                let ink = fn() { sf::ViewerInk::{ ..sf::page_viewer_ink(), ground: sf::theme().p.bg } }
+                sf::viewer_bar_node(bar, fn() { frame().back.unwrap_or("") }, title, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { frame().top }, fn() { bar.window_w() }, ink, fn(_, _) { }, on_back, own_tips, loc="src/sfpages/plugin_workspace.pion@stillfail")
+                |> ignore
+                if tips is Option::None {
+                  tips_at.v = Some(bar.box(fn(l) { l.over(.Is(true), loc="src/sfpages/plugin_workspace.pion@stillfail") |> ignore }, loc="src/sfpages/plugin_workspace.pion@stillfail"))
+                }
+              }
+              sf::Look::Narrow =>
+              sf::nav_bar_node(bar, fn() { frame().back.unwrap_or("") }, title, on_back, top=fn() { frame().top }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+            }
+          }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+        }
       }
       page.box(fn(body) {
         body.grow(.Is(1.0), loc="src/sfpages/plugin_workspace.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_workspace.pion@stillfail") |> ignore

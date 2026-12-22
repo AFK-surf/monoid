@@ -12,6 +12,8 @@ pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (
 // station `api/routes/inbox-state.ts`), carried across devices and kept across restarts/handovers.
 pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
+pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
 // Per-session compaction timestamp ring (bounded 20-entry ascending JSON array of epoch-ms);
 // kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
 pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;"
@@ -20,20 +22,16 @@ pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_c
 // counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
 pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
 
+// The stations a native chat may be handed to by itself (host_sessions `session_stations.pion`, store.ts
+// `addSessionStations`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of two
+// or more. A chat with no row stays on the station it is on unless a person moves it.
+pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;"
+
+// Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
-  "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_policy (" +
-  "  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_verdicts (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS decision_checks (" +
-  "  id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL" +
-  ");" +
   "CREATE TABLE IF NOT EXISTS sessions (" +
   "  key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT," +
   "  runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT," +
@@ -45,6 +43,7 @@ pub fn core_schema_ddl() -> String {
   ");" +
   SESSION_COMPACTIONS_DDL +
   SESSION_READ_BACK_DDL +
+  SESSION_STATIONS_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
@@ -53,7 +52,7 @@ pub fn core_schema_ddl() -> String {
   "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
   "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
   "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
-  "  project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER," +
+  "  project_locked INTEGER NOT NULL DEFAULT 0, auto_project INTEGER NOT NULL DEFAULT 1, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER, project_rev INTEGER NOT NULL DEFAULT 0," +
   "  UNIQUE (surface, channel, thread_ts)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS thread_sessions (" +
@@ -129,6 +128,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS muted_chats (" +
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
+  THREAD_MENTIONS_DDL +
   "CREATE TABLE IF NOT EXISTS profile_status (" +
   "  profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER" +
   ");" +
@@ -156,7 +156,8 @@ pub fn core_schema_ddl() -> String {
   "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
   "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
   "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER," +
-  "  ran_at INTEGER" +
+  "  ran_at INTEGER, kind TEXT, summary TEXT, run_count INTEGER NOT NULL DEFAULT 0, schedule_json TEXT," +
+  " prompt TEXT, paused INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_slot TEXT, move_lease TEXT" +
   ");" +
   "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
   "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
@@ -174,8 +175,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS identities (" +
   "  viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user)" +
   ");" +
+  USER_FOLDERS_DDL +
   "CREATE TABLE IF NOT EXISTS pins (" +
-  "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, session)" +
+  "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, folder TEXT, PRIMARY KEY (viewer, session)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS widget_states (" +
   "  session TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, model TEXT," +
@@ -205,7 +207,7 @@ pub fn core_schema_ddl() -> String {
   "  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
   "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
   "  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER" +
-  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0" +
+  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0" +
   ");" +
   "CREATE INDEX IF NOT EXISTS usage_at ON usage (at);" +
   "CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);" +
@@ -258,6 +260,7 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
   INBOX_STATE_DDL +
+  SIDEBAR_ORDERS_DDL +
   "CREATE TABLE IF NOT EXISTS workspace_settings (" +
   "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
   ");" +
@@ -268,7 +271,7 @@ pub fn core_schema_ddl() -> String {
   "  workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS session_creators (" +
-  "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL" +
+  "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL, initial_folder TEXT" +
   ");" +
   "CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;" +
   "CREATE TABLE IF NOT EXISTS project_rename_events (" +

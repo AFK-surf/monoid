@@ -154,11 +154,11 @@ case "$PLATFORM" in
     ;;
 
   windows)
-    # MBUI_WIN_ARCH (as scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
-    case "${MBUI_WIN_ARCH:-x64}" in
+    # STILLFAIL_WIN_ARCH (as scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 PION_TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 PION_TARGET=arm64_win ;;
-      *) echo "build-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "build-stillfail.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_win_$WIN_ARCH.a}"
     mkdir -p "$(dirname "$OUT")"
@@ -196,7 +196,7 @@ case "$PLATFORM" in
     ;;
 
   web)
-    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/mbui/core.ts loading its
+    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/app/core.ts loading its
     # host.js and app.js): Invar's browser host and runtime from the pinned invar checkout, this app's bridge and loader
     # (pion/app/web), and packages/stillfail_web built to wasm32.
     OUT="${OUT_ARG:-$OUT_ROOT/web}"
@@ -242,6 +242,7 @@ case "$PLATFORM" in
     # none goes on writing into $OUT once it has.
     WASM_LOGS="$(mktemp -d "${TMPDIR:-/tmp}/build-stillfail-web.XXXXXX")"
     WASM_JOBS=""
+    GVT_PID=""
     PDF_BUILT=0
     wasm_exit() {
       wasm_rc=$?
@@ -249,6 +250,9 @@ case "$PLATFORM" in
       for wasm_job_entry in $WASM_JOBS; do
         wait "${wasm_job_entry##*:}" 2>/dev/null || true
       done
+      if [ -n "${GVT_PID:-}" ]; then
+        wait "$GVT_PID" 2>/dev/null || true
+      fi
       rm -rf "$WASM_LOGS"
       exit "$wasm_rc"
     }
@@ -333,16 +337,53 @@ case "$PLATFORM" in
       fi
       put_js "$CORE_WASM_RT" "$OUT/pion_wasm_rt.mjs"
     fi
-    for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
+    for f in host.js host_webgpu.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
         echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
         exit 1
       fi
       put_js "$INVAR_WEB_DIR/$f" "$OUT/$f"
     done
+    # The service worker carries invar's SFDELTA1 decoder (web/vendor, inlined by scripts/build-sw.mjs): the pinned
+    # invar's own, byte for byte. Both files must be there: a checkout that left either out fails here, never passes.
+    for f in "$INVAR_WEB_DIR/wasm-delta.mjs" "$REPO_ROOT/web/vendor/invar-wasm-delta.mjs"; do
+      if [ ! -f "$f" ]; then
+        echo "build-stillfail.sh: $f not found (the web build holds web/vendor/invar-wasm-delta.mjs to the pinned invar's web/wasm-delta.mjs; a sparse checkout needs web/vendor)" >&2
+        exit 1
+      fi
+    done
+    if ! cmp -s "$INVAR_WEB_DIR/wasm-delta.mjs" "$REPO_ROOT/web/vendor/invar-wasm-delta.mjs"; then
+      echo "build-stillfail.sh: web/vendor/invar-wasm-delta.mjs differs from the pinned invar's web/wasm-delta.mjs: run node scripts/build-sw.mjs --sync-from \"$INVAR_WEB_DIR\"" >&2
+      exit 1
+    fi
     for f in pion_mbcore_bridge.mjs stillfail_web.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
+    # ThreeP's device on the page (the Christmas recap's scene): pion-native's WebGL2 bridge of the `gpu` the lock pins,
+    # whose `pion_gpu_*` imports stillfail_web.mjs attaches (GPU_WEB_DIR another checkout's packages/gpu/web).
+    if [ -z "${GPU_WEB_DIR:-}" ]; then
+      GPU_REV="$(awk '/^name = "gpu"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      if [ -z "$GPU_REV" ]; then
+        echo "build-stillfail.sh: gpu revision not found in $APP_DIR/pion.lock" >&2
+        exit 1
+      fi
+      PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
+      GPU_WEB_DIR="$PION_GIT_CACHE/checkouts/$GPU_REV/packages/gpu/web"
+      if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ] && [ -f "$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web/pion_gpu_webgl2.mjs" ]; then
+        GPU_WEB_DIR="$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web"
+      fi
+      if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ]; then
+        "$PIONC_BIN" fetch "$APP_DIR" > /dev/null
+        if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ] && [ -f "$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web/pion_gpu_webgl2.mjs" ]; then
+          GPU_WEB_DIR="$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web"
+        fi
+      fi
+    fi
+    if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ]; then
+      echo "build-stillfail.sh: $GPU_WEB_DIR/pion_gpu_webgl2.mjs not found (set GPU_WEB_DIR to the pinned pion-native checkout's packages/gpu/web)" >&2
+      exit 1
+    fi
+    put_js "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" "$OUT/pion_gpu_webgl2.mjs"
     if [ -n "${PDF_WASM_DIR:-}" ] && [ -f "$PDF_WASM_DIR/pdf-worker.wasm" ]; then
       cp -f "$PDF_WASM_DIR/pdf-worker.wasm" "$OUT/pdf-worker.wasm"
       chmod u+w "$OUT/pdf-worker.wasm"
@@ -388,13 +429,31 @@ case "$PLATFORM" in
         wasm_job pdf-worker.wasm env PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
       fi
     fi
+    # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
+    # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
+    # Fetch in parallel with the wasm32 builds when not serialized.
+    GVT_WASM="${GHOSTTY_VT_WASM:-}"
+    if [ -z "$GVT_WASM" ] && [ "${STILLFAIL_WEB_SERIAL:-0}" != "1" ]; then
+      (
+        if GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
+          printf '%s\n' "$GVT_DIR/bin/ghostty-vt.wasm" > "$WASM_LOGS/ghostty-vt.path"
+        fi
+      ) > "$WASM_LOGS/ghostty-vt.log" 2>&1 &
+      GVT_PID=$!
+    fi
     wasm_jobs_wait
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || chmod u+w "$OUT/core.wasm"
     [ "$PDF_BUILT" = 0 ] || chmod u+w "$OUT/pdf-worker.wasm"
-    # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
-    # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
-    GVT_WASM="${GHOSTTY_VT_WASM:-}"
-    if [ -z "$GVT_WASM" ] && GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
+    if [ -n "$GVT_PID" ]; then
+      wait "$GVT_PID" || true
+      GVT_PID=""
+      if [ -s "$WASM_LOGS/ghostty-vt.log" ]; then
+        cat "$WASM_LOGS/ghostty-vt.log"
+      fi
+      if [ -f "$WASM_LOGS/ghostty-vt.path" ]; then
+        IFS= read -r GVT_WASM < "$WASM_LOGS/ghostty-vt.path" || true
+      fi
+    elif [ -z "$GVT_WASM" ] && GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
       GVT_WASM="$GVT_DIR/bin/ghostty-vt.wasm"
     fi
     if [ -n "$GVT_WASM" ] && [ -f "$GVT_WASM" ]; then
@@ -409,7 +468,7 @@ case "$PLATFORM" in
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
     CORE_WASM_MSG=""
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || CORE_WASM_MSG="core.wasm + pion_wasm_rt.mjs + "
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/host_webgpu.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pion_gpu_webgl2.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

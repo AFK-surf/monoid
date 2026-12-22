@@ -18,6 +18,7 @@ import "js_json"
 import "sql_db"
 import "station_replica"
 import "station_sys"
+import "host_shim"
 
 fn rw20_told(field : String, v : js_json::JValue) -> js_json::JValue {
   rw3_jobj([
@@ -60,7 +61,7 @@ fn rw20_row_size(rep : String, path : String) -> Int {
 }
 
 fn rw20_write(path : String, body : String, secs : Double) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
   debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path)
 }
 
@@ -94,7 +95,8 @@ fn rw20_agy(db : sql_db::Db, data : String, key : String, cid : String) -> (Stri
   (conv, wal, ann, note)
 }
 
-test "w20 builders-replica: a .db-wal checkpointed beside its database folds nothing whole; deleted with it, at once" {
+test "w20 builders-replica: a .db-wal checkpointed beside its database folds nothing whole; deleted with it, at once" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w20-wal")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -152,7 +154,8 @@ test "w20 builders-replica: a .db-wal checkpointed beside its database folds not
   host_native::release_shell()
 }
 
-test "w20 builders-replica: transcriptSessions looks only at the sessions told; told during a sweep, after it" {
+test "w20 builders-replica: transcriptSessions looks only at the sessions told; told during a sweep, after it" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w20-only")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -246,7 +249,7 @@ fn rw20_copies(base : String) -> Copies {
     want_transcripts: false, transcript_sessions: [], transcript_session_set: Map::new(), transcript_sessions_due: false, full_transcripts_at: -1L, exported: false, has_full_transcripts_at: false, sweeping: false,
     gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 }
 
@@ -266,7 +269,8 @@ fn rw20_keys(told : base_codec::Json) -> Array[String] {
   json_strings(jget(told, "transcriptSessions"))
 }
 
-test "w20 copies: a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes" {
+test "w20 copies: a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("w20-copies")
   let c = rw20_copies(base)
   let told : Array[base_codec::Json] = []

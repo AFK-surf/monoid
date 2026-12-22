@@ -403,10 +403,26 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),
     done: next.is_none(),
   }
+  let chat_before = opened_chat_gen(self.db)
+  let agent_before = chat_agent_gen(self.db)
+  let named_guard = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+  let _ = named_guard.settle(self.db)
   let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches) })
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
     sql::SqlResult::Ok(put) => {
+      let chat_after = opened_chat_gen(self.db)
+      if chat_after > chat_before && named_guard.is_current(self.db) {
+        self.rows_memo.advance_overlays_over_chat_writes(self.db, r.station, chat_before, chat_after, preserve_listed_sessions=true)
+        self.rows_memo.advance_over_archived_only(self.db, r.station, chat_before, chat_after, changed=put.changed || page.clear)
+        self.advance_arc_over_archived_only(chat_before, chat_after)
+        let agent_after = chat_agent_gen(self.db)
+        self.opened_meta.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.opened_pack.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.job_chats_memo.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, agent_before, agent_after, drop_station_all=true, archived=true)
+        self.inbox_memo.advance_kept_over_chat_writes(self.db, r.station, [], ArchivedTold::{ touched: false, keys: [], all: false }, chat_before, chat_after)
+        self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, archived_only=true)
+      }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
       r.ord = put.last
       r.upper = end
@@ -431,6 +447,14 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
       }
       put.changed
     }
+  }
+  if next.is_none() {
+    self.tag_rows_committed(r.station)
+    let gone : Array[Int] = []
+    for ov in self.local_outbox.overlays_at.values(r.station) {
+      if ov.done && is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, r.station, ov) { gone.push(ov.op_id) }
+    }
+    if gone.length() > 0 { self.local_outbox.drop_completed_overlays(r.station, gone) }
   }
   if next.is_none() || floor.is_some() {
     r.slot.reading = false

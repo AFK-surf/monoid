@@ -1,0 +1,277 @@
+// The stations' rows made again where only what is not of the stations' tables moved read none of them, and the rows
+// that read them read them at once (`station_rows_of`, `cc_station_rows_memo.pion`), on real SQLite.
+
+import "base_codec"
+import "present"
+import "sqlite_shell"
+
+/// What the stations' last contact is said of (seconds), and the host's clock a minute and more after it.
+let SRR_SEEN : Int = 1000
+let SRR_NOW : Int64 = 1200000L
+
+fn srr_open(n : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(n)
+  let listed : Array[base_codec::Json] = []
+  for i in 1..=n {
+    let id = base_codec::json_str("st" + i.to_string())
+    listed.push(base_codec::json_obj([("id", id), ("name", id), ("last_seen", base_codec::json_int(SRR_SEEN))]))
+    csp_put(core.db, pcs_address(i), srr_overview(i, false))
+  }
+  pool_roster(core, listed)
+  core.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  core.station_observation_fences.clear()
+  ns_true_cold(core)
+  (core, dbs)
+}
+
+fn srr_overview(running : Int, updatable : Bool) -> String {
+  "{\"counts\":{\"running\":" + running.to_string() + "},\"updates\":[{\"id\":\"station\",\"version\":\"1\",\"updatable\":" +
+  updatable.to_string() + "}]}"
+}
+
+fn srr_host(now : Int64, online : Bool, lang : String) -> TopicHost {
+  TopicHost::{ now_ms: now, utc_offset_min: 0, lang, viewer_email: "lin@example.com", is_online: Some(fn(_ : String) -> Bool { online }) }
+}
+
+fn srr_rows(core : ClientCore, host : TopicHost) -> String {
+  match core.station_rows_of(OPS_WS, host) {
+    Some(rows) => base_codec::json_stringify(base_codec::json_arr(rows))
+    None => panic("no rows")
+  }
+}
+
+/// What the rows read of the stations' tables since `start`: fits one at a time, fits at once, parts at once, parts one
+/// at a time.
+fn srr_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> (Int, Int, Int, Int) {
+  (
+    csp_ran(dbs, start, "SELECT readable FROM station_fit"),
+    csp_ran(dbs, start, "SELECT f.address, f.readable"),
+    csp_ran(dbs, start, "SELECT p.address, p.row, p.software"),
+    csp_ran(dbs, start, "SELECT row IS NOT NULL") + csp_ran(dbs, start, "SELECT software IS NOT NULL"),
+  )
+}
+
+/// `got` is what the rows say made again of nothing kept (every row read of the tables), and then held to it under
+/// `rows_shadow` (each row kept made again of the tables beside it).
+fn srr_same(core : ClientCore, host : TopicHost, got : String, msg : String) -> Unit {
+  let memo = core.overview_cache.station_rows
+  memo.rows.clear()
+  srm_must(srr_rows(core, host) == got, msg + ": as made of nothing kept")
+  memo.shadow = true
+  srm_must(srr_rows(core, host) == got && memo.mismatched == 0, msg + ": shadow")
+  memo.shadow = false
+}
+
+/// Station `st`'s overview written as an overview told is: accounted for, its row's version moved.
+fn srr_write(core : ClientCore, st : String, json : String) -> Unit {
+  let before = core.rows_tables()
+  mt_run(core.db, "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(json), base_codec::json_str(st)])
+  core.invalidate_overview_cache(st)
+  core.rows_account_step(st, before, core.rows_tables())
+}
+
+fn srr_none(r : (Int, Int, Int, Int)) -> Bool {
+  let (a, b, c, d) = r
+  a == 0 && b == 0 && c == 0 && d == 0
+}
+
+fn srr_links(core : ClientCore, n : Int, state : String) -> Unit {
+  for i in 1..=n {
+    core.station_links.set(pcs_address(i), link_seen(state, None, None, 0, None, None))
+  }
+}
+
+test "station rows reuse: links, online, the minute and the language moved read none of the stations' tables" {
+  let (core, dbs) = srr_open(12)
+  let memo = core.overview_cache.station_rows
+  let host = srr_host(SRR_NOW, true, "en")
+  let _ = srr_rows(core, host)
+  let _ = srr_rows(core, host)
+  let steps : Array[(String, TopicHost)] = [
+    ("connecting", host),
+    ("online", srr_host(SRR_NOW, false, "en")),
+    ("online", srr_host(SRR_NOW + 300000L, false, "en")),
+    ("online", srr_host(SRR_NOW + 300000L, false, "zh")),
+    ("live", srr_host(SRR_NOW + 300000L, true, "zh")),
+  ]
+  for i in 0..<steps.length() {
+    let (state, h) = steps[i]
+    srr_links(core, 12, state)
+    let held = memo.held_reads
+    let made = memo.made
+    let start = dbs.ran.length()
+    let got = srr_rows(core, h)
+    srm_must(srr_none(srr_reads(dbs, start)), "no table read, step " + i.to_string())
+    srm_must(memo.held_reads == held + 12 && memo.made == made + 12, "every row made of what it read, step " + i.to_string())
+    srr_same(core, h, got, "step " + i.to_string())
+  }
+  dbs.dispose()
+}
+
+test "station rows reuse: overviews moved over rows kept read their parts and fits at once" {
+  let (core, dbs) = srr_open(12)
+  let memo = core.overview_cache.station_rows
+  let host = srr_host(SRR_NOW, true, "en")
+  let _ = srr_rows(core, host)
+  let _ = srr_rows(core, host)
+  for i in 1..=8 {
+    srr_write(core, pcs_address(i), srr_overview(100 + i, i % 2 == 0))
+  }
+  let made = memo.made
+  let reused = memo.reused
+  let held = memo.held_reads
+  let start = dbs.ran.length()
+  let got = srr_rows(core, host)
+  let (one_fit, fits, parts, one_part) = srr_reads(dbs, start)
+  srm_must(one_fit == 0 && fits == 1 && parts == 1 && one_part == 0, "one read of each: " + one_fit.to_string() + " " + fits.to_string() + " " + parts.to_string() + " " + one_part.to_string())
+  srm_must(memo.made == made + 8 && memo.reused == reused + 4 && memo.held_reads == held, "the moved rows alone")
+  for i in [1, 8, 9] {
+    let read = match memo.rows.get(OPS_WS + "\u{1}" + pcs_address(i) + "\u{1}true") {
+      Some(m) => base_codec::json_stringify(m.db.row.unwrap_or(base_codec::Json::Null))
+      None => panic("kept")
+    }
+    srm_must(read.contains("\"running\":" + (if i <= 8 { 100 + i } else { i }).to_string()), "what was read anew: " + read)
+  }
+  srr_same(core, host, got, "moved")
+  // (a row's version moved by its counts alone: its fit as kept)
+  let _ = srr_rows(core, host)
+  core.overview_readings_changed(pcs_address(9), counts_moved=true)
+  let start = dbs.ran.length()
+  let got = srr_rows(core, host)
+  let (one_fit, fits, parts, _) = srr_reads(dbs, start)
+  srm_must(one_fit == 0 && fits == 0 && parts == 0, "the fit kept")
+  srr_same(core, host, got, "counts")
+  // (one overview written: its fit read alone and kept)
+  srr_write(core, pcs_address(10), srr_overview(7, true))
+  let start = dbs.ran.length()
+  let got = srr_rows(core, host)
+  srm_must(csp_ran(dbs, start, "SELECT readable FROM station_fit") == 1 && core.overview_cache.fit_readable.contains(pcs_address(10)), "one fit read and kept")
+  srr_same(core, host, got, "one")
+  dbs.dispose()
+}
+
+test "station rows reuse: what the tables say anew, a handle not trusted and the counts held show through" {
+  let (core, dbs) = srr_open(4)
+  let memo = core.overview_cache.station_rows
+  let host = srr_host(SRR_NOW, true, "en")
+  let _ = srr_rows(core, host)
+  let st = pcs_address(1)
+  // (a write no overview said: every row read again)
+  let unaccounted = memo.unaccounted
+  mt_run(core.db, "UPDATE station_fit SET readable = 1 - readable WHERE address = ?", params=[base_codec::json_str(st)])
+  srr_links(core, 4, "connecting")
+  let got = srr_rows(core, host)
+  srm_must(memo.unaccounted == unaccounted + 1, "unaccounted")
+  srr_same(core, host, got, "unaccounted fit")
+  // (its software said updatable, then its link moved: as read)
+  srr_write(core, st, srr_overview(1, true))
+  let _ = srr_rows(core, host)
+  srr_links(core, 4, "online")
+  let start = dbs.ran.length()
+  let got = srr_rows(core, host)
+  srm_must(srr_none(srr_reads(dbs, start)), "software held")
+  srr_same(core, host, got, "software")
+  // (counts held over the overview kept, its version not moved: shown as held)
+  let was = got
+  core.overview_readings.put(core.db.id, st, [("counts", base_codec::json_obj([("running", base_codec::json_int(9))]))])
+  srr_links(core, 4, "connecting")
+  let got = srr_rows(core, host)
+  let first = fn(rows : String) -> base_codec::Json {
+    match base_codec::json_parse(rows) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs[0]
+      _ => panic("rows")
+    }
+  }
+  srm_must(!present::cj_eq(first(got), first(was)), "held counts shown")
+  srr_same(core, host, got, "counts held")
+  // (a handle not trusted: nothing kept)
+  core.db.set_read_only(true)
+  srr_links(core, 4, "online")
+  let _ = srr_rows(core, host)
+  srm_must(memo.rows.length() == 0, "nothing kept read-only")
+  core.db.set_read_only(false)
+  // (call 64 holds a row made of what it read to it read again)
+  let _ = srr_rows(core, host)
+  memo.kept_by_ws.set(OPS_WS, 62)
+  let states = ["connecting", "online", "connecting"]
+  for i in 0..<3 {
+    srr_links(core, 4, states[i])
+    let start = dbs.ran.length()
+    let _ = srr_rows(core, host)
+    srm_must(csp_ran(dbs, start, "SELECT readable FROM station_fit") == (if i == 1 { 1 } else { 0 }) && memo.mismatched == 0, "call 64 checks one")
+  }
+  dbs.dispose()
+}
+
+test "station rows reuse: only confirmed stations enter what is read at once" {
+  let (core, dbs) = srr_open(4)
+  let host = srr_host(SRR_NOW, true, "en")
+  let _ = srr_rows(core, host)
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 3L, preconfirm_keys=["chats:" + pcs_address(1), "chats:" + pcs_address(2)])
+  for i in 1..=4 {
+    srr_write(core, pcs_address(i), srr_overview(50 + i, false))
+  }
+  let _ = core.station_rows_of(OPS_WS, host)
+  for i in 1..=4 {
+    srm_must(core.overview_cache.fit_readable.contains(pcs_address(i)) == (i <= 2), "only confirmed fits")
+  }
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  dbs.dispose()
+}
+
+test "station rows reuse: a row kept found differing lets the rows after it be read again" {
+  let (core, dbs) = srr_open(4)
+  let memo = core.overview_cache.station_rows
+  let host = srr_host(SRR_NOW, true, "en")
+  let good = srr_rows(core, host)
+  let _ = srr_rows(core, host)
+  for i in [2, 3] {
+    let key = OPS_WS + "\u{1}" + pcs_address(i) + "\u{1}true"
+    match memo.rows.get(key) {
+      Some(m) => memo.rows.set(key, StationRowMade::{ ..m, row: base_codec::json_str("stale") })
+      None => panic("kept")
+    }
+  }
+  // (this making is the 64th: the rotating check holds the second station's row)
+  memo.kept_by_ws.set(OPS_WS, 63)
+  let got = srr_rows(core, host)
+  srm_must(memo.mismatched == 1 && got == good && !got.contains("stale"), "the rows after made again: " + got)
+  dbs.dispose()
+}
+
+test "station rows reuse: a station listed twice reads its fit once, kept as it says" {
+  let (core, dbs) = srr_open(3)
+  let a1 = pcs_address(1)
+  // (the fits written as the rows are first made)
+  let _ = srr_rows(core, srr_host(SRR_NOW, true, "en"))
+  mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(a1)])
+  core.overview_cache.fit_readable.clear()
+  let start = dbs.ran.length()
+  srm_must(core.preload_station_row_addrs([a1, a1, pcs_address(2)]), "read at once")
+  srm_must(csp_ran(dbs, start, "SELECT f.address, f.readable") == 1, "one statement")
+  let unreadable = match core.overview_cache.fit_readable.get(a1) {
+    Some(Some(b)) => !b
+    _ => false
+  }
+  srm_must(unreadable, "kept unreadable, not unknown")
+  // (the roster listing it twice: its rows as read whole)
+  let listed : Array[base_codec::Json] = []
+  for i in [1, 1, 2, 3] {
+    let id = base_codec::json_str("st" + i.to_string())
+    listed.push(base_codec::json_obj([("id", id), ("name", id), ("last_seen", base_codec::json_int(SRR_SEEN))]))
+  }
+  pool_roster(core, listed)
+  core.overview_cache.station_rows.rows.clear()
+  core.overview_cache.fit_readable.clear()
+  let host = srr_host(SRR_NOW, true, "en")
+  let got = srr_rows(core, host)
+  core.overview_cache.fit_readable.clear()
+  srr_same(core, host, got, "listed twice")
+  let unreadable = match core.overview_cache.fit_readable.get(a1) {
+    Some(Some(b)) => !b
+    _ => false
+  }
+  srm_must(unreadable, "kept unreadable through the rows")
+  dbs.dispose()
+}

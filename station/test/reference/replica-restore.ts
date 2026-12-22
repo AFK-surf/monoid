@@ -175,7 +175,9 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     if (done === undefined) {
       d.exec("BEGIN IMMEDIATE");
       try {
-        const has = (t: string) => d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined;
+        // The destination schema stays fixed throughout the restore. Look it up once for all the rows.
+        const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+        const has = (t: string) => tables.has(t);
         if (!has("threads") || !has("sessions")) throw new Error("this station's database is not made yet");
         const empty = d.prepare("SELECT 1 FROM threads LIMIT 1").get() === undefined && d.prepare("SELECT 1 FROM sessions LIMIT 1").get() === undefined;
         if (!empty && !merge) throw new NotEmpty();
@@ -196,6 +198,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
           if (x === undefined) statements.set(sql, (x = d.prepare(sql)));
           return x;
         };
+        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY, hash TEXT, ext TEXT)");
         d.exec("CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID");
         d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
         if (merging) {
@@ -267,6 +270,9 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
                   st("INSERT INTO temp.imported_rows VALUES (?, ?)").run(rec.r, done.lastInsertRowid);
                 }
               }
+            } else if ("thumb" in rec) {
+              if (["jpg", "png", "poster.jpg"].includes(rec.ext) && /^[0-9a-f]{64}$/.test(rec.thumb))
+                st("INSERT OR REPLACE INTO replica_restore_thumbs VALUES (?, ?, ?)").run(moved(rec.path, head.dataDir, dataDir), rec.thumb, rec.ext);
             } else if ("file" in rec) {
               st("INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)").run(moved(rec.path, head.dataDir, dataDir), rec.file);
             } else if ("tr" in rec) {
@@ -312,6 +318,8 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
       (d.prepare("SELECT COUNT(*) AS n FROM replica_restore_files").get() as { n: number }).n +
       (d.prepare("SELECT COUNT(*) AS n FROM replica_restore_transcripts").get() as { n: number }).n;
     try {
+      d.exec("CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY, hash TEXT, ext TEXT)");
+      const thumbs = d.prepare("SELECT hash, ext FROM replica_restore_thumbs WHERE path = ?");
       const where = d.prepare("SELECT hash FROM replica_restore_files WHERE path = ?");
       for (const table of ["entries", "letters"]) {
         for (let after = 0; ; ) {
@@ -321,6 +329,15 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
               const f = where.get(path) as { hash: string } | undefined;
               if (f === undefined) continue;
               checkManagedUploadDestination(dataDir, path);
+              const thumb = thumbs.get(path) as { hash: string; ext: string } | undefined;
+              if (thumb && existsSync(join(files, thumb.hash))) { // sync: the tests' reference only
+                const buf = readFileSync(join(files, thumb.hash)); // sync: the tests' reference only
+                if (createHash("sha256").update(buf).digest("hex") === thumb.hash) {
+                  const name = createHash("sha256").update(path).digest("hex").slice(0, 32) + "." + thumb.ext;
+                  mkdirSync(join(dataDir, "thumbs"), { recursive: true }); // sync: the tests' reference only
+                  writeFileSync(join(dataDir, "thumbs", name), buf); // sync: the tests' reference only
+                }
+              }
               // (placed by a start before this one: verify content matches hash)
               if (existsSync(path)) { // sync: the tests' reference only
                 const existingHash = createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -391,6 +408,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     } catch (e) {
       throw new FilesPending(e as Error, Math.max(0, named - placed - missing));
     }
+    d.exec("DELETE FROM replica_restore_thumbs");
     d.exec("DELETE FROM replica_restore_files");
     d.exec("DELETE FROM replica_restore_transcripts");
     d.exec("DROP TABLE IF EXISTS replica_restore_meta");

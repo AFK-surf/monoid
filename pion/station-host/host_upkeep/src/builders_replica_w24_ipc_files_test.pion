@@ -1,3 +1,5 @@
+import "station_sys"
+import "host_shim"
 // The export's `--ipc-reuse-files` over a real store (builders_replica `Exporter::pass`): what it keeps of the files it
 // said is always what the runner was last given. A pass answering no heads (no places) keeps none, so the workspaces
 // back are said whole; a pass that fails after its commit (here the station's emptiness unreadable) keeps none, so the
@@ -73,7 +75,8 @@ fn w24x_home(ans : js_json::JValue) -> (String, Bool) {
   (files, same)
 }
 
-test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none" {
+test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none" (w : World) {
+  host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/sf-w24x-" + clock_monotonic_us().to_string()
   let data = root + "/data"
   let uploads = data + "/sessions/chat/chat:a/workspace/uploads"
@@ -91,6 +94,7 @@ test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; o
   w24x_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(1,'ember','C','ts-a','Chat A','chat:a',10)")
   w24x_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:a','ember',10)")
   w24x_attach(db, 1, uploads + "/a.png", "a.png")
+  w24x_must(station_sys::write_file_atomic(uploads+"/a.png",Bytes::new(262145)),"large image")
 
   let places = w24x_json("{\"home\":\"ws-home\",\"workspaces\":[{\"workspace\":\"ws-home\",\"name\":\"laptop\"}]}")
   let exp = match builders_replica::Exporter::new(
@@ -110,7 +114,13 @@ test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; o
   exp.set_places(places)
   let (a, a_same) = w24x_home(w24x_pass(exp))
   w24x_must(!a_same && a != "{}", "the first pass says its files whole: " + a)
-  let (_, again) = w24x_home(w24x_pass(exp))
+  let id = crypto::sha256_hex((uploads+"/a.png").to_bytes()).slice(0,32)
+  let preview = "late thumbnail".to_bytes()
+  w24x_must(station_sys::mkdir_p(data+"/thumbs"),"thumbs")
+  w24x_must(station_sys::write_file_atomic(data+"/thumbs/"+id+".jpg",preview),"delayed thumbnail")
+  let next = w24x_pass(exp)
+  w24x_must(js_json::stringify(next).contains(crypto::sha256_hex(preview)), "next pass adds cached thumbnail to lightFiles")
+  let (_, again) = w24x_home(next)
   w24x_must(again, "nothing new: said the same")
 
   // No places (none at all, then a home with no workspaces): heads none, files kept none.

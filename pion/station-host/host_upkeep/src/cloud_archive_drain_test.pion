@@ -29,7 +29,8 @@ fn drain_evicted(rig : CaRig, tid : Int64) -> Bool {
   cb_count(rig.db, "SELECT COUNT(*) AS c FROM threads WHERE id = " + tid.to_string() + " AND cloud_evicted_at IS NOT NULL") == 1
 }
 
-test "drain: one round seals every conversation it looked at, a batch committed once it reaches 8 MiB and the next begun, never leaving the rest for a pass of the cursor" {
+test "drain: one round seals every conversation it looked at, a batch committed once it reaches 8 MiB and the next begun, never leaving the rest for a pass of the cursor" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   // (one sealed first by the same archive: the fence there and its target probed, each commit after one conditional
@@ -57,7 +58,8 @@ test "drain: one round seals every conversation it looked at, a batch committed 
   ca_cleanup(rig.root)
 }
 
-test "drain: a round that let go all it may leaves the next due conversation for the next round, not passed over" {
+test "drain: a round that let go all it may leaves the next due conversation for the next round, not passed over" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-ev-" + i.to_string()) }
   rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
@@ -76,7 +78,8 @@ test "drain: a round that let go all it may leaves the next due conversation for
   ca_cleanup(rig.root)
 }
 
-test "drain: a station started again goes past conversations whose archive is done and seals the next in its first round" {
+test "drain: a station started again goes past conversations whose archive is done and seals the next in its first round" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-rs-1")
   let _ = rig.add_archived("s2", 2L, 1001L, "rt-rs-2")
@@ -98,7 +101,8 @@ test "drain: a station started again goes past conversations whose archive is do
   ca_cleanup(rig.root)
 }
 
-test "drain: rounds go on while each moves something, and stop at the first that moves nothing" {
+test "drain: rounds go on while each moves something, and stop at the first that moves nothing" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-dr-" + i.to_string()) }
   let cloud = rig.cloud(seal_most=1)
@@ -121,7 +125,8 @@ test "drain: rounds go on while each moves something, and stop at the first that
   ca_cleanup(rig.root)
 }
 
-test "drain: an Antigravity conversation kept in the home of a profile removed since is sealed, let go and brought back" {
+test "drain: an Antigravity conversation kept in the home of a profile removed since is sealed, let go and brought back" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-gone")
   let agy_id = "bbbbbbbb-0000-4000-8000-000000000009"
@@ -162,7 +167,8 @@ test "drain: a conversation let go is told quietly: its chat changed for no devi
   debug_assert(drain_json(base_codec::json_get(rows[1], "type")) == "\"session\"", "then its session")
 }
 
-test "drain: what is brought back is told the copies at once: its chat, its files, a chat whose files then fail, and one brought back whole to be sealed again" {
+test "drain: what is brought back is told the copies at once: its chat, its files, a chat whose files then fail, and one brought back whole to be sealed again" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-back-1")
   let told : Array[String] = []
@@ -207,7 +213,8 @@ test "drain: what is brought back is told the copies at once: its chat, its file
   ca_cleanup(rig.root)
 }
 
-test "drain: an Antigravity conversation's files reached through a link in a home are neither sealed nor let go: what the link leads to stays" {
+test "drain: an Antigravity conversation's files reached through a link in a home are neither sealed nor let go: what the link leads to stays" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-link")
   let agy_id = "bbbbbbbb-0000-4000-8000-00000000000a"
@@ -237,7 +244,8 @@ test "drain: an Antigravity conversation's files reached through a link in a hom
   ca_cleanup(rig.root)
 }
 
-test "drain: while no round may let any go, those due are passed over and the next to seal is sealed" {
+test "drain: while no round may let any go, those due are passed over and the next to seal is sealed" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-held-1")
   let _ = rig.add_archived("s2", 2L, 1001L, "rt-held-2")

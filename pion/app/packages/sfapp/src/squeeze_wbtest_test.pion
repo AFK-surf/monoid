@@ -4,7 +4,7 @@ import "sffixture"
 import "signals"
 import "ui"
 
-// What does not fit, measured (mbui's Tester::squeeze_faults): every screen sffix opens (the corner test's,
+// What does not fit, measured (Invar's Tester::squeeze_faults): every screen sffix opens (the corner test's,
 // corner_modes: 76 of them until 2026-10-26, when words squeezed by what is beside them were measured too and the rest
 // had none either) in the narrowest windows each frame is drawn in, in both of the app's languages, over the Tester's
 // own text (CI's: the faults a screen has are its own, the same on every machine). Each screen keeps to the bar
@@ -72,9 +72,9 @@ fn screen_in(mode : String, win : (String, Double, Double, Int, String), lang : 
     }
   }
   let made_at = if moves_held { screen_here(loc="src/sfapp/squeeze_wbtest.mbt:73:33-73:46@stillfail") } else { loc }
-  let env = [("MBUI_LOCALE", lang), ("MBUI_REDUCE_MOTION", "1")]
-  if dark { env.push(("MBUI_DARK", "1")) }
-  if comma { env.push(("MBUI_LOOK", "comma")) }
+  let env = [("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")]
+  if dark { env.push(("STILLFAIL_DARK", "1")) }
+  if comma { env.push(("STILLFAIL_LOOK", "comma")) }
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), window_inset=window_inset, corners_held=false, words_over_held=moves_held, keeps_sources=comma, env=env, loc=made_at)
   // (`moves_held` false: how what moves goes frame to frame not judged at all (words_over, rows_steady, sizes_steady,
   // gaps_steady: Tester::motion_unjudged), not worked out on every frame for no one to read: held to nothing, sizes and

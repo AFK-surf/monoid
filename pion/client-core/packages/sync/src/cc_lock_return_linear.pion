@@ -109,40 +109,58 @@ fn ClientCore::return_lacking(self : ClientCore, ws : String) -> Result[Array[St
 
 /// `returnUpgradeOf`: what the owner's page shows of the return (the `lock` topic's `upgrade`), where this device makes
 /// it: the stations not said `moved-return` yet, a line each; all said and nothing lacking, its button (`askText`);
-/// nothing while a body lacks (`Some(None)`). None where this device makes none (the handover's own, then).
+/// nothing while a body lacks (`Some(None)`). For a signing `admin` on an active moved workspace, shows waited stations
+/// so they can clean up blocking entries, without exposing `askText` / `lock.returnToLinear`, and returns `None` once empty.
 fn ClientCore::return_upgrade_of(self : ClientCore, ws : String) -> Option[Option[base_codec::Json]] {
-  let r = match self.returner(ws) {
-    Some(r) => r
-    None => return None
+  match self.returner(ws) {
+    Some(r) => {
+      let waited = self.moved_return_stations_waited(ws, r.force.state)
+      if waited.length() > 0 {
+        return Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("waitedCount", base_codec::json_int(waited.length())),
+          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
+        ])))
+      }
+      if return_collides(r.force.state, (self.rt.now() / 1000L).to_double()) {
+        return Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("lines", base_codec::json_arr([base_codec::json_obj([
+            ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"))),
+            ("of", base_codec::json_str("device")),
+          ])])),
+        ])))
+      }
+      match self.return_lacking(ws) {
+        Ok(l) => if l.length() > 0 { return Some(None) }
+        Err(_) => return Some(None)
+      }
+      return Some(Some(base_codec::json_obj([
+        ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+        ("lines", base_codec::json_arr([])),
+        ("askText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnAction"))),
+      ])))
+    }
+    None => ()
   }
-  let waited = self.moved_return_stations_waited(ws, r.force.state)
-  if waited.length() > 0 {
-    return Some(Some(base_codec::json_obj([
-      ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-      ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
-      ("waitedCount", base_codec::json_int(waited.length())),
-      ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
-    ])))
+  match self.moved_cached_signer_role(ws) {
+    Some((force, "admin")) => {
+      let waited = self.moved_return_stations_waited(ws, force.state)
+      if waited.length() > 0 {
+        Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("waitedCount", base_codec::json_int(waited.length())),
+          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
+        ])))
+      } else {
+        None
+      }
+    }
+    _ => None
   }
-  if return_collides(r.force.state, (self.rt.now() / 1000L).to_double()) {
-    return Some(Some(base_codec::json_obj([
-      ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-      ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
-      ("lines", base_codec::json_arr([base_codec::json_obj([
-        ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"))),
-        ("of", base_codec::json_str("device")),
-      ])])),
-    ])))
-  }
-  match self.return_lacking(ws) {
-    Ok(l) => if l.length() > 0 { return Some(None) }
-    Err(_) => return Some(None)
-  }
-  Some(Some(base_codec::json_obj([
-    ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-    ("lines", base_codec::json_arr([])),
-    ("askText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnAction"))),
-  ])))
 }
 
 /// `returnCollides`: two devices of the state in force `st` that still let someone in at `at` (a member's, a web page
@@ -399,7 +417,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
   }
   // The chain that follows, made and checked here before anyone is asked.
   let sub = self.membership.effective_sub()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let invalid = lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))
   let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body)) {
     Ok(e) => e
@@ -417,7 +435,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     }
   }
   let entries = [first, bind]
-  if successor.length() == 0 || successor == from.genesis || verified_workspace_chain(ws, entries, at) != Some(successor) {
+  if successor.length() == 0 || successor == from.genesis || verified_workspace_chain(ws, entries, at, c=self.verified_lock_crypto()) != Some(successor) {
     k(Err(invalid))
     return
   }
@@ -693,7 +711,7 @@ fn ClientCore::return_read_back_k(self : ClientCore, ws : String, rf : LockReadF
       }
     }
     let c = native_lock_crypto()
-    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
       Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
         k()
         return

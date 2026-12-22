@@ -82,6 +82,27 @@ fn inbox_active_snooze(state : InboxState, key : String, now : Int64, seq : Opti
   }
 }
 
+/// When a snooze of the item `dk` (or its chat, `id_key`) ran out (`until`, at or before `now`): it is listed again from
+/// then, above what came while it was away. 0 where none ran out: none kept, let go of by hand (`until` 0) or woken
+/// early by a newer message (`seq > wake_seq`, or its `until` still ahead).
+fn inbox_woken_snooze_until(state : InboxState, dk : String, id_key : String, now : Int64, seq : Option[Int64]) -> Int64 {
+  let check = fn(key : String) -> Int64 {
+    if key.length() == 0 {
+      return 0L
+    }
+    match state.snoozed.get(key) {
+      Some(e) if e.until > 0L && e.until <= now => match (e.wake_seq, seq) {
+        (Some(ws), Some(cs)) if cs > ws => 0L
+        _ => e.until
+      }
+      _ => 0L
+    }
+  }
+  let a = check(dk)
+  let b = if id_key.length() > 0 && id_key != dk { check(id_key) } else { 0L }
+  if b > a { b } else { a }
+}
+
 fn inbox_item_with_fields(item : base_codec::Json, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match item {
@@ -158,17 +179,7 @@ fn inbox_feature_on(prefs_opt : Option[base_codec::Json]) -> Bool {
 
 fn ClientCore::inbox_feature_enabled(self : ClientCore) -> Bool {
   let prefs_opt = match self.prefs_override {
-    Some(_) => match views::project_prefs(
-      self.db,
-      default_workspace=self.workspace,
-      device_app=self.device_app,
-      device_locale=self.device_locale,
-      device_phone=self.device_phone,
-      stored_override=self.prefs_override,
-    ) {
-      sql::SqlResult::Ok(pj) => Some(pj)
-      sql::SqlResult::Err(_) => None
-    }
+    Some(doc) => Some(views::marks_prefs_of(doc))
     None => views::marks_prefs_cached(self.db, self.workspace_marks)
   }
   inbox_feature_on(prefs_opt)
@@ -555,20 +566,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     // (a summary made of counts alone: the items its dismissed and snoozed keys name, found by them, none where none is
     // kept running; else the items the mark lists)
     let summary_items : Option[Array[views::MarksSummaryItem]] = if summary && sparse && !items_to_drop {
-      let dismiss_keys : Array[String] = []
-      for k in state.dismissed.keys() {
-        match state.dismissed.get(k) {
-          Some(e) if !e.deleted => dismiss_keys.push(k)
-          _ => ()
-        }
-      }
-      let snooze_keys : Array[String] = []
-      for k in state.snoozed.keys() {
-        match state.snoozed.get(k) {
-          Some(e) if e.until > now => snooze_keys.push(k)
-          _ => ()
-        }
-      }
+      let (dismiss_keys, snooze_keys) = inbox_summary_keys(state, now)
       if dismiss_keys.length() == 0 && snooze_keys.length() == 0 {
         Some([])
       } else {
@@ -582,8 +580,10 @@ fn ClientCore::apply_inbox_phase2_marks(
       None
     } else {
       Some(InboxKeyed::{
+        was_at: match held { Some(h) => h.keyed_at; None => self.inbox_memo.no_ats },
         was_in: match held { Some(h) => h.keyed_in; None => self.inbox_memo.no_items },
         was_out: match held { Some(h) => h.keyed_out; None => self.inbox_memo.no_items },
+        made_at: [],
         made_in: [],
         made_out: [],
         at: 0,
@@ -598,6 +598,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     }
     self.inbox_memo.marks.set(ws + mode, InboxMarkHeld::{
       in_mark: mark, state, bk, lang: self.lang, sys: sys_items, kept_items, handled, made_at: now, next_until: out.1, out: out.0, badge, muted,
+      keyed_at: match keyed { Some(k) => k.made_at; None => self.inbox_memo.no_ats },
       keyed_in: match keyed { Some(k) => k.made_in; None => self.inbox_memo.no_items },
       keyed_out: match keyed { Some(k) => k.made_out; None => self.inbox_memo.no_items },
     })
@@ -635,6 +636,8 @@ fn ClientCore::apply_inbox_phase2_marks(
 /// The full list's items given their keys as last made (`was_in` made into `was_out`, place by place), where the walk
 /// over them is (`at`), and those given them now.
 struct InboxKeyed {
+  was_at : Array[Int64]
+  made_at : Array[Int64]
   was_in : Array[base_codec::Json]
   was_out : Array[base_codec::Json]
   made_in : Array[base_codec::Json]
@@ -702,6 +705,8 @@ fn ClientCore::inbox_overlay_mark(
     }
     None => ()
   }
+  let mut raised = false
+  let can_raise = state.kept.length() > 0 || state.snoozed.length() > 0
   for it in base_items {
     let dk = inbox_chat_dismiss_key(it)
     let leg = im_str(it, "failure")
@@ -732,48 +737,44 @@ fn ClientCore::inbox_overlay_mark(
       None => ()
     }
     if !summary {
-      if im_str(it, "dismissKey").length() == 0 {
-        // (the item given its key as it was made last, while the item is the same object)
-        match keyed {
-          Some(k) => {
-            let made = match views::marks_reuse_at(k.was_in, k.was_out, k.at, it) {
-              Some((next_at, was)) => {
-                k.at = next_at
-                was
-              }
-              None => self.inbox_item_with_dismiss_key(it, dk, inbox_on)
-            }
-            k.made_in.push(it)
-            k.made_out.push(made)
-            kept.push(made)
-          }
-          None => kept.push(self.inbox_item_with_dismiss_key(it, dk, inbox_on))
+      // A kept notice or expired snooze can move an unchanged chat. Cache the final item, including its time.
+      let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+      let mut eff_at = at
+      if can_raise {
+        let id_key = inbox_chat_identity_key(it)
+        let entry = match state.kept.get(dk) {
+          Some(k) => Some(k)
+          None => state.kept.get(id_key)
         }
-      } else {
-        kept.push(it)
+        let kept_at = match entry { Some(k) => k.at; None => 0L }
+        let woken = inbox_woken_snooze_until(state, dk, id_key, now, seq)
+        if kept_at > eff_at { eff_at = kept_at }
+        if woken > eff_at { eff_at = woken }
+        if eff_at > at { raised = true }
       }
-    }
-  }
-  // (a chat waiting or unread since a later notice than its row's last activity (a failure, a card, a login told
-  // anew): listed at that notice's time, as it is kept, so the newest notice is the first and stays where it is read)
-  let mut raised = false
-  if !summary && state.kept.length() > 0 {
-    for i in 0..<kept.length() {
-      let it = kept[i]
-      let k = match state.kept.get(im_str(it, "dismissKey")) {
-        Some(k) => Some(k)
-        None => state.kept.get(inbox_chat_identity_key(it))
-      }
-      match k {
-        Some(k) => {
-          let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-          if k.at > at {
-            kept[i] = inbox_item_at(it, k.at)
-            raised = true
+      let reused = match keyed {
+        Some(k) => match views::marks_reuse_at(k.was_in, k.was_out, k.at, it) {
+          Some((after, was)) if k.was_at[after - 1] == eff_at => {
+            k.at = after
+            Some(was)
           }
+          _ => None
         }
-        None => ()
+        None => None
       }
+      let made = match reused {
+        Some(was) => was
+        None => {
+          let item = if im_str(it, "dismissKey").length() > 0 { it } else { self.inbox_item_with_dismiss_key(it, dk, inbox_on) }
+          if eff_at > at { inbox_item_at(item, eff_at) } else { item }
+        }
+      }
+      if let Some(k) = keyed {
+        k.made_in.push(it)
+        k.made_out.push(made)
+        k.made_at.push(eff_at)
+      }
+      kept.push(made)
     }
   }
   for sys in sys_items {
@@ -789,6 +790,9 @@ fn ClientCore::inbox_overlay_mark(
       }
       None => ()
     }
+    let sys_at = match base_codec::json_get(sys, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+    let woken = if dk.length() > 0 { inbox_woken_snooze_until(state, dk, "", now, None) } else { 0L }
+    let sys = if woken > sys_at { inbox_item_at(sys, woken) } else { sys }
     let kind = im_str(sys, "kind")
     if kind == "alert" { d_alert += 1 } else if kind == "wait" { d_wait += 1 } else { d_unread += 1 }
     if inbox_badge_counts_kind(bk, kind) { d_badge += 1 }
@@ -812,7 +816,9 @@ fn ClientCore::inbox_overlay_mark(
           }
           None => ()
         }
-        kept.push(item)
+        let item_at = match base_codec::json_get(item, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+        let woken = inbox_woken_snooze_until(state, key, im_str(item, "dismissKey"), now, seq)
+        kept.push(if woken > item_at { inbox_item_at(item, woken) } else { item })
         added_kept += 1
       }
     }
@@ -900,14 +906,27 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let base : Option[InboxKeptHeld] = if keep {
     match self.inbox_memo.kept.get(ws) {
       Some(h) if h.db_id == db.id && h.lang == self.lang && h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
-      h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => Some(h)
+      inbox_opt_map_same(h.station_names, st_names) => {
+        if h.changing_gen == changing_gen {
+          Some(h)
+        } else {
+          match self.workspace_marks.archive_changing_targets(db) {
+            sql::SqlResult::Err(_) => None
+            sql::SqlResult::Ok(next) => {
+              h.archive_changes(ws, next)
+              h.changing_gen = changing_gen
+              Some(h)
+            }
+          }
+        }
+      }
       _ => None
     }
   } else {
     None
   }
   match base {
-    Some(h) if physical_equal(h.state, state) => return h.items
+    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
     _ => ()
   }
   let keys = state.kept.keys()
@@ -918,7 +937,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       Some(e) => {
         let had = match base {
           Some(h) => match h.per_key.get(key) {
-            Some(one) => one.at == e.at && one.seq == e.seq
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq
             None => false
           }
           None => false
@@ -928,7 +947,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       None => ()
     }
   }
-  let resolved = match views::marks_kept_read_items(db, self.workspace_marks, ws, entries, self.lang) {
+  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => {
       // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
@@ -937,9 +956,9 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     }
   }
   let read : Map[String, base_codec::Json] = Map::new()
-  for r in resolved { read.set(r.0, r.1) }
+  for r in resolved.items { read.set(r.0, r.1) }
   let per_key : Map[String, InboxKeptOne] = Map::new()
-  for e in entries { per_key.set(e.0, InboxKeptOne::{ at: e.1, seq: e.2, item: read.get(e.0) }) }
+  for e in entries { per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -949,8 +968,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ at: e.at, seq: e.seq, item: None })
-              None => InboxKeptOne::{ at: e.at, seq: e.seq, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None })
+              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None }
             }
             per_key.set(key, o)
             o
@@ -966,7 +985,20 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   }
   let out = inbox_kept_won(found)
   if keep {
-    self.inbox_memo.kept.set(ws, InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key })
+    let archive_targets = match base {
+      Some(held) => held.archive_targets
+      None => match self.workspace_marks.archive_changing_targets(db) {
+        sql::SqlResult::Err(_) => { self.inbox_memo.kept.remove(ws); return out }
+        sql::SqlResult::Ok(targets) => targets
+      }
+    }
+    let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+      dirty_keys: Map::new(), deps: None }
+    if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
+      self.inbox_memo.kept.set(ws, h)
+    } else {
+      self.inbox_memo.kept.remove(ws)
+    }
   } else {
     self.inbox_memo.kept.remove(ws)
   }
@@ -988,6 +1020,10 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
   inbox_kept_won(found)
 }
 
+fn inbox_kept_eq(a : InboxKept, b : InboxKept) -> Bool {
+  a.at == b.at && a.seq == b.seq && inbox_dots_equal(a.dots, b.dots)
+}
+
 /// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.
 fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array[base_codec::Json] {
   let won : Map[String, (InboxKept, base_codec::Json)] = Map::new()
@@ -1002,7 +1038,7 @@ fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array
       }
       Some(w) => {
         let n = inbox_newer_kept(w.0, e)
-        if base_codec::json_stringify(inbox_kept_json(n)) != base_codec::json_stringify(inbox_kept_json(w.0)) { won.set(canon, (e, item)) }
+        if !inbox_kept_eq(n, w.0) { won.set(canon, (e, item)) }
       }
     }
   }
@@ -1051,4 +1087,22 @@ fn ClientCore::inbox_sys_until_note(self : ClientCore, key : String, prompt : ba
     }
     self.inbox_memo.sys_until.set(key, until)
   }
+}
+
+fn inbox_summary_keys(state : InboxState, now : Int64) -> (Array[String], Array[String]) {
+  let dismiss_keys : Array[String] = []
+  for k in state.dismissed.keys() {
+    match state.dismissed.get(k) {
+      Some(e) if !e.deleted => dismiss_keys.push(k)
+      _ => ()
+    }
+  }
+  let snooze_keys : Array[String] = []
+  for k in state.snoozed.keys() {
+    match state.snoozed.get(k) {
+      Some(e) if e.until > now => snooze_keys.push(k)
+      _ => ()
+    }
+  }
+  (dismiss_keys, snooze_keys)
 }

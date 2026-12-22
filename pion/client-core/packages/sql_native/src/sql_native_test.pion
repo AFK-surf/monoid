@@ -27,6 +27,8 @@ struct Rig {
 
 extern "C" fn rig_getenv(name : Ptr) -> Ptr = "getenv"
 extern "C" fn rig_strlen(text : Ptr) -> Int64 = "strlen"
+extern "C" fn rig_rm_rf(path : Ptr) -> Unit = "sql_native_test_rm_rf"
+extern "C" fn rig_gone(path : Ptr) -> Int = "sql_native_test_gone"
 extern "C" fn rig_getpid() -> Int = "getpid"
 
 fn rig_tmpdir() -> String {
@@ -43,6 +45,9 @@ fn rig_tmpdir() -> String {
 
 fn rig(under : String = "") -> Rig {
   install()
+  // (`SQN_FORCE_WAL_WORKER=1`: every test's databases on the worker, the SQLite linked whatever its version)
+  let forced = rig_getenv(str_data_ptr("SQN_FORCE_WAL_WORKER\u{0}"))
+  if !ptr_is_null(forced) && rig_strlen(forced) == 1L && bytes_from_ptr(forced, 1)[0].to_int() == 49 { force_wal_worker(true) }
   let asked : Array[String] = []
   let dir = rig_tmpdir() + "/sql-native-test-" + rig_getpid().to_string() + "-" + clock_monotonic_us().to_string() + under
   let sh = shell::Shell::with_hooks(
@@ -62,6 +67,9 @@ fn rig(under : String = "") -> Rig {
 
 fn Rig::done(self : Rig) -> Unit {
   uninstall()
+  let path = self.dir + "\u{0}"
+  rig_rm_rf(str_data_ptr(path))
+  must(rig_gone(str_data_ptr(path)) == 1, "temporary directory remains: " + self.dir)
   must(self.asked.length() == 0, "the shell was asked " + self.asked.join(","))
 }
 
@@ -452,29 +460,146 @@ test "a burst's rows read where they stand: no write lock taken, its own writes 
   r.done()
 }
 
-test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" {
+fn database_bytes(w : World, path : String) -> Bytes {
+  match fs_read_bytes(w, path) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+}
+
+fn change_counter(w : World, path : String) -> Int64 {
+  let b = database_bytes(w, path)
+  must(b.length() >= 100, "SQLite header")
+  let mut value = 0L
+  for i in 24..<28 { value = value * 256L + (b[i].to_int() & 255).to_int64() }
+  value
+}
+
+test "reading an incremental database after a clean close leaves the header and WAL alone" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/acct.db"
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)"))
+  db.close()
+  let before = change_counter(w, path)
+  let read = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(read.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_text(ok(read.all("PRAGMA journal_mode"))[0], 0) == "wal", "still WAL")
+  must(sql::col_int(ok(read.all("SELECT count(*) FROM t"))[0], 0) == 1, "row kept")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames")
+  read.close()
+  must(change_counter(w, path) == before, "unchanged file counter")
+  let writer = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(writer.run("INSERT INTO t VALUES (2)"))
+  writer.close()
+  let check = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(check.all("SELECT sum(n) FROM t"))[0], 0) == 3, "both rows persisted")
+  check.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "a FULL database switches to incremental and keeps its rows" {
+  let r = rig()
+  ok(sql::Sql::open(r.sh, "seed")).close()
+  let _ = ok(sql::delete_db(r.sh, "seed"))
+  let db = ok(sql::Sql::attach(r.sh, r.dir + "/databases/full.db", create=true, wait_ms=100))
+  let _ = ok(db.exec("PRAGMA auto_vacuum = FULL; PRAGMA journal_mode = WAL; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 1, "started FULL")
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "full"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "changed to incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row kept")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "full"))
+  r.done()
+}
+
+test "a restart recovers committed rows from the WAL and accepts new writes" (w : World) {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "source"))
+  let _ = ok(db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  let dir = r.dir + "/databases/"
+  must(file_size(dir + "source.db-wal") > 32L, "committed frames")
+  // Copy both files before close checkpoints the row. No writer runs during the copy.
+  for suffix in [".db", ".db-wal"] {
+    let bytes = database_bytes(w, dir + "source" + suffix)
+    match fs_write_bytes(w, dir + "copy" + suffix, bytes) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "copy"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row recovered")
+  let _ = ok(next.run("INSERT INTO t VALUES (8)"))
+  must(sql::col_int(ok(next.all("SELECT sum(n) FROM t"))[0], 0) == 15, "both rows")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "copy"))
+  let _ = ok(sql::delete_db(r.sh, "source"))
+  r.done()
+}
+
+test "a new in-memory database uses incremental mode and a memory journal" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 2, "incremental")
+  must(sql::col_text(ok(db.all("PRAGMA journal_mode"))[0], 0) == "memory", "memory journal")
+  let _ = ok(db.exec("CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("SELECT n FROM t"))[0], 0) == 7, "row read")
+  db.close()
+  r.done()
+}
+
+test "opening an invalid file releases the connection and its statements" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/bad.db"
+  ok(sql::Sql::open(r.sh, "bad")).close()
+  match fs_write_bytes(w, path, Bytes::new(4096)) { Ok(_) => (); Err(e) => panic(e) }
+  let (dbs, _, stmts, _) = sqlite_ffi::table_use()
+  must(sql::Sql::open(r.sh, "bad") is sql::SqlResult::Err(_), "invalid header refused")
+  let (after, _, kept, _) = sqlite_ffi::table_use()
+  must(after == dbs && kept == stmts, "no handles left open")
+  ok(sql::Sql::open(r.sh, "good")).close()
+  let _ = ok(sql::delete_db(r.sh, "bad"))
+  let _ = ok(sql::delete_db(r.sh, "good"))
+  r.done()
+}
+
+test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" (w : World) {
   let r = rig()
   let fresh = ok(sql::Sql::open(r.sh, "acct"))
   let rows = ok(fresh.all("PRAGMA auto_vacuum"))
   must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
   must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
+  must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
+  // (held from other processes either way: `EXCLUSIVE`, or `unix-excl` where the worker gives the WAL back, which
+  // wal_worker_test.pion holds to its contract)
+  let locking = sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0)
+  must(locking == (if wal_worker_of(fresh.id) > 0L { "normal" } else { "exclusive" }), "locking mode " + locking)
+  must((wal_worker_of(fresh.id) > 0L) == wal_worker_usable(), "the worker where the SQLite linked can")
+  must(sql::col_int(ok(fresh.all("PRAGMA recursive_triggers"))[0], 0) == 0, "recursive triggers off")
   let _ = ok(fresh.exec("CREATE TABLE t (n INTEGER)"))
   must(sql::col_int(ok(fresh.all("PRAGMA auto_vacuum"))[0], 0) == 2, "kept so once written")
   fresh.close()
   // (as an older build left one: its first page written in WAL before `auto_vacuum` was asked, some of it free)
   let old = ok(sql::Sql::attach(r.sh, r.dir + "/databases/old.db", create=true, wait_ms=100))
-  let _ = ok(old.exec("PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone;"))
+  let _ = ok(old.exec("PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone;"))
   must(sql::col_int(ok(old.all("PRAGMA auto_vacuum"))[0], 0) == 0, "made NONE")
   let free = sql::col_int(ok(old.all("PRAGMA freelist_count"))[0], 0)
   must(free > 0, "some of it free")
   old.close()
+  let path = r.dir + "/databases/old.db"
+  let before = change_counter(w, path)
   let again = ok(sql::Sql::open(r.sh, "old"))
   must(sql::col_int(ok(again.all("PRAGMA auto_vacuum"))[0], 0) == 0, "kept NONE")
   must(sql::col_int(ok(again.all("PRAGMA freelist_count"))[0], 0) == free, "nothing rewritten")
   must(sql::col_text(ok(again.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
-  let _ = ok(again.run("INSERT INTO kept VALUES (1)"))
-  must(sql::col_int(ok(again.all("SELECT count(*) FROM kept"))[0], 0) == 1, "written as ever")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames for NONE")
   again.close()
+  must(change_counter(w, path) == before, "unchanged NONE file counter")
+  let writer = ok(sql::Sql::open(r.sh, "old"))
+  let _ = ok(writer.run("INSERT INTO kept VALUES (1)"))
+  must(sql::col_int(ok(writer.all("SELECT count(*) FROM kept"))[0], 0) == 1, "written as ever")
+  writer.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))
   let _ = ok(sql::delete_db(r.sh, "old"))
   r.done()
@@ -532,11 +657,24 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   must(kept >= 2, "kept " + kept.to_string())
   // (busy, frames in the log, frames moved into the database)
   let said : Array[(Int, Int, Int)] = []
-  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
-    said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
-    true
-  }))
+  let ask = fn() -> Unit {
+    let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+      said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
+      true
+    }))
+  }
+  ask()
   must(said.length() == 1, "one row")
+  // (where the worker gives the WAL back: busy, answered with no statement, while it is at it; asked again after)
+  let h = wal_worker_of(db.id)
+  if h > 0L {
+    let (b0, l0, _) = said[0]
+    must(b0 == 1 && l0 > 0 && kept_count(db.id) == kept, "busy, no statement kept for it")
+    must(ww_settle(h, 1) == 1, "the worker gave it back")
+    said.clear()
+    ask()
+    must(said.length() == 1, "one row again")
+  }
   let (busy, log, moved) = said[0]
   must(busy == 0 && log > 0 && moved == log, "the log moved whole: " + busy.to_string() + " " + log.to_string() + " " + moved.to_string())
   must(kept_count(db.id) == kept + 1, "every statement kept, the checkpoint's too: " + kept_count(db.id).to_string())
@@ -553,6 +691,141 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   let _ = ok(db.exec("PRAGMA wal_checkpoint(PASSIVE)"))
   must(kept_count(db.id) == 0, "exec let them go: " + kept_count(db.id).to_string())
   db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "WAL samples count bound bytes across commits until a checkpoint and expire on read" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
+  let take = fn() -> base_codec::Json {
+    let j = ok(sql::turn_top(r.sh, 60000L))
+    base_codec::json_get(j, "wal").unwrap_or(base_codec::json_null())
+  }
+  let n = fn(j : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(j, k) { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => panic(k) }
+  }
+  let path = r.dir + "/databases/acct.db"
+  let _ = ok(sql::meter(r.sh, take=true))
+  for i in 1..<3 {
+    let _ = ok(db.exec("BEGIN IMMEDIATE"))
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("字" + i.to_string()), sql::SqlParam::Blob(Bytes::new(2044))]))
+    let _ = ok(db.exec("COMMIT"))
+    let w = take()
+    must(n(w, "walWrittenKb") == i.to_int64() * 2L, base_codec::json_stringify(w))
+    must(n(w, "commitMs") >= 0L && n(w, "commitDbGrowthKb") == 0L, "commit")
+    let after = file_size(path + "-wal")
+    must(n(w, "walKb") == after / 1024L && after > 0L, "file size")
+    must(take() is base_codec::Json::Null, "stale commit")
+  }
+  let _ = ok(db.run_typed("UPDATE t SET v = ? WHERE 0", params=[sql::SqlParam::Blob(Bytes::new(8192))]))
+  let peek = field(ok(sql::meter(r.sh)), "writeTop")
+  let taken = ok(sql::meter(r.sh, take=true))
+  must(peek == field(taken, "writeTop"), "peek preserves the window")
+  match base_codec::json_get(taken, "writeTop") {
+    Some(base_codec::Json::Arr(a)) => must(a.length() == 1 && field(a[0], "calls") == "2" && field(a[0], "bytes") == "4096" && field(a[0], "kb") == "4", peek)
+    _ => panic("missing writeTop")
+  }
+  must(field(ok(sql::meter(r.sh)), "writeTop") == "", "empty after take")
+  ww_passive_home(db)
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("COMMIT"))
+  must(n(take(), "walWrittenKb") == 0L, "checkpoint")
+  let _ = ok(db.all("PRAGMA wal_autocheckpoint = 1"))
+  let before = file_size(path)
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES ('large', ?)", params=[sql::SqlParam::Blob(Bytes::new(131072))]))
+  let _ = ok(db.exec("COMMIT"))
+  let growth = (file_size(path) - before) / 1024L
+  let w = take()
+  must(growth > 0L && n(w, "commitDbGrowthKb") == growth && n(w, "walWrittenKb") == 128L, base_codec::json_stringify(w))
+  let c = match conn_of(db.id) { Ok(c) => c; Err(_) => panic("connection") }
+  let now = clock_monotonic_us()
+  c.note_commit(now - PEAK_TTL_US - 1L, SLOW_COMMIT_US + 1000L)
+  c.note_commit(now, SLOW_COMMIT_US)
+  must(c.peak_commit_us == SLOW_COMMIT_US && c.peak_commit_wal_bytes > 0L, "expired peak")
+  c.note_commit(now, 10L)
+  must(c.last_commit_wal_bytes == -1L && !c.last_commit_has_db_growth, "fast commit")
+  must(n(take(), "commitMs") == SLOW_COMMIT_US / 1000L, "slowest commit")
+  c.note_commit(now - PEAK_TTL_US, 10L)
+  must(base_codec::json_get(ok(sql::turn_top(r.sh, 100L)), "wal").is_none(), "outside turn")
+  let mem = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(mem.exec("BEGIN IMMEDIATE"))
+  let _ = ok(mem.exec("COMMIT"))
+  must(take() is base_codec::Json::Null, "memory")
+  mem.close()
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "write bytes reserve one overflow key and break ties by fingerprint" {
+  let r = rig()
+  let st = state()
+  for i in 0..<258 {
+    note_write_bytes(st, "fp" + i.to_string(), "stmt", 512L)
+  }
+  note_write_bytes(st, "fp2", "stmt", 1L)
+  must(st.write_bytes.length() == 256, "bounded")
+  match write_top(st) {
+    base_codec::Json::Arr(a) => {
+      must(a.length() == 4 && field(a[0], "fp") == "\"other\"" && field(a[0], "bytes") == "1536" && field(a[0], "calls") == "3", "overflow")
+      must(field(a[1], "bytes") == "513" && field(a[2], "kb") == "1", "exact and rounded")
+      must(field(a[2], "fp") == "\"fp0\"" && field(a[3], "fp") == "\"fp1\"", "ties")
+    }
+    _ => panic("writeTop")
+  }
+  r.done()
+  must(st.write_bytes.length() == 0, "uninstall")
+}
+
+test "write samples keep whole UTF-8 characters at the 120 byte limit" {
+  let r = rig()
+  let st = state()
+  let mut prefix = "UPDATE t SET v = ? /*"
+  while prefix.length() < 119 { prefix = prefix + "x" }
+  note_write_bytes(st, "utf8", prefix + "€*/", 1L)
+  match st.write_bytes.get("utf8") {
+    Some(item) => must(item.0 == prefix, "drop the partial character")
+    None => panic("missing sample")
+  }
+  r.done()
+}
+
+test "only a complete checkpoint clears the native byte count" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (v TEXT)"))
+  db.close()
+  let path = r.dir + "/databases/acct.db"
+  let writer = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let reader = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let c = match conn_of(writer.id) { Ok(v) => v; Err(_) => panic("connection") }
+  // Attached handles share the file but do not meter bound bytes. Seed the count.
+  c.wal_written_bytes = 42L
+  let _ = ok(writer.run("INSERT INTO t VALUES ('first')"))
+  let _ = ok(reader.exec("BEGIN IMMEDIATE"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Busy(_, _), "writer busy")
+  must(c.wal_written_bytes == 42L, "busy keeps bytes")
+  let _ = ok(reader.exec("ROLLBACK"))
+  let _ = ok(reader.exec("BEGIN"))
+  let _ = ok(reader.all("SELECT * FROM t"))
+  let _ = ok(writer.run("INSERT INTO t VALUES ('next')"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Partial(_, _), "reader pins frames")
+  must(c.wal_written_bytes == 42L, "partial keeps bytes")
+  let _ = ok(reader.exec("COMMIT"))
+  reader.close()
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "released")
+  must(c.wal_written_bytes == 0L, "complete clears bytes")
+  let _ = ok(writer.all("PRAGMA journal_mode = DELETE"))
+  c.wal_written_bytes = 73L
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::NonWal, "no WAL")
+  for stmt in ["SELECT 0, 1, 1 WHERE 0", "SELECT 0, 1, 1 UNION ALL SELECT 0, 1, 1", "SELECT 0, 1", "SELECT 0, 1.0, 1", "SELECT NULL, 1, 1", "SELECT 0, '1', 1", "SELECT 0, 1, 1.2"] {
+    must(writer.wal_checkpoint(stmt) is sql::WalCheckpoint::Invalid, stmt)
+  }
+  must(c.wal_written_bytes == 73L, "unavailable or invalid keeps bytes")
+  writer.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }

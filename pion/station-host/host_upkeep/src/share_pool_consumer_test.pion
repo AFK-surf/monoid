@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "station_sys"
 
@@ -43,6 +44,8 @@ fn spc_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRe
     spool: None,
     allow_rig: false,
     bootstrap_peer: false,
+    hub_inbox_scope: None,
+    hub_inbox_required: false,
     inbox: ans,
     cancelled: AtomicInt::new(0),
   }
@@ -56,7 +59,8 @@ fn spc_take_ans(ans : host_mesh::PlaneInbox) -> Option[Result[host_mesh::PeerAns
   }
 }
 
-test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local managed 409, signs member records, and handles write failure" {
+test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local managed 409, signs member records, and handles write failure" (w : World) {
+  station_sys::set_world(w)
   let (root, me, sharing) = spc_setup("hosts")
   // Local agent trusts SPC_HOST_A in cust-ws.
   let cfg_put = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Agent Pool\"}]}"))
@@ -109,7 +113,8 @@ test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: heard_from_pool validates notices, parks until share.get places pool-<id>, narrows multi-ws, and purges on gone" {
+test "pool consumer: heard_from_pool validates notices, parks until share.get places pool-<id>, narrows multi-ws, and purges on gone" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("heard")
   // Pre-seed a conflicting local profile id `pool-sh-aaaaaaaaaaaa` to verify `-2` collision avoidance,
   // plus an own profile with share id `sh-own000000001` to verify own-share collision refusal.
@@ -149,9 +154,12 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
 
   // Simulate share.get answer -> places `pool-sh-aaaaaaaaaaaa-2` with origin:"pool", env:{}, workspaces:["cust-ws"].
   let get_body = share_json("{\"version\":1,\"profile\":{\"id\":\"p1\",\"name\":\"Claude Pool #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"SECRET\":\"nope\"}},\"email\":\"lin@example.com\",\"allow\":null,\"workspaces\":[\"cust-ws\"],\"quotaRevision\":1,\"otherActive\":0,\"hostCap\":2,\"slotEpoch\":\"ep-1\"}")
+  let placements : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(4)
+  sharing.statuses = Some(placements)
   let asked = sharing.asks[pg_tok]
   let _ = sharing.asks.remove(pg_tok)
   sharing.answered(None, asked, Ok(host_mesh::PeerAnswer::of(get_body, None)), false)
+  debug_assert(match placements.try_recv() { Ok(Some(item)) => item.id == "pool-sh-aaaaaaaaaaaa-2" && item.status == "" && item.written.load() == 1; _ => false }, "old host requests a refresh for the local id")
   match spc_take_ans(c_ok) {
     Some(Ok(ans)) => debug_assert(jtrue(ans.json(), "heard"), "waiter answered heard:true after placement")
     _ => panic("expected waiter heard:true")
@@ -212,7 +220,8 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: share.list adopts listed shares, drops unlisted, backs off on unreached, and copilot pool_gen blocks late cache" {
+test "pool consumer: share.list adopts listed shares, drops unlisted, backs off on unreached, and copilot pool_gen blocks late cache" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("list")
   debug_assert(sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}]}")).is_ok(), "trust A")
   // Verify pool_proof_fields includes unexpired membership token.
@@ -272,7 +281,8 @@ test "pool consumer: share.list adopts listed shares, drops unlisted, backs off 
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: legacyHosts migrate into signed member record at time 0 once station identity is known" {
+test "pool consumer: legacyHosts migrate into signed member record at time 0 once station identity is known" (w : World) {
+  station_sys::set_world(w)
   let (root, me, sharing) = spc_setup("legacy")
   let raw_pool = "{\"revision\":2,\"role\":\"none\",\"leases\":[],\"hosts\":[{\"station\":\"" + SPC_HOST_B + "\",\"workspace\":\"pool-ws-b\",\"name\":\"Old Pool\",\"source\":\"member\",\"consumerWorkspace\":\"cust-ws\"}],\"told\":{},\"owed\":{}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", raw_pool.to_bytes()), "legacy pool.json")
@@ -298,7 +308,8 @@ fn spc_drain_asks(sharing : Sharing) -> Array[(Option[String], String, base_code
   out
 }
 
-test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-workspace as and survives gone(W1)" {
+test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-workspace as and survives gone(W1)" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("slots-multi-ws")
   debug_assert(sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws")
   debug_assert(sharing.put_pool_host(None, "cust-ws-2", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws-2")
@@ -384,7 +395,8 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: share.list rejects entries colliding with own hosted share or local non-pool profile" {
+test "pool consumer: share.list rejects entries colliding with own hosted share or local non-pool profile" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("list-own-conflict")
   debug_assert(sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws")
   let _ = spc_drain_asks(sharing)

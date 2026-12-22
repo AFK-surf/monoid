@@ -3,7 +3,7 @@
 // not again each evaluation. On a writable connection whose `station_fit` is kept, what it parsed to is kept across
 // evaluations as the lenders' projections are (`profiled_overviews`, let go of with `borrow_overviews` by
 // `drop_borrow`, `reset_borrow` and `drop_stations`, a station's every overview write accounted by
-// `rows_account_step`, and any other write to the stations' tables by `sync_borrow_cache`).
+// `rows_account_step` as far as its proved delta moved it, and any other write to the stations' tables by `sync_borrow_cache`).
 
 import "base_codec"
 import "present"
@@ -61,5 +61,34 @@ pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Opt
   match self.overview_profiled_raw(station) {
     Some(v) => Some(self.overview_profiles_shown(station, v))
     None => None
+  }
+}
+
+/// What an overview write told with its delta lets go of of what the lenders' projections keep of `station`: each one
+/// only where what it is made of moved (`fit_changed` all of them), and all of them where the delta is not known or not
+/// `trusted` (its baselines not proved to be the rows as they stood before the write).
+fn OverviewCache::drop_borrow_delta(self : OverviewCache, station : String, delta : Option[OverviewDelta]) -> Unit {
+  let d = match delta {
+    Some(d) if d.trusted => d
+    _ => {
+      self.drop_borrow(station)
+      return
+    }
+  }
+  if d.borrow_changed || d.fit_changed {
+    self.borrow_overviews.remove(station)
+  }
+  if d.model_changed || d.fit_changed {
+    self.ov_index_cache.remove(station)
+    self.model_let_go(station)
+  }
+  if d.profiled_changed || d.fit_changed {
+    self.liked_profiles.remove(station)
+    self.profiled_overviews.remove(station)
+    self.page_pool = None
+    self.pool_profiles.remove(station)
+  }
+  if d.fit_changed {
+    self.fit_readable.remove(station)
   }
 }

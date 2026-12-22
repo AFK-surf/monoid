@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_mesh"
 
@@ -58,7 +59,8 @@ fn steady_synced(ws : String, peer : String, sync : String) -> base_codec::Json 
   ])
 }
 
-test "steady: welcome cannot expose carried memory or write expected seq 0 before initial state.sync.ok" {
+test "steady: welcome cannot expose carried memory or write expected seq 0 before initial state.sync.ok" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let here = hss_hex_id(1)
   let peer = hss_hex_id(2)

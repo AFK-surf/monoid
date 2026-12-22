@@ -25,10 +25,13 @@ struct PrStation {
   seen : Array[String]
   routes : Map[String, (Int, String)]
   held : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
+  /// The requests that, to a station the Hub carries with no P2P link up, dial one (`hub_iroh_only` and
+  /// `hub_may_dial_p2p`, as `Transport::route_k` judges them).
+  dials : Array[String]
 }
 
 fn PrStation::new(rt : effect::Runtime) -> PrStation {
-  PrStation::{ rt: rt, seen: [], routes: Map::new(), held: [] }
+  PrStation::{ rt: rt, seen: [], routes: Map::new(), held: [], dials: [] }
 }
 
 fn PrStation::transport(self : PrStation) -> StationTransport {
@@ -41,6 +44,9 @@ fn PrStation::transport(self : PrStation) -> StationTransport {
         }
       }
       self.seen.push(m + " " + p + inm + (if b.length() > 0 { " " + bytes_to_str(b) } else { "" }))
+      if hub_iroh_only(p, h, method_name=m) && hub_may_dial_p2p(m, h) {
+        self.dials.push(m + " " + p)
+      }
       match self.routes.get(m + " " + p) {
         // (a body of `tag:<t>|<answer>` answers with that tag; `304` where the tag sent is it)
         Some((status, body)) => if body.starts_with("tag:") {
@@ -119,6 +125,8 @@ fn pr_world(name : String, pseed : Bytes, seen : Bool, with_me : Bool = true, su
   }
   // (answers an earlier test left unread are none of this core's)
   LW_NOW.clear()
+  // (nor are the test host's flags an earlier test left: this core's host says them by its own clock)
+  ho_auto_by_clock(rt)
   let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, s1.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)

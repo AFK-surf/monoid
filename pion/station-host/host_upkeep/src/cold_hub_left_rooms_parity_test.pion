@@ -14,6 +14,7 @@ import "locate"
 import "sql_db"
 import "station_common"
 import "station_sys"
+import "host_shim"
 
 fn ch_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cold-hub-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
@@ -34,7 +35,8 @@ fn ch_write(path : String, text : String) -> Unit {
   match fs_write_atomic_bytes(path, text.to_bytes()) { Ok(_) => (); Err(e) => panic("write: " + e) }
 }
 
-test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and finishes once unlocked" {
+test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and finishes once unlocked" (w : World) {
+  host_shim::set_world(w)
   let root = ch_tmp("retiring")
   let t = host_runtime::CancelToken::new()
   let retries : Map[String, BusyRetryEntry] = Map::new()
@@ -94,7 +96,8 @@ test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" {
+test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = ch_tmp("left")
   let data = root + "/data"
@@ -199,7 +202,8 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-hub): Claude tmp cleanup on archive, drop_left_tmp threshold, and legacy /tmp removal" {
+test "parity(cold-hub): Claude tmp cleanup on archive, drop_left_tmp threshold, and legacy /tmp removal" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = ch_tmp("claudetmp")
   let data = root + "/data"
@@ -262,9 +266,7 @@ test "parity(cold-hub): ColdPackQueue serializes packs & cancels queued immediat
   let active_tok = host_runtime::CancelToken::new()
   let shutdown_tok = host_runtime::CancelToken::new()
   let combined_tok = host_runtime::CancelToken::any(shutdown_tok, active_tok)
-  let cancels = cad.pack_control.active_cancels.lock()
-  cancels.set("cad-s1", active_tok)
-  cad.pack_control.active_cancels.unlock()
+  cad.pack_control.active_cancels.with_lock(fn(cancels) { cancels.set("cad-s1", active_tok) })
   debug_assert(cad.pack_control.cancel_pack("cad-s2"), "ColdPackControl::cancel_pack cancels queued cad-s2")
   debug_assert(cad_ch2.recv() == Some(false), "queued cad-s2 wakes immediately with false")
   debug_assert(cad.pack_control.cancel_pack("cad-s1"), "ColdPackControl::cancel_pack cancels active cad-s1")

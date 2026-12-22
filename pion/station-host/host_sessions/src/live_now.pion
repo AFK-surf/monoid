@@ -406,7 +406,7 @@ fn MemberEvents::rates_quiet(self : MemberEvents, now : Int64) -> Unit {
     }
   }
   for item in fired {
-    self.to_followers(item.0, "event: live\ndata: " + live_rate_message(item.0, item.1) + "\n\n")
+    self.to_followers(item.0, "event: live\ndata: " + live_rate_message(item.0, item.1) + "\n\n", lightweight=true)
   }
 }
 

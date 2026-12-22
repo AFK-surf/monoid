@@ -136,6 +136,11 @@ fn told_more(name : String, a : base_codec::Json, known : ActKnown, lang : Strin
       Some(n) => js_first_line(n)
       None => match tm_str(a, "command") { Some(c) => act_command_line(c); None => "" }
     }
+    if tm_said(a, "schedule") is Some(_) {
+      // (named, else by its schedule: never by its prompt)
+      let sname = if tm_said(a, "name") is Some(_) { jname } else { match tm_said(a, "schedule") { Some(p) => js_first_line(p); None => "" } }
+      return Some(tm_ph(lang, "core-logic.activity.job.schedule", [("name", sname)]))
+    }
     if tm_true(a, "watch") {
       return Some(tm_ph(lang, "core-logic.activity.job.watch", [("name", jname)]))
     }
@@ -158,6 +163,12 @@ fn told_more(name : String, a : base_codec::Json, known : ActKnown, lang : Strin
   }
   if name == "job_stop" {
     return Some(tm_ph(lang, "core-logic.activity.job.stop", [("id", tm_or(tm_str(a, "id")))]))
+  }
+  if name == "job_manage" {
+    let id = [("id", tm_or(tm_str(a, "id")))]
+    if tm_is(a, "action", "pause") { return Some(tm_ph(lang, "core-logic.activity.job.pause", id)) }
+    if tm_is(a, "action", "resume") { return Some(tm_ph(lang, "core-logic.activity.job.resume", id)) }
+    if tm_is(a, "action", "trigger") { return Some(tm_ph(lang, "core-logic.activity.job.trigger", id)) }
   }
   if name == "screen" {
     if tm_is(a, "action", "take_control") {

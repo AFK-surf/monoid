@@ -943,7 +943,7 @@ export class S3Place implements Place {
       if (head !== null) {
         const manifestRefs = manifestRefsByGen.get(gen);
         const manifestMeta = manifestMetaByGen.get(gen);
-        for (const h of Object.keys(head.files)) {
+        for (const h of Object.keys({ ...head.files, ...head.lightFiles })) {
           const tag = this.fileTag(h);
           referencedTags.add(tag);
           const meta = head.fileMeta?.[h];
@@ -962,7 +962,7 @@ export class S3Place implements Place {
           }
         }
         byGen.set(gen, {
-          files: head.files,
+          files: head.lightFiles ? { ...head.files, ...head.lightFiles } : head.files,
           transcriptFiles: head.transcriptFiles,
           ...(manifestRefs !== undefined ? { manifestRefs } : {}),
           ...(manifestMeta !== undefined ? { manifestMeta } : {}),
@@ -1028,6 +1028,7 @@ export class S3Place implements Place {
         if (orphans.size === 0) break;
       }
     }
+    for (const h of Object.keys(head.lightFiles ?? {})) orphans.delete(this.fileTag(h));
     if (orphans.size > 0 && head.transcriptFiles !== undefined) {
       const prevTf = incremental ? prev.transcriptFiles : undefined;
       for (const h in head.transcriptFiles) {
@@ -1086,7 +1087,7 @@ export class S3Place implements Place {
       }
       if (parsed) {
         const fileMeta: Record<string, FileMeta> = {};
-        for (const h of Object.keys(parsed.files)) {
+        for (const h of Object.keys({ ...parsed.files, ...parsed.lightFiles })) {
           const m = this.#meta.get(this.#cas(ws,origin,h));
           if (m) fileMeta[h] = m;
         }
@@ -1108,7 +1109,7 @@ export class S3Place implements Place {
         // Current gen only needs `files` (and verified `manifestRefs`/`manifestMeta`, which already unions any dual-field `transcriptFiles`)
         // protected in `drop()` (never retains 246k inline `transcriptFiles` on inline-only heads).
         byGen.set(gen, {
-          files: parsed.files,
+          files: parsed.lightFiles ? { ...parsed.files, ...parsed.lightFiles } : parsed.files,
           ...(manifestRefs !== undefined ? { manifestRefs } : {}),
           ...(manifestMeta !== undefined ? { manifestMeta } : {}),
         });

@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests closing remaining assertions of:
 // - `station/test/hub-serverless-sleep.test.ts` (all 6 scenarios via an in-process MockHub router with waker)
 // - `station/test/hub-sync.test.ts` (HubMirror `memory.get`/`memory.blobs`/`memory.put` CAS & `watch_hub_memory`)
@@ -5,7 +6,8 @@
 import "base_codec"
 import "station_mesh"
 
-test "parity(hub-serverless-sleep): full MockHub lifecycle — idle drain, sleep.rejected+inbox, waker spawn, replaced, busy-while-draining, disconnect-while-draining" {
+test "parity(hub-serverless-sleep): full MockHub lifecycle — idle drain, sleep.rejected+inbox, waker spawn, replaced, busy-while-draining, disconnect-while-draining" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(11)
   let id_b = hss_hex_id(12)
@@ -171,7 +173,8 @@ test "parity(hub-serverless-sleep): full MockHub lifecycle — idle drain, sleep
   hp_must(!still_unknown, "awake again once hub welcomes later epoch")
 }
 
-test "parity(hub-sync): Plane hub_memory_call supports memory.get/blobs/put CAS expectedSeq and notifies watch_hub_memory on event/conflict" {
+test "parity(hub-sync): Plane hub_memory_call supports memory.get/blobs/put CAS expectedSeq and notifies watch_hub_memory on event/conflict" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(21)
   let id_b = hss_hex_id(22)
@@ -252,7 +255,8 @@ test "parity(hub-sync): Plane hub_memory_call supports memory.get/blobs/put CAS 
   hp_must(fb2.length() == 1 && hub_number(fb2[0], "expectedSeq") == 1L, "B retry emitted expectedSeq=1")
 }
 
-test "parity(hub-sync): cas_mismatch currentValue before late state.event, coalesced state.sync.ok latch, and live hub_sync_carried" {
+test "parity(hub-sync): cas_mismatch currentValue before late state.event, coalesced state.sync.ok latch, and live hub_sync_carried" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(23)
   let id_b = hss_hex_id(24)
@@ -347,7 +351,8 @@ test "parity(hub-sync): cas_mismatch currentValue before late state.event, coale
   hp_must(b.inbox.hub_carries_ws(ws), "clearing reconfigure_by restores carried via hub_recheck")
 }
 
-test "hub memory: only this connection's sync can open its workspace" {
+test "hub memory: only this connection's sync can open its workspace" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let here = hss_hex_id(1)
   let peer = hss_hex_id(2)

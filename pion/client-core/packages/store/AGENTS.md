@@ -38,19 +38,39 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 - A thread's held count and bounds are read of `entry_span` once it is whole (`ENTRY_SPAN_READY`), never counted: its
   triggers cost one key a row, so a bound deleted is let go of (`NULL`, unknown) and looked up by the log's key when
   read, never guessed from what is inserted after. Whatever writes `entry` with them dropped empties both
-  (`cache.clearAll`).
-- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: messages with attachments
-  and every edit), never of `entry_thing`, whose rows are mostly messages with a link alone; an edit's target is read
-  too only where the edit gives attachments. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
+  (`cache.clearAll`). Past `HISTORY_COUNTED_MOST` a thread is counted only where its count proves it unbroken from 1 or
+  more; one with a hole or a number below 1 is looked through a window at a time. A span kept in memory follows the
+  same rule as it is written, and lets go of one whose hole a write may have filled.
+- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: picture messages
+  and edits with text), never of `entry_thing`, whose rows are mostly messages with a link alone; read missing targets for attachments
+  and restore the text history for card comparisons. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
   core made them.
 
 ## What is made of a record is kept beside it
+
+- Use `store::DbKeyedCache` or `store::DbGuard` for new read caches. Do not repeat `db_id`, `table_generation` and
+  `soon_rollback_count` checks by hand. A failed deferred commit can undo a row the cache read.
+- A logical generation kept by key (a station's row, part or column) is a `keyed_gen_*` table (`keyed_cache.pion`), never
+  a `db.row_caches` map of its own: it moves only the key its own write moved, fails closed on any other, and stays
+  bounded, so a key let go of comes back as the table's generation, never below one handed out.
+- Write a keyed row with `sql_guarded_upsert` (`upsert.pion`), never `INSERT OR REPLACE`: a row written again the same
+  then writes nothing (its pages, indexes and WAL untouched), its nullable columns compared with `IS NOT`. Never turn a
+  table whose `BEFORE INSERT` trigger takes back what a replaced row counted (`entry`, `md_kept`) into `ON CONFLICT DO
+  UPDATE`: its `BEFORE INSERT` and `AFTER UPDATE` triggers would both count the row, its bytes twice.
 
 - A view made of one record is kept beside it through one mechanism (`kept_rows.pion`): its source table, made on
   first read or on every write, and its making version. Triggers drop a kept row whenever any writer changes its source;
   a hit reads no source record. A maker reads only its record and key; bump the making version whenever what it makes
   changes. Reader-specific overlays (pending edits, unsent messages, cross-chat opens, cross-station account merges)
   never go in a kept row.
+- A station's profiles are kept once, in `station_profile`: where its overview is the split writer's (`made` 2 or -2),
+  its profiles' part is kept slim (`profiles` none, `profiled` naming their count where they stand), read whole again
+  or a profile at a time through `station_parts_slim.pion` alone, and of the overview where another writer wrote
+  since. Its revisions move as the slots move, never as its text does: what is kept of it (`profile_row`, read caches)
+  is let go of by them, but each slot's prepared row (`profile_item`, `profile_row.rows` then ''), let go of by its own
+  slot, a changed `profiles` column or a changed or invalid count in `profiled`.
+- Read split overviews through the store: `station_overview_field` replaces or removes whole fields until the next
+  primary write. A guarded write that matches the primary must clear those edits itself, since no trigger runs.
 
 ## Cold opens
 
@@ -59,20 +79,29 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open. A tree
   missed asks only the older readings `md_kept` keeps (`older_readings_present`: a skip scan of its key, known only of a
   table seen made, read again as anyone but the store's own flush writes it), never every older reading blind.
+- A page read ahead of its view (`read_chat_entries`, `older_chat_entries`, `chat_entry_range`) preloads the trees of
+  the words `views`' `project_chat` draws alone (`drawn_chat_words`: shown messages as the page's edits leave them, as
+  `merge_edits` does; agents' words, still.fail's uncoded notices), never a letter's, a tool row's, a draft's or a
+  person's. A change to what the view draws as Markdown changes it too; `open_chat` reads every text's tree.
 - A settings page opened first reads only the station parts it shows, its statements constant at 5× chat logs, but
   `cache.usage`'s pages (`cache_usage.pion`: one statement of at most `CACHE_ROWS_STEP` rows a turn). `cache.usage`
   reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows; the chats' files kept a page a turn down
   `kept_read`, never sorted by SQLite whole. The room counts agents' transcripts alone (`log_bytes`, characters of
   their JSON); letting one go drops only its own cached items.
+- A workspace's records (`ws_records.pion`) are a row each, their tables made as a workspace's records are first read or
+  written, never as the database opens (no schema version), a write touching only the rows it wins: never kept whole
+  as one document, whose every row written read and wrote the workspace's whole.
 - An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
   fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
 
 ## Writes that may wait
 
-- A write that need not commit by itself (a station's event cursor, a transcript nothing reads) runs in SQLite at once
-  in the burst's deferred transaction (`Sql::run_soon`, `in_soon_tx`); only its commit waits. Never hold such a value in
-  memory beside the database to write later: every read, delete, account change and rollback would have to know of the
-  copy, and a cursor must be in the transaction of what its events changed.
+- Deferred writes normally run in SQLite at once. Heard cursors and background preference mirrors may coalesce by
+  key in the verified connection's open `soon_batch()`, outside savepoints. Write them in that same transaction
+  through `on_soon_before_commit`. Store reads and lists see held values. Explicit writes, deletes and workspace
+  removal supersede them. Rollback of the batch discards them. A savepoint displacing a held mirror restores it on
+  `on_savepoint_rollback`. Write `vault*`, `lock*`, `station_memberships` and `choice:usual:*` through to SQLite. Do
+  the same for RPCs that report a full disk synchronously.
 - A failed write rolls the burst back and holds its stations' cursors; once SQLite takes a write again, the affected
   streams reopen from their last committed cursors, with a backoff. The device's own writes are retried apart.
 - A budget runs only outside any transaction or in a step of its own (a `SELECT`/`WITH` read alone also inside one):

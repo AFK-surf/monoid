@@ -4,6 +4,7 @@ import "host_runtime"
 import "locate"
 import "sql_db"
 import "station_common"
+import "station_ops"
 import "station_replica"
 import "station_store"
 import "station_sys"
@@ -41,30 +42,32 @@ let CLOUD_RESTORING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 let CLOUD_BACK_WAKE : Mutex[Array[Channel[Bool]]] = Mutex::new([])
 
 fn cloud_is_restoring(key : String) -> Bool {
-  let m = CLOUD_RESTORING.lock()
-  let v = m.contains(key)
-  CLOUD_RESTORING.unlock()
+  let v = CLOUD_RESTORING.with_lock(fn(m) {
+    let v = m.contains(key)
+    v
+  })
   v
 }
 
 /// Asks the cloud archive thread to read an evicted attachment directly without writing to disk.
 pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::CancelToken, preview : Bool = false) -> Result[Option[(String,Bool)], String] {
   let reply : Channel[Result[Option[(String,Bool)], String]] = Channel::new(1)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
   let mut taken = false
-  match wake {
-    Some(_) => {
-      let asks = CLOUD_ATT_ASKS.lock()
-      if asks.length() < CLOUD_ASKS_MOST {
-        asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
-        taken = true
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_ATT_ASKS.with_lock(fn(asks) {
+          if asks.length() < CLOUD_ASKS_MOST {
+            asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
+            taken = true
+          }
+        })
       }
-      CLOUD_ATT_ASKS.unlock()
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
@@ -85,18 +88,19 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
 pub fn cloud_archive_kick_now(now : Int64) -> Unit { cloud_archive_kick(now) }
 
 fn cloud_archive_kick(now : Int64) -> Unit {
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
-  match wake {
-    Some(_) => {
-      let kicks = CLOUD_ARCHIVE_KICKS.lock()
-      kicks.clear()
-      kicks.push(now)
-      CLOUD_ARCHIVE_KICKS.unlock()
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
+          kicks.clear()
+          kicks.push(now)
+        })
+      }
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => { let _ = c.send(true) }
     None => ()
@@ -145,21 +149,22 @@ pub fn cloud_away(data : String, keys : Array[String]) -> Bool {
 /// that thread (a test, a rig), the read stays refused.
 pub fn cloud_back_ask(threads : Array[Int64], sessions : Array[String], whole : Bool, cancel : host_runtime::CancelToken, replay_key : String = "",deleted_set : Array[String] = []) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
   let mut taken = false
-  match wake {
-    Some(_) => {
-      let asks = CLOUD_BACK_ASKS.lock()
-      if asks.length() < CLOUD_ASKS_MOST {
-        asks.push(CloudBackAsk::{ deleted_set:deleted_set,replay_key:replay_key, threads: threads, sessions: sessions, whole: whole, reply: reply })
-        taken = true
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_BACK_ASKS.with_lock(fn(asks) {
+          if asks.length() < CLOUD_ASKS_MOST {
+            asks.push(CloudBackAsk::{ deleted_set:deleted_set,replay_key:replay_key, threads: threads, sessions: sessions, whole: whole, reply: reply })
+            taken = true
+          }
+        })
       }
-      CLOUD_BACK_ASKS.unlock()
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
@@ -239,11 +244,11 @@ fn drain_cloud_asks(
   let skip_anchor = archive.active_anchor
   let is_recovering = archive.recovering
   let mut did = false
-  let asks = CLOUD_BACK_ASKS.lock()
   let taken : Array[CloudBackAsk] = []
-  for ask in asks { taken.push(ask) }
-  asks.clear()
-  CLOUD_BACK_ASKS.unlock()
+  CLOUD_BACK_ASKS.with_lock(fn(asks) {
+    for ask in asks { taken.push(ask) }
+    asks.clear()
+  })
   let deferred : Array[CloudBackAsk] = []
   for ask in taken {
     if ask_should_defer(data, ask.threads, ask.sessions, skip_anchor, is_recovering) {
@@ -254,15 +259,15 @@ fn drain_cloud_asks(
     let _ = ask.reply.send(cloud_back_answer(w, stop, data, origin, ask, Some(archive)))
   }
   if deferred.length() > 0 {
-    let q = CLOUD_BACK_ASKS.lock()
-    for ask in deferred { q.push(ask) }
-    CLOUD_BACK_ASKS.unlock()
+    CLOUD_BACK_ASKS.with_lock(fn(q) {
+      for ask in deferred { q.push(ask) }
+    })
   }
-  let aasks = CLOUD_ATT_ASKS.lock()
   let ataken : Array[CloudAttachmentAsk] = []
-  for ask in aasks { ataken.push(ask) }
-  aasks.clear()
-  CLOUD_ATT_ASKS.unlock()
+  CLOUD_ATT_ASKS.with_lock(fn(aasks) {
+    for ask in aasks { ataken.push(ask) }
+    aasks.clear()
+  })
   let adeferred : Array[CloudAttachmentAsk] = []
   for ask in ataken {
     if ask_should_defer(data, [], [ask.key], skip_anchor, is_recovering) {
@@ -286,9 +291,9 @@ fn drain_cloud_asks(
     let _ = ask.reply.send(res)
   }
   if adeferred.length() > 0 {
-    let aq = CLOUD_ATT_ASKS.lock()
-    for ask in adeferred { aq.push(ask) }
-    CLOUD_ATT_ASKS.unlock()
+    CLOUD_ATT_ASKS.with_lock(fn(aq) {
+      for ask in adeferred { aq.push(ask) }
+    })
   }
   did
 }
@@ -317,6 +322,9 @@ fn worker_archive(
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       s3_send(w, stop, method, url, headers, b)
     },
+    abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      s3_send_abort(w, m, u, hs, b)
+    }),
     pace: fn() -> Option[station_replica::S3Pace] {
       let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
       Some(s3_pace(Some(w), stop, upload_pace(), mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
@@ -346,6 +354,9 @@ fn worker_archive(
     seal_most: CLOUD_SEAL_MOST,
     evict_most: CLOUD_EVICT_MOST,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { read_disk_low_paused(data) || station_ops::is_disk_soft_or_low(data) },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
   if interactive { holder.push(archive) }
   archive
@@ -362,10 +373,10 @@ pub fn run_cloud_back(
   on_evicted : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Unit {
   let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  wakes.clear()
-  wakes.push(wake)
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    wakes.clear()
+    wakes.push(wake)
+  })
   let archive = worker_archive(w, data, origin, stop, on_evicted, true)
   // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
@@ -373,10 +384,11 @@ pub fn run_cloud_back(
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
     if run_manual_compaction(w, data, archive, startup) { startup = false; continue }
-    let kicks = CLOUD_ARCHIVE_KICKS.lock()
-    let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
-    kicks.clear()
-    CLOUD_ARCHIVE_KICKS.unlock()
+    let kick_now = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
+      let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
+      kicks.clear()
+      kick_now
+    })
     match kick_now {
       Some(now) => {
         match sql_db::Db::attach(data + "/stillfail.db", 5000) {
@@ -402,17 +414,17 @@ pub fn run_cloud_back(
     }
   }
   archive.stop()
-  let gone = CLOUD_BACK_WAKE.lock()
-  gone.clear()
-  CLOUD_BACK_WAKE.unlock()
-  let left = CLOUD_BACK_ASKS.lock()
-  for ask in left { let _ = ask.reply.send(Err("station stopping")) }
-  left.clear()
-  CLOUD_BACK_ASKS.unlock()
-  let aleft = CLOUD_ATT_ASKS.lock()
-  for ask in aleft { let _ = ask.reply.send(Err("station stopping")) }
-  aleft.clear()
-  CLOUD_ATT_ASKS.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(gone) {
+    gone.clear()
+  })
+  CLOUD_BACK_ASKS.with_lock(fn(left) {
+    for ask in left { let _ = ask.reply.send(Err("station stopping")) }
+    left.clear()
+  })
+  CLOUD_ATT_ASKS.with_lock(fn(aleft) {
+    for ask in aleft { let _ = ask.reply.send(Err("station stopping")) }
+    aleft.clear()
+  })
 }
 
 fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String, origin : String, ask : CloudBackAsk, archive : Option[CloudArchive]) -> Result[Unit, String] {
@@ -461,6 +473,7 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
 struct CloudSource {
   replay_owners : Array[String]
   client : station_replica::S3Client
+  sink : station_replica::ReplicaSink
   key : Bytes
   mut catalog : Option[Catalog]
   mut reopened : Bool
@@ -472,6 +485,7 @@ struct CloudSource {
 fn s3_error_text(e : station_replica::S3ErrorKind) -> String {
   match e {
     station_replica::S3ErrorKind::Offline => "the S3/R2 target is not reached"
+    station_replica::S3ErrorKind::Cancelled => "S3 request cancelled"
     station_replica::S3ErrorKind::Auth => "the S3/R2 target refused this station's credentials"
     station_replica::S3ErrorKind::NotFound => "the cloud archive is not in the S3/R2 target"
     station_replica::S3ErrorKind::HttpError(s, m) => "S3 " + s.to_string() + ": " + m
@@ -534,11 +548,12 @@ fn cloud_source(
     for t in targets {
       if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
       let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send)
+      let sink = station_replica::sink_for_target(t, client, fn() -> Int64 { now }, send)?
       if r.evicted_at.is_none() { continue }
       assert_receipt_target(db,r,t,origin)?
       if replay_key!="" {
         if pending_cloud_replay(db,r.ws,delete_target_scope(t),r.origin,replay_key).is_none() { continue }
-        let cat = Catalog::open(client,r.ws,r.origin,None)?
+        let cat = Catalog::open(client,r.ws,r.origin,None,sink=Some(sink))?
         if cat.get("a:"+r.archive_id)? is None {
           let snapshot = replay_member_set(db,r.conversation_key)?
           let _ = replay_archive_owners(db,r,cat,None,replay_key)?
@@ -546,7 +561,7 @@ fn cloud_source(
           return Ok(None)
         }
       }
-      return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key)?))
+      return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key,sink=Some(sink))?))
 
     }
   }
@@ -596,9 +611,9 @@ pub fn cloud_bring_back(
   let evicted_sessions = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k; Err(e) => return Err(e.message) }
   // (nothing asked of it is away: its manifest is not read)
   if !(chat && evicted_threads.length() > 0) && !(files && evicted_sessions.length() > 0) { return Ok(()) }
-  let m = CLOUD_RESTORING.lock()
-  for k in members { m.set(k, true) }
-  CLOUD_RESTORING.unlock()
+  CLOUD_RESTORING.with_lock(fn(m) {
+    for k in members { m.set(k, true) }
+  })
   let res = fn() -> Result[Unit, String] {
     let src = match cloud_source(origin, db, targets, send, now, anchor,replay_key,deleted_set)? {
       Some(s) => s
@@ -663,6 +678,7 @@ pub fn cloud_bring_back(
       restored?
       src.check_read()?
       match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+      invalidate_archive_watermark()
       // (its copies told at once, before its files are read: a chat back whose files then fail is told all the same)
       on_back(evicted_threads, [])
     }
@@ -691,6 +707,7 @@ pub fn cloud_bring_back(
       }
       src.check_read()?
       match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+      invalidate_archive_watermark()
       on_back([], evicted_sessions)
     }
     // (wholly back once nothing of it is away any more, its chat and history read back apart)
@@ -698,19 +715,25 @@ pub fn cloud_bring_back(
     let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
     match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   }()
-  let m2 = CLOUD_RESTORING.lock()
-  for k in members { let _ = m2.remove(k) }
-  CLOUD_RESTORING.unlock()
+  CLOUD_RESTORING.with_lock(fn(m2) {
+    for k in members { let _ = m2.remove(k) }
+  })
   res
 }
 
 /// Object `key` of `src` read a range at a time and opened as SFB1 bound to `ctx`, each plain piece given to `take`.
 fn cloud_ranges_opened(src : CloudSource, key : String, ctx : station_replica::Sfb1Context, range_bytes : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
   let opener = station_replica::Sfb1StreamOpener::new(src.key, ctx)?
-  station_replica::s3_get_ranges(src.client, src.resolve(key)?, range_bytes, fn(enc : Bytes) -> Result[Unit, String] {
+  let path = src.resolve(key)?
+  let sink = src.eff_sink()
+  let take_enc = fn(enc : Bytes) -> Result[Unit, String] {
     for plain in opener.push(enc)? { take(plain)? }
     Ok(())
-  })?
+  }
+  match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => station_replica::sink_get_ranges(sink, path, range_bytes, take_enc)?
+    station_replica::ReplicaSinkKind::ByoS3 => station_replica::s3_get_ranges(src.client, path, range_bytes, take_enc)?
+  }
   opener.finish()
 }
 

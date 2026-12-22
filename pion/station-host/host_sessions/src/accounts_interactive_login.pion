@@ -100,35 +100,38 @@ let LOGIN_BROWSER_WAIT_MS : Int64 = 15000L
 // Microsecond in-memory attempt to cancel before commit. Returns `true` if cancelled (actor may schedule
 // off-actor home cleanup), or `false` if worker already entered `Committing`.
 fn LoginCommitGate::try_cancel(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 {
-    st[0] = 1
-    true
-  } else {
-    st[0] == 1
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 {
+      st[0] = 1
+      true
+    } else {
+      st[0] == 1
+    }
+    ok
+  })
   ok
 }
 
 // Microsecond in-memory attempt by `LoginFinish` worker to claim commit ownership before touching disk.
 fn LoginCommitGate::try_begin_commit(self : LoginCommitGate, cancel : host_runtime::CancelToken) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
-    st[0] = 2
-    true
-  } else {
-    if st[0] == 0 { st[0] = 1 }
-    false
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
+      st[0] = 2
+      true
+    } else {
+      if st[0] == 0 { st[0] = 1 }
+      false
+    }
+    ok
+  })
   ok
 }
 
 fn LoginCommitGate::is_committed(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let yes = st[0] == 2
-  self.mu.unlock()
+  let yes = self.mu.with_lock(fn(st) {
+    let yes = st[0] == 2
+    yes
+  })
   yes
 }
 
@@ -152,6 +155,7 @@ struct InteractiveLoginState {
   mut next_poll_at : Int64
   mut in_flight : Bool
   words : Option[host_upkeep::Words]
+  egress_proxy_url : Option[String]
 }
 
 pub enum InteractivePollOutcome {
@@ -465,9 +469,13 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
 fn interactive_http_fn(
   w : World,
   stop : host_runtime::CancelToken,
+  proxy_url~ : Option[String] = None,
 ) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
   fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    let (st, text, _) = host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
+    let (st, text, _) = match proxy_url {
+      Some(u) => host_connects::http_request_cancel_proxy(w, stop, method, url, hdrs, body, 20000, host_connects::HttpProxyMode::Proxy(u))?
+      None => host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
+    }
     Ok((st, text))
   }
 }
@@ -479,11 +487,12 @@ fn run_interactive_device_start(
   stop : host_runtime::CancelToken,
   kind : InteractiveLoginKind,
   home : String,
+  proxy_url~ : Option[String] = None,
 ) -> Result[(DeviceGrant, String, String), String] {
   if !station_sys::mkdir_p(home) {
     return Err("cannot prepare the profile's home")
   }
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, proxy_url=proxy_url)
   match kind {
     Console => {
       let g = start_console_device(console_origin(w), http_fn)?
@@ -520,8 +529,9 @@ fn run_interactive_poll(
   auth_base : String,
   cursor_uuid : String,
   cursor_verifier : String,
+  proxy_url~ : Option[String] = None,
 ) -> InteractivePollOutcome {
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, proxy_url=proxy_url)
   match kind {
     Cursor => match poll_cursor(cursor_urls(w), cursor_uuid, cursor_verifier, http_fn) {
       Ok(None) => InteractivePollOutcome::Pending(false)
@@ -876,6 +886,7 @@ fn run_interactive_finish_and_settle(
   refresh : String,
   expires_in_ms : Int64,
   org : Option[String],
+  proxy_url~ : Option[String] = None,
 ) -> Result[LoginSettled, (String, String)] {
   let update_fn = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
     let _ = host_upkeep::update_config(w, data, f)?
@@ -909,7 +920,7 @@ fn run_interactive_finish_and_settle(
     cursor_urls(w),
     cursor_key_name(w, data),
     Some(host_upkeep::config_lang(w, data)),
-    interactive_http_fn(w, stop),
+    interactive_http_fn(w, stop, proxy_url=proxy_url),
     update_fn,
     colab_urls=Some(colab_urls_for(w)),
     kimi_auth_base=resolved_kimi_auth,

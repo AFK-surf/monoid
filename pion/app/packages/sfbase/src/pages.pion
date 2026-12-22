@@ -28,6 +28,7 @@ pub enum Page {
   PreviewFile(String, String, String, String)
   History(ChatRef, String, Option[Int])
   NewChat
+  RemoteConnect
   Place(String)
   Setting(settings::Route)
   Screen(ScreenAt)
@@ -1203,7 +1204,7 @@ pub fn terminal_with_chat(id : String, chat : String) -> String {
 ///|
 /// What page `p` is, by its kind alone: a name out of a fixed set written here, never a chat's, station's, session's,
 /// file's, job's or person's id, name, title or path, nor anything typed. What the window thread's hang reports sent
-/// say of the page shown (shown_kind, mbui's journal_shows) and the device's performance record says too.
+/// say of the page shown (shown_kind, Invar's journal_shows) and the device's performance record says too.
 /// Each is a constructor's literal; a place, data, only as one of `bar_places` (else `other`); a page of the settings
 /// as its route's constructor alone (setting_kind). sfapp's shown_wbtest holds every name a screen comes to.
 pub fn page_kind(p : Page) -> String {
@@ -1220,6 +1221,7 @@ pub fn page_kind(p : Page) -> String {
     .PreviewFile(_, _, _, _) => "PreviewFile"
     .History(_, _, _) => "History"
     .NewChat => "NewChat"
+    .RemoteConnect => "RemoteConnect"
     Page::Place(place) => "Place " + place_kind(place)
     .Setting(r) => "Setting " + setting_kind(r)
     Page::Screen(_) => "Screen"
@@ -1256,8 +1258,8 @@ fn setting_kind(r : settings::Route) -> String {
     .Me => "Me"
     .Appearance => "Appearance"
     .Experimental => "Experimental"
-    .Projects => "Projects"
-    .Project(_) => "Project"
+    .Classic => "Classic"
+    .Tags => "Tags"
     .Fonts => "Fonts"
     .Workspace => "Workspace"
     .Security => "Security"
@@ -1291,9 +1293,6 @@ fn setting_kind(r : settings::Route) -> String {
     .VaultItems => "VaultItems"
     .VaultGrants => "VaultGrants"
     .VaultItem(_, _) => "VaultItem"
-    .AutoDecisions => "AutoDecisions"
-    .AutoCompletion => "AutoCompletion"
-    .AutoPolicy(_) => "AutoPolicy"
     .BarSettings => "BarSettings"
     .KeptFiles => "KeptFiles"
     .KeptChat(_, _) => "KeptChat"
@@ -1331,7 +1330,7 @@ pub enum Shown {
 
 ///|
 /// What the app shows by its kind alone (page_kind's for a page): what it tells the window thread's journal as that
-/// changes (mbui's journal_shows), which its hang reports and the device's performance record say.
+/// changes (Invar's journal_shows), which its hang reports and the device's performance record say.
 pub fn shown_kind(s : Shown) -> String {
   match s {
     .Starting => "Starting"
@@ -1413,7 +1412,12 @@ fn enqueue_left_page(serial : Int, p : Page, chat : Option[LeftPageChat]) -> Uni
   left_page_serials.set(index, serial)
   left_pages_cancelled.remove(index)
   match p {
-    .Chat(_) => left_page_sources.set(index, chat)
+    .Chat(r) => {
+      left_page_sources.set(index, chat)
+      // (handed to this shell's window ahead of its page, the page left before a frame drew it: let go of there as that
+      // page would have, while the shell it left is still the one in place: window_chat.pion's chat_focus_handoff_cancel)
+      chat_focus_handoff_cancel(current_shell(), r) |> ignore
+    }
     _ => ()
   }
   left_pages.push(p)
@@ -1542,6 +1546,7 @@ fn shelf_kind_allowed(kind : String) -> Bool {
   k == "files" ||
   k == "place/files" ||
   k == "place/remote" ||
+  k == "place/attention" ||
   k == "place/stations" ||
   k == "place/profiles" ||
   k == "place/connects" ||
@@ -1604,9 +1609,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Hub => [.Stations]
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
-    .AutoCompletion => [.AutoDecisions]
     .VaultGrants => [.Vault]
-    .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
     _ => []
@@ -1712,7 +1715,7 @@ pub fn first_window_front() -> Unit {
 /// later or on one screen alone is its build's (sfapp's declared_read_wbtest holds each said here read at rest, and
 /// the frame that builds it asking nothing more).
 ///
-/// A bridge while pages are built by the old view, as opens_ahead_node's is (apps/mbui/AGENTS.md): only for a page the
+/// A bridge while pages are built by the old view, as opens_ahead_node's is (the MoonBit app's AGENTS.md): only for a page the
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.
@@ -1777,6 +1780,8 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  local_space_reset()
+  surfaces.clear()
   core_stalled.set(false)
   // (the first window's shell in place, no other's: window_shell.pion)
   window_shells_reset()
@@ -1784,6 +1789,18 @@ pub fn reset() -> Unit {
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.pion@stillfail")
   workspace_stations_known.clear()
+  if !workspace_org_known.is_empty() {
+    workspace_org_known.clear()
+    workspace_org_version.set(workspace_org_version.untracked() + 1)
+  }
+  if !workspace_ui_config_known.is_empty() {
+    workspace_ui_config_known.clear()
+    workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
+  }
+  if workspace_policy_reset() {
+    workspace_org_version.set(workspace_org_version.untracked() + 1)
+    workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
+  }
   workspaces_made.v = Option::None
   app.nav.clear_side_tables()
   app.nav = new_nav()
@@ -1896,7 +1913,9 @@ pub fn reset() -> Unit {
   relay_reset()
   // the messages chats are to go to (jump.mbt)
   go_tos.clear()
+  go_tos_rev.clear()
   go_to_passages.clear()
+  go_to_asks.clear()
   go_to_words.clear()
   go_to_elsewhere.clear()
   go_to_around.clear()
@@ -1918,6 +1937,8 @@ pub fn reset() -> Unit {
   cmd_quote_feature.set(false)
   plugins_feature.set(false)
   agent_click_model_feature.set(false)
+  christmas_recap_feature.set(false)
+  classic_snapshot.set(classic_snapshot_empty())
   // a chat's messages out of avatars (emit.mbt)
   emits.clear()
   chat_foot_dropped.set(Option::None)
@@ -1974,10 +1995,8 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::McpServers) => sf::t("web-pages.stations.mcp")
     .Setting(settings::Route::Jobs) => sf::t("web-pages.jobs.title")
     .Setting(settings::Route::Presets) => sf::t("web-pages.presets.title")
-    .Setting(settings::Route::AutoDecisions) => sf::t("web-pages.automaticDecisions.title")
-    .Setting(settings::Route::AutoCompletion) => sf::t("web-pages.automaticDecisions.completion")
     .Setting(settings::Route::Progress) => sf::t("web-pages.progress.title")
-    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.titleWithDecisions")
+    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.title")
     .Setting(settings::Route::Backup) => sf::t("web-pages.backup.title")
     .Setting(settings::Route::Shortcuts) => sf::t("web-main.shortcuts.title")
     .Setting(settings::Route::General) => sf::t("web-pages.settings.nav.general")

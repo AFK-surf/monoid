@@ -1,0 +1,277 @@
+// Relative names are opaque bytes in Pion strings. Decode only the diagnostic
+// cursor. No DIR, fd or pointer into the readdir buffer survives a yield.
+import "host_shim"
+
+extern "C" fn sth_dd_dir(root : Ptr, rel : Ptr, dev : Int64, cursor : Ptr) -> Ptr
+extern "C" fn sth_dd_end(dir : Ptr) -> Unit
+extern "C" fn sth_dd_next(dir : Ptr, dev : Int64, low : Int64, high : Int64, cursor : Ptr, meta : Ptr, name : Ptr) -> Int
+extern "C" fn sth_dd_file(root : Int, path : Ptr, dev : Int64, ino : Int64, size : Int64, sec : Int64, ns : Int64, writeable : Int, offset : Int64) -> Int
+extern "C" fn sth_dd_range(src : Int, dst : Int, offset : Int64, length : Int64) -> Int64
+extern "C" fn sth_dd_hash(fd : Int, buf : Ptr, state : Ptr, offset : Int64, size : Int64) -> Int
+
+struct DedupDir {
+  root : Int
+  rel : String
+  cursor : Bytes
+  children : Array[String]
+}
+
+struct DedupFile {
+  root : Int
+  rel : String
+  ino : Int64
+  size : Int64
+  sec : Int64
+  ns : Int64
+}
+
+struct DedupPair {
+  src : DedupFile
+  dst : DedupFile
+  mut offset : Int64
+  mut saved : Int64
+}
+
+struct DedupSession {
+  roots : Array[DedupRoot]
+  min : Int64
+  max : Int64
+  mut used : Int64
+  mut walking : Bool
+  dirs : Array[DedupDir]
+  mut total : Int64
+  mut truncated : Bool
+  mut groups : Map[Int64, Map[Int64, Array[DedupFile]]]
+  buckets : Array[Array[DedupFile]]
+  mut bucket : Int
+  mut index : Int
+  mut known : Map[String, DedupFile]
+  state : Bytes
+  mut hashed : Int64
+  mut pair : Option[DedupPair]
+}
+
+fn dedup_dir(root : Int, rel : String) -> DedupDir {
+  DedupDir::{ root: root, rel: rel, cursor: Bytes::new(24), children: [] }
+}
+
+fn new_dedup_session(roots : Array[DedupRoot], l : DedupLimits) -> DedupSession {
+  let dirs : Array[DedupDir] = []
+  for i in 0..<roots.length() { dirs.push(dedup_dir(roots.length()-1-i, "")) }
+  DedupSession::{ roots: roots, min: l.min, max: l.max, used: 0L, walking: true, dirs: dirs, total: 0L,
+    truncated: false, groups: Map::new(), buckets: [], bucket: 0, index: 0, known: Map::new(),
+    state: Bytes::new(32), hashed: 0L, pair: None }
+}
+
+fn DedupSession::compatible(self : DedupSession, roots : Array[DedupRoot], l : DedupLimits) -> Bool {
+  if self.min != l.min || self.max != l.max || self.roots.length() != roots.length() { return false }
+  for i in 0..<roots.length() {
+    if self.roots[i].path != roots[i].path || self.roots[i].dev != roots[i].dev { return false }
+  }
+  true
+}
+
+fn DedupReport::pause(self : DedupReport, l : DedupLimits) -> Bool {
+  if sth_dd_stopped(l.token) != 0 { self.cancelled = true; return true }
+  host_shim::now_ms() - self.started >= l.ms
+}
+
+fn DedupSession::add(self : DedupSession, dev : Int64, file : DedupFile) -> Unit {
+  let sizes = match self.groups.get(dev) {
+    Some(m) => m
+    None => {
+      let m : Map[Int64, Array[DedupFile]] = Map::new()
+      self.groups[dev] = m
+      m
+    }
+  }
+  match sizes.get(file.size) {
+    Some(entries) => entries.push(file)
+    None => sizes[file.size] = [file]
+  }
+  self.total = self.total + 1L
+}
+
+fn dedup_order(a : DedupFile, b : DedupFile) -> Int {
+  if a.root != b.root { a.root - b.root }
+  else if a.rel < b.rel { -1 } else if a.rel == b.rel { 0 } else { 1 }
+}
+
+fn DedupSession::group(self : DedupSession) -> Unit {
+  for dev in self.groups.keys() {
+    let sizes = self.groups[dev]
+    for size in sizes.keys() {
+      let entries = sizes[size]
+      if entries.length() < 2 { continue }
+      merge_sort_by(entries, dedup_order)
+      let seen : Map[Int64, Bool] = Map::new()
+      let files : Array[DedupFile] = []
+      for f in entries {
+        if !seen.contains(f.ino) { seen[f.ino] = true; files.push(f) }
+      }
+      if files.length() > 1 { self.buckets.push(files) }
+    }
+  }
+  self.groups = Map::new()
+  merge_sort_by(self.buckets, fn(a, b) {
+    if a[0].size > b[0].size { -1 } else if a[0].size < b[0].size { 1 } else { dedup_order(a[0], b[0]) }
+  })
+  self.walking = false
+}
+
+fn DedupSession::walk(self : DedupSession, l : DedupLimits, r : DedupReport) -> Unit {
+  r.phase = "walk"
+  let meta = Bytes::new(32)
+  let name = Bytes::new(256)
+  while self.dirs.length() > 0 {
+    let d = self.dirs[self.dirs.length()-1]
+    if self.total >= l.total { self.truncated = true; self.dirs.clear(); break }
+    if r.pause(l) || r.scanned >= l.walk {
+      if !r.cancelled {
+        r.truncated = true
+        let seen = ptr_read_i64(bytes_data_ptr(d.cursor), 16L)
+        r.cursor = "walk:" + d.root.to_string() + ":" + d.rel + (if seen > 0L { "#" + seen.to_string() } else { "" })
+      }
+      return
+    }
+    let root = self.roots[d.root]
+    let dir = sth_dd_dir(root.path.as_cstr(), d.rel.as_cstr(), root.dev, bytes_data_ptr(d.cursor))
+    if ptr_is_null(dir) { let _ = self.dirs.pop(); continue }
+    let mut ended = false
+    while self.total < l.total && r.scanned < l.walk && !r.pause(l) {
+      let n = sth_dd_next(dir, root.dev, l.min, l.max, bytes_data_ptr(d.cursor), bytes_data_ptr(meta), bytes_data_ptr(name))
+      if n < 0 { ended = true; break }
+      r.scanned = r.scanned + 1L
+      if n == 0 { continue }
+      let leaf = bytes_from_ptr(bytes_data_ptr(name), n).to_string()
+      let rel = if d.rel == "" { leaf } else { d.rel + "/" + leaf }
+      let size = ptr_read_i64(bytes_data_ptr(meta), 8L)
+      if size < 0L {
+        if (self.dirs.length()-1+d.children.length()).to_int64() < l.total { d.children.push(rel) }
+        else { self.truncated = true }
+      } else {
+        self.add(root.dev, DedupFile::{ root: d.root, rel: rel, size: size, ino: ptr_read_i64(bytes_data_ptr(meta), 0L),
+          sec: ptr_read_i64(bytes_data_ptr(meta), 16L), ns: ptr_read_i64(bytes_data_ptr(meta), 24L) })
+      }
+    }
+    sth_dd_end(dir)
+    if ended {
+      let _ = self.dirs.pop()
+      merge_sort_by(d.children, fn(a, b) { if a > b { -1 } else if a == b { 0 } else { 1 } })
+      for child in d.children { self.dirs.push(dedup_dir(d.root, child)) }
+    }
+  }
+  self.group()
+}
+
+// Keep one verified root fd for consecutive candidates. It is never saved
+// in the session, even when a partial hash or ioctl yields.
+struct DedupReader {
+  mut root : Int
+  mut fd : Int
+  buf : Bytes
+}
+
+fn DedupSession::open_file(self : DedupSession, reader : DedupReader, f : DedupFile, writeable : Int, offset : Int64) -> Int {
+  let root = self.roots[f.root]
+  if reader.root != f.root {
+    sth_dd_close(reader.fd)
+    let meta = Bytes::new(16)
+    reader.fd = sth_dd_root(root.path.as_cstr(), bytes_data_ptr(meta))
+    reader.root = f.root
+    if reader.fd >= 0 && ptr_read_i64(bytes_data_ptr(meta), 0L) != root.dev {
+      sth_dd_close(reader.fd)
+      reader.fd = -1
+    }
+  }
+  sth_dd_file(reader.fd, f.rel.as_cstr(), root.dev, f.ino, f.size, f.sec, f.ns, writeable, offset)
+}
+
+fn DedupSession::copy_pair(self : DedupSession, p : DedupPair, reader : DedupReader, l : DedupLimits, r : DedupReport) -> Bool {
+  let a = self.open_file(reader, p.src, 0, 0L)
+  if a < 0 { return true }
+  let b = self.open_file(reader, p.dst, 1, 0L)
+  if b < 0 { sth_dd_close(a); return true }
+  let block = self.roots[p.src.root].block
+  let mut yielded = false
+  while p.offset < p.src.size {
+    if r.pause(l) || r.advanced >= l.dedup { yielded = true; break }
+    let left = p.src.size - p.offset
+    let chunk = if left <= 16777216L { left } else { 16777216L / block * block }
+    if chunk == 0L { r.unsupported = r.unsupported + 1; break }
+    let saved = sth_dd_range(a, b, p.offset, chunk)
+    if saved == -1L { r.differs = r.differs + 1; break }
+    if saved < 0L || saved > chunk { r.unsupported = r.unsupported + 1; break }
+    let step = if saved == 0L { chunk } else { saved }
+    p.offset = p.offset + step
+    p.saved = p.saved + saved
+    r.advanced = r.advanced + step
+    r.bytes = r.bytes + saved
+  }
+  sth_dd_close(b)
+  sth_dd_close(a)
+  if p.offset == p.src.size && p.saved > 0L { r.files = r.files + 1 }
+  !yielded
+}
+
+fn DedupSession::hash_file(self : DedupSession, f : DedupFile, reader : DedupReader, l : DedupLimits, r : DedupReport) -> Bool {
+  let mut fd = self.open_file(reader, f, 0, self.hashed)
+  if fd == -2 { self.hashed = 0L; fd = self.open_file(reader, f, 0, 0L) }
+  if fd < 0 { return true }
+  while true {
+    if r.pause(l) || r.hashed >= l.hash { sth_dd_close(fd); return false }
+    let n = sth_dd_hash(fd, bytes_data_ptr(reader.buf), bytes_data_ptr(self.state), self.hashed, f.size)
+    if n < 0 { break }
+    self.hashed = self.hashed + n.to_int64()
+    r.hashed = r.hashed + n.to_int64()
+    if self.hashed == f.size {
+      let digest = bytes_from_ptr(bytes_data_ptr(self.state), 32).to_string()
+      match self.known.get(digest) {
+        Some(src) => {
+          if src.ino != f.ino {
+            r.matched = r.matched + f.size
+            self.pair = Some(DedupPair::{ src: src, dst: f, offset: 0L, saved: 0L })
+          }
+        }
+        None => self.known[digest] = f
+      }
+      break
+    }
+  }
+  sth_dd_close(fd)
+  true
+}
+
+fn DedupSession::process(self : DedupSession, l : DedupLimits, r : DedupReport) -> Unit {
+  r.phase = "dedup"
+  r.buckets = self.buckets.length()
+  r.truncated = self.truncated
+  if r.buckets == 0 { r.phase = "done"; return }
+  let reader = DedupReader::{ root: -1, fd: -1, buf: Bytes::new(262144) }
+  while self.bucket < r.buckets {
+    match self.pair {
+      Some(p) => {
+        if !self.copy_pair(p, reader, l, r) { break }
+        self.pair = None
+      }
+      None => ()
+    }
+    let files = self.buckets[self.bucket]
+    if self.index >= files.length() {
+      self.bucket = self.bucket + 1
+      self.index = 0
+      self.known = Map::new()
+      continue
+    }
+    if r.pause(l) || r.hashed >= l.hash || r.advanced >= l.dedup { break }
+    if !self.hash_file(files[self.index], reader, l, r) { break }
+    self.index = self.index + 1
+    self.hashed = 0L
+  }
+  sth_dd_close(reader.fd)
+  if self.bucket == r.buckets { r.phase = "done" }
+  else if !r.cancelled {
+    let f = self.buckets[self.bucket][0]
+    r.cursor = "bucket:" + f.size.to_string() + ":" + f.rel + "#" + self.index.to_string() + "@" + self.hashed.to_string()
+  }
+}

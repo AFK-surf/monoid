@@ -104,7 +104,7 @@ fn budget_first_views(g : Budgets,world : World) -> Result[Unit,String] {
         ba_eq(ba_sorted(jarr(item.rows)),ba_sorted(jarr(keys)),"prefix keys")?
       } else if ba_table(q,"chat") || ba_table(q,"thread") {
         ensure(item.rows.length() <= 50,"full read: "+q)?
-        if ba_word(q,"JOIN chat c LEFT JOIN chat_row") {
+        if ba_word(q,"LEFT JOIN chat_row r") {
           payloads += 1
           ensure(i == 0 && item.rows.length() == 50,"payload phase or size")?
           ba_eq(ba_json(ba_text(item.params[0])),jarr(triples),"payload keys")?

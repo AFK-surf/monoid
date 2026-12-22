@@ -22,7 +22,8 @@ fn reuse_stage(rig : CaRig, cat : Catalog, path : String, bytes : Bytes, live : 
   }
 }
 
-test "small attachment reuse: Archive and Live store the same bytes with either budget" {
+test "small attachment reuse: Archive and Live store the same bytes with either budget" (w : World) {
+  station_sys::set_world(w)
   for limit in [8388608,1] {
     let rig = CaRig::new()
     let cloud = rig.cloud()
@@ -51,7 +52,8 @@ test "small attachment reuse: Archive and Live store the same bytes with either 
   }
 }
 
-test "small attachment reuse: a changed attachment cannot publish a bundle or a root" {
+test "small attachment reuse: a changed attachment cannot publish a bundle or a root" (w : World) {
+  station_sys::set_world(w)
   for live in [false,true] {
     for fault in ["changed","grown","missing","damaged copy"] {
       let rig = CaRig::new()

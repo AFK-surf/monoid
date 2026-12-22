@@ -145,6 +145,19 @@ fn op_chats_filter(
   Ok(out)
 }
 
+/// Multi-station organize candidates (`store::query_chat_organize_rows`): how many rows were returned.
+fn op_organize(gs : GateSql, stations : Array[Station], include_classified : Bool, personal : Bool, limit : Int) -> Result[Int, String] {
+  let (_, db) = gate_db(gs)?
+  let addrs : Array[String] = []
+  for s in stations {
+    addrs.push(s.address)
+  }
+  match store::query_chat_organize_rows(db, addrs, include_classified, limit, personal~) {
+    sql::SqlResult::Ok(rows) => Ok(rows.length())
+    sql::SqlResult::Err(e) => Err("query_chat_organize_rows: " + sql_err(e))
+  }
+}
+
 /// A station's history read (`store`'s `history_reads.pion`), on a plain handle that has seen `thread_unread` and
 /// `chat_recent` made where they are (as a read-only open sees them, `schema.pion`).
 fn op_history(gs : GateSql, what : String, station : String, n : Int, older : Bool) -> Result[Unit, String] {
@@ -287,7 +300,7 @@ fn op_station_events_bench(gs : GateSql, workspace : String, station : String, s
     reads.push(((200 + i).to_string(), ji(3)))
   }
   let marks = jobj([
-    ("selves", jarr([])), ("pins", jobj(pins)), ("reads", jobj(reads)), ("hidden", jarr([])), ("muted", jarr([])),
+    ("selves", jarr([])), ("pins", jobj(pins)), ("reads", jobj(reads)), ("hidden", jarr([])), ("muted", jarr([])), ("mentioned", jobj([])),
   ])
   match ev.apply_marks_to_db(marks, true, shared_fence="bench") {
     sql::SqlResult::Err(e) => return Err("apply_marks_to_db: " + sql_err(e))

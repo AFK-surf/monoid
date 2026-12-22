@@ -18,7 +18,8 @@ export const systemCardSql = (col: string): string =>
   `(CASE WHEN ${col} IS NULL OR NOT json_valid(${col}) THEN 0 ELSE COALESCE(json_extract(${col}, '$.type') = 'login'` +
   ` OR json_type(${col}, '$.vault') = 'object' OR json_type(${col}, '$.adb') = 'object'` +
   ` OR json_type(${col}, '$.rig') = 'object' OR json_type(${col}, '$.signin') = 'object'` +
-  ` OR json_type(${col}, '$.password') = 'object' OR json_type(${col}, '$.plugin') = 'object', 0) END)`;
+  ` OR json_type(${col}, '$.password') = 'object' OR json_type(${col}, '$.plugin') = 'object'` +
+  ` OR json_type(${col}, '$.enroll') = 'object' OR json_type(${col}, '$.folderOrganize') = 'object', 0) END)`;
 
 const isObject = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -26,7 +27,7 @@ const isObject = (v: unknown): boolean => v !== null && typeof v === "object" &&
 export function isSystemCard(card: unknown): boolean {
   if (!isObject(card)) return false;
   const c = card as Record<string, unknown>;
-  return c.type === "login" || isObject(c.vault) || isObject(c.adb) || isObject(c.rig) || isObject(c.signin) || isObject(c.password) || isObject(c.plugin);
+  return c.type === "login" || isObject(c.vault) || isObject(c.adb) || isObject(c.rig) || isObject(c.enroll) || isObject(c.folderOrganize) || isObject(c.signin) || isObject(c.password) || isObject(c.plugin);
 }
 
 /// Whether the person's message at `n` (SQL) of thread `thread` (SQL) reached an agent: in a still.fail chat any, in a

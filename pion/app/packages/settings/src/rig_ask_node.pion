@@ -104,7 +104,7 @@ pub fn rig_card_node(v : view::View, core : Option[Core], station : String, card
   vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
-      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad, 18.0, sf::card_pad, 12.0) }), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
         head.box(fn(title_col) {

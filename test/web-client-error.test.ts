@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ClientErrors, ErrorGate, errorSummary, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
+import { ClientErrors, ErrorGate, errorSummary, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
 
 test("an error's summary leaves out addresses' queries, fragments and its stack", () => {
   assert.equal(

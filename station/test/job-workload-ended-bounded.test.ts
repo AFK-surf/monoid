@@ -18,12 +18,13 @@ import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { jobWorkloadEndedReady, jobWorkloadEndedStep } from "./reference/backfill/job-workload-ended.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
+import { readerSkip } from "./prereq.ts";
 
 const Q0 = 1_795_860_000_000;
 const Q_MS = 900_000;
 
 const put = (
-  db: DatabaseSync,
+  store: Store,
   id: string | null,
   over: {
     state?: string;
@@ -39,8 +40,8 @@ const put = (
     verb?: string;
   } = {},
 ) =>
-  db
-    .prepare(
+  store
+    .prepareCached(
       `${over.verb ?? "INSERT"} INTO jobs
          (id, session_key, name, command, cwd, port, token, state, exit_code, started_at, ended_at, restarts, log, watch, ran_at)
        VALUES (?, ?, 'n', 'a long command', '/tmp', ?, ?, ?, ?, ?, ?, ?, '/tmp/l', ?, ?)`,
@@ -59,14 +60,15 @@ const put = (
       over.ran ?? null,
     );
 
-const fill = (db: DatabaseSync, n: number) => {
+const fill = (store: Store, n: number) => {
+  const db = store.db;
   db.exec("BEGIN IMMEDIATE");
   for (let i = 0; i < n; i++) {
     const isRemote = i % 3 === 0;
     const isWatch = i % 11 === 0;
     const hasPort = i % 13 === 0;
     const ended = i % 2 === 0 ? 2000 + i : null;
-    put(db, `j${String(i).padStart(4, "0")}`, {
+    put(store, `j${String(i).padStart(4, "0")}`, {
       session: isRemote ? `remote:ws1:peer1:s${i}` : `s${i % 5}`,
       state: ended !== null ? "exited" : "running",
       started: 1000 + i,
@@ -100,7 +102,7 @@ const dropLookup = (db: DatabaseSync) =>
 function oldStore(path: string, n: number) {
   const store = Store.open(path);
   try {
-    fill(store.db, n);
+    fill(store, n);
     dropLookup(store.db);
   } finally {
     store.close();
@@ -200,7 +202,7 @@ test("a larger old store opens with job_workload_ended empty and backfills in bo
 
     assert.deepEqual(jobWorkloadEndedStep(store.db), { done: false, visited: BATCH });
     // Concurrent writes while backfilling: triggers keep both tables consistent.
-    put(store.db, "new1", { state: "exited", ended: 9000, ran: 8500, session: "remote:ws1:p1:c1" });
+    put(store, "new1", { state: "exited", ended: 9000, ran: 8500, session: "remote:ws1:p1:c1" });
     store.db.prepare("UPDATE jobs SET state = 'exited', ended_at = 7000, ran_at = 6500 WHERE id = 'j0001'").run();
     store.db.prepare("UPDATE jobs SET state = 'failed', ended_at = 7100, watch = 0, port = NULL WHERE id = 'j0151'").run();
     store.db.prepare("DELETE FROM jobs WHERE id = 'j0002' OR id = 'j0160'").run();
@@ -242,15 +244,15 @@ test("every way a job is written keeps job_workload_ended in exact sync with job
     assert.deepEqual(byIdRows(db), expectedById(db), `${what} (by_id)`);
   };
   try {
-    put(db, "a");
-    put(db, "b", { state: "exited", ended: 2500, ran: 2100 });
-    put(db, "c", { session: "remote:ws-a:peer1:chat:1", state: "stopped", ended: 2600 });
-    put(db, "c-bad-slash", { session: "remote:ws/bad:peer1:s1", state: "exited", ended: 2610 });
-    put(db, "c-bad-st", { session: "remote:ws-a:peer/1:s1", state: "exited", ended: 2620 });
-    put(db, "c-bad-tail", { session: "remote:ws-a:peer1:", state: "exited", ended: 2630 });
-    put(db, "c-bad-empty", { session: "remote::peer1:s1", state: "exited", ended: 2640 });
-    put(db, "w-watch", { state: "exited", ended: 2700, watch: 1 });
-    put(db, "w-port", { state: "exited", ended: 2800, port: 8080 });
+    put(store, "a");
+    put(store, "b", { state: "exited", ended: 2500, ran: 2100 });
+    put(store, "c", { session: "remote:ws-a:peer1:chat:1", state: "stopped", ended: 2600 });
+    put(store, "c-bad-slash", { session: "remote:ws/bad:peer1:s1", state: "exited", ended: 2610 });
+    put(store, "c-bad-st", { session: "remote:ws-a:peer/1:s1", state: "exited", ended: 2620 });
+    put(store, "c-bad-tail", { session: "remote:ws-a:peer1:", state: "exited", ended: 2630 });
+    put(store, "c-bad-empty", { session: "remote::peer1:s1", state: "exited", ended: 2640 });
+    put(store, "w-watch", { state: "exited", ended: 2700, watch: 1 });
+    put(store, "w-port", { state: "exited", ended: 2800, port: 8080 });
     same("initial inserts incl. malformed remote keys and watch/port");
 
     db.prepare("UPDATE jobs SET state = 'exited', ended_at = 3000, ran_at = 2900 WHERE id = 'a'").run();
@@ -273,19 +275,19 @@ test("every way a job is written keeps job_workload_ended in exact sync with job
     db.prepare("DELETE FROM jobs WHERE id = 'b'").run();
     same("deleted");
 
-    put(db, "e", { state: "exited", ended: 4000 });
-    put(db, "g", { token: "t-e", state: "running", ended: null, verb: "INSERT OR REPLACE" });
+    put(store, "e", { state: "exited", ended: 4000 });
+    put(store, "g", { token: "t-e", state: "running", ended: null, verb: "INSERT OR REPLACE" });
     same("INSERT OR REPLACE by token with running job removes old ended id");
     assert.equal(coveringRows(db).some((r) => r.id === "e"), false);
 
-    put(db, "g", { token: "t-g2", state: "exited", ended: 4200, verb: "INSERT OR REPLACE" });
+    put(store, "g", { token: "t-g2", state: "exited", ended: 4200, verb: "INSERT OR REPLACE" });
     same("INSERT OR REPLACE by id");
 
-    put(db, "h", { state: "exited", ended: 4300, watch: 1 });
+    put(store, "h", { state: "exited", ended: 4300, watch: 1 });
     db.prepare("UPDATE OR REPLACE jobs SET token = 't-g2' WHERE id = 'h'").run();
     same("UPDATE OR REPLACE by token with watch job removes replaced id");
 
-    put(db, null, { token: "t-null", state: "exited", ended: 5000 });
+    put(store, null, { token: "t-null", state: "exited", ended: 5000 });
     same("NULL id ignored cleanly");
     db.prepare("UPDATE jobs SET id = 'k' WHERE id IS NULL").run();
     same("NULL id assigned");
@@ -301,7 +303,7 @@ const nativeReaderBinary = pionBinary();
 
 test(
   "stillfail-pion usageWorkload covering fast path matches fallback and reference byte-for-byte",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);
@@ -317,19 +319,19 @@ test(
 
       // Ended compute jobs covering every branch: ran_at, legacy exited, legacy exit_code, orphan, remote ran_at,
       // remote legacy with matching & mismatched remote_runs, restarted, malformed remote keys, watch/port exclusions.
-      put(db, "j-ran", { session: "s-home", state: "stopped", started: Q0, ended: Q0 + 600_000, ran: Q0 + 150_000 });
-      put(db, "j-leg-exit", { session: "s-null", state: "exited", started: Q0 + 60_000, ended: Q0 + 360_000 });
-      put(db, "j-leg-code", { session: "orphan:k", state: "stopped", exitCode: 137, started: Q0 + 120_000, ended: Q0 + 420_000 });
-      put(db, "j-restarted", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 600_000, restarts: 1 });
-      put(db, "r-ran", { session: "remote:ws-a:peer1:chat:1", state: "exited", started: Q0, ended: Q0 + 450_000, ran: Q0 + 150_000 });
-      put(db, "r-rr-ok", { session: "remote:ws-a:peer1:chat:2", state: "stopped", started: Q0, ended: Q0 + 900_000 });
+      put(store, "j-ran", { session: "s-home", state: "stopped", started: Q0, ended: Q0 + 600_000, ran: Q0 + 150_000 });
+      put(store, "j-leg-exit", { session: "s-null", state: "exited", started: Q0 + 60_000, ended: Q0 + 360_000 });
+      put(store, "j-leg-code", { session: "orphan:k", state: "stopped", exitCode: 137, started: Q0 + 120_000, ended: Q0 + 420_000 });
+      put(store, "j-restarted", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 600_000, restarts: 1 });
+      put(store, "r-ran", { session: "remote:ws-a:peer1:chat:1", state: "exited", started: Q0, ended: Q0 + 450_000, ran: Q0 + 150_000 });
+      put(store, "r-rr-ok", { session: "remote:ws-a:peer1:chat:2", state: "stopped", started: Q0, ended: Q0 + 900_000 });
       store.noteRemoteRun("r-rr-ok", "remote:ws-a:peer1:chat:2", Q0 + 300_000);
-      put(db, "r-rr-mismatch", { session: "remote:ws-a:peer1:chat:3", state: "stopped", started: Q0, ended: Q0 + 900_000 });
+      put(store, "r-rr-mismatch", { session: "remote:ws-a:peer1:chat:3", state: "stopped", started: Q0, ended: Q0 + 900_000 });
       store.noteRemoteRun("r-rr-mismatch", "remote:ws-a:peer1:chat:OTHER", Q0 + 300_000);
-      put(db, "r-other", { session: "remote:ws-b:peer1:chat:4", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
-      put(db, "r-bad-slash", { session: "remote:ws-a:peer/1:chat:5", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
-      put(db, "j-watch-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, watch: 1 });
-      put(db, "j-port-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, port: 8080 });
+      put(store, "r-other", { session: "remote:ws-b:peer1:chat:4", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
+      put(store, "r-bad-slash", { session: "remote:ws-a:peer/1:chat:5", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
+      put(store, "j-watch-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, watch: 1 });
+      put(store, "j-port-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, port: 8080 });
 
       const viewers: Array<Record<string, unknown> | null> = [
         { workspace: "ws-a", home: true },
@@ -362,6 +364,172 @@ test(
           db.prepare("UPDATE job_workload_meta SET complete = 1 WHERE id = 1").run();
         }
       }
+    } finally {
+      readers.close();
+      store.close();
+    }
+  }),
+);
+
+// usageworkload.pion JOB_WORKLOAD_ENDED_SQL, SESSIONS_WS_OF_SQL and REMOTE_RUNS_OF_SQL, as the reader runs them: the
+// ended jobs of a window from the covering lookup alone, then each local job's session once and the remote_runs of
+// the viewer's tasks that need them, at once by their keys.
+const JOB_WORKLOAD_ENDED_SQL =
+  "SELECT w.is_remote, w.scope, w.id, w.rr_session, w.exited_or_code, w.started_at, w.ended_at, w.restarts, w.ran_at FROM job_workload_ended w WHERE w.ended_at > ?1 AND w.started_at < ?2";
+const SESSIONS_WS_OF_SQL =
+  "SELECT s.key, s.ws FROM json_each(?1) k CROSS JOIN sessions s INDEXED BY sessions_ws ON s.key = k.value";
+const REMOTE_RUNS_OF_SQL = "SELECT rr.job, rr.session, rr.at FROM json_each(?1) k CROSS JOIN remote_runs rr ON rr.job = k.value";
+
+const planOf = (db: DatabaseSync, sql: string, ...params: Array<string | number>) =>
+  (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((p) => p.detail);
+
+const noteRun = (store: Store, job: string, session: string, at: number) =>
+  store.prepareCached("INSERT OR REPLACE INTO remote_runs (job, at, session) VALUES (?, ?, ?)").run(job, at, session);
+
+const addSession = (store: Store, key: string, ws: string | null) =>
+  store
+    .prepareCached(
+      `INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws)
+       VALUES(?,'chat','thread','T','u','claude','cc','/w',?,1,1,?)`,
+    )
+    .run(key, `st-${key}`, ws);
+
+test("the ended jobs of a window read job_workload_ended alone, then sessions_ws and remote_runs by key", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    for (let i = 0; i < 200; i++) addSession(store, `s${i}`, i % 3 === 0 ? null : `ws-${i % 4}`);
+    for (let i = 0; i < 2000; i++) {
+      const remote = i % 4 === 0;
+      put(store, `j${i}`, { session: remote ? `remote:ws-a:p1:c${i}` : `s${i % 200}`, state: "exited", started: 1000 + i, ended: 2000 + i });
+      if (remote) noteRun(store, `j${i}`, `remote:ws-a:p1:c${i}`, 1500 + i);
+    }
+    db.exec("COMMIT");
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE");
+      assert.deepEqual(planOf(db, JOB_WORKLOAD_ENDED_SQL, 2500, 3000), ["SEARCH w USING PRIMARY KEY (ended_at>?)"], `analyzed=${analyzed}`);
+      const sessions = planOf(db, SESSIONS_WS_OF_SQL, JSON.stringify(["s1", "missing"]));
+      assert.equal(sessions.length, 2, `analyzed=${analyzed}: ${sessions.join(" | ")}`);
+      assert.match(sessions[0]!, /^SCAN k VIRTUAL TABLE INDEX /, `analyzed=${analyzed}`);
+      assert.equal(sessions[1], "SEARCH s USING COVERING INDEX sessions_ws (key=?)", `analyzed=${analyzed}`);
+      const runs = planOf(db, REMOTE_RUNS_OF_SQL, JSON.stringify(["j0", "j4"]));
+      assert.equal(runs.length, 2, `analyzed=${analyzed}: ${runs.join(" | ")}`);
+      assert.match(runs[0]!, /^SCAN k VIRTUAL TABLE INDEX /, `analyzed=${analyzed}`);
+      assert.equal(runs[1], "SEARCH rr USING INDEX sqlite_autoindex_remote_runs_1 (job=?)", `analyzed=${analyzed}`);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+/// A small deterministic generator, so a failing case is the same every run.
+const prng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+test(
+  "stillfail-pion usageWorkload looks each job's session and remote run up once and matches the reference",
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
+  withDir(async (dir) => {
+    const path = join(dir, "stillfail.db");
+    const store = Store.open(path);
+    const readers = readersOf(dir, nativeReaderBinary!);
+    try {
+      const db = store.db;
+      const rnd = prng(4111);
+      const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
+      const wss = ["ws-a", "ws-b", null, "ws-c"];
+      db.exec("BEGIN IMMEDIATE");
+      // More sessions than one lookup takes (1,000 keys); jobs of sessions with no row (orphans) among them.
+      const keys: string[] = [];
+      for (let i = 0; i < 1200; i++) {
+        const key = `s${String(i).padStart(4, "0")}`;
+        keys.push(key);
+        addSession(store, key, pick(wss));
+      }
+      for (let i = 0; i < 60; i++) keys.push(`gone-${i}`);
+      const span = () => {
+        const started = Q0 - Q_MS + Math.floor(rnd() * 4 * Q_MS);
+        return { started, ended: started + 1 + Math.floor(rnd() * Q_MS) };
+      };
+      let n = 0;
+      for (const key of keys) {
+        const jobs = key.endsWith("0") ? 6 : 1;
+        for (let k = 0; k < jobs; k++) {
+          const { started, ended } = span();
+          const r = rnd();
+          put(store, `j${n++}`, {
+            session: key,
+            state: r < 0.4 ? "exited" : "stopped",
+            exitCode: r < 0.6 ? null : 137,
+            started,
+            ended,
+            ran: r < 0.3 ? started + Math.floor(rnd() * 2 * Q_MS) : null,
+            restarts: rnd() < 0.1 ? 1 : 0,
+          });
+        }
+      }
+      // Other stations' tasks: of each workspace and malformed, with a matching run, another session's, none, or
+      // restarted; a few with ran_at.
+      const remoteKeys = ["remote:ws-a:p1:c", "remote:ws-b:p1:c", "remote:ws-a:p/1:c", "remote:ws-c:p2:c"];
+      for (let i = 0; i < 400; i++) {
+        const session = `${pick(remoteKeys)}${i}`;
+        const { started, ended } = span();
+        const r = rnd();
+        const id = `r${i}`;
+        put(store, id, { session, state: "stopped", started, ended, ran: r < 0.15 ? started + 1000 : null, restarts: r > 0.9 ? 2 : 0 });
+        const rr = rnd();
+        if (rr < 0.6) noteRun(store, id, session, started + Math.floor(rnd() * Q_MS) - Q_MS / 2);
+        else if (rr < 0.8) noteRun(store, id, `${session}:other`, started);
+      }
+      db.exec("COMMIT");
+
+      const viewers: Array<Record<string, unknown> | null> = [
+        { workspace: "ws-a", home: true },
+        { workspace: "ws-a", home: false },
+        { workspace: "ws-b", home: false },
+        { workspace: "ws-c", home: true },
+        { workspace: "bad/ws", home: true },
+        { workspace: null, home: false },
+        { workspace: 7, home: false },
+        null,
+      ];
+      const req = (viewer: Record<string, unknown> | null) => ({
+        from: String(Q0),
+        to: String(Q0 + 4 * Q_MS),
+        stepMs: String(Q_MS),
+        asOf: String(Q0 + 4 * Q_MS),
+        viewer,
+      });
+      const check = async (what: string) => {
+        for (const viewer of viewers) {
+          const pion = JSON.parse(await readers.read("usageWorkload", req(viewer), "en"));
+          const ref = usageWorkload(store as any, req(viewer));
+          assert.deepStrictEqual(pion, ref, `${what}: pion vs ref for viewer=${JSON.stringify(viewer)}`);
+        }
+      };
+      // (jobs and tasks show for a workspace)
+      const home = usageWorkload(store as any, req({ workspace: "ws-a", home: true })) as any;
+      assert.ok(home.buckets.every((b: any) => b.jobAvgMilli > 0 && b.taskAvgMilli > 0), JSON.stringify(home.buckets));
+
+      // (the fallback while job_workload_ended is built reads at most 64 jobs: the case above holds it to this path)
+      await check("covering lookup");
+      db.exec("DROP INDEX sessions_ws");
+      await check("a store from before sessions_ws");
+      db.exec("DROP TABLE remote_runs");
+      await check("a store from before remote_runs");
+
+      // A session gone counts as the home workspace's alone.
+      db.exec("DELETE FROM jobs WHERE session_key NOT LIKE 'gone-%'");
+      const orphansHome = usageWorkload(store as any, req({ workspace: "ws-a", home: true })) as any;
+      const orphansAway = usageWorkload(store as any, req({ workspace: "ws-a", home: false })) as any;
+      assert.ok(orphansHome.buckets.some((b: any) => b.jobAvgMilli > 0), JSON.stringify(orphansHome.buckets));
+      assert.ok(orphansAway.buckets.every((b: any) => b.jobAvgMilli === 0), JSON.stringify(orphansAway.buckets));
+      await check("orphans alone");
     } finally {
       readers.close();
       store.close();

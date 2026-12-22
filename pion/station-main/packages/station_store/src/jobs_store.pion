@@ -621,7 +621,7 @@ fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
 
 fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run(
+    let _ = t.run_job_insert(
       "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at)" +
       " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
       [
@@ -646,6 +646,7 @@ fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::Sql
         opt_i64_to_json(job.small),
         opt_i64_to_json(job.ran_at),
       ],
+      job.id,
     )?
     if job.state == "running" {
       match job.pgid {
@@ -946,7 +947,7 @@ pub fn add_job_notice(
   let added = with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     add_job_notice_in_tx(t,job_id,at_ms,job_notice_text(text))
   })
-  if added is Ok(_) { note_job_notices_changed() }
+  if added is Ok(_) { note_job_notice_changed(job_id) }
   added
 }
 
@@ -963,7 +964,7 @@ pub fn add_job_notice_in_tx(t : sql_db::Db, job_id : String, at_ms : Int64, text
     "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
     [base_codec::json_str(job_id), base_codec::json_int(JOB_NOTICES_KEEP)],
   )?
-  note_job_notices_changed()
+  note_job_notice_changed(job_id)
   Ok(())
 }
 
@@ -1095,6 +1096,9 @@ pub let JOBS_PRUNE_DELETE_JOB_SQL : String =
 pub let JOBS_PRUNE_DELETE_NOTICES_SQL : String =
 "DELETE FROM job_notices WHERE job_id = ?1"
 
+pub let JOBS_PRUNE_DELETE_RUNS_SQL : String =
+"DELETE FROM job_runs WHERE job_id = ?1"
+
 /// Parses `STILLFAIL_JOBS_TTL_DAYS` (matching `station/src/store/job-ttl-prune.ts` `resolveJobsTtlMs`):
 /// - `None` / empty / invalid -> `JOBS_TTL_MS` (30 days)
 /// - `"0"` -> `0L` (disables TTL pruning)
@@ -1150,9 +1154,12 @@ pub fn prune_expired_jobs_step(
   if candidates.length() == 0 {
     return Ok(0)
   }
-  // (said as each row goes and again once committed: a cache's read begun before the commit, on another thread, is
-  // never kept)
+  // (said once committed, one entry a job; a cache's read begun before the commit, on another thread, is never kept
+  // while the delete is under way: `begin_jobs_deleted_commit`)
+  let deleted_ids : Array[String] = []
+  begin_jobs_deleted_commit()
   let pruned = with_write_tx(db, "st_prune_expired_jobs", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    deleted_ids.clear()
     let mut deleted = 0
     for i in 0..<candidates.length() {
       let id = row_str(candidates[i], "id", "")
@@ -1165,12 +1172,14 @@ pub fn prune_expired_jobs_step(
       )?
       if n > 0 {
         let _ = t.run(JOBS_PRUNE_DELETE_NOTICES_SQL, [base_codec::json_str(id)])?
-        note_jobs_deleted()
+        let _ = t.run(JOBS_PRUNE_DELETE_RUNS_SQL, [base_codec::json_str(id)])?
+        deleted_ids.push(id)
         deleted = deleted + 1
       }
     }
     Ok(deleted)
   })
-  if pruned is Ok(n) && n > 0 { note_jobs_deleted() }
+  if pruned is Ok(n) && n > 0 { note_jobs_deleted_ids(deleted_ids) }
+  end_jobs_deleted_commit()
   pruned
 }

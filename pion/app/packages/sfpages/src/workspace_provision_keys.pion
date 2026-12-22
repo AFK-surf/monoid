@@ -8,6 +8,8 @@ import "view"
 
 // Workspace provisioning keys (cloud directory/stations.ts): owners and admins view active workspace-scoped
 // `sfpk_` keys (`provision_keys` in WorkspaceView), create a new key (shown once with copy button), and revoke keys.
+// A workspace the console made letting platform operators make its keys (`operator_provision`, said to its managers
+// alone) shows so at the top, with a way to turn it off; one without shows nothing of it.
 
 ///|
 fn provision_key_params(here : settings::Here, more : Array[(String, codec::Json)]) -> codec::Json {
@@ -43,11 +45,33 @@ fn provision_key_revoke_ask(core : settings::Core, here : settings::Here, id : S
 }
 
 ///|
+fn operator_provision_off_ask(core : settings::Core, here : settings::Here) -> Unit {
+  let action = sf::t("web-pages.settings.provisionKeys.operatorOff")
+  settings::confirm(
+    action,
+    sf::t("web-pages.settings.provisionKeys.operatorOffConfirm"),
+    action,
+    danger=true,
+    fn() {
+      settings::act(
+        core,
+        action,
+        "workspace.revokeOperatorProvision",
+        provision_key_params(here, []),
+        done=sf::t("web-pages.settings.provisionKeys.operatorOffDone"),
+      )
+    },
+  )
+}
+
+///|
 /// Workspace provisioning keys panel (opened from Workspace settings for owners/admins).
 pub fn ws_provision_keys_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
   let view = fn() { settings::workspace_view(core, here).value }
   let keys = fn() { settings::items(view(), "provision_keys") }
-  let busy = fn() { settings::is_doing(core, ["workspace.createProvisionKey", "workspace.revokeProvisionKey"], [("workspace", here.workspace)]) }
+  let operator = fn() { settings::flag(view(), "operator_provision") }
+  let busy = fn() { settings::is_doing(core, ["workspace.createProvisionKey", "workspace.revokeProvisionKey", "workspace.revokeOperatorProvision"], [("workspace", here.workspace)]) }
+  let turning_off = fn() { settings::is_doing(core, ["workspace.revokeOperatorProvision"], [("workspace", here.workspace)]) }
   let name_field = ui::Field::new()
   let name_text = signals::signal("")
   let created_key = signals::signal("")
@@ -79,6 +103,23 @@ pub fn ws_provision_keys_panel(core : settings::Core, here : settings::Here, fro
   }
   sf::panel_nodes(sf::t("web-pages.settings.provisionKeys.title"), from=from, form=true, fn(v, _close) {
     sf::style_node(v, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    // Operator provisioning, only while it is on.
+    v.show(operator, fn(op) {
+      sf::style_node(op, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      sf::dialog_facts_card_node(op, [
+        (sf::t("web-pages.settings.provisionKeys.operatorTitle"), sf::t("web-pages.settings.provisionKeys.operatorEnabled")),
+      ], loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      op.box(fn(note) {
+        sf::style_node(note, fn() { sf::panel_words_in_node(note) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        sf::words_node(note, fn() { sf::t("web-pages.settings.provisionKeys.operatorLead") }, fn() { pf_muted }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      sf::dialog_group_node(op, fn(rows) {
+        sf::link_row_node(rows, fn() { sf::t("web-pages.settings.provisionKeys.operatorOff") }, fn() {
+          if signals::untracked(busy) { return }
+          operator_provision_off_ask(core, here)
+        }, danger=true, chevron=false, busy=turning_off, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
     // Newly created key shown once with copy action.
     v.show(fn() { created_key.get() != "" }, fn(made) {
       sf::style_node(made, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")

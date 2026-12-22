@@ -15,7 +15,7 @@ import "view"
 
 ///|
 /// The app over the settings' fixture, a page of them open (by its name, @settings.route_of); `shows`: a fixture mode
-/// of the settings' (MBUI_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
+/// of the settings' (STILLFAIL_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
 fn settings_tester(page : String, mode? : String, shows? : String, platform? : Int, w? : Double, h? : Double) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }
   let shows = match shows { Some(v) => v, None => "" }
@@ -411,7 +411,7 @@ test "usage: the totals, the days, 30 天 picked" {
   if !(t.find("26%") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:377: expected true") }
   t.tap_text("30 天")
   if !(t.find("$486") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:379: expected true") }
-  // (not idle yet: a Ctx::spring still moves, till mbui#25 declares its end)
+  // (not idle yet: a Ctx::spring still moves, till Invar declares a spring's end)
 }
 
 ///|
@@ -537,19 +537,6 @@ test "a Google subscription's page has the switch for filling in its quota from 
   if !(said(on).contains("关闭后将只用")) { panic("assertion failed at settings_wbtest.mbt:536: " + said(on)) }
   let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
   if !(claude.find("直接调用 Google 接口查额度") is Option::None) { panic("assertion failed at settings_wbtest.mbt:538: expected true") }
-}
-
-///|
-test "a Google subscription's page has the switch for early reconnect when stalled; a Claude one's does not" {
-  let said = fn(t : ui::Tester) { collections::arr_map(t.words(), fn(w) { w.0 }).join("") }
-  let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
-  if !(off.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (off)") }
-  if !said(off).contains("对话 4 分钟没有进展也会自动重开") || !said(off).contains("要等满 15 分钟才会中止") { panic("expected agyFastResetOff note: " + said(off)) }
-  let on = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google-fast-reset", h=1600.0)
-  if !(on.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (on)") }
-  if !said(on).contains("正在 station 上为 Antigravity 运行透明代理") || !said(on).contains("对话 4 分钟没有进展会自动重开") { panic("expected agyFastResetOn note: " + said(on)) }
-  let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
-  if !(claude.find("透明代理 · 卡住时提前重连") is Option::None) { panic("Claude subscription must not show agyFastReset row") }
 }
 
 ///|
@@ -874,6 +861,8 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
     t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(ui::move_most_ms)
     t.tap_text("GPT-6.2 Sol")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !(worker_value("GPT-6.2 Sol") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:870: the Workers' own at \{dmath::format_double_shortest(w)}: " + said()) }
     if !(worker_value("使用 Router 模型") is None) { panic("assertion failed at settings_wbtest.mbt:871: expected true") }

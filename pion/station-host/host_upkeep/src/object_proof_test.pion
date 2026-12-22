@@ -3,7 +3,8 @@ import "crypto"
 import "station_sys"
 import "station_replica"
 
-test "cloud archive binds an eviction to the original pack and direct upload" {
+test "cloud archive binds an eviction to the original pack and direct upload" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, dir) = rig.add_archived("s1",1L,1000L,"rt-proof")
   let file = dir + "/uploads/plain.bin"

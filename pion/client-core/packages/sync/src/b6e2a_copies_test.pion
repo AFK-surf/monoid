@@ -96,3 +96,13 @@ test "B6e-2a R2 copies: cold start keeps ordinary settings and scrubs credential
   }
   dl_must(rows.length() == 1 && rows[0].id == 91 && rows[0].json.contains(plain), "only ordinary settings survive cold start")
 }
+
+test "B6e-2a copies: both content choices reach settings and the S3 connection test" {
+  let params = base_codec::json_obj([("station", base_codec::json_str(DL_ST)), ("includeAttachments", base_codec::json_bool(false)), ("includeTranscripts", base_codec::json_bool(true))])
+  for op in ["copies.setSettings", "copies.testS3"] {
+    match ops_request(op, params) {
+      OpResult::Ok(r) => dl_must(base_codec::json_stringify(r.body.unwrap_or(base_codec::Json::Null)) == "{\"includeAttachments\":false,\"includeTranscripts\":true}", op)
+      _ => panic(op)
+    }
+  }
+}

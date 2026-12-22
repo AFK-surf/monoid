@@ -153,7 +153,7 @@ fn test_login_sibling_e2e(w : World, base : String) -> Result[Unit, String] {
     let life = host_connects::LoginPageLife::new()
     let ask = host_connects::LoginPageAsk::{
       id: "profile:p-login", generation: 1L, workspace: "ws1", home: data + "/homes/p-login",
-      url: "https://login.example.com/start", life, pool: false, pool_port: None, own: false,
+      url: "https://login.example.com/start", life, pool: false, pool_port: None, own: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, egress_strict: false,
     }
     let primary = match h.open_login_page(ask) {
       Ok(s) => s

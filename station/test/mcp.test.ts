@@ -48,7 +48,7 @@ test("initialize, list and call run on behalf of the token's session", async () 
 });
 
 test("while the station is in no workspace, outward tools are refused and the rest run", async () => {
-  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
+  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
   let out = true;
   const e = new McpEndpoint(() => "s", tools(names), () => (out ? UNBOUND_REFUSAL : undefined));
   const call = async (name: string) => ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } })).body as any).result;
@@ -57,7 +57,7 @@ test("while the station is in no workspace, outward tools are refused and the re
     if (OUTWARD.includes(name)) assert.deepEqual([result.isError, result.content[0].text], [true, UNBOUND_REFUSAL], name);
     else assert.deepEqual(result, { content: [{ type: "text", text: `${name} ran` }] }, name);
   }
-  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage"]);
+  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward"]);
   // Listed all the same: an agent that read the list before keeps the same tools.
   const list: any = (await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/list" })).body;
   assert.equal(list.result.tools.length, names.length);
@@ -489,6 +489,53 @@ test("/mcp/core reads only what a session is withheld, never waiting on its sess
   const refused = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "chat_post", arguments: {} } }), undefined, { kind: "core" });
   assert.match((refused.body as any).error.message, /unknown tool chat_post/);
   assert.equal(asked, 0, "the session servers were never asked");
+});
+
+test("a call of a session server still opening after its wait is to be asked again; a failed one's or an unknown tool is unknown, and /mcp/x/<server> asks for its own server", async () => {
+  const servers: (string | undefined)[] = [];
+  let connecting = new Set(["cft"]);
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state"]), undefined, undefined, {
+    sessionTools: (_session, server) => {
+      servers.push(server);
+      return { tools: [], shadowedServers: new Set(["cft"]), ...(connecting.size > 0 ? { connecting } : {}) };
+    },
+  });
+  const call = async (scope: McpScope, name: string) =>
+    (await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }), undefined, scope)).body as any;
+  const direct = await call({ kind: "server", server: "cft" }, "reply");
+  assert.equal(direct.result?.isError, true);
+  assert.match(direct.result.content[0].text, /MCP server cft is still connecting; retry shortly/);
+  const merged = await call({ kind: "all" }, "cft__reply");
+  assert.match(merged.result.content[0].text, /still connecting/);
+  assert.equal((await call({ kind: "all" }, "other__reply")).error?.code, -32602, "another server's tool is still unknown");
+  assert.deepEqual(servers, ["cft", undefined, undefined], "/mcp/x/cft asks for cft alone, /mcp for all");
+  connecting = new Set();
+  assert.equal((await call({ kind: "server", server: "cft" }, "reply")).error?.code, -32602, "a failed server's call is an unknown tool");
+  assert.equal((await call({ kind: "all" }, "cft__reply")).error?.code, -32602);
+});
+
+test("a session whose own servers could not be read asks no global server of a name meanwhile: to be asked again", async () => {
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true }),
+  });
+  const ask = async (scope: McpScope, method: string, params: unknown = {}) =>
+    (await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), undefined, scope)).body as any;
+  assert.match((await ask({ kind: "server", server: "cft" }, "tools/list")).error.message, /try again shortly/);
+  assert.match((await ask({ kind: "server", server: "cft" }, "tools/call", { name: "reply", arguments: {} })).result.content[0].text, /try again shortly/);
+  assert.match((await ask({ kind: "all" }, "tools/call", { name: "cft__reply", arguments: {} })).result.content[0].text, /try again shortly/);
+  // (through station_tool too, though a global tool of that name is there)
+  const g = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state", "cft__reply"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true }),
+  });
+  const viaIndirect = (await g.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "station_tool", arguments: { name: "cft__reply", arguments: {} } } }), undefined, { kind: "all" })).body as any;
+  assert.match(viaIndirect.result.content[0].text, /try again shortly/, JSON.stringify(viaIndirect));
+  // (whether it is host-isolated not read either: nothing of /mcp answered meanwhile, the host's chat tools least of all)
+  const u = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state", "chat_post"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true, modeUnknown: true, withheld: new Set(["chat_post"]) }),
+  });
+  const ask2 = async (method: string, params: unknown = {}) => (await u.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 3, method, params }), undefined, { kind: "all" })).body as any;
+  assert.match((await ask2("tools/list")).error.message, /try again shortly/);
+  assert.match((await ask2("tools/call", { name: "chat_post", arguments: {} })).result.content[0].text, /try again shortly/);
 });
 
 test("a Claude process's mounts come from one source, each name shortened once; a long session server's tools fit its display", async () => {

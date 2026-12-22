@@ -24,15 +24,24 @@ fn parts_match(db : sql::Sql, step : String, invalid : Bool = false) -> Unit {
     ch_must(rows.length() == 2, step + " both " + table)
     for i in 0..<cols.length() {
       let msg = step + " " + cols[i]
-      let x = sql::col_opt_text(rows[0], 2 * i)
-      let y = sql::col_opt_text(rows[1], 2 * i)
+      // (the profiles' part as read: `ws/a`'s kept slim, its profiles of `station_profile`)
+      let read = fn(address : String, at : Int) -> Option[String] {
+        if !cold { return sql::col_opt_text(rows[at], 2 * i) }
+        match store::station_part_source(db, address, cols[i]) {
+          sql::SqlResult::Ok((text, _)) => text
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+      }
+      let x = read("ws/a", 0)
+      let y = read("ws/ref", 1)
       ch_must(x == y, msg + " " + x.unwrap_or("NULL") + " != " + y.unwrap_or("NULL"))
       match (x, y) {
         (Some(left), Some(right)) => ch_must(base_codec::json_eq(store::station_part_parsed(left), store::station_part_parsed(right)), msg)
         _ => ()
       }
       let rev = 2 * i + 1
-      ch_must(rows[0][rev] is base_codec::Json::Num(_, _) && sql::col_int64(rows[0], rev) == sql::col_int64(rows[1], rev), msg + " revision")
+      // (a part kept slim counts its writes as `station_profile` moves, not as SQLite's text of it: only kept)
+      ch_must(rows[0][rev] is base_codec::Json::Num(_, _) && (cold || sql::col_int64(rows[0], rev) == sql::col_int64(rows[1], rev)), msg + " revision")
     }
   }
 }
@@ -128,7 +137,7 @@ test "station parts: patches, held readings, partial rows and rollback" {
     "{\"updates\":[{\"id\":\"station\"}]}", "{\"builtAt\":3}", "{\"feedback\":0}", "{\"context\":{}}",
     "{\"continueFailed\":true}", "{\"mesh\":{\"origin\":\"A\"}}", "{\"mesh\":{\"state\":\"removed\",\"origin\":\"A\"}}",
     "{\"automaticDecisions\":null}", "{\"archiving\":true}", "{\"sharing\":false}", "{\"shareAllowAuto\":true}",
-    "{\"machineLogins\":[1]}", "{\"copies\":{\"formerly\":[\"old\"]}}",
+    "{\"profileMode\":\"console_only\"}", "{\"machineLogins\":[1]}", "{\"copies\":{\"formerly\":[\"old\"]}}",
   ]
   for patch in patches {
     ce_send(core, OR_ST, "overview-patch", "{\"set\":" + patch + "}")
@@ -154,6 +163,11 @@ test "station parts: patches, held readings, partial rows and rollback" {
   let (restored, _) = store::station_part_revisions(sql::Burst::new(db), OR_ST)
   ch_must(restored.keys().length() == 12, "all revisions restored")
   ch_must(pcs_int(core, "SELECT count(*) FROM station_part WHERE json_extract(row,'$.drive')=1") == 2, "hot row restored")
-  ch_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE json_extract(profiles,'$.p.name')='New'") == 2, "cold row restored")
+  for address in [OR_ST, "ws/ref"] {
+    match store::station_part_source(db, address, "profiles", profile=Some("p")) {
+      sql::SqlResult::Ok((Some(text), true)) => ch_must(base_codec::json_get(store::station_part_parsed(text), "name") is Some(base_codec::Json::Str("New")), "cold row restored " + address)
+      _ => ch_must(false, "cold row restored " + address)
+    }
+  }
   s.dispose()
 }

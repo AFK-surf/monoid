@@ -71,7 +71,7 @@ fn sab_profiles_patch(p : base_codec::Json) -> String {
 }
 
 fn sab_key() -> String {
-  "pion/1/en/accounts-v6"
+  "pion/1/en/accounts-v7"
 }
 
 fn sab_decorate(p : base_codec::Json) -> base_codec::Json {
@@ -87,7 +87,7 @@ fn sab_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : Stri
     ps.push(sab_profile(i, i, "ok"))
   }
   owf_whole(core, sab_fields(ps))
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   sab_must(owf_profile_rows(core) != "", "the profile rows kept")
   sab_must(sab_fits(core), "the overview fits, as a station's does")
   for r in 0..<3 {
@@ -110,8 +110,8 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
   if rows == "" {
     return
   }
-  let _ = views::rewrite_kept_profiles(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
-  let q = "SELECT rows, profiled FROM profile_row WHERE address = ? AND key = ?"
+  let _ = kept_profile_rows_made(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
+  let q = "SELECT " + pir_rows_of("profile_row") + ", profiled, meta FROM profile_row WHERE address = ? AND key = ?"
   let mine = match core.db.all(q, params=[base_codec::json_str(OR_ST), base_codec::json_str(sab_key())]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
     _ => panic("sse apply profiles bench: " + step + ": no profile row")
@@ -122,12 +122,25 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
   }
   sab_must(sql::col_text(mine, 0) == sql::col_text(theirs, 0), step + ": the accounts' rows byte for byte")
   sab_must(sql::col_text(mine, 1) == sql::col_text(theirs, 1), step + ": the accounts' rows' digest")
+  sab_must(sql::col_opt_text(mine, 2) == sql::col_opt_text(theirs, 2), step + ": profile metadata")
   sab_must(Some(sql::col_text(mine, 1)) == views::profile_rows_digest(sql::col_text(mine, 0)), step + ": the digest is of the rows' items")
 }
 
-/// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written).
+/// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written): the hot
+/// table's as kept, the profiles' as read (`ws/a`'s kept slim, its profiles of `station_profile`; `ws/ref`'s whole).
 fn sab_parts_text_same(db : sql::Sql, step : String) -> Unit {
-  for cold in [false, true] {
+  for col in ["profiles", "profiled"] {
+    let read = fn(address : String) -> (Option[String], Bool) {
+      match store::station_part_source(db, address, col) {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    let (mine, kept) = read("ws/a")
+    let (theirs, _) = read("ws/ref")
+    sab_must(kept && mine.is_some() && mine == theirs, step + ": " + col + " read byte for byte")
+  }
+  for cold in [false] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
     let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let rows = match db.all("SELECT " + cols.join(", ") + " FROM " + table + " WHERE address IN ('ws/a', 'ws/ref') ORDER BY address") {
@@ -168,6 +181,16 @@ fn sab_profile_row_write(s : String) -> Bool {
   s.starts_with("INSERT OR REPLACE INTO profile_row")
 }
 
+fn sab_slot_writes(sh : sqlite_shell::SqliteShell, start : Int, updates : Int, deletes : Int, whole : Int) -> Unit {
+  let end = sh.ran.length()
+  sab_must(pcs_asked(sh, start, end, "UPDATE station_profile ") == updates, "slot updates")
+  sab_must(pcs_asked(sh, start, end, "DELETE FROM station_profile ") == deletes, "slot deletes")
+  sab_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO station_profile ") == 0, "no slot replacement")
+  // A whole replay checks all 80 profiles of sab_station, even where SQLite writes none.
+  sab_must(pcs_asked(sh, start, end, "INSERT INTO station_profile ") == whole * 80, "slot inserts")
+  sab_must(pcs_asked(sh, start, end, store::sql_station_profile_put()) == whole * 80, "guarded slots")
+}
+
 /// `rounds` patches of one profile's quota each, timed one by one: each round's microseconds and what was asked of
 /// SQLite in all.
 fn sab_rounds(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[base_codec::Json], rounds : Int) -> (Array[Int64], Int, Int, Int, Int) {
@@ -177,12 +200,18 @@ fn sab_rounds(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[base
     let at = (r * 7 + 3) % 80
     ps[at] = sab_profile(at, 300 + r, "ok")
     let data = sab_profiles_patch(ps[at])
+    let patch_at = sh.ran.length()
     let t0 = clock_monotonic_us()
     owf_event(core, "overview-patch", data)
     times.push(clock_monotonic_us() - t0)
+    sab_slot_writes(sh, patch_at, 1, 0, 0)
   }
   let asked = sh.ran.length() - start
   (times, asked, sqc_count(sh, start, sab_update_part), sqc_count(sh, start, sab_update_profiles), sqc_count(sh, start, sab_profile_row_write))
+}
+
+fn sab_read_profiles(core : ClientCore) -> Unit {
+  let _ = pcb_ok(views::profile_station_parts(core.db, "ws", present::fm_served, lang="en", decorate=Some(sab_decorate), keep_rows=true))
 }
 
 test "sse apply profiles bench: one profile's quota of 80 a patch, 25 rounds" {
@@ -190,8 +219,13 @@ test "sse apply profiles bench: one profile's quota of 80 a patch, 25 rounds" {
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = sab_station(rt, sh, "sab-bench")
   let bytes = base_codec::json_stringify(base_codec::json_arr(ps)).length()
+  sab_read_profiles(core)
+  sab_must(owf_profile_rows(core) != "", "warm profile row")
   let rounds = 25
   let (times, asked, part_updates, profiles_updates, row_writes) = sab_rounds(core, sh, ps, rounds)
+  sab_must(owf_profile_rows(core) == "", "no stale profile row")
+  sab_read_profiles(core)
+  sab_must(owf_profile_rows(core) != "", "first read remade the row")
   sab_same_as_reference(core, "after the rounds")
   sab_must(sab_fits(core), "the overview still fits")
   let mut total = 0L
@@ -203,6 +237,6 @@ test "sse apply profiles bench: one profile's quota of 80 a patch, 25 rounds" {
     sab_median(times).to_string() + " total-us=" + total.to_string() + " statements=" + asked.to_string() + " update-station-part=" +
     part_updates.to_string() + " update-station-part-profiles=" + profiles_updates.to_string() + " profile-row-writes=" + row_writes.to_string(),
   )
-  sab_must(profiles_updates == rounds && row_writes == rounds, "each patch wrote the profiles' part and the accounts' rows")
+  sab_must(profiles_updates == rounds && row_writes == 0, "each patch wrote the profiles part alone")
   sh.dispose()
 }

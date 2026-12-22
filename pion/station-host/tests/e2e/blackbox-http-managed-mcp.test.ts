@@ -12,11 +12,17 @@ import type { AddressInfo } from "node:net";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Store } from "../../../../station/src/store/store.ts";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, promptsIn } from "./fault-replica-retire-harness.ts";
+
+const hasTestFilter = process.execArgv.some(
+  (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
+);
+let acrossStationsMcpRun: Promise<void> | null = null;
+after(async () => { await acrossStationsMcpRun?.catch(() => {}); });
 
 setupRetireHarness();
 
@@ -59,6 +65,7 @@ process.stdin.on("data", (d) => {
 `;
 
 test("blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads", { skip, timeout: 60000 }, async () => {
+  if (!hasTestFilter && !skip) startAcrossStationsMcp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -461,8 +468,12 @@ process.stdin.on("data", (d) => {
 });
 `;
 
-test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, list_changed, writes at once while a handshake waits, backoff to failed, agents' proposals by card, budgets and the unbound gate", { skip, timeout: 85000 }, async () => {
-  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+// Independent two-station MCP backoff case (waits 1+2+4+8 s): start lazily from the first test when unfiltered
+// (or on demand when filtered by --test-name-pattern) so its backoff timer overlaps cases 1 & 3.
+const startAcrossStationsMcp = (): Promise<void> =>
+  (acrossStationsMcpRun ??= (() => {
+    const run = (async () => {
+      const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const dir = fresh("mcp2");
   const script = join(dir, "server.js");
   writeFileSync(script, SECOND_SERVER);
@@ -702,6 +713,13 @@ test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, li
     await sa.stop();
     await sb.stop();
   }
+    })();
+    run.catch(() => {});
+    return run;
+  })());
+
+test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, list_changed, writes at once while a handshake waits, backoff to failed, agents' proposals by card, budgets and the unbound gate", { skip, timeout: 85000 }, async () => {
+  await startAcrossStationsMcp();
 });
 
 test("blackbox HTTP: a station in no workspace refuses its chats' calls of outside MCP tools, still listing them", { skip, timeout: 60000 }, async () => {
@@ -744,4 +762,4 @@ test("blackbox HTTP: a station in no workspace refuses its chats' calls of outsi
 
 /// What a refused outward call says (station/src/tools/mcp.ts `UNBOUND_REFUSAL`).
 const UNBOUND_REFUSAL =
-  "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it does not post to chats or Slack, call Slack, or start jobs. Nothing was sent. Stop here and do not retry: when the station is back in its workspace, the interrupted work resumes and you can post then.";
+  "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it cannot post to chats or Slack, call Slack, or start jobs. Nothing was sent. Ask a workspace owner or admin to re-add this station; once it rejoins, interrupted work resumes and you can post then.";

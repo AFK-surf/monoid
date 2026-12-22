@@ -25,17 +25,21 @@ fn cloud_origin(w : World, data : String) -> String {
   }
 }
 
-fn current_update_channel(w : World, data : String) -> String {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(j) => {
-        let ch = field(j, "updateChannel").trim()
-        if ch == "beta" || ch == "stable" { ch } else { "stable" }
-      }
-      Err(_) => "stable"
-    }
-    Err(_) => "stable"
+/// The channel config.json names, else the release's own (`<app>/CHANNEL`, as host_main's `Updates::channel` reads
+/// it), else stable.
+fn current_update_channel(w : World, data : String, app~ : String = "") -> String {
+  let set = match host_native::station_text(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) => field(j, "updateChannel"); Err(_) => "" }
+    Err(_) => ""
   }
+  if set == "beta" || set == "stable" { return set }
+  release_channel(w, app).unwrap_or("stable")
+}
+
+/// The channel the release in `app` came from (its CHANNEL), None where it names none.
+fn release_channel(w : World, app : String) -> Option[String] {
+  if app == "" { return None }
+  match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
 }
 
 fn current_station_version(w : World, data : String) -> String {
@@ -56,7 +60,7 @@ fn current_station_version(w : World, data : String) -> String {
 }
 
 // Trusted release signing keys (1:1 with pion/station-main/packages/station_cli/src/update_signed.pion).
-let BUILTIN_RELEASE_KEYS : Array[String] = [
+let BUILTIN_RELEASE_KEYS : ImmArray[String] = [
   "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
   "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
 ]
@@ -128,10 +132,10 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   }
 }
 
-fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Option[base_codec::Json] {
+fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken, app~ : String = "") -> Option[base_codec::Json] {
   let origin = cloud_origin(w, data)
   if origin == "" { return None }
-  let ch = current_update_channel(w, data)
+  let ch = current_update_channel(w, data, app=app)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
   let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000) {
     Ok(r) => r
@@ -256,20 +260,27 @@ fn apply_station_version_wait(
   }
 }
 
-fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
-  let to = field(args, "to").trim()
-  if to == "" {
-    return Err("to: a version list names in earlier")
+/// version.ts's `action`: left out, null or "" lists; anything but one of the four (another type, words with spaces
+/// around them) is refused.
+fn station_version_action(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "action") {
+    None | Some(Null) => Ok("list")
+    Some(Str(a)) if a == "" => Ok("list")
+    Some(Str(a)) if a == "list" || a == "update" || a == "back" || a == "wait" => Ok(a)
+    _ => Err("action: list, update, back or wait")
   }
-  Ok(to)
+}
+
+/// version.ts's `to`: a non-empty string, passed on as given (release.ts matches it exactly).
+fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "to") {
+    Some(Str(t)) if t != "" => Ok(t)
+    _ => Err("to: a version list names in earlier")
+  }
 }
 
 fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
-  let act = field(args, "action").trim()
-  let effective = if act == "" { "list" } else { act }
-  if effective != "list" && effective != "update" && effective != "back" && effective != "wait" {
-    return text_result("action: list, update, back or wait", true)
-  }
+  let effective = match station_version_action(args) { Ok(a) => a; Err(e) => return text_result(e, true) }
   if effective == "wait" {
     let clear = match base_codec::json_get(args, "clear") { Some(Bool(true)) => true; _ => false }
     let has_ov = has_release_override(app_dir)
@@ -313,8 +324,12 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     return text_result("release updates require the release launcher", true)
   }
   let ver = current_station_version(w, data)
-  let ch = current_update_channel(w, data)
-  let cached = read_cached_release(w, data)
+  let ch = current_update_channel(w, data, app=app_dir)
+  // (a release read from another channel's feed is no latest of this one)
+  let cached = match read_cached_release(w, data) {
+    Some(c) if field(c, "channel") != "" && field(c, "channel") != ch => None
+    other => other
+  }
   let latest_v = match cached {
     Some(c) => {
       let v = field(c, "version")
@@ -413,28 +428,38 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   }
 }
 
-// The catalog watcher replaces the file atomically. Reuse the parsed snapshot until its file identity changes.
-let COLD_CATALOG : Mutex[Array[(String,String,Option[base_codec::Json])]] = Mutex::new([])
+// The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept
+// under a lock other threads take) until its file identity changes.
+struct ColdCatalog {
+  data : String
+  stamp : String
+  models : Option[String]
+}
+
+let COLD_CATALOG : Mutex[Array[ColdCatalog]] = Mutex::new([])
 
 fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
   let stamp = match station_sys::stat_raw(data + "/model-catalog.json") { Some(s) => s; None => return None }
-  let saved = COLD_CATALOG.lock()
-  for entry in saved {
-    if entry.0 == data && entry.1 == stamp {
-      let models = entry.2
-      COLD_CATALOG.unlock()
-      return models
+  let mut cached : Option[Option[String]] = None
+  COLD_CATALOG.with_lock(fn(saved) {
+    for entry in saved {
+      if entry.data == data && entry.stamp == stamp { cached = Some(entry.models); break }
     }
+  })
+  match cached {
+    Some(Some(text)) => match base_codec::json_parse(text) { Ok(j) => return Some(j); Err(_) => () }
+    Some(None) => return None
+    None => ()
   }
-  COLD_CATALOG.unlock()
   let models = catalog_models_in(data)
   // A transient read failure must not hide an unchanged catalog forever.
   if models.is_none() { return None }
-  let next = COLD_CATALOG.lock()
-  // Keep the identity read before the file: a replacement during the read will invalidate it next time.
-  next.clear()
-  next.push((data,stamp,models))
-  COLD_CATALOG.unlock()
+  let text = match models { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+  COLD_CATALOG.with_lock(fn(next) {
+    // Keep the identity read before the file: a replacement during the read will invalidate it next time.
+    next.clear()
+    next.push(ColdCatalog::{ data: data, stamp: stamp, models: text })
+  })
   models
 }
 
@@ -781,9 +806,9 @@ fn run_catalog_and_feed_watcher(
   app : String = "",
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
-  let _ = fetch_release_feed(w, data, stop)
+  let _ = fetch_release_feed(w, data, stop, app=app)
   if host_runtime::cancelled(stop) { return }
-  let mut last_channel = current_update_channel(w, data)
+  let mut last_channel = current_update_channel(w, data, app=app)
   let notify_repriced = fn(keys : Array[String]) -> Unit {
     match box { Some(b) => if b.try_send(Request::CatalogRepriced(keys.join("\n"))) { wake() }; None => () }
   }
@@ -832,7 +857,7 @@ fn run_catalog_and_feed_watcher(
     }
     if host_runtime::cancelled(stop) { break }
     if batch.release {
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if feedback_offered(w, data, app) {
         submit_tell_fixed(box)
       }
@@ -851,7 +876,8 @@ fn run_catalog_and_feed_watcher(
     if maybe_refresh_model_servers_bg(w, stop, now_ms) {
       let _ = on_change.send(true)
     }
-    let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
+    // (its presence alone: a look a round, never an open and read of it)
+    let mcp_ready = station_sys::lstat_raw(data + "/run/mcp.json").is_some()
     let cloud_now = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(
       rig_watch,
@@ -880,10 +906,10 @@ fn run_catalog_and_feed_watcher(
     if pending_back.length() > 0 {
       pending_back = flush_pending_workspace_back(pending_back, box)
     }
-    let ch = current_update_channel(w, data)
+    let ch = current_update_channel(w, data, app=app)
     if ch != last_channel {
       last_channel = ch
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if host_runtime::cancelled(stop) { break }
       let _ = on_change.send(true)
     }
@@ -925,17 +951,13 @@ fn run_catalog_and_feed_watcher(
 fn catalog_context_caps(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
   let windows : Array[(String,base_codec::Json)] = []
   let seen : Map[String,Bool] = Map::new()
-  if catalog_models_in(data) is Some(models) {
-    for p in profiles {
-      for m in string_items(prop(p,"models")) {
-        if seen.contains(m) { continue }
-        seen.set(m,true)
-        if catalog_entry_for(models,m) is Some(entry) {
-          let cap = prop(entry,"context")
-          if cap is Num(n,_) && n > 0.0 { windows.push((m,cap)) }
-        }
-      }
+  let models = catalog_models_in(data)
+  for p in profiles {
+    for m in string_items(prop(p,"models")) {
+      if seen.contains(m) { continue }
+      seen.set(m,true)
+      if model_window(models,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
     }
   }
-  base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES)),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
+  base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES.to_array())),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
 }

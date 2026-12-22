@@ -37,7 +37,7 @@ fn owb_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : Stri
     ps.push(sab_profile(i, i, "ok"))
   }
   owf_whole(core, owb_fields(ps, 1))
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   sab_must(owf_profile_rows(core) != "", "the accounts' rows kept")
   ps[0] = sab_profile(0, 500, "ok")
   owf_whole(core, owb_fields(ps, 1))

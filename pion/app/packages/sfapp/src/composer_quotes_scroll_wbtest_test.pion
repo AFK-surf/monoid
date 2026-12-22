@@ -432,7 +432,7 @@ test "a quote waiting in the composer is concentric with it: its corner the comp
           }
         }
       }
-      let env_list : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+      let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
       let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=win_w, h=win_h, platform=platform, pointing=if platform == 2 { .Finger } else { .Mouse }, corners_held=!comma, env=env_list, loc="src/sfapp/composer_quotes_scroll_wbtest_test.pion:420:7-420:170@stillfail")
       t.run_for(ui::move_most_ms)
       if sf::comma_look_now() != comma {
@@ -524,7 +524,7 @@ test "a quote waiting in the composer is concentric with it: its corner the comp
           panic("\{at}: the composer's edge (drawn \{edge_at}) over the quote's ✕ (drawn \{x_at}): it cuts across it")
         }
       }
-      // (what is said of the composer and the quote in it: Comma's composer's own 20 off the default ladder the audit
+      // (what is said of the composer and the quote in it: Comma's composer's own 24 off the default ladder the audit
       // reads is the composer's, as on main, not what is in it)
       let faults = collections::arr_filter(t.audit(), fn(f) {
         f.contains("编号-1-") && !(comma && f.contains("(corner 20): something lies") && f.contains("not one of the ladder's"))
@@ -554,7 +554,7 @@ test "a picture waiting in the composer is concentric with it, in either look" {
         }
       }
     }
-    let env_list : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+    let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, pointing=.Finger, corners_held=!comma, env=env_list, loc="src/sfapp/composer_quotes_scroll_wbtest_test.pion:560:5-560:170@stillfail")
     t.run_for(ui::move_most_ms)
     let w = sfbase::writing(made(), "ws1/st1:s-c1")

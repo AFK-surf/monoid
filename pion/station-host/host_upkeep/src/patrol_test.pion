@@ -7,34 +7,41 @@ fn pt_assert(cond : Bool, msg : String) -> Unit {
 }
 
 // Calls of `name(` in the station's own sources (no tests), definitions left out: the files they are in.
-fn pt_callers(root : String, name : String) -> Array[String] {
+fn pt_callers(sources : Array[(String, String)], name : String) -> Array[String] {
   let out : Array[String] = []
-  pt_scan(root + "/pion/station-host", root, name, out)
+  for source in sources {
+    let (path, text) = source
+    if !text.contains(name + "(") { continue }
+    let calls = text.replace("fn " + name + "(", "").replace("::" + name + "(", " " + name + "(")
+    if calls.contains(" " + name + "(") || calls.contains("(" + name + "(") || calls.contains("{ " + name + "(") || calls.contains("." + name + "(") {
+      out.push(path)
+    }
+  }
   out
 }
 
-fn pt_scan(dir : String, root : String, name : String, out : Array[String]) -> Unit {
+fn pt_scan(dir : String, root : String, sources : Array[(String, String)]) -> Unit {
   for entry in station_sys::read_dir(dir).unwrap_or([]) {
     if entry == "tests" || entry == "target" || entry == "native" || entry.starts_with(".") { continue }
     let full = dir + "/" + entry
     match station_sys::lstat_raw(full) {
-      Some(st) if st.starts_with("dir|") => pt_scan(full, root, name, out)
+      Some(st) if st.starts_with("dir|") => pt_scan(full, root, sources)
       Some(st) if st.starts_with("file|") && entry.ends_with(".pion") && !entry.ends_with("_test.pion") => {
         let text = match station_sys::read_file_strict(full) { Ok(b) => b.to_string(); Err(_) => panic("read " + full) }
-        let calls = text.replace("fn " + name + "(", "").replace("::" + name + "(", " " + name + "(")
-        if calls.contains(" " + name + "(") || calls.contains("(" + name + "(") || calls.contains("{ " + name + "(") || calls.contains("." + name + "(") {
-          out.push(full.slice(root.length() + 1, full.length()))
-        }
+        sources.push((full.slice(root.length() + 1, full.length()), text))
       }
       _ => ()
     }
   }
 }
 
-test "each periodic step has one caller in the station, so none runs twice" {
+test "each periodic step has one caller in the station, so none runs twice" (w : World) {
+  station_sys::set_world(w)
   let root = sm_find_repo_root()
+  let sources : Array[(String, String)] = []
+  pt_scan(root + "/pion/station-host", root, sources)
   let one = fn(name : String, want : Array[String]) -> Unit {
-    let got = pt_callers(root, name)
+    let got = pt_callers(sources, name)
     let mut same = got.length() == want.length()
     for f in want { if !got.contains(f) { same = false } }
     let mut seen = ""

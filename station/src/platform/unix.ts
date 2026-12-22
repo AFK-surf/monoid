@@ -164,20 +164,23 @@ async function processIdentitySoon(pid: number): Promise<ProcessIdentity | null>
 }
 
 /// macOS's memory (host.memory) from what sysctl and vm_stat said; `swap` asked only when the rest is known.
-function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
+export function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
   const total = parseU64(totalText ?? "") ?? 0;
   if (vm !== null) {
     const after = vm.split("page size of ")[1];
     const page = after !== undefined ? parseU64(firstWord(after)) : null;
-    const anonymous = fieldOrNull(vm, "Anonymous pages");
+    // `vm_stat`'s "Pages free" already excludes "Pages speculative", while "File-backed pages"
+    // (`external_page_count`) includes speculative pages. Summing the disjoint reclaimable pools directly avoids
+    // double-counting Apple Silicon Metal/MLX wired shared buffers, which XNU counts in both "Anonymous pages"
+    // and "Pages wired down".
+    const free = fieldOrNull(vm, "Pages free");
+    const external = fieldOrNull(vm, "File-backed pages");
     const purgeable = fieldOrNull(vm, "Pages purgeable");
-    const wired = fieldOrNull(vm, "Pages wired down");
-    const compressed = fieldOrNull(vm, "Pages occupied by compressor");
-    if (total > 0 && page !== null && page > 0 && anonymous !== null && purgeable !== null && wired !== null && compressed !== null) {
-      const used = Math.max(anonymous - purgeable + wired + compressed, 0) * page;
+    if (total > 0 && page !== null && page > 0 && free !== null && external !== null && purgeable !== null) {
+      const avail = Math.min((free + external + purgeable) * page, total);
       const usedText = swap()?.split("used = ")[1]?.split("M")[0];
       const swapMb = usedText === undefined ? null : parseF64(usedText);
-      return { totalBytes: total, usedBytes: Math.min(used, total), swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
+      return { totalBytes: total, usedBytes: total - avail, swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
     }
   }
   return { totalBytes: total, usedBytes: 0, swapUsedBytes: null, known: false };
@@ -664,7 +667,7 @@ export const unix: Platform = {
     });
     return new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(path, () => {
+      server.listen(path, () => { // local-listen: a Unix socket at the path the caller gives
         server.off("error", reject);
         resolve({
           close() {
@@ -953,10 +956,12 @@ export const unix: Platform = {
         readFile("/proc/meminfo", "utf8"),
         readFile("/proc/pressure/memory", "utf8").catch(() => null),
       ]);
-      // Every field in kB, as /proc/meminfo writes them: compared as they are.
-      const available = fieldOrNull(info, "MemAvailable");
-      const total = fieldOrNull(info, "MemTotal");
-      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), total);
+      // `/proc/meminfo` fields are in KiB; convert available/total to bytes for `pressureOfAvailable`'s byte caps.
+      const availableKib = fieldOrNull(info, "MemAvailable");
+      const totalKib = fieldOrNull(info, "MemTotal");
+      const available = availableKib === null ? null : availableKib * 1024;
+      const total = totalKib === null ? null : totalKib * 1024;
+      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), totalKib);
       return worsePressure(worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total)), swapless);
     } catch {
       return null;

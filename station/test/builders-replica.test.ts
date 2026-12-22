@@ -5,7 +5,7 @@
 // station's reader on its own copy, the two compared as before.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -41,6 +41,7 @@ import { Exporter, nothingTold, readManifestSync } from "./reference/replica-exp
 import { HOME, ORIGIN, OTHER, attach, chat, emptyStoreDb, rowsOf, station } from "./replica-fakes.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = golden("builders-replica");
 
@@ -83,7 +84,7 @@ function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; 
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   // (MoonBit's reader, giving the goldens, has no `--version`)
@@ -3034,4 +3035,108 @@ test("W32 Stage B -> Stage A: head.json naming manifests, then an exporter writi
       }
     }
   }
+});
+
+test("--builder replica-carry --keep-open serves sequential requests and exits 0 on EOF; without --keep-open remains one-shot", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const src = station();
+  cleanupDirs.push(src.data);
+  const shellDir = join(src.data, "shell");
+
+  const runSession = async (keepOpen: boolean) => {
+    const args = ["--builder", "replica-carry", "--sep", sep, "--shell-dir", shellDir, ...(keepOpen ? ["--keep-open"] : [])];
+    const child = spawn(bins.pion, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    let exited = false;
+    const lines: string[] = [];
+    let onLine: (() => void) | null = null;
+    child.stdout!.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      while (true) {
+        const nl = stdout.indexOf("\n");
+        if (nl < 0) break;
+        lines.push(stdout.slice(0, nl));
+        stdout = stdout.slice(nl + 1);
+      }
+      onLine?.();
+    });
+    child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => { exited = true; resolve({ code, signal }); });
+    });
+    const ask = async (line: string) => {
+      const before = lines.length;
+      child.stdin!.write(`${line}\n`);
+      await new Promise<void>((resolve, reject) => {
+        let done = false;
+        const finish = (err?: Error) => {
+          if (done) return;
+          done = true;
+          onLine = null;
+          if (err) reject(err);
+          else resolve();
+        };
+        const check = () => {
+          if (lines.length > before) finish();
+        };
+        onLine = check;
+        void closed.then(
+          (res) => finish(new Error(`replica-carry exited before replying (code=${res.code}, signal=${res.signal}, stderr: ${stderr})`)),
+          (err) => finish(err instanceof Error ? err : new Error(String(err))),
+        );
+        check();
+      });
+      return JSON.parse(lines[before]!) as { answer?: unknown; error?: string };
+    };
+    const waitClose = () => closed;
+    try {
+      if (keepOpen) {
+        const previewLine = JSON.stringify({ op: "preview", dataDir: src.data, db: src.db, ws: HOME, home: true });
+        const r1 = await ask(previewLine);
+        assert.equal(exited, false, "keep-open worker must stay alive after first reply");
+        assert.equal(r1.error, undefined);
+        assert.ok(r1.answer && typeof r1.answer === "object");
+
+        const r2 = await ask(JSON.stringify({ op: "nope", dataDir: src.data }));
+        assert.equal(exited, false, "keep-open worker must stay alive after structured error");
+        assert.equal(r2.error, "no such ask");
+
+        const r3 = await ask("{bad json");
+        assert.equal(exited, false, "keep-open worker must stay alive after malformed JSON");
+        assert.equal(typeof r3.error, "string");
+
+        const r4 = await ask(previewLine);
+        assert.deepEqual(r4, r1);
+        assert.equal(exited, false, "keep-open worker must stay alive until stdin EOF");
+
+        // Unterminated trailing fragment at EOF must exit 0 quietly with no extra reply.
+        child.stdin!.end('{"op":"preview"}');
+        const done = await waitClose();
+        assert.equal(done.code, 0, `expected exit 0 on EOF (stderr: ${stderr})`);
+        assert.equal(done.signal, null);
+        assert.equal(lines.length, 4);
+        assert.equal(stdout, "");
+      } else {
+        const previewLine = JSON.stringify({ op: "preview", dataDir: src.data, db: src.db, ws: HOME, home: true });
+        const r1 = await ask(previewLine);
+        assert.equal(r1.error, undefined);
+        assert.ok(r1.answer && typeof r1.answer === "object");
+        const done = await waitClose();
+        assert.equal(done.code, 0, `one-shot worker must exit 0 after first reply (stderr: ${stderr})`);
+        assert.equal(done.signal, null);
+        assert.equal(lines.length, 1);
+      }
+    } finally {
+      if (!exited) {
+        child.kill("SIGKILL");
+        await closed.catch(() => {});
+      }
+    }
+  };
+
+  await runSession(true);
+  await runSession(false);
 });

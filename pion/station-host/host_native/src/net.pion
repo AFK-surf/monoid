@@ -17,6 +17,20 @@ extern "C" fn host_lookup_all(host : Ptr, out : Ptr, cap : Int) -> Int
 extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int) -> Int
 extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
 
+extern "C" fn host_env_ca_pem(out_len : Ptr) -> Ptr
+
+pub fn env_ca_pem() -> Result[Option[String], String] {
+  let length = ptr_alloc(4L)
+  let pem = host_env_ca_pem(length)
+  let n = ptr_read_i32(length, 0L)
+  ptr_free(length)
+  if n < 0 { return Err("the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read") }
+  if ptr_is_null(pem) { return Ok(None) }
+  let text = bytes_from_ptr(pem, n).to_string()
+  ptr_free(pem)
+  Ok(Some(text))
+}
+
 fn handle(id : Int64, what : String) -> Result[Int64, String] {
   if id < 0L { Err(what) } else { Ok(id) }
 }

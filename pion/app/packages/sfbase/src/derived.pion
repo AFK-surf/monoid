@@ -3,7 +3,7 @@ import "collections"
 import "sf"
 import "signals"
 
-// What the pages work out of the core's topics, worked out once: alien-signals' computed (mbui/signals, its
+// What the pages work out of the core's topics, worked out once: alien-signals' computed (Invar's signals, its
 //), following the core's changes from the core on. Each subscription's changes are a signal the core
 // client sets as the core's message for it comes, and as it ends (src/core client.mbt Sub.changes); a topic read
 // (Source.topic) reads it, so what a computed reads of a topic it follows, wherever it reads it (in a computed it reads
@@ -377,8 +377,8 @@ fn SourceKept::forget[T](self : SourceKept[T], key : String) -> Unit {
 
 ///|
 /// Those nothing follows let go: what the frames' watch read as the window was last built, or as this one is, is
-/// followed by it till it reads anew without it (mbui/signals' Watch::read); a part kept as it was drawn, which reads it
-/// no more each frame, holds it (mbui's Ctx::kept_part); a computed that read it, as long as it is itself kept.
+/// followed by it till it reads anew without it (Invar's signals' Watch::read); a part kept as it was drawn, which reads it
+/// no more each frame, holds it (Invar's Ctx::kept_part); a computed that read it, as long as it is itself kept.
 fn SourceKept::sweep[T](self : SourceKept[T]) -> Unit {
   let gone : Array[(String, SourceKeptOne[T])] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {

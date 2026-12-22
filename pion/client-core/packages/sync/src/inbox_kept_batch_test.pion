@@ -190,6 +190,16 @@ fn ikb_count(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int 
   n
 }
 
+/// `ikb_count` of a lookup as either way reads it: of the records alone (`store`), or beside the states kept of them
+/// where `chat_row` stands (`views::sql_marks_kept_by_*`).
+fn ikb_count_by(s : sqlite_shell::SqliteShell, from : Int, by : String) -> Int {
+  match by {
+    "keys" => ikb_count(s, from, store::sql_chats_by_keys()) + ikb_count(s, from, views::sql_marks_kept_by_keys())
+    "threads" => ikb_count(s, from, store::sql_chats_by_threads()) + ikb_count(s, from, views::sql_marks_kept_by_threads())
+    _ => ikb_count(s, from, store::sql_chats_by_sessions()) + ikb_count(s, from, views::sql_marks_kept_by_sessions())
+  }
+}
+
 test "marks_kept_read_items asks as many statements for 50 kept chats as for 5, none of them one row's" {
   let rt = effect::Runtime::new()
   let counts : Array[Int] = []
@@ -203,8 +213,8 @@ test "marks_kept_read_items asks as many statements for 50 kept chats as for 5, 
     let got = ikb_many(core, entries)
     let asked = s.ran.length() - from
     ikb_must(got.length() == n - n / 4, "each found but the missing: " + got.length().to_string())
-    ikb_must(ikb_count(s, from, store::sql_chats_by_keys()) == 1 && ikb_count(s, from, store::sql_chats_by_threads()) == 1, "one statement by key, one by thread")
-    ikb_must(ikb_count(s, from, store::sql_chats_by_sessions()) == 1 && ikb_count(s, from, store::sql_moved_has_any()) == 1, "one by session, one asking whether anything moved")
+    ikb_must(ikb_count_by(s, from, "keys") == 1 && ikb_count_by(s, from, "threads") == 1, "one statement by key, one by thread")
+    ikb_must(ikb_count_by(s, from, "sessions") == 1 && ikb_count(s, from, store::sql_moved_has_any()) == 1, "one by session, one asking whether anything moved")
     ikb_must(ikb_count(s, from, store::sql_chat_by_key()) == 0 && ikb_count(s, from, store::sql_chat_by_thread()) == 0 && ikb_count(s, from, store::sql_chat_by_session()) == 0, "no one-row read")
     ikb_must(ikb_count(s, from, "FROM moved WHERE station = ?") == 0 && ikb_count(s, from, "WITH RECURSIVE") == 0, "no move followed where none is")
     counts.push(asked)
@@ -250,7 +260,7 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   match core.own_workspace_marks(summary=false) { Ok(_) => (); Err(e) => panic(e) }
   let from_unrelated = s.ran.length()
   ikb_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)), "an unrelated write or marks made again of the same names keep it")
-  ikb_must(ikb_count(s, from_unrelated, store::sql_chats_by_keys()) == 0, "nothing read again")
+  ikb_must(ikb_count_by(s, from_unrelated, "keys") == 0, "nothing read again")
   let moves : Array[(String, () -> Unit, String)] = [
     ("a chat renamed", fn() { ikb_chat(core, 1, "c1", "c1", 11, 1.0, extra=",\"title\":\"Renamed\"") }, "Renamed"),
     ("a chat archived", fn() { ikb_chat(core, 1, "x2", "s2", 12, 2.0, extra=",\"archived\":true") }, "-x2"),
@@ -312,7 +322,7 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   let from_ro = s.ran.length()
   let _ = core.inbox_kept_items(OPS_WS, state2)
   let _ = core.inbox_kept_items(OPS_WS, state2)
-  ikb_must(ikb_count(s, from_ro, store::sql_chats_by_keys()) == 2, "read-only: read each time")
+  ikb_must(ikb_count_by(s, from_ro, "keys") == 2, "read-only: read each time")
   core.db.set_read_only(false)
   // (nothing kept: none, and nothing held)
   ikb_must(core.inbox_kept_items(OPS_WS, inbox_empty()).length() == 0 && !core.inbox_memo.kept.contains(OPS_WS), "none kept, none held")
@@ -478,4 +488,80 @@ test "the statements read many by key, thread, session and id, and whether anyth
   ikb_must(p4.contains("USING PRIMARY KEY") || p4.contains("sqlite_autoindex_chat_1"), "a scope's rows: " + p4)
   let p5 = ikb_plan(core, store::sql_moved_has_any(), [])
   ikb_must(p5.contains("SEARCH moved USING PRIMARY KEY"), "whether anything moved: " + p5)
+  let edges = ikb_plan(core, store::sql_moved_edges(), [pairs_s])
+  ikb_must(edges.contains("SEARCH m USING PRIMARY KEY") && !edges.contains("SCAN m "), "both hops use the primary key: " + edges)
+  let threads = ikb_plan(core, store::sql_moved_threads_many(), [pairs_th])
+  ikb_must(threads.contains("SEARCH moved USING PRIMARY KEY"), "move by source station: " + threads)
+}
+
+test "kept moves: cold routes and destination rows take a fixed number of statements" {
+  for n in [4, 100] {
+    let (core, s) = ikb_open(effect::Runtime::new())
+    let keys : Array[String] = [ikb_key(1, "loop"), ikb_key(1, "absent"), ikb_key(1, "thread:9999")]
+    let edge = fn(a : Int, b : Int, name : String, thread : Int, there : Int) -> Unit {
+      ikb_run(core, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, ?, ?, ?, NULLIF(?, 0), 123, 1)", [
+        base_codec::json_str(pcs_address(a)), base_codec::json_str(name), base_codec::json_str(pcs_address(b)),
+        base_codec::json_int(thread), base_codec::json_int(there),
+      ])
+    }
+    edge(1, 2, "loop", 700, 701)
+    edge(2, 1, "loop", 701, 700)
+    for i in 0..<n {
+      let name = "old-" + i.to_string()
+      keys.push(ikb_key(1, if i % 2 == 0 { "thread:" + (100 + i).to_string() } else { name }))
+      edge(1, 3, name, 100 + i, 300 + i)
+      edge(3, 2, name, 300 + i, if i % 2 == 0 { 500 + i } else { 0 })
+      // A thread selects a row with a different session. The other rows require an id or a session.
+      let id = if i % 4 == 1 { name } else { "dest-" + i.to_string() }
+      ikb_chat(core, 2, id, if i % 4 == 3 { name } else { id }, 500 + i, i.to_double())
+    }
+    let entries = ikb_entries(keys)
+    let start = s.ran.length()
+    let cold = ikb_many(core, entries)
+    ikb_must(cold.length() == n, "two hops, no cycle: " + cold.length().to_string())
+    ikb_must(ikb_count(s, start, store::sql_moved_edges()) == 1 && ikb_count(s, start, store::sql_moved_threads_many()) == 1, "one route query and one thread query")
+    for by in ["keys", "threads", "sessions"] {
+      ikb_must(ikb_count_by(s, start, by) == 2, "one source and one destination batch: " + by)
+    }
+    for stmt in [store::sql_moved_get(), store::sql_moved_by_thread(), store::sql_chat_by_thread(), store::sql_chat_by_key(), store::sql_chat_by_session()] {
+      ikb_must(ikb_count(s, start, stmt) == 0, "no individual reads: " + stmt)
+    }
+    let hot = s.ran.length()
+    ikb_must(store::get_moved(core.db, pcs_address(1), "absent") is sql::SqlResult::Ok(None), "negative cache")
+    ikb_must(store::get_moved_session_by_thread(core.db, pcs_address(1), 9999) is sql::SqlResult::Ok(None), "missing thread")
+    match store::get_moved(core.db, pcs_address(3), "old-0") {
+      sql::SqlResult::Ok(Some(m)) => ikb_must(m.came && m.at == Some(123L) && m.thread == Some(300) && m.there == Some(500), "all fields")
+      _ => panic("missing middle hop")
+    }
+    ikb_must(store::get_moved(core.db, pcs_address(2), "old-0") is sql::SqlResult::Ok(None), "terminal miss")
+    ikb_must(s.ran.length() == hot, "the scalar reader shares all hits and misses")
+    ikb_must(ikb_many(core, entries).join("\n") == cold.join("\n") && ikb_count(s, hot, store::sql_moved_edges()) == 0 && ikb_count(s, hot, store::sql_moved_threads_many()) == 0, "warm routes")
+    core.db.set_read_only(true)
+    ikb_must(ikb_each(core, entries).join("\n") == cold.join("\n"), "same bytes and order as independent single reads")
+    let ro = s.ran.length()
+    ikb_must(ikb_many(core, entries).join("\n") == cold.join("\n") && ikb_many(core, entries).join("\n") == cold.join("\n") && ikb_count(s, ro, store::sql_moved_edges()) == 2, "read-only batches do not cache")
+    core.db.set_read_only(false)
+    // Start the next batch with just the first edge and part of a cycle in the cache.
+    let _ = store::get_moved(core.db, pcs_address(1), "old-0")
+    let _ = store::get_moved(core.db, pcs_address(1), "loop")
+    ikb_must(ikb_many(core, entries).join("\n") == cold.join("\n"), "cached prefixes")
+    edge(1, 2, "absent", 9999, 500)
+    ikb_must(ikb_many(core, entries).length() == n + 2, "a write invalidates both negative entries")
+    s.dispose()
+  }
+}
+
+test "kept moves: a failed route query falls back to individual reads and keeps no view" {
+  let (core, _, traffic) = marks_flow(effect::Runtime::new())
+  marks_card_row(core, 1)
+  let _ = marks_wait(core, false)
+  for stmt in [store::sql_moved_edges(), store::sql_moved_threads_many()] {
+    ikb_run(core, "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there) VALUES (?, 'gone', ?, 2, 1)", [base_codec::json_str(ch_st("st2")), base_codec::json_str(ch_st("st1"))])
+    let state = ikb_state(["chat:" + ch_st("st2") + "/thread:2"])
+    traffic.fail_once = stmt
+    let got = core.inbox_kept_items(CH_WS, state)
+    ikb_must(traffic.fail_once == "" && got.length() == 1 && !core.inbox_memo.kept.contains(CH_WS), "fallback: " + stmt)
+    let again = core.inbox_kept_items(CH_WS, state)
+    ikb_must(ikb_items_text(got) == ikb_items_text(again) && core.inbox_memo.kept.contains(CH_WS), "retry after failure")
+  }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { linkSaid, sharedOf, takeShare } from "../web/src/mbui/share.ts";
+import { linkSaid, sharedOf, takeShare } from "../web/src/app/share.ts";
 
 const q = (p: Record<string, string>) => `?${new URLSearchParams(p)}`;
 

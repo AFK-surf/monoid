@@ -49,7 +49,7 @@ pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> 
     |> ignore
     sf::card_presses_node(card, fn() { on_press(.Opened) }, opens)
     // (its mark and its words together on the card's middle, the mark on their first line's middle, never on the middle
-    // of both: apps/mbui/AGENTS.md, a mark beside a block of lines)
+    // of both: the MoonBit app's AGENTS.md, a mark beside a block of lines)
     let held = card.box(fn(row) {
       row.row(.Is(true), loc="src/sfbase/composer_waiting_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfbase/composer_waiting_node.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfbase/composer_waiting_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/composer_waiting_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/composer_waiting_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/composer_waiting_node.pion@stillfail")
@@ -93,7 +93,7 @@ pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> 
 
 ///|
 /// A file's card waiting in the composer as a node (card_box's with card_waiting's, its corner the node's own: what
-/// waits in the composer is round as composer_inner says): a row 56 high, 236 at most, its mark and words 16 in, 8
+/// waits in the composer is round as composer_inner says): a row at least 56 high, 236 at most, its mark and words 16 in, 8
 /// apart, on their middle.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: card_waiting_node

@@ -10,7 +10,7 @@ let SYNC_OFFLINE_COOLDOWN_MS : Int64 = 30000L
 // The requests stations send each other only to keep what they hold level, asked again on their own timers: what alone
 // waits out `SYNC_OFFLINE_COOLDOWN_MS` after a dial to its station timed out (peer.ts `BACKGROUND_SYNC_METHODS`, the
 // same list). Never a request a person or a task waits on, nor one with a retry gate of its own.
-let BACKGROUND_SYNC_METHODS : Array[String] = [
+let BACKGROUND_SYNC_METHODS : ImmArray[String] = [
   "wsRecords.digest", "wsRecords.get", "wsRecords.put",
   "stationMarks.get", "stationMarks.put",
   "ways.get", "ways.put",

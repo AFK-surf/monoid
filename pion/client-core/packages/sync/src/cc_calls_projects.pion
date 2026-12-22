@@ -141,11 +141,11 @@ fn ClientCore::projects_ask_k(
 }
 
 /// `pickOnlineStations`: the workspace's stations a write may go to, `preferred` alone where named.
-fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[String], tried : Array[String] = []) -> Result[Array[String], protocol::CoreError] {
+fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[String], tried : Array[String] = [], personal : Bool = false) -> Result[Array[String], protocol::CoreError] {
   if !self.choose_ws_held(ws) {
     return Err(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   let role = match self.choose_workspace(ws) {
@@ -162,9 +162,15 @@ fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[
     let id = match projects_text(st, "id") { Some(id) => id; None => continue }
     let addr = ws + "/" + id
     if (named != "" && named != addr) || tried.contains(addr) { continue }
+    // (a station whose permissions still wait after a boundary is not written to: refused where named, else passed by)
+    if self.station_confirm_pending(addr) {
+      if named != "" { return Err(ClientCore::pending_confirm_err()) }
+      continue
+    }
     if !self.projects_reached(addr) { continue }
     let mode = projects_text(st, "mode").unwrap_or("")
-    if mode == "tasks" || mode == "rig" || self.projects_enabled(addr) != Some(true) {
+    let supported = if personal { self.folders_enabled(addr) } else { self.projects_enabled(addr) == Some(true) }
+    if mode == "tasks" || mode == "rig" || !supported {
       if named != "" { return Err(no_station) }
       continue
     }
@@ -217,7 +223,7 @@ fn ClientCore::projects_ask_step(self : ClientCore, a : ProjectsAsk) -> Unit {
     }
     _ => ()
   }
-  let candidates = match self.projects_pick(a.ws, a.preferred, tried=a.tried) {
+  let candidates = match self.projects_pick(a.ws, a.preferred, tried=a.tried, personal=a.path == "/folders/organize-plan") {
     Ok(c) => c
     Err(e) => {
       (a.k)(Err(e))

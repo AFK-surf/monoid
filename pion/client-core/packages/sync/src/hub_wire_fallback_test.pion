@@ -64,8 +64,8 @@ test "hub wire fallback: a GET in flight when the Hub kicks the client falls bac
 }
 
 /// A wrapping that says what its P2P link was told (`mesh_on_demand`) and holds the `/events` streams opened on it.
-fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> HubWrappedStation {
-  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> Transport {
+  Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
@@ -254,7 +254,7 @@ test "hub wire fallback: another stream's RST failing after the remote end keeps
 /// socket is up and answers each probe while `pongs`.
 struct FbRig {
   h : FakeHub
-  station : HubWrappedStation
+  station : Transport
   // why the Hub handed each `/events` stream to the P2P link (`HUB_FALLBACK_HEADER`), and each one's end to give
   codes : Array[String]
   p2p : Array[effect::Deferred[Unit]]
@@ -276,7 +276,7 @@ fn FbRig::new(tell : (Array[(String, String)], String) -> Unit = fn(_, _) {}) ->
   let p2p : Array[effect::Deferred[Unit]] = []
   let heads = [true]
   let p2p_heads : Array[(Array[(String, String)]) -> Unit] = []
-  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
@@ -585,7 +585,7 @@ test "hub return: the backoff's waits" {
 /// path, `ends`: how it ended), on a FakeHub whose socket served once and is gone, its next dials refused.
 struct GrRig {
   h : FakeHub
-  station : HubWrappedStation
+  station : Transport
   dials : Array[String]
   ends : Array[effect::Exit[HttpReply]]
 }
@@ -605,7 +605,7 @@ fn GrRig::new() -> GrRig {
     },
     stream_k: h.station.mesh_transport.stream_k,
   }
-  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     tr, streams_over(tr), h.station.mesh_events)
   let warm : Array[effect::Exit[HttpReply]] = []

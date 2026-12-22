@@ -128,7 +128,7 @@ test "a notice the core says to show: taken, then shown once in the system, as t
   t.frame()
   if !(named(calls, "notice.claim").length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:140") }
   if !(sys.shown.length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:141") }
-  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till mbui#25)
+  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -165,7 +165,7 @@ test "tapped, the notice's chat opens over Home at its message, which flashes; i
   t.run_for(ui::move_most_ms)
   if !(notice_drawer_open.v is Option::None) { panic("assertion failed at notices_wbtest.mbt:170: notice drawer did not close on back") }
   if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at notices_wbtest.mbt:171") }
-  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till mbui#25 declares its end)
+  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -354,7 +354,7 @@ test "a notice gone to lights a full-width band across the list behind its pill"
 test "with motion reduced, a message gone to is lit whole for its flash's time, then not: no fade" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let t = notify_core(calls, sys, env=[("MBUI_REDUCE_MOTION", "1")])
+  let t = notify_core(calls, sys, env=[("INVAR_REDUCE_MOTION", "1")])
   sys.opened.set("/o/ws1/st1/s-c2?message=2\n2")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -389,7 +389,7 @@ test "the system told what it allows; asked once when it never was, with notific
   t.app_state(true, true)
   if !(named(calls, "notify.permission").length() == 3) { panic("assert_eq failed at notices_wbtest.mbt:392") }
   if !(sys.asks == 1) { panic("assert_eq failed at notices_wbtest.mbt:393") }
-  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till mbui#25)
+  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -568,7 +568,7 @@ test "settings: notifications switched off on 通知's page, the core keeps it; 
   if !(sfbase::app.toast.get().words == "在系统设置里允许 still.fail 发通知") { panic("assert_eq failed at notices_wbtest.mbt:574") }
   let told = named(calls, "notify.permission")
   if !(told[told.length() - 1].params.stringify().contains("\"denied\"")) { panic("assertion failed at notices_wbtest.mbt:576: expected true") }
-  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till mbui#25 declares its end)
+  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till Invar declares a spring's end)
 }
 
 ///|

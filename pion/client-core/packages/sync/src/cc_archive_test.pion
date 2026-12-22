@@ -177,7 +177,7 @@ test "archive review: language and device offset invalidate the retained first r
   db.ran.clear()
   core.set_utc_offset(60)
   let _ = archive_test_value(core, 3, ws=OPS_WS)
-  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "offset change discards the active projection before the flush")
+  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 AND coalesce(led, 0) = 0 ORDER BY"), "offset change discards the active projection before the flush")
 }
 
 test "hidden heavy views mark their first frame dirty without arming repeated flushes" {
@@ -209,7 +209,7 @@ test "hidden heavy views mark their first frame dirty without arming repeated fl
     db.ran.clear()
     rt.advance(50)
     let _ = rt.run_ready()
-    archive_test_assert(!db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "a hidden invalidation reads no archived rows")
+    archive_test_assert(!db.ran.join("\n").contains("archived_mark = 1 AND coalesce(led, 0) = 0 ORDER BY"), "a hidden invalidation reads no archived rows")
   }
   let _ = core.drain_pending_wire_events()
   ss_unsub(core, 2)
@@ -217,7 +217,7 @@ test "hidden heavy views mark their first frame dirty without arming repeated fl
   let _ = ch_ok(core, 4, "client.focus", "{\"visible\":true}")
   let frames = ops_frames(core)
   archive_test_assert(frame_of(frames, 2).is_none(), "the dropped subscriber stays idle on release")
-  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "the remaining subscriber reads the latest value")
+  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 AND coalesce(led, 0) = 0 ORDER BY"), "the remaining subscriber reads the latest value")
   let _ = archive_test_value(core, 5, ws=OPS_WS)
   archive_test_assert(core.view_refresh.wake.is_none(), "resubscription reads in its own turn")
 }

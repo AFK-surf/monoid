@@ -51,6 +51,9 @@ pub struct ServicePage {
   pub mut asked : Int
   pub mut shown_path : String
   pub mut logged_path : String
+  pub find_open : signals::Signal[Bool]
+  pub find_field : ui::Field
+  pub zoom : signals::Signal[Double]
   pub address : ui::Field
   pub link : PageLink
   pub view : motion::Zoom
@@ -59,6 +62,20 @@ pub struct ServicePage {
   pub mut hold : Option[StageHold]
   pub mut name : String
   pub mut session : String
+  // whether its job was up as it was last drawn, and how often it had been started again then (-1: not drawn yet)
+  pub mut up : Bool
+  pub mut restarts : Int
+  // which run of its service it is of, counted here (service_run_over); the account it was opened for (its
+  // workspace's owner then, "" not known), and whether it was closed as that ended (service_pages_revoke), read so what
+  // draws it says so
+  mut run : Int
+  pub owner : String
+  pub closed : signals::Signal[Bool]
+  // how many nodes hold it now, and whether it is let go of as the last goes (service_left)
+  mut held : Int
+  mut leaving : Bool
+  // the page asked for that got no answer: its path, and why ("": its port there did not answer)
+  pub unanswered : signals::Signal[Option[(String, String)]]
   pub marks : PageMarks
   pub custom_w : ui::Field
   pub custom_h : ui::Field
@@ -140,6 +157,15 @@ pub fn service_page_for(station : String, job : String, prefs? : Option[codec::J
   let key = service_key(station, job)
   match collections::ordered_map_get_mapkey(service_pages, key) {
     Some(p) => p
+    Option::None if service_kept_take(key) is Some(p) => {
+      service_pages.set(key, p)
+      // (what it asked for as it was closed got no answer since: asked again)
+      if p.unanswered.untracked() is Some(_) {
+        p.unanswered.set(Option::None)
+        match p.site { Some(v) => v.reload(); Option::None => () }
+      }
+      p
+    }
     Option::None => {
       let p : ServicePage = ServicePage::{
         station: station,
@@ -160,6 +186,9 @@ pub fn service_page_for(station : String, job : String, prefs? : Option[codec::J
         asked: 0,
         shown_path: "",
         logged_path: "",
+        find_open: signals::signal(false),
+        find_field: ui::Field::new(),
+        zoom: signals::signal(1.0),
         address: ui::Field::new(),
         link: page_link_new(),
         view: stage_zoom(),
@@ -168,6 +197,14 @@ pub fn service_page_for(station : String, job : String, prefs? : Option[codec::J
         hold: Option::None,
         name: "",
         session: "",
+        up: false,
+        restarts: -1,
+        run: 0,
+        owner: workspace_explicit_owner_of(settings::workspace_of(station)).unwrap_or(""),
+        closed: signals::signal(false, same=fn(a, b) { a == b }),
+        held: 0,
+        leaving: false,
+        unanswered: signals::signal(Option::None, same=fn(a, b) { a == b }),
         marks: page_marks_new(),
         custom_w: ui::Field::new(),
         custom_h: ui::Field::new(),
@@ -187,16 +224,12 @@ pub fn service_page_held(n : view::View, src : Source, station : String, job : S
 
   let key = service_key(station, job)
   let p = service_page_for(station, job, prefs=prefs)
-  service_held.set(key, collections::ordered_map_get_mapkey(service_held, key).unwrap_or(0) + 1)
+  p.held += 1
   n.owns(fn() {
-    let left = collections::ordered_map_get_mapkey(service_held, key).unwrap_or(1) - 1
-    if left > 0 {
-      service_held.set(key, left)
-    } else {
-      service_held.remove(key)
-      if collections::ordered_map_contains_mapkey(service_left_waiting, key) {
-        service_left(src, station, job)
-      }
+    p.held -= 1
+    // (one closed under it, revoked, is no longer the page of that name: another's now, never let go of by it)
+    if p.held <= 0 && p.leaving && service_is(key, p) {
+      service_left(src, station, job)
     }
   })
   |> ignore
@@ -207,46 +240,115 @@ pub fn service_page_held(n : view::View, src : Source, station : String, job : S
 /// The page of `station`'s `job` asked for again before the last node holding it went: not let go of as it goes
 /// (service_left's wait called off).
 pub fn service_left_called_off(station : String, job : String) -> Unit {
-  service_left_waiting.remove(service_key(station, job))
+  match service_pages.get(service_key(station, job)) {
+    Some(p) => p.leaving = false
+    None => ()
+  }
 }
 
 ///|
-/// How many nodes hold each page (by its service_key), while they live.
-// kept across runs: put back by service_pages_reset
-// moved to 00_init_order.pion: service_held
-
-///|
-/// The pages let go of while a node held them (service_left), let go of as the last goes.
-// kept across runs: put back by service_pages_reset
-// moved to 00_init_order.pion: service_left_waiting
+/// Whether `p` is the page open under `key` now.
+fn service_is(key : String, p : ServicePage) -> Bool {
+  match service_pages.get(key) {
+    Some(now) => physical_equal(now, p)
+    None => false
+  }
+}
 
 ///|
 /// Its page gone: its view closed, what it asked of the station stopped.
 pub fn service_left(src : Source, station : String, job : String) -> Unit {
   let key = service_key(station, job)
   // (still drawn by a node, a page on its way out or a tab's page the stack handed over: let go of as the last goes)
-  if collections::ordered_map_get_mapkey(service_held, key).unwrap_or(0) > 0 {
-    service_left_waiting.set(key, true)
-    return
+  match service_pages.get(key) {
+    Some(p) => {
+      p.leaving = p.held > 0
+      if p.leaving {
+        return
+      }
+    }
+    None => ()
   }
-  service_left_waiting.remove(key)
   let closed = collections::opt_map(viz_sides.get(key), fn(s) { s.origin })
   viz_sides.remove(key)
   if closed is Some(origin) { viz_prune_origin(origin) }
   match collections::ordered_map_get_mapkey(service_pages, key) {
     Some(p) => {
-      match p.site {
-        Some(v) => v.close()
-        Option::None => ()
+      if p.find_open.untracked() {
+        p.find_open.set(false)
+        p.find_field.let_go()
+        match p.site { Some(v) => v.clear_find(); Option::None => () }
       }
-      page_link_drop(src, p.link)
-      { let it = (p.calls).iter2(); while true { match (it.next)() { Some((_, id)) => {
-        (src.cancel)(id)
-      }, None => break } } }
+      if service_keeps(key, p) {
+        service_pages.remove(key)
+        service_keep(src, key, p)
+        return
+      }
+      service_page_close(src, p)
       service_pages.remove(key)
       service_files.remove(key)
     }
     Option::None => ()
+  }
+}
+
+///|
+/// Page `p`'s view closed, what it asked of its station stopped.
+fn service_page_close(src : Source, p : ServicePage) -> Unit {
+  match p.site {
+    Some(v) => {
+      p.zoom.set(1.0)
+      v.close()
+    }
+    Option::None => ()
+  }
+  page_link_drop(src, p.link)
+  let it = (p.calls).iter2()
+  while true {
+    match (it.next)() {
+      Some((_, id)) => (src.cancel)(id)
+      None => break
+    }
+  }
+}
+
+///|
+/// Where the page of `station`'s `job` opens (a link that names a path of it): its view made there, or one made or kept
+/// already sent there; the root says no place, so a page there already stays where it is.
+pub fn service_opens_at(station : String, job : String, path : String) -> Unit {
+  if path == "" || path == "/" {
+    return
+  }
+  let key = service_key(station, job)
+  let p = match service_pages.get(key) {
+    Some(p) => Some(p)
+    None => match service_kept.get(key) { Some(k) => Some(k.page); None => None }
+  }
+  match p {
+    Some(p) if p.site is Some(v) => v.load(path)
+    _ => service_starts.set(key, path)
+  }
+}
+
+///|
+/// The path each page not made yet opens at, by its service_key (service_opens_at).
+// monoid-process-global: a link's path between its press and its page, whichever window makes it; put back by
+// service_pages_reset
+let service_starts : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+///|
+/// A path as an address without its fragment.
+fn path_asked(path : String) -> String {
+  no_fragment(path)
+}
+
+///|
+/// Why the page shown now is not one of the service's: it got no answer (ServicePage's `unanswered`; None: it did). Read
+/// by a binding.
+pub fn service_unanswered_now(p : ServicePage, site : ui::NativeView) -> Option[String] {
+  match p.unanswered.get() {
+    Some((path, words)) if path == path_asked(site.page_at().0) => Some(words)
+    _ => None
   }
 }
 
@@ -309,6 +411,13 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
   }
   // a page of the service gets its script first (its sockets, its bodies, its marks)
   let tagging : signals::Ref[Option[Tagging]] = signals::ref_new(Option::None)
+  // (a page the station itself answers for its service, nothing listening there: a 502 in plain words that
+  // name its port (`station.preview.noAnswer`), with no header but those of the words. Said in the page's place, never as
+  // a bare line of text in it; any other 502 is the service's own page)
+  let refused : signals::Ref[Option[StringBuilder]] = signals::ref_new(Option::None)
+  let heard = signals::ref_new(0)
+  // (why it got no answer, said already: never taken for that)
+  let told : signals::Ref[Bool] = signals::ref_new(false)
   let sink : Sink = Sink::{
     head: fn(status, hs, _, _) {
       let kind = match collections::arr_iter(hs).find_first(fn(h) { utf16::to_lower(h.0) == "content-type" }) {
@@ -321,6 +430,9 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
       }
       let mime = utf16::to_lower(base.trim())
       let encoded = collections::arr_iter(hs).any(fn(h) { utf16::to_lower(h.0) == "content-encoding" && utf16::to_lower(h.1) != "identity" })
+      if req.page && !told.v && status == 502 && mime == "text/plain" && collections::arr_all(hs, fn(h) { ["content-type", "content-length", "connection"].contains(utf16::to_lower(h.0)) }) {
+        refused.v = Some(StringBuilder())
+      }
       if req.page && mime == "text/html" && !encoded {
         tagging.v = Some(tagging_new())
       }
@@ -340,6 +452,16 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
       })
     },
     chunk: fn(b) {
+      match refused.v {
+        // (its first words alone: the station's are a line)
+        Some(words) => if heard.v + b.length() <= 2000 {
+          heard.v += b.length()
+          words.write_string(b.to_string())
+        } else {
+          refused.v = Option::None
+        }
+        _ => ()
+      }
       match tagging.v {
         Some(t) => reply.chunk(tagging_take(t, b, false))
         Option::None => reply.chunk(b)
@@ -350,11 +472,48 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
         Some(t) if !t.placed => reply.chunk(tagging_take(t, collections::bytes_make(0, 0.to_byte()), true))
         _ => ()
       }
+      if refused.v is Some(words) && names_port(words.to_string(), p.port) {
+        p.unanswered.set(Some((path_asked(req.path), "")))
+      }
       reply.end(error=error)
     },
     gone: fn(stop) { reply.when_gone(stop) },
   }
-  service_ask(src, p, req.verb, req.path, headers, body, 0, [], sink)
+  if req.page && p.unanswered.untracked() is Some((at, _)) && at == path_asked(req.path) {
+    p.unanswered.set(Option::None)
+  }
+  let look = service_look(p, req.verb, req.path, headers)
+  match look.fresh {
+    Some(f) => {
+      reply.head(200, f.headers)
+      reply.chunk(f.body)
+      reply.end()
+      return
+    }
+    None => ()
+  }
+  service_ask(src, p, req.verb, req.path, look.asked, body, 0, [], service_cached_sink(look, sink), unanswered=fn(words) {
+    told.v = true
+    if req.page {
+      p.unanswered.set(Some((path_asked(req.path), words)))
+    }
+  })
+}
+
+///|
+/// Whether `words` name port `port` of the machine itself (`localhost:80`, never in `localhost:8080`).
+fn names_port(words : String, port : Int) -> Bool {
+  let name = "localhost:" + port.to_string()
+  match utf16::find(words, name) {
+    Some(i) => {
+      let after = i + utf16::len(name)
+      after >= utf16::len(words) || {
+        let c = utf16::code_unit_at(words, after)
+        c < 0x30 || c > 0x39
+      }
+    }
+    None => false
+  }
 }
 
 ///|
@@ -372,10 +531,15 @@ pub fn service_fetches(p : ServicePage) -> Bool {
 /// answer), with the page's cookies (`cookies`: the app's own, or those the host sent, with those set on the way);
 /// what the service sets kept (unless the host keeps them, which takes them from the answer: those of every hop go
 /// with it).
-pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, headers : Array[(String, String)], body : Bytes, hop : Int, kept : Array[(String, String)], sink : Sink, follow? : Bool, cookies? : Bool) -> Unit {
+pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, headers : Array[(String, String)], body : Bytes, hop : Int, kept : Array[(String, String)], sink : Sink, follow? : Bool, cookies? : Bool, unanswered? : (String) -> Unit) -> Unit {
+  let unanswered = unanswered.unwrap_or(fn(_) { })
   let follow = match follow { Some(v2) => v2, None => true }
   let cookies = match cookies { Some(v2) => v2, None => true }
 
+  let no_answer = fn(status : Int, words : String) {
+    unanswered(words)
+    service_unanswered(sink, path, status, words)
+  }
   let host_keeps = match p.site {
     Some(v) => v.keeps_cookies()
     Option::None => false
@@ -438,7 +602,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
               (src.cancel)(id.v)
               p.calls.remove(id.v, loc="src/sfbase/service_page.pion@stillfail")
               if hop >= 5 {
-                service_unanswered(sink, path, 508, svc("android-chat.web.redirects"))
+                no_answer(508, svc("android-chat.web.redirects"))
                 return
               }
               match service_redirect(path, loc, port?=if p.port > 0 { Some(p.port) } else { Option::None }) {
@@ -450,10 +614,10 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
                     })
                   } else {
                     headers
-                  }, if get { collections::bytes_make(0, 0.to_byte()) } else { body }, hop + 1, collections::arr_concat(kept, collections::arr_filter(hs, fn(h) { utf16::to_lower(h.0) == "set-cookie" })), sink, follow=follow, cookies=cookies)
+                  }, if get { collections::bytes_make(0, 0.to_byte()) } else { body }, hop + 1, collections::arr_concat(kept, collections::arr_filter(hs, fn(h) { utf16::to_lower(h.0) == "set-cookie" })), sink, follow=follow, cookies=cookies, unanswered=unanswered)
 
                 }
-                Err(words) => service_unanswered(sink, path, 502, words)
+                Err(words) => no_answer(502, words)
               }
             }
             Some(_) if status >= 300 && status <= 399 => {
@@ -484,14 +648,14 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
         if headed.v {
           (sink.end)("")
         } else {
-          service_unanswered(sink, path, 502, svc("android-chat.web.unreachable", args=[("error", svc("android-chat.web.noAnswer"))]))
+          no_answer(502, svc("android-chat.web.unreachable", args=[("error", svc("android-chat.web.noAnswer"))]))
         }
         Err(e) => {
           let words = svc("android-chat.web.unreachable", args=[("error", settings::text(Some(e), "message"))])
           if headed.v {
             (sink.end)(words)
           } else {
-            service_unanswered(sink, path, 502, words)
+            no_answer(502, words)
           }
         }
       }
@@ -924,10 +1088,14 @@ pub struct FilePage {
 /// As at the start (tests): no service's page kept, no size or fold chosen, nothing marked waiting for a composer.
 pub fn service_pages_reset() -> Unit {
   service_pages.clear()
-  service_held.clear()
-  service_left_waiting.clear()
   svc_viewports.clear()
   service_files.clear()
+  service_kept.clear()
+  service_undrawn.v = false
+  service_kept_told.set(0)
+  service_cache.clear()
+  service_cache_bytes.v = 0
+  service_starts.clear()
   svc_keep.v = fn(_) { }
   src_now.v = fn() { 0.0 }
   viz_loads.clear()
@@ -944,7 +1112,10 @@ pub fn service_site(src : Source, p : ServicePage, file : Option[FilePage], leav
   match p.site {
     Some(v) => v
     Option::None => {
-      let v = ui::NativeView::site("/", fn(req, reply) {
+      let key = service_key(p.station, p.job)
+      let start = service_starts.get(key).unwrap_or("/")
+      service_starts.remove(key)
+      let v = ui::NativeView::site(start, fn(req, reply) {
         match file {
           Some(f) => file_serve(f, req, reply)
           Option::None => service_serve(src, p, req, reply)

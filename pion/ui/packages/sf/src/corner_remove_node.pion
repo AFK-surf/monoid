@@ -3,7 +3,7 @@ import "headless"
 import "view"
 
 // What waits to go, with its ✕ hung on its top right corner (files.mbt with_corner_remove's), as nodes of the window's
-// tree, made once: the ✕ a button over mbui's headless button (@headless.button), its look here.
+// tree, made once: the ✕ a button over Invar's headless button (@headless.button), its look here.
 
 ///|
 /// What `body` makes in a box of `parent`, rounded `corner`, with its ✕ hung on its top right corner (with_corner_remove's:
@@ -51,6 +51,8 @@ pub fn with_corner_remove_node(parent : view::View, label : () -> String, corner
           }) |> ignore
         }
         headless::button(layer, label, fn(_) { press() }, disabled=disabled, fn(x, _) {
+          // (made for who hangs it, as the card it hangs on is: a sweep tells one caller's ✕ from another's)
+          if loc != "" { x.made_for(loc) |> ignore }
           x
           .width(.Is(Some(corner_remove_side)), loc="src/controls/corner_remove_node.pion@ui")
           .height(.Is(Some(corner_remove_side)), loc="src/controls/corner_remove_node.pion@ui")

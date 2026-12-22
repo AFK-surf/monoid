@@ -125,6 +125,8 @@ struct ScreenSess {
   mut size : Option[(Int, Int)]
   mut shown_any : Bool
   mut wants_control : Option[Bool]
+  /// 控制 or 只看 as its person chose (`control`), unlike what was done to the view.
+  mut chose_control : Option[Bool]
   pad_set : signals::Signal[Option[Bool]]
   gamepad_mouse_set : signals::Signal[Option[Bool]]
   hold_menu_set : signals::Signal[Option[Bool]]
@@ -184,7 +186,7 @@ struct ScreenSess {
 // moved to 00_init_order.pion: screens_open
 
 ///|
-/// How many views this app has opened: each one's name (`mbui-<n>`) its own, the same in every run of the same steps.
+/// How many views this app has opened: each one's name (`screen-view-<n>`) its own, the same in every run of the same steps.
 // moved to 00_init_order.pion: screens_made
 
 ///|
@@ -296,6 +298,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         size: Option::None,
         shown_any: false,
         wants_control: Option::None,
+        chose_control: Option::None,
         pad_set: signals::signal(Option::None),
         gamepad_mouse_set: signals::signal(Option::None),
         hold_menu_set: signals::signal(Option::None),
@@ -1010,15 +1013,20 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   }
   signals::start_batch()
   // again after it ended (重新打开): on its way, not still saying how the last one ended
-  if self.finished.get() || self.failure.get() is Some(_) {
+  let away = settings::text(self.state, "phase") == "away"
+  if away {
+    self.forget_device()
+  }
+  if self.finished.get() || self.failure.get() is Some(_) || away {
     self.state = Option::None
     self.auth_stale_retries = 0
+    self.said.set(self.said.untracked() + 1)
   }
   self.failure.set(Option::None)
   self.finished.set(false)
   // (a call of its own: fresh view name so pause/reopen never collides with an unwinding view in core)
   screens_made.v += 1
-  let view = "mbui-\{screens_made.v}"
+  let view = "screen-view-\{screens_made.v}"
   self.view = view
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
@@ -1160,6 +1168,43 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
 }
 
 ///|
+/// The device viewed was gone and is looked for again: its picture, size, pointer and what was done to its view let go of
+/// (its person's 控制 or 只看 kept). Its pictures' decoders are made anew: a flushed one still shows its last.
+fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
+  self.wants_control = self.chose_control
+  self.size = Option::None
+  self.codec = Option::None
+  self.part_codec = Option::None
+  self.parting = false
+  self.part_next = Option::None
+  self.parts.clear()
+  self.shown_any = false
+  self.acked = -1.0
+  self.looked = ""
+  self.fit_held = false
+  self.fit_asked = Option::None
+  self.fit_was = Option::None
+  self.child_screen = Option::None
+  self.fill_dismissed.set(Option::None)
+  self.passkey_dismissed.set(Option::None)
+  self.custom_cursors.clear()
+  self.cursor_apart = false
+  self.cursor_is(Option::None)
+  if self.part is Some(st) {
+    st.close()
+    self.part = Option::None
+    self.streams_told.set(self.streams_told.untracked() + 1)
+  }
+  if self.stream is Some(st) {
+    st.close()
+    self.stream = Option::None
+    self.own_stream()
+  }
+  self.part_told.set(self.part_told.untracked() + 1)
+  self.shown_told()
+}
+
+///|
 /// Stops viewing (the app went out of sight); the last frame stays, `open` goes on from it.
 fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
   self.audio_ready.set(false)
@@ -1194,6 +1239,7 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
     return
   }
   self.wants_control = Some(on)
+  self.chose_control = Some(on)
   screen_tell(src, "screen.control", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("control", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
@@ -1439,6 +1485,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
   }
   match collections::ordered_map_get_mapkey(o, "state") {
     Option::Some(s) if (match s { .Object(_) => true, _ => false }) => {
+      // back after its device was gone: nothing of the one before kept (another may have its id)
+      if settings::text(self.state, "phase") == "away" && settings::text(Some(s), "phase") != "away" {
+        self.forget_device()
+        self.state = Option::None
+      }
       // the station's pointer alone moved: on a picture's layer, the host told, nothing drawn (screen_value_quiet); else
       // what draws it here told, nothing else
       let alone = self.state != Some(s) && cursor_moved_only(self.state, s)
@@ -1758,7 +1809,7 @@ fn ScreenSess::mic_info(self : ScreenSess) -> (Bool, Bool) {
 
 ///|
 /// Whether this device's microphone is taken where a view shares it: on a Mac (the core's engine,
-/// src/host/apple_core.mm) and in a browser (web/src/mbui/screen-peripherals.ts); elsewhere nothing would go, so
+/// src/host/apple_core.mm) and in a browser (web/src/app/screen-peripherals.ts); elsewhere nothing would go, so
 /// nothing offers it.
 fn mic_capture_here() -> Bool {
   let p = ui::platform()

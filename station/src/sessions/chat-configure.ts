@@ -11,12 +11,12 @@ import type { SessionChange } from "./accounts.ts";
 import { type Args, jsString } from "./args.ts";
 import { markNotice } from "./chat.ts";
 import { profileNamed, runs } from "./config.ts";
-import { contextAsked } from "./context-cap.ts";
+import { CONTEXT_RUNTIMES, contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
 import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
 import { elsewhere, fromBefore, linkedSession, named, peersOf, scopeOf, sessionThreadOf, threadIn } from "./others.ts";
-import { classifyChat, hasClassificationArgs, parseClassificationArgs } from "./projects.ts";
+import { classifyChat, parseClassificationArgs } from "./projects.ts";
 import { ledTitle, nameLedChat } from "./titles.ts";
 
 type Json = any;
@@ -68,8 +68,6 @@ function describeRow(hub: Hub, row: SessionRow) {
     created_by: row.createdBy,
     led,
     leader,
-    project: thread?.project ?? null,
-    project_locked: thread?.projectLocked === true,
     tags: thread?.tags ?? [],
   };
 }
@@ -192,7 +190,7 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
       effort: pm.effort ?? null,
       fast: pm.fast ?? null,
       speed: pm.speed ?? null,
-      context: pm.context ?? null,
+      context: contextDefaultOf(pm.context),
       ...(pm.profiles !== undefined ? { profiles: pm.profiles } : pm.profile !== undefined ? { profile: pm.profile } : { profile: null }),
     };
     if (args.repick !== undefined) {
@@ -232,7 +230,7 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
     change.fast = args.fast;
   }
   if (args.context !== undefined) {
-    change.context = args.context === null || args.context === 0 ? null : (contextAsked(args.context, "en") ?? null);
+    change.context = args.context === null || args.context === 0 ? null : (contextInput(args.context, "en") ?? null);
   }
   if (args.repick !== undefined) {
     if (typeof args.repick !== "boolean") throw new Error("repick must be true or false");
@@ -267,7 +265,7 @@ function parsePeerChange(raw: Json): SessionChange | null {
     change.fast = raw.fast;
   }
   if ("context" in raw) {
-    change.context = raw.context === null || raw.context === 0 ? null : (contextAsked(raw.context, "en") ?? null);
+    change.context = raw.context === null || raw.context === 0 ? null : (contextInput(raw.context, "en") ?? null);
   }
   if ("profile" in raw) {
     if (raw.profile !== null && typeof raw.profile !== "string") throw new Error("profile must be a string or null");
@@ -342,6 +340,7 @@ async function applyHere(
   lead: LeadAction | null,
   mirrorCaller: string,
   skipMirrorStation = "",
+  by?: string,
 ): Promise<{ text: string; target: string; title: string | null; link: string | null; leadChanged: boolean }> {
   const row = hub.store.getSession(targetKey);
   if (!row) throw new Error(`unknown session ${targetKey}`);
@@ -365,7 +364,7 @@ async function applyHere(
         else if (matching.length > 1) throw new Error(`model ${next.model} runs on multiple runtimes (${matching.join(", ")}): pass runtime`);
       }
     }
-    await configure(hub, targetKey, next, "en");
+    await configure(hub, targetKey, next, "en", false, by);
   }
   let leadChanged = false;
   const targetLink: string | null = hub.link(targetKey) ?? null;
@@ -403,8 +402,12 @@ async function applyHere(
   const afterRow = hub.store.getSession(targetKey) ?? row;
   const after = describeRow(hub, afterRow);
   const updated = change !== null || leadChanged;
+  const checkCap = change && (change.context !== undefined || change.model !== undefined || change.runtime !== undefined);
+  const contextWarning = checkCap && afterRow.context && CONTEXT_RUNTIMES.includes(afterRow.runtime)
+    ? lowContextWarning(afterRow.model ?? hub.accounts.profile(afterRow.profile)?.model ?? null, afterRow.context)
+    : undefined;
   return {
-    text: JSON.stringify({ updated, before, after }, null, 2),
+    text: JSON.stringify({ updated, before, after, contextWarning }, null, 2),
     target: targetKey,
     title: ownTitle(afterRow),
     link: targetLink,
@@ -415,10 +418,10 @@ async function applyHere(
 export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<string> {
   const ws = scopeOf(hub, key);
   const chat = typeof args.chat === "string" ? args.chat.trim() : "";
-  const hasClass = hasClassificationArgs(args);
+  const hasClass = args.tags !== undefined || args.tags_add !== undefined || args.tags_remove !== undefined;
   const hasModelOrFor = args.for !== undefined || MODEL_CHANGE_KEYS.some((k) => args[k] !== undefined);
   if (hasClass && hasModelOrFor) {
-    throw new Error("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
+    throw new Error("tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
   }
   if (args.title !== undefined) {
     if (hasClass || hasModelOrFor) throw new Error("title cannot be combined with other changes; call chat_configure separately");
@@ -426,7 +429,9 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
     return retitle(hub, key, ws, chat, args.title);
   }
   if (hasClass) {
-    return classifyChat(hub, key, chat, parseClassificationArgs(args));
+    const tags = parseClassificationArgs({ tags: args.tags, tags_add: args.tags_add, tags_remove: args.tags_remove });
+    const { updated, thread, tags: current } = JSON.parse(await classifyChat(hub, key, chat, tags));
+    return JSON.stringify({ updated, thread, tags: current });
   }
   const forMode = parseFor(args);
   const change = await parseChange(hub, ws, args);
@@ -440,7 +445,7 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
     } else if (forMode === "me") {
       lead = { mode: "me", parentStation: "", parent: key, parentTitle: null };
     }
-    return (await applyHere(hub, targetKey, change, lead, key)).text;
+    return (await applyHere(hub, targetKey, change, lead, key, "", `agent:${key}`)).text;
   }
   const call = peersOf(hub, key);
   if (!call) throw new Error("other stations cannot be reached from this one yet");
@@ -574,5 +579,7 @@ export async function configureForPeer(hub: Hub, request: Json, ws: string | nul
   }
   const change = parsePeerChange(request?.change);
   const lead = parsePeerLead(request?.lead, peer);
-  return applyHere(hub, targetKey, change, lead, targetKey, peer);
+  const caller = typeof request?.session === "string" ? request.session.trim() : "";
+  const by = peer !== "" ? (caller !== "" ? `agent:${peer}/${caller}` : `agent:${peer}`) : (caller !== "" ? `agent:${caller}` : "agent");
+  return applyHere(hub, targetKey, change, lead, targetKey, peer, by);
 }

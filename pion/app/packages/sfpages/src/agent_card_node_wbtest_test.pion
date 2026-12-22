@@ -203,7 +203,7 @@ fn agent_rooms_known(faults : Array[String], card : Option[codec::Json]) -> (Arr
 }
 
 ///|
-/// The lines under its head that start between its mark and its label (mbui's Tester::line_start_faults, which held a
+/// The lines under its head that start between its mark and its label (Invar's Tester::line_start_faults, which held a
 /// mark of 28 from 2026-11-15): its state's line (its words at 58, the mark's tile at 54 reaching out to be concentric
 /// with the head's ground, the label at 92), its latest lines and its work's line (their words at 70, in from the
 /// ground they light). Known as they are, each by what it is, till the card's lines are put under its mark or its
@@ -502,8 +502,6 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
   let opened_pages : Array[sfbase::Page] = []
   let prev_shell = sfbase::shell.v
   sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened_pages.push(p) } }
-  let history_said = sf::t("android-chat.history.title")
-  let ws_label = sf::t("web-main.skillMenu.source.session")
   let src = sffixture::fixture("chat-agent-card")
   let card_val = (src.topic_read)("agentCard", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))])).value
   // 1) no working directory: 执行历史 alone, under its hairline; given open_history, that and close, no page
@@ -511,6 +509,8 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
   let t = agent_new(src, fn(b, src, tips, card) {
     agent_card_node(b, src, agent_ref(), agent_at, tips, card, close=fn() { steps.push("close") }, open_history=fn() { steps.push("history") })
   })
+  let history_said = sf::t("android-chat.history.title")
+  let ws_label = sf::t("web-main.skillMenu.source.session")
   if t.find(history_said) is Option::None { panic("no \{history_said} at the card's foot") }
   if t.find(ws_label) is Some(_) { panic("\{ws_label} shown with no working directory") }
   let (_, _, audit) = agent_line_starts_known(t.audit(), card_val)
@@ -766,6 +766,56 @@ test "desktop agent card at work goes on afresh (canAfresh) from its tile and co
 }
 
 ///|
+/// The fixture's agent at rest keeping watch (its session's lead `watch`, 监控中: a schedule or wait watching for it),
+/// or at rest alone (`watching` false); its presses kept in `calls`.
+fn agent_watch_src(watching : Bool, calls : Array[(String, codec::Json)]) -> sfbase::Source {
+  let base = agent_src(fn(a) { agent_said_as(a, [("status", codec::Json::String("idle"))]) }, fn(s) {
+    if watching {
+      agent_said_as(s, [("statusLead", codec::Json::String("watch")), ("statusText", codec::Json::String("监控中")), ("tone", codec::Json::String("blue"))])
+    } else {
+      agent_said_as(s, [("statusLead", codec::Json::Null), ("statusText", codec::Json::String("空闲"))])
+    }
+  }, fn(v) { v })
+  sfbase::Source::{ ..base, call: fn(name, params, cb) {
+    calls.push((name, params))
+    cb(Ok(codec::Json::Object(collections::ordered_map_new())))
+  } }
+}
+
+///|
+test "desktop agent card keeping watch (监控中) has its stop, said 停止监控: pressed, session.stop for it alone; at rest with no watch, none" {
+  sf::presenters_reset()
+  // (at work: its stop as ever, the baseline of what the audit and the corners say of a card with one)
+  let at_work = agent_new(agent_src(fn(a) { agent_said_as(a, [("status", codec::Json::String("running"))]) }, fn(s) { s }, fn(v) { v }), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if at_work.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Option::None { panic("at work: its stop, said 停止当前任务") }
+  let work_corners = at_work.corner_faults()
+  let said = sf::t("web-pages.chat.stopWatching")
+  sf::presenters_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let t = agent_new(agent_watch_src(true, calls), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if t.find("监控中") is Option::None { panic("keeping watch: 监控中 said: " + t.semantics_dump()) }
+  let stop = match t.query(.Button, label=said) {
+    Some(b) => b
+    Option::None => panic("keeping watch: its stop, said 停止监控: " + t.semantics_dump())
+  }
+  if t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Some(_) { panic("keeping watch: not said 停止当前任务") }
+  let card = settings::field(Some(codec::Json::Null), "")
+  let (_, _, audit) = agent_line_starts_known(t.audit(), card)
+  let rest = collections::arr_filter(audit, fn(f) { f.contains("agent_card_node.pion") })
+  if rest != [] { panic("keeping watch: audit: " + rest.join("\n")) }
+  if t.corner_faults() != work_corners { panic("keeping watch: corners as at work: " + t.corner_faults().join("; ")) }
+  t.tap(stop.rect.0 + stop.rect.2 / 2.0, stop.rect.1 + stop.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let stopped = collections::arr_filter(calls, fn(c) { c.0 == "session.stop" })
+  if stopped.length() != 1 || settings::text(Some(stopped[0].1), "key") != agent_at || settings::text(Some(stopped[0].1), "station") != "ws1/st1" { panic("keeping watch: pressed, session.stop for it alone: \{calls.length()} calls") }
+  sf::presenters_reset()
+  let calls_rest : Array[(String, codec::Json)] = []
+  let rest_t = agent_new(agent_watch_src(false, calls_rest), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if rest_t.query(.Button, label=said) is Some(_) || rest_t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Some(_) { panic("at rest with no watch: no stop") }
+  sf::presenters_reset()
+}
+
+///|
 test "desktop agent card says its jobs in a row at its foot over 执行历史: its name whole, what they are cut short on one line within the card; pressed, the card closed and the chat's jobs opened" {
   sf::presenters_reset()
   let same = fn(j : codec::Json) { j }
@@ -927,4 +977,162 @@ test "hover card row alignment matches the agent card content in Comma" {
   let (_, _, faults) = agent_line_starts_known(t.audit(), card)
   sf::set_comma_look(saved)
   if faults != [] { panic(faults.join("\n")) }
+}
+
+///|
+test "agent card account note shows check detail under its title, while quota notes omit more" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let acct_title = "「lin@example.com」检查失败"
+  let acct_more = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
+  let quota_more = "5 小时后刷新"
+  let src = agent_src(same, same, agent_card_as([
+    ("attention", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String("account")),
+        ("level", codec::Json::String("red")),
+        ("text", codec::Json::String(acct_title)),
+        ("more", codec::Json::String(acct_more)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String("quota")),
+        ("level", codec::Json::String("amber")),
+        ("text", codec::Json::String("5 小时剩余 10%")),
+        ("more", codec::Json::String(quota_more)),
+      ])),
+    ])),
+  ]))
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if t.find(acct_title) is Option::None { panic("missing account note title") }
+  if t.find(acct_more) is Option::None { panic("missing account note detail") }
+  if t.find(quota_more) is Some(_) { panic("quota note must not render more in agent card") }
+  let (_, _, audit) = agent_line_starts_known(t.audit(), settings::field(Some(codec::Json::Null), ""))
+  let rest = collections::arr_filter(audit, fn(f) { f.contains("agent_card_node.pion") })
+  if rest != [] { panic("audit: " + rest.join("\n")) }
+  sf::presenters_reset()
+}
+
+///|
+fn agent_move_card_source(
+  mode? : String,
+  may_move? : Bool,
+  row_version? : Int,
+  moving? : Bool,
+  read_only? : Bool,
+  offline? : Bool,
+  network? : Bool,
+) -> sfbase::Source {
+  let mode = match mode { Some(v) => v, None => "home-move" }
+  let may_move = match may_move { Some(v) => v, None => true }
+  let row_version = match row_version { Some(v) => v, None => 0 }
+  let moving = match moving { Some(v) => v, None => false }
+  let read_only = match read_only { Some(v) => v, None => false }
+  let offline = match offline { Some(v) => v, None => false }
+  let network = match network { Some(v) => v, None => false }
+  let base = sffixture::fixture(mode)
+  sfbase::Source::{ ..base, read_only, topic_read: fn(topic, params) {
+    let got = (base.topic_read)(topic, params)
+    match (topic, got.value) {
+      ("chat", Some(codec::Json::Object(m))) if collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String(agent_at)) => {
+        let o = m.copy()
+        if offline {
+          o.set("offline", codec::Json::True)
+          o.set("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(if network { "network" } else { "unreached" }))])))
+        }
+        if moving {
+          o.set("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("st3")), ("toName", codec::Json::String("Cedar"))])))
+        }
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      ("chatRow", Some(codec::Json::Object(m))) if collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String(agent_at)) => {
+        let o = m.copy()
+        o.set("mayMove", if may_move { codec::Json::True } else { codec::Json::False })
+        if moving {
+          o.set("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("st3")), ("toName", codec::Json::String("Cedar"))])))
+        }
+        sfbase::Topic::{ ..got, version: row_version, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  } }
+}
+
+///|
+test "agent card offers move row only for online authorized live rows and opens picker beside card" {
+  sf::set_words(sfbase::fill)
+  let label = sf::t("web-pages.stations.move.menu")
+  for case in [
+    ("allowed", true, 0, false, false, true),
+    ("unauthorized", false, 0, false, false, false),
+    ("retained", true, -2, false, false, false),
+    ("moving", true, 0, true, false, false),
+    ("readonly", true, 0, false, true, false),
+  ] {
+    sf::presenters_reset()
+    let (name, may_move, ver, moving, read_only, expect) = case
+    let src = agent_move_card_source(may_move=may_move, row_version=ver, moving=moving, read_only=read_only)
+    let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+    let shown = t.find(label) is Some(_)
+    if shown != expect {
+      panic("move row case \{name}: shown=\{shown} expect=\{expect}")
+    }
+    if expect {
+      t.click(.Button, label=label)
+      t.run_for(ui::move_most_ms)
+      if t.find(sf::t("web-pages.stations.move.to")) is Option::None || t.find("Cedar") is Option::None {
+        panic("move picker did not open from agent card")
+      }
+    }
+  }
+  sf::presenters_reset()
+}
+
+///|
+test "agent card offers offline handoff row only when station is away and not device offline" {
+  sf::set_words(sfbase::fill)
+  let label = sf::t("web-pages.chat.handoff.menu")
+  for case in [("away", true, false, true), ("device-offline", true, true, false)] {
+    sf::presenters_reset()
+    let (name, offline, network, expect) = case
+    let src = agent_move_card_source(mode="chat-handoff", offline=offline, network=network)
+    let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+    let shown = t.find(label) is Some(_)
+    if expect != shown {
+      panic("handoff row case \{name}: shown=\{shown} expect=\{expect}")
+    }
+    if expect {
+      t.click(.Button, label=label)
+      t.run_for(ui::move_most_ms)
+      if t.find(sf::t("web-pages.chat.handoff.pick")) is Option::None || t.find("Maple") is Option::None {
+        panic("handoff picker did not open from agent card")
+      }
+    }
+  }
+  sf::presenters_reset()
+}
+
+///|
+test "agent card move row matches Comma row alignment and audit" {
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let saved = sf::comma_look_now()
+  let src = agent_move_card_source()
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) }, comma=true)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let card_x = peek_trigger.0
+  let label = sf::t("web-pages.stations.move.menu")
+  let row = t.get(.Button, label=label).rect
+  let d = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) {
+    tree.drawn_name(d.id) == "/icon/move/" && d.y >= row.1 && d.y < row.1 + row.3
+  }))
+  if (row.0 - card_x - sf::panel_pad).abs() >= 0.5 || (d.x - card_x - 16.0).abs() >= 0.5 {
+    panic("move row and icon left edges: \{row.0}, \{d.x} from \{card_x}")
+  }
+  if !collections::arr_iter(t.drawn_rects()).any(fn(r) {
+    r.1 < row.1 && r.3 > 0.0 && r.3 <= 1.0 && (r.0 - d.x).abs() < 0.5 && (r.0 + r.2 - row.0 - row.2 + 10.0).abs() < 0.5
+  }) { panic("the separator must align with both row insets") }
+  let (_, _, faults) = agent_line_starts_known(t.audit(), settings::field(Some(codec::Json::Null), ""))
+  let rest = collections::arr_filter(faults, fn(f) { f.contains("agent_card_node.pion") })
+  sf::set_comma_look(saved)
+  if rest != [] { panic(rest.join("\n")) }
 }

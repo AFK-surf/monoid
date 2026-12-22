@@ -1,6 +1,9 @@
+import { folderName, legacyFolderId, mergeUserFolders, userFoldersOf, type UserFoldersDoc } from "../../../shared/folder-records.ts";
+import { canonical } from "../../../shared/preset-records.ts";
 import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
 import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../shared/progress-prefs.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
+import { memberMentionsIn } from "../read/mentions.ts";
 // All durable station state, in one SQLite file (the Rust station's store.rs ported: the same file, schema, SQL and rules, so
 // the Rust station and this one open each other's data). One read-write connection, used synchronously; every method is
 // the Rust `Store` method of the same name in camelCase, with its parameters in the same order.
@@ -27,27 +30,25 @@ import {
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
-  byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
+  byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
+import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
+import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
-import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, hasLegacyArchivePolicy, installArchivePolicyIndex } from "./archive-policy-index.ts";
-import { hasLegacyDecisionTime, installDecisionTimeIndex } from "./legacy-decision-time.ts";
-import { hasDecisionSessionRepair, hasLegacyDecisionSession, hasSharedDecisionSession, installDecisionSessionIndex,
-  DecisionSessionsUnavailable, LEGACY_LAST_DECISION_SHARED, LEGACY_LAST_DECISION_SEPARATE, LEGACY_LAST_DECISION_REPAIR } from "./legacy-decision-session.ts";
 import { findRuntimeSource, type RuntimeSource } from "./runtime-source.ts";
 import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
 import { ChatWrites } from "./chat-writes.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
-import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
+import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, readSpendHours, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
 import { installUsageSpan } from "./usage-span.ts";
 import { installUsageChatStats } from "./usage-chat-stats.ts";
 import { installUsage15m, installUsage15mGen, moveUsage15m } from "./usage-15m.ts";
@@ -192,6 +193,25 @@ export const HAS_RUN_IN_CONTEXT = `SELECT 1 FROM sessions s
 export const FAILED_TURN_NEAR = `SELECT * FROM turns INDEXED BY turns_by_end
   WHERE session_key = ?1 AND ended_at >= ?2 AND ended_at <= ?3 AND outcome = 'failed'
   ORDER BY ABS(ended_at - ?4), started_at, rowid LIMIT 1`;
+export const PREVIOUS_FAILURE_NOTICE = `SELECT e.n, e.ts, e.text, e.notice
+  FROM (SELECT outcome, about_thread, about_n FROM turns
+    WHERE session_key = ?1 AND id != ?2 AND ended_at IS NOT NULL
+    ORDER BY started_at DESC, rowid DESC LIMIT 1) AS prev
+  JOIN entries AS e ON e.thread = prev.about_thread AND e.n = prev.about_n
+  WHERE prev.outcome = 'failed' AND e.thread = ?3 AND e.n > 0 AND e.author_kind = 'station'`;
+export const RUNTIME_SESSION_ROWS = "SELECT id, runtime, profile, at, rowid FROM runtime_sessions WHERE session_key = ?";
+
+function sqlOrder(a: unknown, b: unknown): number {
+  if (a === b) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  if (typeof a === "number") return typeof b === "number" ? a - b : -1;
+  if (typeof b === "number") return 1;
+  if (typeof a === "string") return typeof b === "string" ? Buffer.compare(Buffer.from(a), Buffer.from(b)) : -1;
+  if (typeof b === "string") return 1;
+  return Buffer.compare(a as Uint8Array, b as Uint8Array);
+}
+
 export const PROCESS_BY_GROUP = "SELECT * FROM processes WHERE pgid = ?";
 export const SESSION_THREAD_BY_ID = `SELECT t.*, ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread
   WHERE ts.thread = ?1 AND ts.session = ?2`;
@@ -354,7 +374,7 @@ export type IdleUnarchivedSession = { key: string; workspace: string; lastActive
 /// of memory (2026-11-02).
 export const STATS_OF = `SELECT
     ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +
-         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
+         (SELECT COUNT(*) FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
     l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at
   FROM sessions s
   LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)
@@ -498,6 +518,7 @@ export function archiveFactsOf(db: DatabaseSync, keys: readonly string[]): Recor
   const keep = db.prepare(ARCHIVE_KEEP_EXISTS);
   const work = db.prepare(WORK_OF_SESSION);
   const upJob = db.prepare(SESSION_UP_JOB);
+  const pausedSchedule = preparePausedSchedule(db);
   const out: Record<string, ArchiveFacts | null> = {};
   for (const key of keys) {
     const of = workOfRow(work.get(key) as Json | undefined);
@@ -506,13 +527,14 @@ export function archiveFactsOf(db: DatabaseSync, keys: readonly string[]): Recor
     const anchor = conversationOf(db, key);
     const convMembers = membersOf(db, anchor);
     const pinTargets = convMembers.length > 0 ? convMembers : [key];
+    const hasPaused = pausedSchedule !== null && pausedSchedule.get(key) !== undefined;
     out[key] = {
       bound: bindings ? bound.get(key) !== undefined : null,
       pinned: marks ? pinTargets.some((m) => pin.get(m) !== undefined) : null,
       threads: chats,
       kept: marks ? chats.filter((t) => keep.get(t.thread.id) !== undefined).map((t) => t.thread.id) : null,
       work: of,
-      upJob: sessionUpJobsReady(db, key) ? upJob.get(key) !== undefined : null,
+      upJob: hasPaused ? true : sessionUpJobsReady(db, key) ? upJob.get(key) !== undefined : null,
       convMembers: pinTargets,
     };
   }
@@ -551,7 +573,7 @@ export const LAST_KNOWN = `SELECT MAX(n) AS n FROM (${lastRead("n")} UNION ALL S
 // These marks are keyed by viewer first. For a large table seek once per viewer instead of scanning everybody's other
 // chats. On a small table a scan can be cheaper, especially when most viewers have one mark. A rowid span bounds the
 // number of rows without counting them; the viewer probes are capped so choosing a plan does not scan a long history.
-function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "shown_chats" | "muted_chats" | "pins", key: "thread" | "session") {
+function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "shown_chats" | "muted_chats" | "thread_mentions" | "pins", key: "thread" | "session") {
   const choice = `WITH RECURSIVE few(viewer, count) AS (
     SELECT (SELECT viewer FROM ${table} ORDER BY viewer LIMIT 1), 1
     UNION ALL SELECT (SELECT viewer FROM ${table} WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1
@@ -580,159 +602,17 @@ const KEPT_MARKS = deleteViewerMarks("kept_chats", "thread");
 const HIDDEN_MARKS = deleteViewerMarks("hidden_chats", "thread");
 const SHOWN_MARKS = deleteViewerMarks("shown_chats", "thread");
 const MUTED_MARKS = deleteViewerMarks("muted_chats", "thread");
+const MENTION_MARKS = deleteViewerMarks("thread_mentions", "thread");
 const PIN_MARKS = deleteViewerMarks("pins", "session");
 export const DELETE_READS_OF_THREAD = READ_MARKS.indexed;
 export const DELETE_DISMISSED_OF_THREAD = DISMISSED_MARKS.indexed;
 export const DELETE_KEPT_CHAT = KEPT_MARKS.indexed;
 export const DELETE_PINS_OF_SESSION = PIN_MARKS.indexed;
 
-// Each session's latest check of the last days (the archive policy's view) and a login's end (closeLoginCards), each by
-// an index of its own (and rows.ts CARD_BEFORE and OPTIONS_BEFORE: each list of chats', the readers' too).
-// The checks are grouped by `+session`: by `session`, the station's SQLite went over every check in order of session.
-// The login cards are read by their own index, named: with no statistics to go by, SQLite took the index of every
-// agent's message by time (schema.ts entries_agent_at) for them once there was one.
+// A login's end (closeLoginCards) by an index of its own (and rows.ts CARD_BEFORE and OPTIONS_BEFORE: each list of
+// chats', the readers' too). The login cards are read by their own index, named: with no statistics to go by, SQLite
+// took the index of every agent's message by time (schema.ts entries_agent_at) for them once there was one.
 export { CARD_BEFORE, OPTIONS_BEFORE };
-export const LATEST_DECISIONS =
-  "SELECT id, session, created_at, result FROM decision_checks WHERE id IN (SELECT MAX(id) FROM decision_checks WHERE created_at >= ? GROUP BY +session) ORDER BY created_at, id";
-export const LATEST_DECISIONS_SCOPED_FALLBACK = `WITH latest AS MATERIALIZED (
-  SELECT MAX(id) AS id, session FROM decision_checks WHERE created_at >= ?1 GROUP BY +session
-)
-SELECT d.id, d.session, d.created_at, d.result FROM latest l
-LEFT JOIN sessions s ON s.key = l.session
-CROSS JOIN decision_checks d ON d.id = l.id
-WHERE s.ws = ?2 OR (?3 AND s.ws IS NULL)
-ORDER BY d.created_at, d.id`;
-// Both arms are guarded outside their index loops. The old source stays exact during preparation; after publication
-// only the covering lookup is grouped. The readiness check and both reads share the same SQLite snapshot.
-const LEGACY_DECISION_LATEST = `index_state AS MATERIALIZED (SELECT complete FROM legacy_decision_time_meta WHERE id=1),
-latest AS MATERIALIZED (
-  SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN decision_checks d
-    WHERE i.complete=0 AND d.created_at>=?1 GROUP BY +d.session
-  UNION ALL
-  SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE i.complete=1 AND d.created_at>=?1 GROUP BY +d.session
-)`;
-export const LEGACY_LATEST_DECISIONS = `WITH ${LEGACY_DECISION_LATEST}
-SELECT d.id,d.session,d.created_at,d.result FROM latest l CROSS JOIN decision_checks d ON d.id=l.id
-ORDER BY d.created_at,d.id`;
-export const LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK = `WITH ${LEGACY_DECISION_LATEST}
-SELECT d.id,d.session,d.created_at,d.result FROM latest l
-LEFT JOIN sessions s ON s.key=l.session CROSS JOIN decision_checks d ON d.id=l.id
-WHERE s.ws=?2 OR (?3 AND s.ws IS NULL) ORDER BY d.created_at,d.id`;
-// With a small non-home workspace, seek its sessions by connect and inspect only the last few checks of each. If a
-// check has an out-of-order time beyond that bound, or the workspace is large, retain the exact recent-index grouping.
-// Home also uses the grouping because it includes checks for sessions no longer in the sessions table.
-// The fallback's CROSS JOIN puts mode outside the index loop, so a disabled fallback does not traverse recent checks.
-// While preparing without the older time index, treat the recent window as large without scanning it: try the bounded
-// session lookups first, and group the source only if those lookups cannot answer exactly.
-const DECISION_SCOPE_BATCH = 64;
-/// Before the old session index is complete, the last 64 checks can prove a session's most recent check, or that the
-/// whole table has no check for it. A missing session in a full tail stays unknown until preparation finishes.
-export const RECENT_LAST_DECISION = `WITH
-recent AS MATERIALIZED (SELECT id,session FROM decision_checks NOT INDEXED ORDER BY id DESC LIMIT ${DECISION_SCOPE_BATCH}),
-chosen AS MATERIALIZED (SELECT id FROM recent WHERE session=?1 ORDER BY id DESC LIMIT 1)
-SELECT (SELECT COUNT(*) FROM recent) AS n, EXISTS(SELECT 1 FROM chosen) AS found,
-  (SELECT d.result FROM chosen c CROSS JOIN decision_checks d ON d.id=c.id) AS result`;
-// If an old store's session lookup is not ready, a small recent time range can still answer exactly. Select at most
-// 65 keys, then group only when that proves the complete range has at most 64; the count and answers share a snapshot.
-const smallDecisionScope = (table: "decision_checks" | "legacy_decision_time", index: string) => `WITH
-recent AS MATERIALIZED (SELECT id,session FROM ${table} INDEXED BY ${index} WHERE created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1}),
-size AS MATERIALIZED (SELECT COUNT(*) AS n FROM recent),
-latest AS MATERIALIZED (SELECT MAX(id) AS id,session FROM recent WHERE (SELECT n FROM size)<=${DECISION_SCOPE_BATCH} GROUP BY +session),
-selected AS MATERIALIZED (
-  SELECT d.id,d.session,d.created_at,d.result FROM latest l
-  CROSS JOIN sessions s ON s.key=l.session AND s.ws=?2
-  CROSS JOIN decision_checks d ON d.id=l.id
-)
-SELECT size.n,selected.id,selected.session,selected.created_at,selected.result FROM size
-LEFT JOIN selected ON 1 ORDER BY selected.created_at,selected.id`;
-export const SMALL_DECISION_SCOPE = {
-  native: smallDecisionScope("decision_checks", "decision_checks_lately"),
-  old: smallDecisionScope("decision_checks", "decision_checks_at"),
-  prepared: smallDecisionScope("legacy_decision_time", "legacy_decision_time_at"),
-};
-const decisionScoped = (legacy: boolean, withoutTime = false, sessionIndex: "shared" | "separate" | "repair" | null = null) => {
-const sessionTable = sessionIndex === "shared" ? "legacy_decision_time"
-  : sessionIndex === "repair" ? "legacy_decision_session_repair" : "legacy_decision_session";
-const sessionMeta = `${sessionTable}_meta`;
-const sessionKey = `${sessionTable}_by_session`;
-const source = sessionIndex ? `SELECT d.id,d.created_at FROM session_state i CROSS JOIN ${sessionTable} p INDEXED BY ${sessionKey}
-  CROSS JOIN decision_checks d ON d.id=p.id WHERE i.complete=1 AND p.session=c.key ORDER BY p.id DESC`
-  : "SELECT id, created_at FROM decision_checks INDEXED BY decision_checks_session WHERE session = c.key ORDER BY id DESC";
-const remaining = sessionIndex ? `SELECT 1 FROM session_state i CROSS JOIN ${sessionTable} p INDEXED BY ${sessionKey}
-  WHERE i.complete=1 AND p.session=l.key ORDER BY p.id DESC LIMIT 1 OFFSET ${DECISION_SCOPE_BATCH}`
-  : `SELECT 1 FROM decision_checks INDEXED BY decision_checks_session WHERE session = l.key ORDER BY id DESC LIMIT 1 OFFSET ${DECISION_SCOPE_BATCH}`;
-return `WITH RECURSIVE
-${sessionIndex ? `session_state AS MATERIALIZED (SELECT complete FROM ${sessionMeta} WHERE id=1),` : ""}
-${legacy ? `index_state AS MATERIALIZED (
-  SELECT complete, EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_at') AS has_old
-  FROM legacy_decision_time_meta WHERE id=1
-),` : ""}
-recent AS MATERIALIZED (
-  ${withoutTime ? "SELECT NULL AS id WHERE 0" : legacy ? `SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN decision_checks d
-    WHERE i.complete=0 AND i.has_old AND ?3=0 AND d.created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1})
-  UNION ALL SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE i.complete=1 AND ?3=0 AND d.created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1})`
-    : `SELECT id FROM decision_checks INDEXED BY decision_checks_lately WHERE ?3 = 0 AND created_at >= ?1 LIMIT ${DECISION_SCOPE_BATCH + 1}`}
-),
-${legacy ? `recent_count AS MATERIALIZED (
-  SELECT CASE WHEN i.complete=0 AND NOT i.has_old AND ?3=0 THEN ${DECISION_SCOPE_BATCH + 1}
-    ELSE (SELECT COUNT(*) FROM recent) END AS n FROM index_state i
-),` : ""}
-connects(connect, n) AS (
-  SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect ORDER BY connect LIMIT 1), 1
-  WHERE ${withoutTime ? DECISION_SCOPE_BATCH + 1 : legacy ? "(SELECT n FROM recent_count)" : "(SELECT COUNT(*) FROM recent)"} = ${DECISION_SCOPE_BATCH + 1}
-  UNION ALL
-  SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect WHERE connect > c.connect ORDER BY connect LIMIT 1), n + 1
-  FROM connects c WHERE c.connect IS NOT NULL AND n < ${DECISION_SCOPE_BATCH + 1}
-),
-chosen AS MATERIALIZED (
-  SELECT s.key FROM connects c CROSS JOIN sessions s INDEXED BY sessions_by_connect
-  WHERE c.connect IS NOT NULL AND s.connect = c.connect AND s.ws = ?2 LIMIT ${DECISION_SCOPE_BATCH + 1}
-),
-lookups AS MATERIALIZED (
-  SELECT c.key, (SELECT id FROM (
-    ${source} LIMIT ${DECISION_SCOPE_BATCH + 1}
-  ) WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1) AS id
-  FROM chosen c WHERE (SELECT COUNT(connect) FROM connects) <= ${DECISION_SCOPE_BATCH} AND (SELECT COUNT(*) FROM chosen) <= ${DECISION_SCOPE_BATCH}
-),
-mode AS MATERIALIZED (
-  SELECT ${sessionIndex ? "(SELECT complete FROM session_state)=0 OR " : ""}${withoutTime ? DECISION_SCOPE_BATCH + 1 : legacy ? "(SELECT n FROM recent_count)" : "(SELECT COUNT(*) FROM recent)"} < ${DECISION_SCOPE_BATCH + 1} OR (SELECT COUNT(connect) FROM connects) > ${DECISION_SCOPE_BATCH}
-    OR (SELECT COUNT(*) FROM chosen) > ${DECISION_SCOPE_BATCH} OR EXISTS (
-      SELECT 1 FROM lookups l WHERE l.id IS NULL AND EXISTS (
-        ${remaining}
-      )
-    ) AS use_global
-),
-latest AS MATERIALIZED (
-  ${legacy ? `SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i CROSS JOIN decision_checks d
-    WHERE use_global AND i.complete=0 AND d.created_at>=?1 GROUP BY +d.session
-  UNION ALL SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i
-    CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE use_global AND i.complete=1 AND d.created_at>=?1 GROUP BY +d.session`
-    : "SELECT MAX(id) AS id, session FROM mode CROSS JOIN decision_checks WHERE use_global AND created_at >= ?1 GROUP BY +session"}
-  UNION ALL
-  SELECT id, key AS session FROM lookups WHERE id IS NOT NULL AND NOT (SELECT use_global FROM mode)
-)
-SELECT d.id, d.session, d.created_at, d.result FROM latest l
-LEFT JOIN sessions s ON s.key = l.session
-CROSS JOIN decision_checks d ON d.id = l.id
-WHERE s.ws = ?2 OR (?3 AND s.ws IS NULL)
-ORDER BY d.created_at, d.id`;
-};
-export const LATEST_DECISIONS_SCOPED = decisionScoped(false);
-export const LEGACY_LATEST_DECISIONS_SCOPED = decisionScoped(true);
-export const LATEST_DECISIONS_SCOPED_NO_TIME = decisionScoped(false, true);
-const sessionDecisionQueries = {
-  shared: { native: decisionScoped(false, false, "shared"), legacy: decisionScoped(true, false, "shared"),
-    noTime: decisionScoped(false, true, "shared") },
-  separate: { native: decisionScoped(false, false, "separate"), legacy: decisionScoped(true, false, "separate"),
-    noTime: decisionScoped(false, true, "separate") },
-  repair: { native: decisionScoped(false, false, "repair"), legacy: decisionScoped(true, false, "repair"),
-    noTime: decisionScoped(false, true, "repair") },
-};
-export const decisionScopedWithSession = (legacy: boolean, withoutTime: boolean, session: "shared" | "separate" | "repair") =>
-  sessionDecisionQueries[session][withoutTime ? "noTime" : legacy ? "legacy" : "native"];
 /// Whether a session has read something from a thread (`heardThreads`): by its deliveries there, named (SQLite took the
 /// index of all it was given by when, from the first).
 export const HEARD_IN = "SELECT 1 FROM deliveries INDEXED BY deliveries_session WHERE session = ? AND thread = ? AND delivered_at IS NOT NULL LIMIT 1";
@@ -758,6 +638,7 @@ SELECT MAX(n) AS n FROM (
   SELECT (SELECT MAX(n) FROM entries WHERE thread = ?1 AND n < ?2 AND n >= (SELECT n FROM person)
     AND kind = 'message' AND options IS NOT NULL)
 )`;
+export const HANDOVER_MARK_MESSAGES = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at = ?2 WHERE session = ?1 AND delivered_at IS NULL";
 /// Whether a pending delivery can actually be read by the session, without loading the message's text or edits.
 export const HAS_PENDING_MESSAGE = `SELECT 1 FROM deliveries d INDEXED BY deliveries_pending
   JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message'
@@ -925,13 +806,10 @@ export class Store {
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
   readonly #effortsIndex: boolean;
+  readonly #unpricedUsageIndex: boolean;
   readonly #legacySaid: boolean;
   readonly #legacyAgent: boolean;
   readonly #legacyLoginCards: boolean;
-  readonly #legacyArchivePolicy: boolean;
-  readonly #legacyDecisionTime: boolean;
-  #legacyDecisionSession: "shared" | "separate" | "repair" | null;
-  #decisionSessionIndexWasMissing = false;
   // Whether job_ends holds every job (job-ends.ts): once it does, it always will.
   #jobEndsReady: boolean;
   /// Where archived threads (and sessions' transcript copies) are written.
@@ -946,10 +824,6 @@ export class Store {
   requestSessionChat: ((session: string) => void) | null = null;
   /// Request bounded preparation while a synchronous caller keeps its immediate answer for an old session.
   requestLatestThread: ((session: string) => void) | null = null;
-  /// Wait for a missing older decision-session lookup without scanning the source on the calling thread.
-  waitForDecisionSessions: (() => Promise<boolean>) | null = null;
-  /// How many times the decision checks or the archive policy were written in this process (decisionsVersion).
-  #decisions = 0;
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
   /// The running turns that said they wait (`declareTurn`): one leaving its wait is told as its session's change too.
@@ -962,17 +836,13 @@ export class Store {
 
   private constructor(db: DatabaseSync, archiveDir: string, temp: string | null, clock: Clock.Clock, backfillPriority: SharedArrayBuffer) {
     this.db = db;
+    this.#unpricedUsageIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'session_usage_unpriced'").get() !== undefined;
     this.#effortsIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_efforts'").get() !== undefined;
     this.#hasPasswordRequests = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'").get() !== undefined;
     this.#legacySaid = hasLegacySaid(db);
     this.#legacyAgent = hasLegacyAgent(db);
     this.#legacyLoginCards = hasLegacyLoginCards(db);
-    this.#legacyArchivePolicy = hasLegacyArchivePolicy(db);
     this.#jobEndsReady = jobEndsReady(db);
-    this.#legacyDecisionTime = hasLegacyDecisionTime(db);
-    this.#legacyDecisionSession = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session'").get()
-      ? null : hasSharedDecisionSession(db) ? "shared" : hasLegacyDecisionSession(db) ? "separate"
-        : hasDecisionSessionRepair(db) ? "repair" : null;
     this.backfillPriority = backfillPriority;
     this.clock = clock;
     this.#archiveDir = archiveDir;
@@ -1016,8 +886,6 @@ export class Store {
         }
       }
       db.exec(SCHEMA);
-      installDecisionTimeIndex(db, true);
-      installDecisionSessionIndex(db);
       installPeopleSinceIndex(db);
       installClosedCardsIndex(db);
       addEditIndex(db);
@@ -1040,6 +908,7 @@ export class Store {
       addSizeColumn(db);
       addSmallJobColumn(db);
       addJobRanAtColumn(db);
+      installJobRuns(db);
       installJobWorkloadEnded(db);
       if (jobWorkloadEndedReady(db)) retireJobEndedTime(db);
       else installJobEndedTime(db);
@@ -1047,7 +916,6 @@ export class Store {
       addWaitWatchColumn(db);
       addWorkspaceColumns(db);
       addConvColumn(db);
-      installArchivePolicyIndex(db);
       addOpenerTitle(db);
       addLedColumn(db);
       addLeftColumn(db);
@@ -1056,6 +924,7 @@ export class Store {
       addDeferredFileColumns(db);
       addCloudArchive(db);
       addReadBack(db);
+      addSessionStations(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -1578,8 +1447,12 @@ export class Store {
         if (sub !== null) {
           this.#run("INSERT OR REPLACE INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3)", s.key, emailLower, sub);
         }
+        if (s.initialFolder && sub && s.createdBy) {
+          this.#run("UPDATE session_creators SET initial_folder=? WHERE session_key=?",s.initialFolder,s.key);
+          this.#pin(changes,s.createdBy,s.key,true,s.initialFolder);
+        }
       };
-      if (onCreated) this.#tx(insert);
+      if (onCreated || s.initialFolder) this.#tx(insert);
       else insert();
       changes.push({ type: "session", key: s.key });
       this.#sessionWorkspaceChanged();
@@ -1748,6 +1621,15 @@ export class Store {
   /// A device's build and when it was last seen, kept (mesh/device-builds.ts writes it only as one or the other moved on).
   putDeviceBuild(id: string, build: number, at: number): void {
     this.#run("INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET build = excluded.build, at = excluded.at", id, build, at);
+  }
+
+  sidebarOrders(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT orders FROM sidebar_orders WHERE ws = ?1 AND sub = ?2 LIMIT 1", ws, sub);
+    return row == null ? null : String(row.orders);
+  }
+
+  putSidebarOrders(ws: string, sub: string, orders: string): void {
+    this.#run("INSERT INTO sidebar_orders (ws, sub, orders) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET orders = excluded.orders", ws, sub, orders);
   }
 
   /// The models `sub` starred in workspace `ws` as kept (api/routes/stars.ts), as JSON; null before any.
@@ -2281,7 +2163,7 @@ export class Store {
                 continue;
               }
               if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-              const obj = parsed as Record<string, { project?: unknown; rev?: unknown; at?: unknown; ren?: unknown }>;
+              const obj = parsed as Record<string, { folder?: unknown; project?: unknown; rev?: unknown; at?: unknown; ren?: unknown }>;
               const meta: Record<string, { at: number; wallAt?: number; originSeq: number; seq: number }> = Object.create(null);
               if (typeof r.meta === "string" && r.meta !== "") {
                 try {
@@ -2329,7 +2211,7 @@ export class Store {
                         seq: input.effectiveWatermark.seq,
                       }
                     : { at: input.renamedAt, wallAt, originSeq, seq };
-                  obj[pid] = { project: effectiveTo, rev: Number(entry.rev ?? 0), at: entryAt, ren: nextWm.at };
+                  obj[pid] = { ...(entry.folder === undefined ? {} : { folder: entry.folder }), project: effectiveTo, rev: Number(entry.rev ?? 0), at: entryAt, ren: nextWm.at };
                   meta[pid] = nextWm;
                   changed = true;
                 }
@@ -2391,6 +2273,7 @@ export class Store {
     connect: string,
     initialProject?: string | null,
     lockProject = false,
+    autoProject = true,
   ): ThreadRow {
     const ownSurface = ownName(surface);
     const ownConnect = ownName(connect);
@@ -2399,9 +2282,10 @@ export class Store {
       const pending: StoreChange[] = [];
       const out = this.#tx(() => {
         const now = this.now();
-        this.#run(THREAD_INSERT_IF_ABSENT, ownSurface, channel, threadTs, title, createdBy, now, home);
+        const created = this.#run(THREAD_INSERT_IF_ABSENT, ownSurface, channel, threadTs, title, createdBy, now, home);
         const thread = this.threadAt(ownSurface, channel, threadTs);
         if (thread === null) throw new Error(`thread ${ownSurface} ${channel}/${threadTs} not made`);
+        if (created && !autoProject) this.#run("UPDATE threads SET auto_project = 0 WHERE id = ?", thread.id);
         const joined = this.#run(MEMBER_JOIN_IF_NEEDED, thread.id, session, ownConnect, now) > 0;
         if (joined) {
           pending.push({ type: "session", key: session });
@@ -2455,8 +2339,32 @@ export class Store {
     return r ? JSON.parse(r.usage) : null;
   }
 
+  hasUnpricedUsageIndex(): boolean {
+    return this.#unpricedUsageIndex;
+  }
+
+  /// Limit the rows examined, including priced and malformed summaries. Advance past the last row examined.
+  unpricedUsageSessionsPage(after: string, limit = 64): { keys: string[]; next: string | null } {
+    const rows = this.#all(`SELECT session, CASE WHEN json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0
+      THEN 1 ELSE 0 END AS unpriced FROM session_usage WHERE session > ? ORDER BY session LIMIT ?`, after, limit);
+    return {
+      keys: rows.filter((r) => r.unpriced === 1).map((r) => r.session as string),
+      next: rows.length === limit ? rows[rows.length - 1]!.session as string : null,
+    };
+  }
+
   /// Keys of sessions whose kept usage summary still has calls of an unpriced model, so a catalog update can price them.
   unpricedUsageSessions(): string[] {
+    if (!this.#unpricedUsageIndex) {
+      const keys: string[] = [];
+      let after = "";
+      for (;;) {
+        const page = this.unpricedUsageSessionsPage(after);
+        keys.push(...page.keys);
+        if (page.next === null) return keys;
+        after = page.next;
+      }
+    }
     return this.#all("SELECT session FROM session_usage WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0").map((r) => r.session as string);
   }
 
@@ -2842,6 +2750,26 @@ export class Store {
     this.#run("UPDATE opened_chats SET parent_station = ? WHERE child_station = '' AND child = ?", parentStation, child);
   }
 
+  /// The stations session `key` was on before this one, as far as its row says: the one it began on (`began_on`) and
+  /// the one it came from (`came_from`), each once, none this one (`here`). What a notice to its opener says it came
+  /// from (sessions/opened.ts `settled`; Pion opener_notice.pion `opener_came_from`).
+  cameFrom(key: string, here: string | null): string[] {
+    const r = this.#one("SELECT began_on, came_from FROM sessions WHERE key = ?", key);
+    const out: string[] = [];
+    for (const st of [r?.began_on, r?.came_from]) if (typeof st === "string" && st !== "" && st !== here && !out.includes(st)) out.push(st);
+    return out;
+  }
+
+  /// Says chat `child`, which this station's row named on `was` ('' this one's own), is on `station` now at `link` (a
+  /// notice from there said it came from `was`: sessions/opened.ts `noticeForPeer`). Pion: peer_chat_writes.pion
+  /// `opened_notice_record`.
+  rehomeOpened(was: string, child: string, station: string, link: string | null): void {
+    this.#tx(() => {
+      if (was !== station) this.#run("DELETE FROM opened_chats WHERE child_station = ? AND child = ?", station, child);
+      this.#run("UPDATE opened_chats SET child_station = ?, link = ? WHERE child_station = ? AND child = ?", station, link, was, child);
+    });
+  }
+
   /// An `opened_chats` row by `(childStation, child)`, if present.
   openedRecord(childStation: string, child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = ? AND child = ?", childStation, child);
@@ -3033,9 +2961,27 @@ export class Store {
   runtimeSessionSources(key: string, known?: SessionRow): { id: string; runtime: string; profile: string | null }[] {
     const row = known ?? this.getSession(key);
     if (!row) return [];
-    const sources = this.#all(`SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile
-      FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ? ORDER BY r.at, r.rowid`, key)
-      .map((r) => ({ id: r.id as string, runtime: r.runtime as string, profile: (r.profile ?? null) as string | null }));
+    let rows: Json[];
+    try {
+      rows = this.#all(RUNTIME_SESSION_ROWS, key);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      if (error.message.includes("no such table: runtime_sessions")) rows = [];
+      else if (error.message.includes("no such column")) {
+        rows = this.#all("SELECT id, at, rowid FROM runtime_sessions WHERE session_key = ?", key)
+          .map((r) => ({ ...r, runtime: row.runtime, profile: row.profile }));
+      } else throw error;
+    }
+    let fallback = row.runtime;
+    if (rows.some((r) => r.runtime == null)) {
+      try {
+        fallback = this.#one("SELECT COALESCE(original_runtime, runtime) AS runtime FROM sessions WHERE key = ?", key)?.runtime ?? row.runtime;
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("no such column: original_runtime")) throw error;
+      }
+    }
+    if (rows.length > 1) rows.sort((a, b) => sqlOrder(a.at, b.at) || a.rowid - b.rowid);
+    const sources = rows.map((r) => ({ id: r.id as string, runtime: (r.runtime ?? fallback) as string, profile: (r.profile ?? null) as string | null }));
     const current = row.runtimeSessionId;
     if (current === null) return sources;
     const entry = sources.find((s) => s.id === current) ?? { id: current, runtime: row.runtime, profile: row.profile };
@@ -3540,6 +3486,11 @@ export class Store {
     return r ? toThread(r) : null;
   }
 
+  /// The opener's choice stays with the chat when an agent restarts or its folder changes.
+  sessionAutoProject(session: string): boolean {
+    return this.#one("SELECT auto_project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", session)?.auto_project !== 0;
+  }
+
   /// The folder (project) of a session's chat: its home chat's, else that of the first thread it joined; null for none.
   /// Both reads by an index and one row (`threads_home`, `thread_sessions_session`). Pion: projects_folder.pion.
   sessionFolder(session: string): string | null {
@@ -3625,6 +3576,7 @@ export class Store {
         this.#run("DELETE FROM runtime_sessions WHERE session_key = ?", key);
         this.#run(sessionBindingsReady(this.db) ? SESSION_BINDINGS_DELETE : "DELETE FROM bindings WHERE session_key = ?", key);
         this.#run("DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?)", key);
+        this.#run("DELETE FROM job_runs WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?)", key);
         this.#run("DELETE FROM jobs WHERE session_key = ?", key);
         this.#run("DELETE FROM session_up_job_scopes WHERE session = ?", key);
         this.#run("DELETE FROM widget_states WHERE session = ?", key);
@@ -3636,6 +3588,7 @@ export class Store {
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
         this.#run("DELETE FROM session_compactions WHERE session = ?", key);
         this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+        this.#run("DELETE FROM session_stations WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
         // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
         for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {
@@ -3680,6 +3633,7 @@ export class Store {
           this.#deleteMarks(HIDDEN_MARKS, thread);
           this.#deleteMarks(SHOWN_MARKS, thread);
           this.#deleteMarks(MUTED_MARKS, thread);
+          this.#deleteMarks(MENTION_MARKS, thread);
           this.#run("DELETE FROM threads WHERE id = ?", thread);
         }
         // SQLite can reuse these rowids before the next export, even in a surviving thread.
@@ -3888,7 +3842,7 @@ export class Store {
       this.#tx(() => {
         const now = this.now();
         for (const key of keys) {
-          if (this.#run("UPDATE deliveries SET delivered_at = ?2 WHERE session = ?1 AND delivered_at IS NULL", key, now) > 0) {
+          if (this.#run(HANDOVER_MARK_MESSAGES, key, now) > 0) {
             changed.push(key);
           }
         }
@@ -4466,6 +4420,7 @@ export class Store {
         before !== undefined,
         undefined,
         files !== undefined && files.length > 0 ? (n) => { inserted?.(n); this.#recordDeferredFilesIn(m.thread, n, files); } : inserted,
+        m.recordMentions === true,
       );
       if (files !== undefined && files.length > 0) changes.push({ type: "thread", id: m.thread, entries: [] });
       return [entry.n, true];
@@ -4700,252 +4655,6 @@ export class Store {
       );
       this.#run("DELETE FROM downloaded_files WHERE at < ?", cutoff);
     });
-  }
-
-  /// Changes each time a decision check or the archive policy is written here: what is made of them (the overview's
-  /// automatic decisions) is made again only then.
-  decisionsVersion(): number {
-    return this.#decisions;
-  }
-
-  recentDecisions(): Json[] {
-    return this.#all("SELECT id, session, created_at, result FROM decision_checks ORDER BY id DESC LIMIT 30").map((r) => ({
-      id: r.id, session: r.session, at: r.created_at, detail: parsed(r.result) ?? null,
-    }));
-  }
-
-  /// Audit metadata only: no conversation text or API credentials.
-  recordDecision(session: string, result: Json): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO decision_checks(session, created_at, result) VALUES (?, ?, ?)", session, this.now(), JSON.stringify(result));
-      changes.push({ type: "decisionChecks" });
-      this.#decisions++;
-    });
-  }
-
-  /// Select the lookup visible in this connection's snapshot. Another opener may have built the native index while
-  /// our old lookup was still being prepared; use it without publishing or completing the partial lookup.
-  #useDecisionSession(lookup: "native" | "shared" | "separate" | "repair"): void {
-    this.#legacyDecisionSession = lookup === "native" ? null : lookup;
-    this.#decisionSessionIndexWasMissing = false;
-  }
-
-  #decisionSessionLookup(verifyNative = false): "native" | "shared" | "separate" | "repair" | "pending" {
-    // Normal new stores use a named index in the actual query. An unexpected removal makes that query fail and
-    // switches this connection to the checked path; readiness checks must also notice a removal before any read.
-    if (!this.#decisionSessionIndexWasMissing && !verifyNative) {
-      const legacy = this.#legacyDecisionSession;
-      if (legacy === null) return "native";
-      const table = legacy === "shared" ? "legacy_decision_time_meta"
-        : legacy === "repair" ? "legacy_decision_session_repair_meta" : "legacy_decision_session_meta";
-      try {
-        const state = this.#one(`SELECT complete, CASE WHEN complete=0 THEN EXISTS (
-          SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session') ELSE 0 END AS native
-          FROM ${table} WHERE id=1`);
-        if (state?.complete === 1) return legacy;
-        if (state?.native === 1) { this.#useDecisionSession("native"); return "native"; }
-        // The first lookup may have lost its index while it was still preparing. Another opener can finish a
-        // replacement without changing that old metadata, so only the pending path needs the full recheck.
-        const current = this.#decisionSessionLookup(true);
-        if (current !== "pending") this.#useDecisionSession(current);
-        return current;
-      } catch (error) {
-        if (!(error instanceof Error) || !error.message.includes(`no such table: ${table}`)) throw error;
-        this.#decisionSessionIndexWasMissing = true;
-      }
-    }
-    const indexes = this.#one(`SELECT
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session') AS native,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_time_by_session') AS shared,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_session_by_session') AS separate,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_session_repair_by_session') AS repair`);
-    if (indexes?.native === 1) return "native";
-    for (const [kind, table] of [["shared", "legacy_decision_time_meta"], ["separate", "legacy_decision_session_meta"],
-      ["repair", "legacy_decision_session_repair_meta"]] as const) {
-      if (indexes?.[kind] !== 1) continue;
-      try { if (this.#one(`SELECT complete FROM ${table} WHERE id=1`)?.complete === 1) return kind; }
-      catch (error) {
-        if (!(error instanceof Error) || !error.message.includes(`no such table: ${table}`)) throw error;
-      }
-    }
-    return "pending";
-  }
-
-  /// Whether a session lookup can answer without reading the old source table.
-  decisionSessionsReady(): boolean {
-    const current = this.#decisionSessionLookup(true);
-    if (current !== "pending") this.#useDecisionSession(current);
-    return current !== "pending";
-  }
-
-  async prepareDecisionSessions(): Promise<void> {
-    if (this.decisionSessionsReady()) return;
-    if (this.waitForDecisionSessions === null) throw new DecisionSessionsUnavailable();
-    await this.waitForDecisionSessions();
-    if (!this.decisionSessionsReady()) throw new DecisionSessionsUnavailable();
-  }
-
-  /// A complete small recent range can be read through a time index without the still-preparing session index.
-  #smallRecentDecisionScope(since: number, workspace: string | null): Json[] | null {
-    const timeIndex = this.#one(`SELECT name FROM sqlite_master WHERE type='index'
-      AND name IN ('decision_checks_lately','decision_checks_at') ORDER BY name='decision_checks_lately' DESC LIMIT 1`)?.name;
-    const source = timeIndex === "decision_checks_lately" ? "native" : timeIndex === "decision_checks_at" ? "old"
-      : this.#legacyDecisionTime && this.#one("SELECT complete FROM legacy_decision_time_meta WHERE id=1")?.complete === 1 ? "prepared" : null;
-    if (source === null) return null;
-    let rows: Json[];
-    try { rows = this.#all(SMALL_DECISION_SCOPE[source], since, workspace); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such (?:index|table): (?:main\.)?(?:decision_checks_lately|decision_checks_at|legacy_decision_time(?:_at)?)$/.test(message)) throw error;
-      return null;
-    }
-    if (rows[0]?.n > DECISION_SCOPE_BATCH) return null;
-    return rows.filter((row) => row.id !== null).map((row) => ({
-      id: row.id, session: row.session, at: row.created_at, detail: parsed(row.result) ?? null,
-    }));
-  }
-
-  /// The session's latest decision record, if any.
-  lastDecision(session: string): Json | null {
-    const lookup = this.#decisionSessionLookup();
-    if (lookup === "pending") {
-      const recent = this.#one(RECENT_LAST_DECISION, session);
-      if (recent?.found === 1) return parsed(recent.result) ?? null;
-      if (recent && recent.n < DECISION_SCOPE_BATCH) return null;
-      throw new DecisionSessionsUnavailable();
-    }
-    const source = () => this.#one("SELECT result FROM decision_checks INDEXED BY decision_checks_session WHERE session = ? ORDER BY id DESC LIMIT 1", session);
-    let row: Json | undefined;
-    try { row = lookup === "native" ? source() : this.#one(
-      lookup === "shared" ? LEGACY_LAST_DECISION_SHARED
-        : lookup === "repair" ? LEGACY_LAST_DECISION_REPAIR : LEGACY_LAST_DECISION_SEPARATE, session); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such (?:index|table): (?:main\.)?(?:decision_checks_session|legacy_decision_(?:time|session)(?:_repair)?(?:_meta|_by_session)?)$/.test(message)) throw error;
-      if (!this.#decisionSessionIndexWasMissing) {
-        this.#decisionSessionIndexWasMissing = true;
-        return this.lastDecision(session);
-      }
-      const recent = this.#one(RECENT_LAST_DECISION, session);
-      if (recent?.found === 1) return parsed(recent.result) ?? null;
-      if (recent && recent.n < DECISION_SCOPE_BATCH) return null;
-      throw new DecisionSessionsUnavailable();
-    }
-    if (this.#decisionSessionIndexWasMissing) this.#useDecisionSession(lookup);
-    return row ? (parsed(row.result) ?? null) : null;
-  }
-
-  /// Each session's latest check of those recorded since `since` (ms), the oldest first: what the archive policy's view
-  /// counts (accounts/index.ts, sessions/archive-policy.ts).
-  latestDecisionsSince(since: number, viewer?: InWorkspace): Json[] {
-    const lookup = viewer?.home === false ? this.#decisionSessionLookup() : "native";
-    const missingSession = () => {
-      this.#decisionSessionIndexWasMissing = true;
-      const current = this.#decisionSessionLookup(true);
-      if (current !== "pending" && current !== lookup) return this.latestDecisionsSince(since, viewer);
-      const small = this.#smallRecentDecisionScope(since, viewer!.workspace);
-      if (small !== null) return small;
-      throw new DecisionSessionsUnavailable();
-    };
-    const isMissingSession = (message: string) => /no such (?:index|table): (?:main\.)?(?:decision_checks_session|legacy_decision_time_by_session|legacy_decision_session(?:_repair)?(?:_meta|_by_session)?)$/.test(message);
-    if (viewer?.home === false && lookup === "pending") {
-      const small = this.#smallRecentDecisionScope(since, viewer.workspace);
-      if (small !== null) return small;
-      throw new DecisionSessionsUnavailable();
-    }
-    let rows: Json[];
-    try {
-      if (viewer === undefined) rows = this.#all(this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS : LATEST_DECISIONS, since);
-      else if (viewer.home !== false) rows = this.#all(this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK : LATEST_DECISIONS_SCOPED_FALLBACK, since, viewer.workspace, 1);
-      else rows = this.#all(lookup === "shared" || lookup === "separate" || lookup === "repair"
-        ? decisionScopedWithSession(this.#legacyDecisionTime, false, lookup)
-        : this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS_SCOPED : LATEST_DECISIONS_SCOPED, since, viewer.workspace, 0);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such index: (sessions_by_connect|decision_checks_session|decision_checks_lately|legacy_decision_time_at|legacy_decision_time_by_session|legacy_decision_session_by_session|legacy_decision_session_repair_by_session)$/.test(message)
-        && !/no such table: (?:main\.)?legacy_decision_(?:time|session(?:_repair)?)(?:_meta)?$/.test(message)) throw error;
-      if (viewer?.home === false && isMissingSession(message)) return missingSession();
-      const fallback = () => viewer === undefined ? this.#all(LATEST_DECISIONS, since)
-        : this.#all(LATEST_DECISIONS_SCOPED_FALLBACK, since, viewer.workspace, flag(viewer.home !== false));
-      if (viewer?.home === false && (/no such index: (decision_checks_lately|legacy_decision_time_at)$/.test(message)
-        || /no such table: (?:main\.)?legacy_decision_time(?:_meta)?$/.test(message))) {
-        // A time index can disappear after this store opened. Keep the bounded session path if its indexes remain.
-        try { rows = this.#all(lookup === "shared" || lookup === "separate" || lookup === "repair"
-          ? decisionScopedWithSession(false, true, lookup)
-          : LATEST_DECISIONS_SCOPED_NO_TIME, since, viewer.workspace, 0); }
-        catch (retryError) {
-          const retryMessage = retryError instanceof Error ? retryError.message : "";
-          if (isMissingSession(retryMessage)) return missingSession();
-          if (!/no such (?:index|table): (?:main\.)?(?:sessions_by_connect|legacy_decision_time(?:_meta)?)$/.test(retryMessage)) throw retryError;
-          rows = fallback();
-        }
-      } else rows = fallback();
-    }
-    if (viewer?.home === false && lookup !== "pending" && this.#decisionSessionIndexWasMissing) this.#useDecisionSession(lookup);
-    return rows.map((r) => ({
-      id: r.id, session: r.session, at: r.created_at, detail: parsed(r.result) ?? null,
-    }));
-  }
-
-  /// A workspace's archive policy as last saved, and who saved it (`ws` null, or absent: the station's home workspace's);
-  /// null until anyone has (the default then).
-  archivePolicy(ws: string | null = null): { policy: Json; change: Json } | null {
-    const r = this.#one(this.#legacyArchivePolicy ? LEGACY_ARCHIVE_POLICY : ARCHIVE_POLICY, ws);
-    if (!r) return null;
-    const policy = parsed(r.policy);
-    if (!policy) return null;
-    return { policy, change: { id: r.id, at: r.at, by: parsed(r.author) ?? null, summary: r.summary } };
-  }
-
-  /// A new archive policy of a workspace (null, or absent: the home one's), by whom, and what it changed.
-  setArchivePolicy(policy: Json, author: Json, summary: string, ws: string | null = null): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO archive_policy(at, policy, author, summary, ws) VALUES (?, ?, ?, ?, ?)", this.now(), JSON.stringify(policy), JSON.stringify(author), summary, ws);
-      changes.push({ type: "decisionChecks" });
-      this.#decisions++;
-    });
-  }
-
-  /// What the latest review found for a thread as it stood at `version`: the option picked, or why there is none.
-  setArchiveVerdict(session: string, thread: number, version: number, verdict: Json): void {
-    this.#with((changes) => {
-      this.#run(
-        "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES (?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE SET version = excluded.version, at = excluded.at, verdict = excluded.verdict",
-        thread, version, this.now(), JSON.stringify(verdict),
-      );
-      changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { verdict } });
-    });
-  }
-
-  /// The decision found nothing left to do in this thread as it stood at `version` (its last entry then).
-  suggestArchive(session: string, thread: number, version: number): void {
-    this.#with((changes) => {
-      this.#run(
-        "INSERT INTO archive_suggestions(thread, version, at) VALUES (?, ?, ?) ON CONFLICT(thread) DO UPDATE SET version = excluded.version, at = excluded.at",
-        thread, version, this.now(),
-      );
-      changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { suggested: version } });
-    });
-  }
-
-  /// The decision no longer says so (it found something left, or could not tell).
-  clearArchiveSuggestion(session: string, thread: number): void {
-    this.#with((changes) => {
-      if (this.#run("DELETE FROM archive_suggestions WHERE thread = ?", thread) > 0) {
-        changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { suggested: null } });
-      }
-    });
-  }
-
-  /// Whether the archive is recommended for the thread: the decision looked at it as it stands now.
-  archiveSuggested(thread: number): boolean {
-    let version: number | null = null;
-    try {
-      version = this.#one("SELECT version FROM archive_suggestions WHERE thread = ?", thread)?.version ?? null;
-    } catch {
-      // `.ok()`: a failing read is no suggestion.
-    }
-    return version !== null && version === this.lastEntry(thread);
   }
 
   /// The thread's last entry number, 0 before anything is said.
@@ -5253,7 +4962,7 @@ export class Store {
     const said = this.#all(
       `SELECT m.*, t.surface, t.channel, t.thread_ts,
         EXISTS (SELECT 1 FROM deferred_files df WHERE df.thread = t.id AND df.resolved_at IS NULL) AS has_deferred,
-        ts.connect FROM deliveries d
+        ts.connect FROM deliveries d INDEXED BY deliveries_pending
        JOIN merged m ON m.thread = d.thread AND m.n = d.n JOIN threads t ON t.id = d.thread
        JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session
        WHERE d.session = ? AND d.delivered_at IS NULL ORDER BY d.rowid`,
@@ -5266,7 +4975,7 @@ export class Store {
       return item;
     });
     const letters = this.#all(
-      `SELECT l.*, t.surface, t.channel, t.thread_ts, ts.connect FROM letter_deliveries d
+      `SELECT l.*, t.surface, t.channel, t.thread_ts, ts.connect FROM letter_deliveries d INDEXED BY letter_deliveries_pending
        JOIN letters l ON l.thread = d.thread AND l.n = d.n JOIN threads t ON t.id = d.thread
        JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session
        WHERE d.session = ? AND d.delivered_at IS NULL ORDER BY d.rowid`,
@@ -5347,7 +5056,7 @@ export class Store {
       }
       if (messages.length > 0) {
         const pending = Number(this.#one(
-          "SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + (SELECT COUNT(*) FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL) AS n",
+          "SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + (SELECT COUNT(*) FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) AS n",
           session,
         )?.n ?? 0);
         changes.push({ type: "session", key: session, pending });
@@ -5560,20 +5269,109 @@ export class Store {
     };
   }
 
+  // Keep the discovery result locally so a lost response can be replayed without re-pinning a chat the viewer let go.
+  migrateFolders(ws: string, home: boolean, sub: string, viewer: string, single: boolean, manual: string[], visible: (key: string) => boolean) {
+    const changes: Changes = [];
+    const result = this.#tx(() => {
+      const saved = this.#one("SELECT discovered FROM folder_migrations WHERE ws=? AND sub=?", ws, sub);
+      if (saved) return { migratedCount: 0, discoveredFolders: JSON.parse(saved.discovered) };
+      const names = new Map<string,string>();
+      const seen = new Set<string>();
+      const now = this.now();
+      const doc = this.userFolders(ws, sub);
+      const rows = this.#all(`WITH manual AS (SELECT value FROM json_each(?4)), candidates AS (
+  SELECT COALESCE(NULLIF(s.conv,''),s.key) AS anchor,s.key AS candidate,t.project,t.id,
+    (?5 OR lower(t.created_by)=lower(?1) OR lower(s.created_by)=lower(?1) OR EXISTS (
+      SELECT 1 FROM entries e WHERE e.thread=t.id AND e.kind='message' AND e.author_kind='person'
+      AND (lower(e.author)=lower(?1) OR e.author IN (SELECT slack_user FROM identities WHERE viewer=?1)))
+    OR EXISTS (SELECT 1 FROM pins WHERE viewer=?1 AND session=s.key)) AS mine
+  FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session
+  WHERE t.hidden_at IS NULL AND t.archived_at IS NULL AND s.archived_at IS NULL
+    AND (s.ws=?2 OR (?3 AND s.ws IS NULL)) AND NULLIF(t.project,'') IS NOT NULL
+) SELECT c.anchor,c.candidate,c.project,p.at,p.folder FROM candidates c LEFT JOIN pins p ON p.viewer=?1 AND p.session=c.anchor
+  WHERE c.mine OR c.anchor IN manual OR p.session IS NOT NULL ORDER BY c.id,c.anchor`, viewer, ws, Number(home), JSON.stringify(manual), Number(single));
+      for (const r of rows) {
+        if (!folderName(r.project) || !visible(r.candidate) || (r.anchor !== r.candidate && !visible(r.anchor))) continue;
+        const id = legacyFolderId(r.project);
+        names.set(id, r.project);
+        if (r.folder || seen.has(r.anchor) || "gone" in (doc.folders[id] ?? {})) continue;
+        seen.add(r.anchor);
+        this.#run("INSERT INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,session) DO UPDATE SET folder=COALESCE(NULLIF(pins.folder,''),excluded.folder)", viewer, r.anchor, now, id);
+        changes.push({ type: "pins", viewer, session: r.anchor, at: r.at ?? now, folder: id });
+      }
+      const discoveredFolders = [...names].map(([id,name]) => ({ id, name }));
+      this.#run("INSERT INTO folder_migrations(ws,sub,discovered) VALUES(?,?,?)", ws, sub, JSON.stringify(discoveredFolders));
+      return { migratedCount: changes.length, discoveredFolders };
+    });
+    this.#send(changes);
+    return result;
+  }
+
+  // The caller's choice at creation is independent of later changes to anyone's pins.
+  initialFolder(key: string, homeWs = "") {
+    const row = this.#one("SELECT c.initial_folder AS id,c.sub,s.ws FROM session_creators c JOIN sessions s ON s.key=c.session_key WHERE c.session_key=? AND c.initial_folder IS NOT NULL",key);
+    if (!row) return null;
+    const f = this.userFolders(row.ws ?? homeWs, row.sub).folders[row.id];
+    return f && !("gone" in f) && "name" in f ? f : null;
+  }
+
+  userFolders(ws: string, sub: string): UserFoldersDoc {
+    const row = this.#one("SELECT json FROM user_folders WHERE ws=? AND sub=?", ws, sub);
+    return row ? userFoldersOf(JSON.parse(row.json)) : { folders: {} };
+  }
+
+  putUserFolders(ws: string, sub: string, viewer: string, given: UserFoldersDoc, home = false) {
+    const changes: Changes = [];
+    const result = this.#tx(() => {
+      const old = this.userFolders(ws, sub);
+      const doc = mergeUserFolders(old, given);
+      const changed = canonical(old) !== canonical(doc);
+      if (changed) this.#run("INSERT INTO user_folders(ws,sub,json) VALUES(?,?,?) ON CONFLICT(ws,sub) DO UPDATE SET json=excluded.json", ws, sub, JSON.stringify(doc));
+      // Even a repeated PUT may be the first after this station received stale pins.
+      const gone = Object.values(doc.folders).filter(f => "gone" in f).map(f => f.id);
+      if (gone.length) {
+        const removed = this.#all("DELETE FROM pins WHERE viewer=? AND folder IN (SELECT value FROM json_each(?)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=? OR (? AND ws IS NULL)) RETURNING session", viewer, JSON.stringify(gone), ws, Number(home));
+        for (const r of removed) changes.push({ type: "pins", viewer, session: r.session, at: null, folder: null });
+      }
+      return { doc, changed };
+    });
+    this.#send(changes);
+    return result;
+  }
+
+  batchPin(viewer: string, items: { session: string; pinned: boolean; folder: string | null; expectPinned?: boolean; expectFolder?: string | null }[]) {
+    const changes: Changes = [];
+    const previous = this.#tx(() => items.map(item => {
+      const anchor = conversationOf(this.db, item.session);
+      const old = this.#one("SELECT folder FROM pins WHERE viewer=? AND session=?", viewer, anchor);
+      const before = { session: anchor, pinned: !!old, folder: old?.folder || null };
+      if ((item.expectPinned !== undefined && before.pinned !== item.expectPinned) ||
+          (item.expectFolder !== undefined && before.folder !== item.expectFolder)) return { ...before, skipped: true };
+      this.#pin(changes, viewer, item.session, item.pinned, item.folder);
+      return before;
+    }));
+    this.#send(changes);
+    return { applied: changes.length, skipped: items.length - changes.length, previous };
+  }
+
   /// Pins a chat to the top of a viewer's list, or lets it go. Pinned again, it keeps when it was first pinned.
-  setPin(viewer: string, session: string, pinned: boolean): void {
-    this.#with((changes) => {
+  setPin(viewer: string, session: string, pinned: boolean, folder: string | null = null): void {
+    const changes: Changes = [];
+    this.#atomic("pin_chat", () => this.#pin(changes, viewer, session, pinned, folder));
+    this.#send(changes);
+  }
+
+  #pin(changes: Changes, viewer: string, session: string, pinned: boolean, folder: string | null): void {
       const anchor = conversationOf(this.db, session);
       if (pinned) {
-        this.#run("INSERT OR IGNORE INTO pins (viewer, session, at) VALUES (?, ?, ?)", viewer, anchor, this.now());
+        this.#run("INSERT INTO pins (viewer, session, at, folder) VALUES (?, ?, ?, ?) ON CONFLICT(viewer,session) DO UPDATE SET folder=excluded.folder", viewer, anchor, this.now(), folder);
       } else {
         const targets = new Set<string>([anchor, session, ...membersOf(this.db, anchor)]);
         for (const m of targets) this.#run("DELETE FROM pins WHERE viewer = ? AND session = ?", viewer, m);
       }
       // As it stands now (pinned again, it keeps when it was first).
       const at = pinned ? (this.#one("SELECT at FROM pins WHERE viewer = ? AND session = ?", viewer, anchor)?.at ?? null) : null;
-      changes.push({ type: "pins", viewer, session: anchor, at });
-    });
+      changes.push({ type: "pins", viewer, session: anchor, at, folder: pinned ? folder : null });
   }
 
   /// When a chat was last relayed to each of a connect's channels and groups (by their ids).
@@ -5596,6 +5394,26 @@ export class Store {
     this.#run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station = ?4", connect, channel, threadTs, station);
   }
 
+  /// Atomically update a connect thread's routed station only when its current owner equals `expectedStation`
+  /// (absent row means owned by `here`). Passing `nextStation === null || nextStation === here` clears the row.
+  casConnectThreadStation(
+    connect: string,
+    channel: string,
+    threadTs: string,
+    expectedStation: string,
+    here: string,
+    nextStation: string | null,
+  ): { ok: true } | { ok: false; current: string } {
+    return this.#tx(() => {
+      const raw = this.connectThreadStation(connect, channel, threadTs);
+      const current = raw === null || raw === "" ? here : raw;
+      if (current !== expectedStation) return { ok: false as const, current };
+      if (nextStation === null || nextStation === "" || nextStation === here) this.dropConnectThreadStation(connect, channel, threadTs);
+      else this.setConnectThreadStation(connect, channel, threadTs, nextStation);
+      return { ok: true as const };
+    });
+  }
+
   /// A connect's threads whose chats run on other stations, as a move hands them on; and taken off this station.
   connectThreads(connect: string, limit = -1): { channel: string; threadTs: string; station: string }[] {
     return this.#all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string, station: r.station as string }));
@@ -5607,6 +5425,84 @@ export class Store {
   /// The threads a connect's sessions here take part in, as a move of the connect hands them on (theirs run here still).
   connectLocalThreads(connect: string, limit = -1): { channel: string; threadTs: string }[] {
     return this.#all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread WHERE s.connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
+  }
+
+  /// Distinct peer stations recorded in `connect_threads` for a connect (used by paged Hub migration peer notification).
+  connectRoutePeers(connect: string): string[] {
+    return this.#all("SELECT DISTINCT station FROM connect_threads WHERE connect = ?", connect)
+      .map((r) => r.station as string)
+      .filter((s) => typeof s === "string" && s !== "");
+  }
+
+  /// Unified local and peer routes for single-session paged Hub migration, preserving empty channel/thread_ts
+  /// and ordered by SQLite BINARY `(channel ASC, thread_ts ASC)` so invalid `connect_threads` never shadows local.
+  connectSingleSessionRoutes(
+    connect: string,
+  ): { channel: string; threadTs: string; peerStation: string; hasLocal: boolean }[] {
+    return this.#all(
+      `SELECT channel, thread_ts,
+         MAX(peer_station) AS peer_station,
+         MAX(has_local) AS has_local
+       FROM (
+         SELECT COALESCE(t.channel, '') AS channel, COALESCE(t.thread_ts, '') AS thread_ts, '' AS peer_station, 1 AS has_local
+         FROM thread_sessions s JOIN threads t ON t.id = s.thread
+         WHERE s.connect = ?1
+         UNION ALL
+         SELECT COALESCE(c.channel, '') AS channel, COALESCE(c.thread_ts, '') AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local
+         FROM connect_threads c
+         WHERE c.connect = ?1
+       )
+       GROUP BY channel, thread_ts
+       ORDER BY channel ASC, thread_ts ASC`,
+      connect,
+    ).map((r) => ({
+      channel: r.channel as string,
+      threadTs: r.thread_ts as string,
+      peerStation: r.peer_station as string,
+      hasLocal: Number(r.has_local) !== 0,
+    }));
+  }
+
+  /// Keyset-paginated union of local and peer thread routes for paged Hub migration (`LIMIT limit`).
+  /// Returns `(channel, threadTs, peerStation, hasLocal)` so an invalid `connect_threads` station never shadows a valid local route.
+  connectRoutesPage(
+    connect: string,
+    afterChannel: string,
+    afterThreadTs: string,
+    limit: number,
+  ): { channel: string; threadTs: string; peerStation: string; hasLocal: boolean }[] {
+    return this.#all(
+      `SELECT channel, thread_ts,
+         MAX(peer_station) AS peer_station,
+         MAX(has_local) AS has_local
+       FROM (
+         SELECT t.channel AS channel, t.thread_ts AS thread_ts, '' AS peer_station, 1 AS has_local
+         FROM thread_sessions s JOIN threads t ON t.id = s.thread
+         WHERE s.connect = ?1
+           AND t.channel IS NOT NULL AND t.channel != ''
+           AND t.thread_ts IS NOT NULL AND t.thread_ts != ''
+           AND (?2 = '' OR t.channel > ?2 OR (t.channel = ?2 AND t.thread_ts > ?3))
+         UNION ALL
+         SELECT c.channel AS channel, c.thread_ts AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local
+         FROM connect_threads c
+         WHERE c.connect = ?1
+           AND c.channel IS NOT NULL AND c.channel != ''
+           AND c.thread_ts IS NOT NULL AND c.thread_ts != ''
+           AND (?2 = '' OR c.channel > ?2 OR (c.channel = ?2 AND c.thread_ts > ?3))
+       )
+       GROUP BY channel, thread_ts
+       ORDER BY channel ASC, thread_ts ASC
+       LIMIT ?4`,
+      connect,
+      afterChannel,
+      afterThreadTs,
+      limit,
+    ).map((r) => ({
+      channel: r.channel as string,
+      threadTs: r.thread_ts as string,
+      peerStation: r.peer_station as string,
+      hasLocal: Number(r.has_local) !== 0,
+    }));
   }
 
   /// A page of the threads a connect's sessions of workspace `ws` take part in here (`home`: whether `ws` is this
@@ -6168,27 +6064,22 @@ export class Store {
     });
   }
 
-  /// Close this exact pending card for everyone. This writes no message or delivery: the agent stays asleep, and is
-  /// told the choice with what it is next handed (card_choices). A stale
-  /// click cannot close a newer question or overwrite a newer turn's state. Its agent may still be in the turn that
-  /// asked (it goes on after posting, or a notice woke it): the card closes all the same, the choice is kept on that
-  /// turn as its need, and the turn ends final when it ends (endTurn). `lang` is lang.rs `spoken()`: the request's.
-  /// `option` is the chosen option's label, `optionId` its id (card-choice.ts): the card's own label is what is kept.
-  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): boolean {
+  /// Close this exact pending card for everyone, distinguishing a new close (`"closed"`) from an idempotent repeat
+  /// (`"already"`) and a refused/stale/missing card (`"rejected"`).
+  closeCardWithResult(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): "closed" | "already" | "rejected" {
     return this.#with((changes) => {
-      // Told only when it got as far as closing it (one already closed says true and tells nothing, as the Rust).
       let closed: { agent: string; changed: boolean } | null = null;
-      const done = this.#tx(() => {
+      const done = this.#tx((): "closed" | "already" | "rejected" => {
         const offered = this.#one("SELECT author, ts, at, card, options FROM entries WHERE thread = ? AND n = ? AND kind = 'message'", thread, n);
-        if (offered === undefined) return false;
+        if (offered === undefined) return "rejected";
         const card = cardOf(offered.card, offered.options);
-        if (card === undefined) return false;
+        if (card === undefined) return "rejected";
         const matched = matchCloseCardOption(card, option, optionId);
-        if (matched === null) return false;
-        if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return true;
+        if (matched === null) return "rejected";
+        if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return "already";
         // The offered row exists and has a card. Only a later person, card or legacy options can end its wait;
         // reuse the same indexed checks as closedCard instead of walking the intervening ordinary messages.
-        if (this.#cardEndedAfter(thread, n)) return false;
+        if (this.#cardEndedAfter(thread, n)) return "rejected";
         this.#run("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, ?, ?)", thread, n, viewer, this.now());
         // Its agent hears nothing now: it is told the choice with what it is next handed (untoldCardChoices).
         this.#run("INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?, ?, ?, ?, ?, ?, ?)", thread, n, offered.author, offered.ts ?? null, viewer, matched.label, this.now());
@@ -6208,7 +6099,7 @@ export class Store {
           offered.author, thread, n, chosen,
         );
         closed = { agent: offered.author, changed: changed > 0 };
-        return true;
+        return "closed";
       });
       const told = closed as { agent: string; changed: boolean } | null;
       if (told !== null) {
@@ -6217,6 +6108,30 @@ export class Store {
       }
       return done;
     });
+  }
+
+  /// Close this exact pending card for everyone. This writes no message or delivery: the agent stays asleep, and is
+  /// told the choice with what it is next handed (card_choices). A stale
+  /// click cannot close a newer question or overwrite a newer turn's state. Its agent may still be in the turn that
+  /// asked (it goes on after posting, or a notice woke it): the card closes all the same, the choice is kept on that
+  /// turn as its need, and the turn ends final when it ends (endTurn). `lang` is lang.rs `spoken()`: the request's.
+  /// `option` is the chosen option's label, `optionId` its id (card-choice.ts): the card's own label is what is kept.
+  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): boolean {
+    return this.closeCardWithResult(viewer, thread, n, option, lang, optionId) !== "rejected";
+  }
+
+  /// Whether the managed MCP confirmation card at `(thread, ts)` with `askId` is still pending (neither closed,
+  /// withdrawn, answered by a person's message, nor superseded by a newer conversational card).
+  isPendingMcpCard(thread: number, ts: string, askId: string): boolean {
+    if (!Number.isInteger(thread) || thread <= 0 || ts === "" || askId === "") return false;
+    const row = this.#one(
+      "SELECT n, card, options FROM entries WHERE thread = ? AND ts = ? AND kind = 'message' AND author_kind = 'agent' LIMIT 1",
+      thread, ts,
+    );
+    if (row === undefined) return false;
+    const card = cardOf(row.card, row.options);
+    if (card?.mcpServer?.ask !== askId) return false;
+    return this.#cardWaits(thread, row.n) && !this.#cardEndedAfter(thread, row.n);
   }
 
   /// What people chose on the session's cards with an option that closes them, which it has not been told: the oldest
@@ -6337,10 +6252,14 @@ export class Store {
       // for the latest that says it, a session that never had anyone's read back over every turn it had (1.4 s on a station).
       const before = (column: string) => `(SELECT ${column} FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)`;
       const automated = by.person === null && by.thread === null && (AUTOMATED_TURN_KINDS as readonly string[]).includes(kind);
-      this.#run(
-        `INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ${before("person")}), COALESCE(?7, ${before("thread")}))`,
-        id, session, kind, this.now(), by.profile, automated ? AUTOMATED_PERSON : by.person, by.thread,
-      );
+      // (the turn and the job runs a turn before it took and left unsettled, saying no state, which it goes on with: one write)
+      this.#atomic("start_turn", () => {
+        this.#run(
+          `INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ${before("person")}), COALESCE(?7, ${before("thread")}))`,
+          id, session, kind, this.now(), by.profile, automated ? AUTOMATED_PERSON : by.person, by.thread,
+        );
+        inheritJobRuns(this.db, session, id, kind);
+      });
       changes.push({ type: "session", key: session });
       if (kind !== "title") changes.push({ type: "workload" });
     });
@@ -6388,10 +6307,21 @@ export class Store {
 
   /// Ends a turn; `waitSeconds` is how long a turn ending as waiting waits at most. One that ends needing a person about
   /// a card closed while it ran (closeCard) needs nothing more: it ends final.
-  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null): void {
+  /// `runs`: what the actor says of its job runs as it ends (sessions_actors `turn_runs_said`): those whose binding was
+  /// owed, each with when it was handed (`{id, at}`, or an id alone), bound first.
+  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null, runs?: { bind?: (string | { id: string; at?: number })[] } | null): void {
     this.#with((changes) => {
       this.#waited.delete(id);
       const prev = this.#one("SELECT session_key, kind, ended_at FROM turns WHERE id = ?", id);
+      // (what came of the job runs it took, said as it ends: one ending with no state leaves them to the next; job-runs.ts)
+      const settled = this.#atomic("end_turn_runs", () => {
+        for (const owed of runs?.bind ?? []) {
+          if (typeof owed === "string") bindJobRuns(this.db, [owed], id, this.now());
+          else bindJobRuns(this.db, [owed.id], id, owed.at ?? this.now());
+        }
+        return jobRunsTurnEnded(this.db, id, outcome, detail, declared, this.now());
+      });
+      for (const job of settled) this.#jobChanged(job, changes);
       this.#run("UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?", this.now(), outcome, detail, declared, waitSeconds, id);
       this.#run(
         `UPDATE turns SET declared = 'final', wait_seconds = NULL
@@ -6428,6 +6358,8 @@ export class Store {
            AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)`,
         session, now,
       );
+      // (the job runs they took, failed with them)
+      for (const job of jobRunsCutOff(this.db, session, now, now)) this.#jobChanged(job, changes);
       changes.push({ type: "session", key: session });
       if (hadWork) changes.push({ type: "workload" });
       return n;
@@ -6481,6 +6413,53 @@ export class Store {
   lastTurn(session: string): TurnSummary | null {
     const r = this.#one("SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", session);
     return r ? toTurnSummary(r) : null;
+  }
+
+  /// Whether `session`'s active turn (`ended_at IS NULL`) is a non-automated, non-title turn in a thread where
+  /// `session` has not posted a message since the turn (or the start of its undeclared follow-up chain) started.
+  hasUnrepliedPersonTurn(session: string): boolean {
+    const rows = this.#all(
+      "SELECT kind, declared, person, thread, started_at, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      session,
+    ) as { kind: string; declared: string | null; person: string | null; thread: number | null; started_at: number; ended_at: number | null }[];
+    const row = rows[0];
+    if (!row || row.ended_at !== null) return false;
+    if (row.kind === "title" || row.kind === "job" || row.kind === "compact") return false;
+    if (row.person === AUTOMATED_PERSON || row.thread === null) return false;
+    let since = row.started_at;
+    if (row.kind !== "input" && row.kind !== "message") {
+      for (let i = 1; i < rows.length; i++) {
+        const prev = rows[i]!;
+        if (prev.declared !== null && prev.declared !== "") break;
+        since = prev.started_at;
+        if (prev.kind === "input" || prev.kind === "message") break;
+      }
+    }
+    const hasIndex = this.#one("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entries_agent_at' LIMIT 1") !== undefined;
+    const replied = hasIndex
+      ? this.#one(
+          "SELECT 1 FROM entries INDEXED BY entries_agent_at WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND at >= ?2 AND author = ?3 LIMIT 1",
+          row.thread, since, session,
+        )
+      : this.#one(
+          "SELECT 1 FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND at >= ?2 AND author = ?3 ORDER BY n DESC LIMIT 1",
+          row.thread, since, session,
+        );
+    return replied === undefined;
+  }
+
+  // endTurn already recorded this failure. A message turn may reuse the station's last
+  // words, while a retry follows the previous ended turn's anchor across intervening chat.
+  failureNoticeCandidate(session: string, turn: string) {
+    const current = this.latestTurn(session);
+    const thread = this.latestThread(session)?.thread.id;
+    if (current?.id !== turn || current.summary.outcome !== "failed" || thread === undefined) return null;
+    if (current.summary.kind === "message" || current.summary.kind === "input") {
+      const last = this.entriesBefore(thread, null, 1).at(-1);
+      return last?.authorKind === STATION_AUTHOR ? { thread, n: last.n, ts: last.ts, text: last.text, key: last.noticeCode?.key } : null;
+    }
+    const row = this.#one(PREVIOUS_FAILURE_NOTICE, session, turn, thread);
+    return row ? { thread, n: Number(row.n), ts: String(row.ts), text: String(row.text), key: withNoticeCode(row.notice).noticeCode?.key } : null;
   }
 
   /// The latest Slack stop for this session and bot in a thread, and the turn it was aimed at (null if none ran).
@@ -6551,8 +6530,8 @@ export class Store {
     const sql = `SELECT s.key,
          (SELECT COUNT(*) FROM turns t WHERE t.session_key = s.key) AS turns,
          (SELECT COALESCE(SUM(t.ended_at - t.started_at), 0) FROM turns t WHERE t.session_key = s.key AND t.ended_at > t.started_at) AS work_ms,
-         ((SELECT COUNT(*) FROM deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL) +
-         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
+         ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +
+         (SELECT COUNT(*) FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
          (SELECT substr(m.text, 1, 300) FROM session_first f JOIN merged m ON m.thread = f.thread AND m.n = f.n WHERE f.session = s.key) AS first_text,
          l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at
        FROM sessions s
@@ -6703,7 +6682,7 @@ export class Store {
 
   /// The calls' spending from the hour `fromHour` on, by profile and hour (SPEND_HOURS_READ).
   profileSpendHours(fromHour: number): SpendHour[] {
-    return this.#all(SPEND_HOURS_READ, fromHour * 4).map(spendHourOf);
+    return readSpendHours(this.db, fromHour * 4);
   }
 
   /// The calls' times from the quarter `fromQuarter` on, by quarter, profile and model (SPEED_QUARTERS_READ).
@@ -6745,8 +6724,9 @@ export class Store {
     });
   }
 
-  insertJob(job: JobRow): void {
+  insertJob(job: JobRow, opts: { heldMost?: boolean } = {}): void {
     this.#with((changes) => {
+      if (opts.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
       const ranAt = job.state === "running" && job.queued !== true && job.pgid !== null ? job.startedAt : null;
       this.#run(
         "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -6925,6 +6905,10 @@ export class Store {
     return this.#active(sql, UP_JOBS_BEFORE_UPGRADE, session).map((r) => r.id);
   }
 
+  sessionHasPausedSchedule(session: string): boolean {
+    return sessionHasPausedSchedule(this.db, session);
+  }
+
   /// Null means this old session's jobs have not been prepared yet.
   sessionHasUpJob(session: string): boolean | null {
     return sessionUpJobsReady(this.db, session) ? this.#one(SESSION_UP_JOB, session) !== undefined : null;
@@ -6942,15 +6926,282 @@ export class Store {
   }
 
   /// What a job said (`stillfail-job notify`), kept for the pages: a job's latest words are how people see what it is up to.
-  addJobNotice(id: string, text: string): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO job_notices (job_id, at, text) VALUES (?, ?, ?)", id, this.now(), text);
+  /// A run of it is opened with it (job-runs.ts: under way till the turn its notice is handed to ends), its id ("" none, another station's task).
+  addJobNotice(id: string, text: string): string {
+    return this.#with((changes) => this.#atomic("job_notice", () => {
+      const now = this.now();
+      this.#run("INSERT INTO job_notices (job_id, at, text) VALUES (?, ?, ?)", id, now, text);
+      const run = id.startsWith("remote_") ? "" : openJobRun(this.db, id, "notify", now, text);
       // A job keeps its latest words only.
       this.#run(
         "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
         id, JOB_NOTICES,
       );
       this.#jobChanged(id, changes);
+      return run;
+    }));
+  }
+
+  /// Job runs `runs` handed to turn `turn` now (their notices given it): bound to it, settled as it ends (job-runs.ts).
+  /// `at`: when they were handed (the actor's clock), now where it says none.
+  bindJobRuns(runs: string[], turn: string, at?: number | null): void {
+    this.#atomic("bind_job_runs", () => bindJobRuns(this.db, runs, turn, at ?? this.now()));
+  }
+
+  /// Job runs `runs` whose notices a stop took before any turn began: failed, stopped (job-runs.ts).
+  stopJobRuns(runs: string[]): void {
+    this.#with((changes) => {
+      const jobs = this.db.prepare(`SELECT DISTINCT job_id FROM job_runs WHERE id IN (${runs.map(() => "?").join(",") || "NULL"})`).all(...runs) as { job_id: string }[];
+      this.#atomic("stop_job_runs", () => stopJobRuns(this.db, runs, "stopped", this.now()));
+      for (const j of jobs) this.#jobChanged(j.job_id, changes);
+    });
+  }
+
+  /// Job runs `runs` turn `turn` was handed and never read, handed back for the next: bound to none (job-runs.ts).
+  unbindJobRuns(runs: string[], turn: string): void {
+    this.#with((changes) => {
+      for (const job of this.#atomic("unbind_job_runs", () => unbindJobRuns(this.db, runs, turn))) this.#jobChanged(job, changes);
+    });
+  }
+
+  /// What job `id` said came of its run (`job_manage` report, `stillfail-job report`). False where it is not there.
+  reportJobRun(id: string, outcome: string, summary: string, cli = false): boolean {
+    return this.#with((changes) => {
+      const done = this.#atomic("report_job_run", () => reportJobRun(this.db, id, outcome, summary, this.now(), cli));
+      if (done) this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// A job on its own schedule kept whole in one write (its row, schedule, summary, and what a move brought: its slot,
+  /// paused, its runs), or not at all; `over`, a once whose time passed on a move's way, exited 0. Where a job of its id
+  /// is here already (job-runs.ts `scheduleHere`): one of another chat or kind refused; one running or paused taken as it
+  /// is (`kept`: a move asked again); one stopped taken up again with all this says where `restore` (`restored`: it moved
+  /// back or a move of it was undone), else refused. A chat's 20 counted in the same write (`heldMost`).
+  insertSchedule(job: JobRow, specJson: string, prompt: string, nextRunAt: number | null, more: { summary?: string; paused?: boolean; lastSlot?: string | null; runCount?: number; runs?: CarriedRun[]; over?: boolean; restore?: boolean; heldMost?: boolean; moveLease?: string | null } = {}): "made" | "kept" | "restored" {
+    return this.#with((changes) => {
+      const made = this.#atomic("insert_schedule", (): "made" | "kept" | "restored" => {
+        const here = this.#one("SELECT session_key, kind, state FROM jobs WHERE id = ?", job.id) as { session_key: string; kind: string | null; state: string } | undefined;
+        if (here !== undefined) {
+          if (here.session_key !== job.sessionKey || here.kind !== "schedule") throw new Error(`a job ${job.id} is here already`);
+          if (here.state === "running" || here.state === "paused") return "kept";
+          if (here.state !== "stopped" || more.restore !== true) throw new Error(`job ${job.id} is ${here.state} here`);
+          if (more.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
+          this.#run(
+            "UPDATE jobs SET name = ?2, command = ?3, cwd = ?4, state = 'running', ended_at = NULL, exit_code = NULL, pgid = NULL, watch = 1 WHERE id = ?1",
+            job.id, job.name, job.command, job.cwd,
+          );
+        } else {
+          if (more.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
+          this.#run(
+            "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at) VALUES (?, ?, ?, ?, ?, NULL, ?, 'running', NULL, NULL, ?, NULL, 0, ?, 1, 0, 0, NULL, 0, NULL)",
+            job.id, job.sessionKey, job.name, job.command, job.cwd, job.token, job.startedAt, job.log,
+          );
+        }
+        setSchedule(this.db, job.id, specJson, prompt, nextRunAt);
+        if ((more.summary ?? "") !== "") setJobSummary(this.db, job.id, more.summary ?? "");
+        this.#run("UPDATE jobs SET last_slot = ?, move_lease = ? WHERE id = ?", more.lastSlot ?? null, (more.moveLease ?? "") !== "" ? (more.moveLease ?? null) : null, job.id);
+        if ((more.runs ?? []).length > 0 || (more.runCount ?? 0) > 0) scheduleRunsAdopt(this.db, job.id, more.runCount ?? 0, more.runs ?? [], this.now());
+        if (more.paused === true) pauseSchedule(this.db, job.id);
+        else if (more.over === true) scheduleOver(this.db, job.id, this.now());
+        return here !== undefined ? "restored" : "made";
+      });
+      if (made !== "kept") {
+        changes.push({ type: "session", key: job.sessionKey });
+        changes.push({ type: "job", id: job.id });
+        changes.push({ type: "workload" });
+      }
+      return made;
+    });
+  }
+
+  /// The wakes of schedules opened but handed to no turn yet (job-runs.ts `scheduleWakesUntold`).
+  scheduleWakesUntold(): ScheduleFired[] {
+    return scheduleWakesUntold(this.db);
+  }
+
+  /// Schedule `id`'s newest runs as a move carries them.
+  scheduleRunsCarried(id: string): CarriedRun[] {
+    return scheduleRunsCarried(this.db, id);
+  }
+
+  /// Job `id` made a schedule (job-runs.ts `setSchedule`): kept running and watched, with no process of its own.
+  setJobSchedule(id: string, specJson: string, prompt: string, nextRunAt: number | null): void {
+    this.#with((changes) => {
+      if (this.#atomic("set_schedule", () => setSchedule(this.db, id, specJson, prompt, nextRunAt))) this.#jobChanged(id, changes);
+    });
+  }
+
+  /// Schedule `id` paused, resumed (next at `nextRunAt`), changed or stopped (job-runs.ts). False where it is not one
+  /// that could.
+  pauseSchedule(id: string): boolean {
+    return this.#jobWrite(id, "pause_schedule", () => pauseSchedule(this.db, id));
+  }
+  resumeSchedule(id: string, nextRunAt: number | null): boolean {
+    return this.#jobWrite(id, "resume_schedule", () => resumeSchedule(this.db, id, nextRunAt, this.now()));
+  }
+  updateSchedule(id: string, specJson: string | null, prompt: string | null, nextRunAt: number | null): boolean {
+    return this.#jobWrite(id, "update_schedule", () => updateSchedule(this.db, id, specJson, prompt, nextRunAt));
+  }
+  stopSchedule(id: string): boolean {
+    return this.#jobWrite(id, "stop_schedule", () => stopSchedule(this.db, id, this.now()));
+  }
+  scheduleOver(id: string): boolean {
+    return this.#jobWrite(id, "schedule_over", () => scheduleOver(this.db, id, this.now()));
+  }
+
+  /// Schedule `id` of `session` stopped for move back `op`, what it was (`snapshot` of its row) kept beside in the one
+  /// write (`move_job_stops`), or that stop's snapshot where `op` stopped it already (`replayed`: nothing stopped again,
+  /// the same id may run here again since); `gone` where it is not up here. A write that fails changes nothing, thrown.
+  stopScheduleForMove(session: string, id: string, op: string, snapshot: (job: JobRow) => unknown): { kind: "stopped" | "replayed"; job: unknown } | { kind: "gone"; state?: string } {
+    return this.#with((changes) => {
+      const done = this.#atomic("stop_schedule_for_move", (): { kind: "stopped" | "replayed"; job: unknown } | { kind: "gone"; state?: string } => {
+        if (op !== "") {
+          const said = moveJobStopSaid(this.db, op, session, id);
+          if (said !== null) return { kind: "replayed", job: JSON.parse(said) };
+        }
+        const j = this.getJob(id);
+        if (j === null || j.sessionKey !== session || j.kind !== "schedule") return { kind: "gone" };
+        if (j.state !== "running" && j.state !== "paused") return { kind: "gone", state: j.state };
+        if (op !== "" && (j.moveLease ?? "") !== "" && j.moveLease !== op) return { kind: "gone", state: j.state };
+        const snap = snapshot(j);
+        if (!moveJobStopIn(this.db, op, session, id, JSON.stringify(snap), this.now())) return { kind: "gone", state: j.state };
+        return { kind: "stopped", job: snap };
+      });
+      if (done.kind === "stopped") this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// Job `id`'s schedule as kept (null: none).
+  scheduleOf(id: string): { scheduleJson: string; prompt: string; nextRunAt: number | null; lastSlot: string | null; paused: boolean; summary: string; runCount: number } | null {
+    const r = this.#one("SELECT schedule_json, prompt, next_run_at, last_slot, paused, summary, run_count FROM jobs WHERE id = ? AND kind = 'schedule'", id);
+    return r === undefined ? null : { scheduleJson: r.schedule_json ?? "", prompt: r.prompt ?? "", nextRunAt: r.next_run_at ?? null, lastSlot: r.last_slot ?? null, paused: r.paused === 1, summary: r.summary ?? "", runCount: Number(r.run_count ?? 0) };
+  }
+
+  /// Whether session `key` has its 20 jobs up already: its running ones (the bounded read of what runs) and its paused
+  /// schedules (job-runs.ts `schedulesPausedOf`), so pausing makes no room (host_sessions `chat_jobs_full`).
+  jobsHeldFull(key: string): boolean {
+    return this.runningJobsAtLeast(key, JOBS_HELD_MOST - schedulesPausedOf(this.db, key));
+  }
+
+  /// The slot a moved schedule took last where it ran before (null: none).
+  adoptScheduleSlot(id: string, slot: string | null): void {
+    if (slot !== null) this.#run("UPDATE jobs SET last_slot = ? WHERE id = ? AND kind = 'schedule'", slot, id);
+  }
+
+  /// The paused schedules of sessions `keys` (null: every one), which a move carries beside what is up (`jobsUpOf`).
+  pausedSchedulesOf(keys: readonly string[] | null): JobRow[] {
+    return (keys === null
+      ? this.#all("SELECT * FROM jobs WHERE kind = 'schedule' AND state = 'paused' LIMIT 1000")
+      : keys.flatMap((k) => this.#all("SELECT * FROM jobs WHERE session_key = ? AND kind = 'schedule' AND state = 'paused' LIMIT 100", k))).map(toJob);
+  }
+
+  /// The schedules of session `key` stopped (its chat archived or deleted): their ids.
+  stopSchedulesOf(key: string): string[] {
+    return this.#with((changes) => {
+      const ids = this.#atomic("stop_schedules", () => stopSchedulesOf(this.db, key, this.now()));
+      for (const id of ids) this.#jobChanged(id, changes);
+      return ids;
+    });
+  }
+
+  /// When the next running schedule is due (null: none is): the station's one timer for schedules.
+  scheduleNextDue(): number | null {
+    return scheduleNextDue(this.db);
+  }
+
+  /// The schedules due now fired, each for the newest slot due, its run opened (job-schedule.ts `dueSlot`); one whose
+  /// schedule cannot be read let go of its next run.
+  /// `held`: schedules held back (their last command's group still made to end): left due, their slot not taken, the
+  /// ones after them looked at all the same (a page at a time, till SCHEDULES_FIRED_MOST were). `failed`: those whose
+  /// fire could not be written; `full`: more not held are due still.
+  fireSchedulesDue(held: ReadonlySet<string> = new Set()): { fired: ScheduleFired[]; failed: string[]; full: boolean } {
+    return this.#with((changes) => {
+      const now = this.now();
+      const fired: ScheduleFired[] = [];
+      const failed: string[] = [];
+      let looked = 0;
+      let full = false;
+      let after: { at: number; row: number } | null = null;
+      pages: for (;;) {
+        const page = schedulesDue(this.db, now, after);
+        for (const d of page) {
+          after = { at: d.nextRunAt, row: d.row };
+          if (held.has(d.jobId)) continue;
+          if (looked >= SCHEDULES_FIRED_MOST) {
+            full = true;
+            break pages;
+          }
+          looked += 1;
+          const spec = scheduleOfJson(d.specJson);
+          const slot = spec !== null ? dueSlot(spec, now, d.nextRunAt) : null;
+          if (spec === null || slot === null || (slot.next === null && spec.type !== "once")) {
+            this.#atomic("schedule_unreadable", () => scheduleUnreadable(this.db, d.jobId));
+            continue;
+          }
+          // (each its own write: one that fails leaves those fired before it fired, told as ever)
+          let f: ScheduleFired | null = null;
+          try {
+            f = this.#atomic("fire_schedule", () => fireSchedule(this.db, d.jobId, d.nextRunAt, slot.slot, slot.next, now));
+          } catch (e) {
+            console.error("schedule not fired:", d.jobId, e);
+            failed.push(d.jobId);
+          }
+          if (f !== null) {
+            fired.push(f);
+            this.#jobChanged(f.jobId, changes);
+          }
+        }
+        if (page.length < SCHEDULES_FIRED_MOST) break;
+      }
+      if (fired.length > 0) changes.push({ type: "workload" });
+      return { fired, failed, full };
+    });
+  }
+
+  /// Schedule `id` run once now by hand (null: no schedule running or paused).
+  triggerSchedule(id: string): ScheduleFired | null {
+    return this.#with((changes) => {
+      const f = this.#atomic("trigger_schedule", () => triggerSchedule(this.db, id, this.now()));
+      if (f !== null) this.#jobChanged(id, changes);
+      return f;
+    });
+  }
+
+  /// Run `runId` of schedule `id`'s command ended `exitCode`, or never started (`skipped`: `outcome` and why).
+  scheduleRunExited(id: string, runId: string, exitCode: number, summary: string): void {
+    this.#jobWrite(id, "schedule_run_exited", () => scheduleRunExited(this.db, runId, exitCode, summary, this.now()));
+  }
+  /// Run `runId` of schedule `id`'s command with a prompt ended 0: its code kept, the run left for the turn it wakes.
+  scheduleRunWaking(id: string, runId: string): void {
+    this.#jobWrite(id, "schedule_run_waking", () => (scheduleRunWaking(this.db, runId, this.now()), true));
+  }
+  scheduleRunSkipped(id: string, runId: string, outcome: string, summary: string): void {
+    this.#jobWrite(id, "schedule_run_skipped", () => (scheduleRunSkipped(this.db, runId, outcome, summary, this.now()), true));
+  }
+
+  /// The runs of schedules' commands the last process left under way: failed, cut off by its restart.
+  scheduleRunsCutOff(): void {
+    this.#with((changes) => {
+      for (const id of this.#atomic("schedule_runs_cut_off", () => scheduleRunsCutOff(this.db, this.now()))) this.#jobChanged(id, changes);
+    });
+  }
+
+  #jobWrite(id: string, name: string, write: () => boolean): boolean {
+    return this.#with((changes) => {
+      const done = this.#atomic(name, write);
+      if (done) this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// What job `id` is for, in a line for people (`job_start` summary, `job_manage` update). False where it is not there.
+  setJobSummary(id: string, summary: string): boolean {
+    return this.#with((changes) => {
+      const done = setJobSummary(this.db, id, summary);
+      if (done) this.#jobChanged(id, changes);
+      return done;
     });
   }
 
@@ -6965,6 +7216,7 @@ export class Store {
         ).map((r) => [r.id, r.log]);
         for (const [id] of gone) {
           this.#run("DELETE FROM job_notices WHERE job_id = ?", id);
+          this.#run("DELETE FROM job_runs WHERE job_id = ?", id);
           this.#run("DELETE FROM jobs WHERE id = ?", id);
         }
         return gone;
@@ -7222,21 +7474,43 @@ export class Store {
   }
 
   /// Appends an entry as the thread's next.
-  #append(entry: EntryRow, changes: Changes, before?: () => void, tryWrite = before !== undefined, committed?: () => void, inserted?: (n: number) => void): EntryRow {
+  #append(entry: EntryRow, changes: Changes, before?: () => void, tryWrite = before !== undefined, committed?: () => void, inserted?: (n: number) => void, recordMentions = false): EntryRow {
     if (entry.kind === "message" && entry.authorKind === "agent" && entry.agentIdentity === undefined) {
       const r = this.#one("SELECT s.model, s.effort, CASE WHEN r.session_key IS NULL THEN s.runtime ELSE COALESCE(r.runtime, s.original_runtime, s.runtime) END AS runtime FROM sessions s LEFT JOIN runtime_sessions r ON r.session_key = s.key AND r.id = s.runtime_session_id WHERE s.key = ?", entry.author);
       entry.agentIdentity = r ? { model: r.model, effort: r.effort, runtime: r.runtime } : undefined;
     }
+    const mentionedViewers: string[] = [];
     this.#tx(() => {
       before?.();
       const n: number | null = this.#one("SELECT MAX(n) AS n FROM entries WHERE thread = ?", entry.thread).n;
       entry.n = (n ?? this.#lastKnown(entry.thread)) + 1;
       this.#insertEntry(entry);
+      if (recordMentions && entry.kind === "message" && (entry.authorKind === "person" || entry.authorKind === "agent")) {
+        const text = entry.text ?? "";
+        if (text.includes("[@") && this.#one("SELECT surface FROM threads WHERE id = ?", entry.thread)?.surface === "chat") {
+          const exclude = entry.authorKind === "person" && typeof entry.author === "string" ? entry.author.toLowerCase() : null;
+          for (const email of memberMentionsIn(text, exclude)) {
+            const row = this.#one(
+              `INSERT INTO thread_mentions (viewer, thread, n, at)
+               VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT (viewer, thread) DO UPDATE
+                 SET n = excluded.n, at = excluded.at
+                 WHERE excluded.n > thread_mentions.n
+               RETURNING viewer`,
+              email, entry.thread, entry.n, entry.at,
+            );
+            if (row !== undefined) mentionedViewers.push(email);
+          }
+        }
+      }
       inserted?.(entry.n);
     }, tryWrite);
     committed?.();
     // As a read of it gives it: what is told of it is made from this (api/events.ts), not read back.
     changes.push({ type: "thread", id: entry.thread, entries: [stored(entry)] });
+    for (const viewer of mentionedViewers) {
+      changes.push({ type: "mentioned", viewer, thread: entry.thread, n: entry.n });
+    }
     this.#bringBack(entry, changes);
     return entry;
   }
@@ -7401,7 +7675,7 @@ export class Store {
   }
 
   /// Sets a thread's `project`, `project_locked` and/or `tags` in one BEGIN IMMEDIATE transaction.
-  /// When `force` is false (agent call) and `project_locked = 1`, changing `project` or `tags` throws.
+  /// When `force` is false (agent call) and `project_locked = 1`, only changing `project` throws.
   setThreadClassification(
     threadId: number,
     change: { project?: string | null; tags?: readonly string[] | null; lock?: boolean; force?: boolean },
@@ -7429,9 +7703,6 @@ export class Store {
         }
         const nextTagsJson = nextTags.length > 0 ? JSON.stringify(nextTags) : null;
         const curTagsJson = curTags.length > 0 ? JSON.stringify(curTags) : null;
-        if (!change.force && curLocked && change.tags !== undefined && nextTagsJson !== curTagsJson) {
-          throw new Error("this chat's classification is locked by a member: agents cannot overwrite tags");
-        }
 
         const changed = nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTagsJson !== curTagsJson;
         if (changed) {
@@ -7979,6 +8250,29 @@ export class Store {
     return false;
   }
 
+  /// Match the Pion station's UTF-8 ordering without counting every thread under each tag.
+  workspaceTagNames(ws: string | null, home: string | null, cap: number): string[] {
+    return [...this.#activeTags(this.#wsValues(ws, home), cap)]
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).slice(0, cap);
+  }
+
+  #activeTags(wsVals: string[], cap: number): Set<string> {
+    const tagSet = new Set<string>();
+    for (const w of wsVals) {
+      let cursor = "";
+      for (let step = 0; step < cap; step++) {
+        const next = this.#one(
+          "SELECT tag FROM active_thread_tags WHERE ws = ? AND tag > ? ORDER BY tag LIMIT 1",
+          w, cursor,
+        );
+        if (next == null || typeof next.tag !== "string") break;
+        cursor = next.tag;
+        tagSet.add(cursor);
+      }
+    }
+    return tagSet;
+  }
+
   /// Bounded O(log N)-per-item aggregation of active project names and tags in workspace `ws` via derived tables
   /// `active_thread_index_project` and `active_thread_tags` (exact counts up to 10,000; capped with `countCapped: true` above).
   workspaceProjectNames(
@@ -8022,19 +8316,7 @@ export class Store {
       else if (raw > 0) projects.push({ name, count: raw });
     }
 
-    const tagSet = new Set<string>();
-    for (const w of wsVals) {
-      let cursor = "";
-      for (let step = 0; step < cap; step++) {
-        const next = this.#one(
-          "SELECT tag FROM active_thread_tags WHERE ws = ? AND tag > ? ORDER BY tag LIMIT 1",
-          w, cursor,
-        );
-        if (next == null || typeof next.tag !== "string") break;
-        cursor = next.tag;
-        tagSet.add(cursor);
-      }
-    }
+    const tagSet = this.#activeTags(wsVals, cap);
     const tags: { name: string; count: number; countCapped?: boolean }[] = [];
     for (const tag of tagSet) {
       const cntRow = this.#one(

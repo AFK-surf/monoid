@@ -13,7 +13,7 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
-import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { CHECK_BYTES, METER, PATH_LIMIT, NotDirect, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, peerCall } from "../src/mesh/peer.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -25,7 +25,7 @@ import { Copies, GATHER_MS, HANDOVER_QUIET_MS, NOT_LAN_FIRST_MS, NOT_LAN_MS, PEE
 import { type Head, asHead, isHex64 } from "../src/replica/format.ts";
 import { keepers } from "../src/replica/peers.ts";
 import type { NormalizedBackupConfig } from "../src/replica/backup-config.ts";
-import { handOver, FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
+import { holdsAllLogical, handOver, FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
 import { readCopy, takeBack } from "./reference/replica-restore.ts";
 import type { Told } from "../src/replica/export.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
@@ -71,24 +71,33 @@ class Mesh {
   readonly gone = new Set<string>();
   /// Stations reached only through a relay or across the internet: a request that may go only on the local network
   /// (mesh/bus.ts `LAN_ONLY`) is not sent to them (`NotLan`), as mesh/peer.ts keeps it off such a path.
+  readonly paths = new Map<string,"lan"|"direct"|"relay">();
   readonly offLan = new Set<string>();
   /// How many requests were kept off such a path.
   offLanRefused = 0;
   /// Stations that answer, but whose `replica.put` gets no answer in time, as over a saturated uplink.
   readonly slow = new Set<string>();
   /// Every request, in the order asked: to which station, and what.
-  readonly log: { to: string; what: string }[] = [];
+  readonly log: { to: string; what: string; probe?: boolean }[] = [];
   /// Stations asked through the station transport itself (mesh/peer.ts `peerCall`), as the test sets it up.
   readonly through = new Map<string, (ws: string | null, request: Json) => Promise<Json>>();
 
-  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
+  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { relayDailyBytes?: number; sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const bus = new PeerBus({ sleep: busOpts?.sleep ?? (async () => {}) });
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, workspaces, bus } as Node;
     bus.attach(async (to, ws, request) => {
-      if ((this.offLan.has(to) || this.offLan.has(id)) && request?.[LAN_ONLY] === true) {
+      const path = this.paths.get(to);
+      if (path && request?.[METER]) {
+        request[METER].tier = path;
+        request[METER].path = path === "relay" ? "relay" : "direct";
+        if (path !== "lan" && request[PATH_LIMIT] === "lan") throw new NotLan("not LAN");
+        if (path === "relay" && request[PATH_LIMIT] === "direct") throw new NotDirect("relayed");
+        request[METER].sent += 123;
+      }
+      if ((this.offLan.has(to) || this.offLan.has(id)) && (request?.[LAN_ONLY] === true || request?.[PATH_LIMIT] === "direct")) {
         this.offLanRefused++;
         throw new NotLan("that station is not reached directly on this station's local network");
       }
@@ -99,7 +108,7 @@ class Mesh {
       const kind = typeof request?.kind === "string" && request.kind.startsWith("head") ? "head" : request?.kind;
       const what = request?.method === "replica.put" ? `put:${kind}` : String(request?.method);
       m.set(what, (m.get(what) ?? 0) + 1);
-      this.log.push({ to, what });
+      this.log.push({ to, what, ...(request?.probe === true && { probe: true }) });
       if (this.gone.has(to)) throw new NoLink("peer unavailable or does not support station RPC: timed out");
       const through = this.through.get(to);
       if (through !== undefined) return await through(ws, request);
@@ -122,6 +131,7 @@ class Mesh {
       changed: () => {},
       restart: async () => null,
       ...(busOpts?.traces ? { traces: busOpts.traces } : {}),
+      relayDailyBytes: busOpts?.relayDailyBytes,
       ...(busOpts?.backup ? { backup: busOpts.backup } : {}),
     });
     (node as Json).runner = runner;
@@ -425,7 +435,7 @@ for (const shared of [false, true]) test(`close sends a thread deletion across w
   assert.equal(mesh.log.filter(r => r.to === C && r.what === "put:head").length, 1);
 });
 
-for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "removed", "partial", "export failed"]) {
+for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "direct", "relay", "removed", "partial", "export failed"]) {
   test(`close skips a keeper when ${state}`, async () => {
     const { a, b, mesh, runner } = await closePair();
     if (state === "partial" || state === "export failed") {
@@ -441,6 +451,12 @@ for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "rem
     if (state === "old") {
       mesh.old.add(b.id);
       await a.copies.answering(HOME, b.id);
+    }
+    if (state === "direct" || state === "relay") {
+      mesh.paths.set(b.id, state);
+      a.copies.heard(b.id, HOME, []);
+      await a.copies.levelsSettled();
+      assert.equal((a.copies.overview(HOME) as Json).keepers[0].path, state);
     }
     if (state === "off LAN") {
       mesh.offLan.add(b.id);
@@ -1009,6 +1025,16 @@ test("a keeper failing is waited for across restarts as it was, and tried at onc
   await mesh.settle();
   assert.ok(puts() > before, "tried again once it ended");
   assert.equal(gate().tries, 4);
+  assert.ok(mesh.log.some((r) => r.to === first && r.what === "replica.hello" && r.probe), "put timeout probes the keeper");
+  const saved = gate();
+  const held = mesh.asked.get(first!)!.get("replica.held");
+  const prior = puts();
+  const reply = await a.bus.handle(HOME, first!, { method: "replica.hello", workspace: HOME, probe: true, acceptCopies: true });
+  assert.equal(reply.acceptCopies, true);
+  await mesh.settle();
+  assert.deepEqual(gate(), saved, "a reverse probe keeps the retry deadline");
+  assert.equal(mesh.asked.get(first!)!.get("replica.held"), held, "a probe requests no fresh holdings");
+  assert.equal(puts(), prior, "a probe does not restart the transfer");
   // (it says it is up: tried at once, its backoff begun again)
   const tried = puts();
   mesh.nodes.get(first!)!.copies.configChanged();
@@ -2758,7 +2784,7 @@ test("NotLan exclusion skips level warning and ends replica.level span without e
       "NotLan must not emit a place not brought level warning",
     );
     assert.ok(
-      lines.some((l) => l.level === "INFO" && l.message === "a station not reached directly on the local network: no copies go to it for now" && l.fields.place === B),
+      lines.some((l) => l.level === "INFO" && l.message === "a station not reached directly on the local network: retrying the local path later" && l.fields.place === B),
       "#foundNotLan info log is still emitted",
     );
     const levelSpans = ended.filter((s) => s.name === "replica.level");
@@ -2871,7 +2897,7 @@ const heldAsks = (node: Node, to: string, origin: string) => {
   return asked;
 };
 
-test("a keeper off the local network that ranks above this station is left out at once: the copy stays here, no handover deferred said", async () => {
+for (const path of ["direct", "relay"] as const) test(`a keeper off the local network on ${path} cannot take a LAN handover with files`, async () => {
   const m = new Mesh();
   const A = id("a");
   const C = id("c");
@@ -2879,7 +2905,7 @@ test("a keeper off the local network that ranks above this station is left out a
   // C's own copies, so only the handover finds it off the local network)
   const [P, X] = pickIds(2, ([p, x]) => !keepers(HOME, A, [A, C, p!, x!]).includes(C) && !keepers(HOME, C, [A, C, p!, x!]).includes(x!));
   m.rosters.set(HOME, [A, C, P!, X!]);
-  m.offLan.add(X!);
+  m.paths.set(X!, path);
   const a = m.add(A, [HOME]);
   const c = m.add(C, [HOME]);
   m.add(P!, [HOME]);
@@ -2888,7 +2914,9 @@ test("a keeper off the local network that ranks above this station is left out a
   hearLines((l) => lines.push(l));
   try {
     for (const n of m.nodes.values()) await n.copies.start();
-    chat(a.store, a.data, "chat:notlan", null, 3);
+    const thread = chat(a.store, a.data, "chat:notlan", null, 3);
+    a.store.insertMessage({ thread, ts: "attach", authorKind: "person", author: "lin@example.com", text: "file",
+      attachments: [attach(a.data, "chat:notlan", "file.txt", "keep")] });
     await m.clock.move(GATHER_MS);
     await m.settle();
     // (the stations change, as they do: C works out again what it keeps, X not found off the local network by it yet)
@@ -2900,6 +2928,7 @@ test("a keeper off the local network that ranks above this station is left out a
     }
     assert.ok(existsSync(join(keptDir(c.data), HOME, A)), "C keeps A's copy: with X out, C is one of its keepers");
     assert.ok(toX.n > 0, `C tried to hand A's copy to X (${toX.seen.join(" ")}; ${deferred_(lines).length} deferred)`);
+    assert.ok(toX.n <= 5, "bounded LAN probes, no retry loop");
     assert.deepEqual(deferred_(lines), [], "no handover deferred for a keeper found off the local network");
   } finally {
     hearLines(null);
@@ -3122,7 +3151,7 @@ test("a handover's backoff is kept per set of keepers: one flipping off and on t
   let xMode: "notLan" | "reset" = "notLan";
   const ask = c.bus.ask.bind(c.bus);
   c.bus.ask = async (s: string, req: Json) => {
-    if (s === X && req?.[LAN_ONLY] === true) {
+    if (s === X && (req?.[LAN_ONLY] === true || req?.[PATH_LIMIT] === "direct")) {
       if (xMode === "notLan") throw new NotLan("that station is not reached directly on this station's local network");
       throw new Error("stream reset");
     }
@@ -3162,6 +3191,169 @@ test("a handover's backoff is kept per set of keepers: one flipping off and on t
     await m.settle();
     assert.ok(toP.n > askedP, "P tried at once as it says it is up");
     assert.ok(existsSync(join(keptDir(c.data), HOME, A)), "C keeps A's copy while none holds it");
+  } finally {
+    hearLines(null);
+  }
+});
+
+test("an isolated station uses one relay, then stops sending there when direct returns", async () => {
+  const mesh = new Mesh();
+  const [a,b,c] = [id("a"),id("b"),id("c")];
+  mesh.rosters.set(HOME,[a,b,c]);
+  const source = mesh.add(a,[HOME],station());
+  for (const peer of [b,c]) {
+    mesh.add(peer,[HOME]);
+    mesh.paths.set(peer,"relay");
+  }
+  for (const node of mesh.nodes.values()) await node.copies.start();
+  await mesh.settle();
+  const held = holders(mesh,HOME,a);
+  assert.equal(held.length,1);
+  const direct = held[0] === b ? c : b;
+  assert.ok(existsSync(join(source.data,"replica","relay-budget.json")));
+  mesh.paths.set(direct,"direct");
+  await mesh.clock.move(NOT_LAN_FIRST_MS + 1);
+  await mesh.settle();
+  assert.ok(holders(mesh,HOME,a).includes(direct));
+  assert.deepEqual((source.copies.overview(HOME) as Json).keepers.map((k: Json) => k.path),["direct"]);
+});
+
+test("an isolated station reports quota before starting another relay stream", async () => {
+  const mesh = new Mesh();
+  const a = id("a"), b = id("b");
+  mesh.rosters.set(HOME, [a, b]);
+  const source = mesh.add(a, [HOME], station(), { relayDailyBytes: 100 });
+  mesh.add(b, [HOME]);
+  mesh.paths.set(b, "relay");
+  for (const node of mesh.nodes.values()) await node.copies.start();
+  await mesh.settle();
+  const keeper = (source.copies.overview(HOME) as Json).keepers[0];
+  assert.equal(keeper.reason, "error");
+  assert.equal(keeper.tier, "chat");
+  assert.equal(keeper.path, "relay");
+  assert.deepEqual(holders(mesh, HOME, a), []);
+});
+
+test("light and legacy keepers omit originals and history and cannot authorize deleting the complete copy", async () => {
+  const [small, large, preview, history] = [id("1"), id("2"), id("3"), id("4")];
+  const head: Head = {
+    v: 1, origin: id("a"), workspace: HOME, name: "a", dataDir: "", gen: "lz5x0-0123abcd",
+    to: 4, made: 40, chats: 1, messages: 1, bytes: 10, runs: [{ run: "r1", from: 1 }],
+    batches: ["0000000001-0000000004-00000000.ndjson.zst"],
+    files: { [small]: 262144, [large]: 262145 }, lightFiles: { [small]: 262144, [preview]: 32 },
+    transcriptFiles: { [history]: 123 },
+  };
+  for (const invalid of [{ bad: 1 }, { [preview]: -1 }, { [preview]: 1.5 }, { [preview]: 2 ** 53 }])
+    assert.equal(asHead({ ...head, lightFiles: invalid }), null);
+  const held = (h: Head, files: string[]) => ({ gens: [{ gen: h.gen, head: h, batches: h.batches }], files });
+  for (const modern of [true, false]) {
+    const sent: string[] = [];
+    const heads: Head[] = [];
+    const place: Place = {
+      takesLight: () => modern,
+      held: async () => nothingHeld(),
+      put: async (_ws, _origin, _gen, kind, _name, bytes) => {
+        if (kind === "head") heads.push(JSON.parse(Buffer.from(bytes).toString()));
+      },
+      putFile: async (_ws, _origin, hash) => { sent.push(hash); },
+      drop: async () => assert.fail("no cleanup during downgrade"),
+    };
+    const own = { head, batch: async () => Buffer.from("b"), sources: async (hs: string[]) => new Map(hs.map(h => [h, "/src/" + h])) };
+    await level(place, HOME, own, null, { tier: "chat", includeTranscripts: true });
+    assert.deepEqual(sent, modern ? [small, preview] : [small]);
+    assert.equal(heads.length, 1);
+    const wire = heads[0]!;
+    assert.deepEqual(wire.lightFiles, modern ? head.lightFiles : undefined);
+    assert.equal(wire.transcriptFiles, undefined);
+    assert.equal(wire.transcriptManifest, undefined);
+    assert.equal(await holdsAllLogical(held(head, [small, large, preview, history]), held(wire, sent)), false);
+    sent.length = 0;
+    await level(place, HOME, own, null, { tier: "full", includeAttachments: false, includeTranscripts: true });
+    assert.deepEqual(sent, modern ? [small, preview, history] : [small, history]);
+    for (const tier of ["chat", "full"] as const) {
+      const dropped: string[] = [];
+      const deleted = "e".repeat(64);
+      const previous = { ...head, to: 3, lightFiles: { ...head.lightFiles, [deleted]: 17 } };
+      await level({ ...place, held: async () => held(previous, [large, deleted]),
+        drop: async (_ws, _origin, _gen, _batches, files) => { dropped.push(...files); },
+      }, HOME, own, null, { tier, includeAttachments: false });
+      assert.deepEqual(dropped, [deleted], "only unreferenced light objects are removed");
+    }
+  }
+});
+
+test("light keeper restore never requests an omitted original", async () => {
+  const mesh = new Mesh();
+  const [A, B, D] = [id("a"), id("b"), id("d")];
+  mesh.rosters.set(HOME, [A, B]);
+  mesh.paths.set(B, "direct");
+  const a = mesh.add(A, [HOME]);
+  const b = mesh.add(B, [HOME]);
+  const key = "chat:restore";
+  const thread = chat(a.store, a.data, key, null, 1);
+  const large = "x".repeat(262145);
+  const hash = createHash("sha256").update(large).digest("hex");
+  a.store.insertMessage({ thread, ts: "attachment", authorKind: "person", author: "lin@example.com", text: "x",
+    attachments: [attach(a.data, key, "big.bin", large), attach(a.data, key, "tiny.txt", "tiny")] });
+  await b.copies.start();
+  await a.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(GATHER_MS);
+  await mesh.settle();
+  a.up = false;
+  mesh.rosters.set(HOME, [A, B, D]);
+  const d = mesh.add(D, [HOME]);
+  await d.copies.start();
+  const ask = d.bus.ask.bind(d.bus);
+  const gets: string[] = [];
+  d.bus.ask = async (s: string, req: Json) => {
+    if (req.method === "replica.get") gets.push(req.name);
+    return ask(s, req);
+  };
+  const held = await new FolderPlace(keptDir(b.data)).held(HOME, A);
+  const copy = held.gens[0];
+  assert.ok(copy?.head?.files[hash]);
+  assert.ok(!held.files.includes(hash));
+  assert.ok(copy);
+  await d.copies.restore(HOME, A, copy.gen, { station: B });
+  assert.ok(gets.includes(createHash("sha256").update("tiny").digest("hex")));
+  assert.equal(gets.filter(h => h === hash).length, 0);
+});
+
+test("a relay removed after replica.held cancels the next stream without reporting an offline backup", async () => {
+  const mesh = new Mesh();
+  const a = id("a"), b = id("b");
+  mesh.rosters.set(HOME, [a, b]);
+  mesh.paths.set(b, "relay");
+  const failures: string[] = [];
+  const traces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, _attrs: unknown, failed: boolean) => {
+      if (failed) failures.push(name);
+    },
+  } as unknown as Traces;
+  const source = mesh.add(a, [HOME], station(), { traces: () => traces });
+  const relay = mesh.add(b, [HOME]);
+  let removed = false;
+  mesh.through.set(b, async (_ws, request) => {
+    const answer = await relay.bus.handle(HOME, a, across(request));
+    if (request.method === "replica.held") {
+      mesh.rosters.set(HOME, [a]);
+      removed = true;
+    }
+    return across(answer);
+  });
+  const lines: Line[] = [];
+  hearLines((line) => lines.push(line));
+  try {
+    await source.copies.start();
+    await relay.copies.start();
+    await mesh.settle();
+    assert.ok(removed, "the relay answered the first stream");
+    assert.equal(mesh.log.some((r) => r.to === b && r.what.startsWith("put:")), false);
+    assert.equal(source.copies.history(HOME).some((r) => r.target === b), false);
+    assert.equal(lines.some((line) => line.message === "a place not brought level"), false);
+    assert.equal(failures.includes("replica.level"), false);
   } finally {
     hearLines(null);
   }

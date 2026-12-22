@@ -65,7 +65,7 @@ test("tests, the clients' types and what Android does not carry reach no app by 
   assert.deepEqual(partsOf(["docs/changelog.md", ".github/workflows/pipeline.yml"], notCarried), []);
 });
 
-test("the mbui app reaches Android and the desktop; its desktop's own pages and each host's code, the one they are for", () => {
+test("the MoonBit app reaches Android and the desktop; its desktop's own pages and each host's code, the one they are for", () => {
   // The desktop's ⌘K (3605d692) and its side panel's tabs (54186c3a), with their tapes, kept answers and the script that
   // makes them: the desktop alone, where they had been on Android's tab.
   const desk = ["apps/mbui/src/sfdesk/switcher.mbt", "apps/mbui/src/sfapp/wide_switcher.mbt", "apps/mbui/src/sfapp/settings/web_vault.mbt"];
@@ -84,7 +84,7 @@ test("the mbui app reaches Android and the desktop; its desktop's own pages and 
 
 test("a commit's agent says the parts people see it in; one that does not, or names none of them, is refused", () => {
   // The desktop's side panel's tabs (54186c3a), in code the Android app builds too: the agent says it is the desktop's.
-  const desk = "mbui desktop: the chat's side panel's tabs\n\nChangelog: 桌面版（mbui）聊天侧栏的标签页改由 core 保存\nChangelog-parts: desktop\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n";
+  const desk = "desktop: the chat's side panel's tabs\n\nChangelog: 桌面版聊天侧栏的标签页改由 core 保存\nChangelog-parts: desktop\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n";
   assert.deepEqual(readMessage(desk).parts, ["desktop"]);
   assert.deepEqual(refused(desk), []);
   assert.deepEqual(readMessage("Subject\n\nChangelog: 修复：……\nChangelog-parts: Android, web\n").parts, ["android", "web"]);

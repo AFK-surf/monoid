@@ -1473,13 +1473,13 @@ fn comma_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
 }
 
 ///|
-test "what waits in the composer is concentric with its corner where it stands, its ✕ on that curve: Comma's 20 round box 8 in, 12; the app's own, its standing corner's" {
+test "what waits in the composer is concentric with its corner where it stands, its ✕ on that curve: Comma's box 8 in (16 desk, 18 phone); the app's own, its standing corner's" {
   for comma in [true, false] {
     for platform in [2, 0] {
       let calls : Array[Made] = []
       let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own 20:
-      // what waits in the composer is held to its corner by where it is drawn, below)
+      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own:
+      // 26 on phone, 24 on desk; what waits in the composer is held to its corner by where it is drawn, below)
       let t = fake_core(calls, made=made, platform=platform, over=fn(name, tp) { if comma { comma_prefs(name, tp) } else { tp } }, corners_held=!comma)
       let src = collections::opt_unwrap(made.v)
       let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -1488,8 +1488,8 @@ test "what waits in the composer is concentric with its corner where it stands, 
       t.draw()
       t.run_for(ui::move_most_ms)
       if !(sf::comma_look_now() == comma) { panic("assertion failed: Comma's look \{comma} not on as asked (platform \{platform})") }
-      // (the corner it stands in: Comma's composer's own 20, the app's the corner of its place; 8 in from it)
-      let want = if comma { paint::concentric(sf::comma_composer_corner, sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
+      // (the corner it stands in: Comma's composer corner (26 phone, 24 desk), the app's the corner of its place; 8 in from it)
+      let want = if comma { paint::concentric(sf::composer_box_corner(sf::card_corner), sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
         waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
       })
@@ -1721,5 +1721,130 @@ test "voice input refused: the composer as it was, a toast says why with the way
   match sfbase::app.nav.top() {
     .Setting(.Plugin("speech-dictation")) => ()
     _ => panic("opened the system dictation's page")
+  }
+}
+
+///|
+fn composer_shell_for_buttons(t : ui::Tester, a : (Double, Double, Double, Double), s : (Double, Double, Double, Double)) -> Option[ui::Laid] {
+  let mut best : Option[ui::Laid] = Option::None
+  let mut best_area = 1.0e18
+  for b in t.boxes_held() {
+    if b.radius > 0.0 &&
+    b.x <= a.0 + 0.5 &&
+    a.0 + a.2 <= b.x + b.w + 0.5 &&
+    b.y <= a.1 + 0.5 &&
+    a.1 + a.3 <= b.y + b.h + 0.5 &&
+    b.x <= s.0 + 0.5 &&
+    s.0 + s.2 <= b.x + b.w + 0.5 &&
+    b.y <= s.1 + 0.5 &&
+    s.1 + s.3 <= b.y + b.h + 0.5 {
+      let area = b.w * b.h
+      if area < best_area {
+        best_area = area
+        best = Some(b)
+      }
+    }
+  }
+  best
+}
+
+///|
+test "Comma look: collapsed and expanded composer corners are concentric with send and attach controls on phone and desk" {
+  let fails : Array[String] = []
+  for phone in [true, false] {
+    new_run()
+    let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() -> sfbase::Source {
+      match src_ref.v {
+        Some(s) => s
+        Option::None => {
+          let s = sffixture::fixture("chat")
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          src_ref.v = Some(s)
+          s
+        }
+      }
+    }
+    let w = if phone { 390.0 } else { 1280.0 }
+    let h = if phone { 844.0 } else { 800.0 }
+    let plat = if phone { 2 } else { 0 }
+    let pt : ui::Pointing = if phone { .Finger } else { .Mouse }
+    let want_side = if phone { 36.0 } else { 32.0 }
+    let want_r = if phone { 26.0 } else { 24.0 }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=plat, pointing=pt, native=pt, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/composer_parts_wbtest_test.pion:1@stillfail")
+    t.run_for(ui::move_most_ms)
+    let tag = if phone { "phone" } else { "desk" }
+    let send_q = t.query(.Button, label=sf::t("web-main.composer.send"))
+    let attach_q = t.query(.Button, label=sf::t("web-main.composer.attach"))
+    match (send_q, attach_q) {
+      (Some(sq), Some(aq)) =>
+      match composer_shell_for_buttons(t, aq.rect, sq.rect) {
+        Some(shell) => {
+          if phone && shell.h >= 60.0 {
+            fails.push("\{tag} expected collapsed capsule before focus, got h=\{shell.h}")
+          }
+          let collapsed_r = sf::dmin(shell.radius, shell.h / 2.0)
+          if (collapsed_r - want_r).abs() > 0.5 {
+            fails.push("\{tag} collapsed radius \{collapsed_r}, want \{want_r}")
+          }
+        }
+        Option::None => fails.push("\{tag} collapsed composer shell not found")
+      }
+      _ => fails.push("\{tag} collapsed send/attach button not found")
+    }
+    t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+    t.type_text("第一行\n第二行")
+    t.run_for(sfpages::composer_shape_ms + ui::move_most_ms)
+    let send_e = t.query(.Button, label=sf::t("web-main.composer.send"))
+    let attach_e = t.query(.Button, label=sf::t("web-main.composer.attach"))
+    match (send_e, attach_e) {
+      (Some(sq), Some(aq)) => {
+        let s = sq.rect
+        let a = aq.rect
+        if (s.2 - want_side).abs() > 0.5 || (s.3 - want_side).abs() > 0.5 {
+          fails.push("\{tag} expanded send size \{s.2}x\{s.3}, want \{want_side}")
+        }
+        if (a.2 - want_side).abs() > 0.5 || (a.3 - want_side).abs() > 0.5 {
+          fails.push("\{tag} expanded attach size \{a.2}x\{a.3}, want \{want_side}")
+        }
+        match composer_shell_for_buttons(t, a, s) {
+          Some(shell) => {
+            if shell.h <= 70.0 {
+              fails.push("\{tag} expected expanded multiline composer, got h=\{shell.h}")
+            }
+            let r_outer = sf::dmin(shell.radius, shell.h / 2.0)
+            let s_r = s.2 / 2.0
+            let a_r = a.2 / 2.0
+            let s_dx = (shell.x + shell.w) - (s.0 + s.2)
+            let s_dy = (shell.y + shell.h) - (s.1 + s.3)
+            let a_dx = a.0 - shell.x
+            let a_dy = (shell.y + shell.h) - (a.1 + a.3)
+            if (r_outer - want_r).abs() > 0.5 {
+              fails.push("\{tag} expanded outer radius \{r_outer}, want \{want_r}")
+            }
+            if (s_dx - sf::composer_pad).abs() > 0.5 || (s_dy - sf::composer_pad).abs() > 0.5 {
+              fails.push("\{tag} send gaps (\{s_dx}, \{s_dy}), want \{sf::composer_pad}")
+            }
+            if (a_dx - sf::composer_pad).abs() > 0.5 || (a_dy - sf::composer_pad).abs() > 0.5 {
+              fails.push("\{tag} attach gaps (\{a_dx}, \{a_dy}), want \{sf::composer_pad}")
+            }
+            if (r_outer - (s_r + s_dx)).abs() > 0.5 || (r_outer - (s_r + s_dy)).abs() > 0.5 {
+              fails.push("\{tag} send not concentric: outer \{r_outer}, send_r \{s_r}, gaps (\{s_dx}, \{s_dy})")
+            }
+            if (r_outer - (a_r + a_dx)).abs() > 0.5 || (r_outer - (a_r + a_dy)).abs() > 0.5 {
+              fails.push("\{tag} attach not concentric: outer \{r_outer}, attach_r \{a_r}, gaps (\{a_dx}, \{a_dy})")
+            }
+          }
+          Option::None => fails.push("\{tag} expanded composer shell not found")
+        }
+      }
+      _ => fails.push("\{tag} expanded send/attach button not found")
+    }
+    sf::set_comma_look(false)
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 {
+    panic("Comma composer concentric check failed: " + fails.join("; "))
   }
 }

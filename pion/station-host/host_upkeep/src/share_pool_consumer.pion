@@ -134,6 +134,7 @@ fn pool_hosts_of(pool : base_codec::Json, home : String) -> Array[base_codec::Js
     let ws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
     if ws != "" { add(h, "local", ws) }
   }
+  if jstr(pool, "profile_mode") == "console_only" { return out }
   let recs = jget(pool, "records")
   let wss = keys_of(obj_fields(recs))
   wss.sort()
@@ -392,6 +393,7 @@ fn Sharing::pool_link_of(self : Sharing, host : String, id~ : String = "", as_ws
 // What a consumer shows an account pool with each ask: its unexpired membership proof and `accept_auto_chats`
 // (index.ts `poolProof`).
 fn Sharing::pool_proof_fields(self : Sharing) -> Array[(String, base_codec::Json)] {
+  if self.pool_console_only() { return [] }
   let out : Array[(String, base_codec::Json)] = []
   if self.rosters.membership_token != "" && self.rosters.membership_expires_at * 1000L > host_shim::wall_ms() {
     out.push(("proof", base_codec::json_str(self.rosters.membership_token)))
@@ -471,6 +473,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
     _ => return refused(400, "name must be a string of at most 120 characters")
   }
   let home = self.rosters.home
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
     if jstr(h, "source") == "local" && jstr(h, "station") == station && cws == as_ws {
@@ -504,6 +507,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
 
 // DELETE /pool/hosts/:station (accounts.ts `DELETE /pool/hosts/:station`, index.ts `deletePoolHost`).
 fn Sharing::delete_pool_host(self : Sharing, w : Option[World], as_ws : String, station : String) -> host_http::Reply {
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   let home = self.rosters.home
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }

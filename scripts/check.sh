@@ -26,10 +26,8 @@
 # CI runs those tests separately. STILLFAIL_CHECK_PART=rust runs the Rust tests alone. STILLFAIL_RUST_CRATE names
 # one of launcher, runner, mesh, screen, screen-linux, mesh-transport or client for a CI shard.
 #
-# STILLFAIL_SKIP_CHECKS=1 skips it all (git's --no-verify does too); say why when you do.
 set -eu
 cd "$(dirname "$0")/.."
-[ -n "${STILLFAIL_SKIP_CHECKS:-}" ] && { echo "checks skipped (STILLFAIL_SKIP_CHECKS)"; exit 0; }
 export PATH="$HOME/.cargo/bin:$PATH"
 # One-off builds: incremental state only fills target/, and sccache (if set as the rustc wrapper) skips
 # incremental crates.
@@ -46,14 +44,35 @@ case "$mode" in
   push) range=${2:?push needs a range}; changed=$(git diff --name-only "$range") ;;
   full) full=1; range=${2:?full needs a range}; changed=$(git diff --name-only "$range") ;;
   all) full=1; changed=$(git ls-files) ;;
+  # Run the same selectors as the CI jobs. Only reaching the end proves a shortcut safe.
+  plan-linux)
+    full=1
+    changed=$(cat)
+    STILLFAIL_CHECK_PART=ts
+    unset STILLFAIL_NO_PREP
+    ;;
+  plan-base|base-deps)
+    full=1
+    changed=$(cat)
+    STILLFAIL_CHECK_PART="station core cloud-tests"
+    STILLFAIL_SKIP_RUST_TESTS=1
+    if [ "$mode" = plan-base ]; then STILLFAIL_CHECK_LINUX_RUNS=1; fi
+    ;;
   *) echo "usage: sh scripts/check.sh commit | push <range> | full <range> | all" >&2; exit 2 ;;
 esac
 [ -n "$changed" ] || exit 0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
+# Share Node's compile cache across all script checks and tests in this run so TypeScript stripping and module
+# compilation (typescript, scripts/lex.ts, scripts/native.ts, etc.) happen once instead of in every child process.
+if [ "$mode" != plan-linux ] && [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+  NODE_COMPILE_CACHE="$tmp/node-compile-cache"
+  mkdir -p "$NODE_COMPILE_CACHE"
+  export NODE_COMPILE_CACHE
+fi
+touches() { printf '%s\n' "$changed" 2>/dev/null | grep -qE "$1"; }
 # (those of $1 but not of $2)
-touches_but() { printf '%s\n' "$changed" | grep -E "$1" | grep -qvE "$2"; }
+touches_but() { printf '%s\n' "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; }
 # The lines this run's change adds to the files given (none for `all`, which checks what is, not what changed). A line
 # it only moves (taken out of one of them, put in another as it was: a part moved into web/ui) is not added.
 added() {
@@ -71,10 +90,11 @@ part() { [ -z "${STILLFAIL_CHECK_PART:-}" ] || case " $STILLFAIL_CHECK_PART " in
 failed=""
 n=0
 light=""
-# step <name> [after <prep>…] [heavy] <command…>: started now, in the background, once the preps it names are done. A
+# step [--inline] <name> [after <prep>…] [heavy] <command…>: started now, in the background, once the preps it names are done. A
 # heavy one (compiling: Rust, Android) waits for the light ones listed before it: those run in real time (the core's
 # mesh, the station's agents, cloud's workers) and on a machine all of whose cores compile they ran out of time.
 step() {
+  if [ "$1" = --inline ]; then shift; fi
   n=$((n + 1))
   printf '%s\n' "$1" > "$tmp/step.$n.name"
   shift
@@ -82,6 +102,7 @@ step() {
   while [ "$1" = after ]; do waits="$waits $2"; shift 2; done
   before=""
   if [ "$1" = heavy ]; then before=$light; shift; else light="$light $n"; fi
+  record_root_tests "$@"
   (
     set +e
     for k in $before; do until [ -e "$tmp/step.$k.done" ]; do sleep 0.1; done; done
@@ -107,6 +128,16 @@ prep() {
 ready() {
   until [ -e "$tmp/prep.$1.done" ]; do sleep 0.1; done
   [ "$(cat "$tmp/prep.$1.done")" = 0 ]
+}
+# A parser gate must have an owner even on a clean runner.
+parsed() {
+  pname=$1; shift
+  if [ -n "${STILLFAIL_NO_PREP:-}" ]; then
+    echo "check.sh: cannot run parser gate in plan: $pname" >&2
+    exit 1
+  fi
+  prep root deps .
+  step "$pname" after root "$@"
 }
 # The steps started and not done, with how long each has run (and with `tail`, the end of each one's output so far).
 running() {
@@ -154,14 +185,23 @@ open_tests() {
 export STILLFAIL_TEST_HUNG="$tmp/hung"
 mkdir -p "$STILLFAIL_TEST_HUNG"
 trap 'echo "stopped; still running:"; running tail; open_tests; exit 1' INT TERM
+# Give test failures the available lines first. Ordinary errors can include expected refusals.
+failure_lines() {
+  awk -v limit="$1" '
+    /left running after its tests|the program running the sessions ended|\.test\.ts: as it ended: |^[[:space:]]*✖ |AssertionError|ERR_ASSERTION|error TS[0-9]+|error\[E[0-9]+\]|FAILED/ {
+      if (printed < limit) { print; printed++ }
+      next
+    }
+    /Error:/ && count < limit { errors[++count] = $0 }
+    END { for (i = 1; i <= count && i + printed <= limit; i++) print errors[i] }
+  ' "$2"
+}
 # A failed step said to GitHub Actions too: an `::error` annotation of the lines that say what failed (the check run's
 # annotations held only "Process completed with exit code 1.", and with the REST quota spent by every session sharing
 # one token, an agent reading the run by GraphQL could not tell which test failed), and a section of the job's summary.
 annotate() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
-  # (without colours: POSIX sh has no $'\033', awk's escape stands for it)
-  awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, ""); sub(/\r$/, ""); print }' "$tmp/step.$1.log" > "$tmp/step.$1.plain"
-  grep -E 'left running after its tests|the program running the sessions ended|\.test\.ts: as it ended: |^✖ |AssertionError|ERR_ASSERTION|Error:|error TS[0-9]+|error\[E[0-9]+\]|FAILED' "$tmp/step.$1.plain" | head -12 > "$tmp/step.$1.key" || true
+  failure_lines 12 "$tmp/step.$1.plain" > "$tmp/step.$1.key"
   [ -s "$tmp/step.$1.key" ] || grep -v '^[[:space:]]*$' "$tmp/step.$1.plain" | tail -10 > "$tmp/step.$1.key" || true
   shard=${STATION_SLICE:-${STILLFAIL_STATION_SHARD:-}}
   # (a workflow command is one line: its message's %, CR and LF encoded, its title's colons and commas too)
@@ -196,12 +236,14 @@ report() {
       grep '^\[timing\] ' "$tmp/step.$i.log" | sed 's/^/  /' || true
     else
       echo "· $name … FAILED (${took} s)"
+      # Strip color so a test reporter's failure marker is at the start of its line.
+      awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, ""); sub(/\r$/, ""); print }' "$tmp/step.$i.log" > "$tmp/step.$i.plain"
       # (what a test file said of itself as it ended, before its summary: a process it left running, its station
       # ending; a file that failed whole says nothing more in the summary's last lines)
       grep -E "left running after its tests|^  [0-9]+ |the program running the sessions ended|\.test\.ts: as it ended: " "$tmp/step.$i.log" | head -20 | sed 's/^/    /'
       # (what Node's test runner and MoonBit's said failed, wherever it is: a subtest's assertion early in a long log
       # was past the tail's 40 lines below)
-      grep -E "^✖ |AssertionError|ERR_ASSERTION|Error:" "$tmp/step.$i.log" | head -30 | sed 's/^/    /'
+      failure_lines 30 "$tmp/step.$i.plain" | sed 's/^/    /'
       tail -40 "$tmp/step.$i.log" | sed 's/^/    /'
       # (what a test file left running as it ended fails that file with nothing of its own in the tail: said here
       # wherever it is in the log; main 345b3c51's station 4/6, hub-routes failed whole and nothing said why)
@@ -292,7 +334,78 @@ TS
 }
 
 
+if [ "$mode" = plan-linux ]; then
+  # Only marked steps can run on plan's clean checkout. Do not run commands or read the diff.
+  separate() { echo linux; exit 0; }
+  prep() { separate; }
+  remembered() { separate; }
+  parsed() { separate; }
+  wasm_pkg() { separate; }
+  step() { [ "$1" = --inline ] || separate; }
+  added() { :; }
+elif [ "$mode" = base-deps ]; then
+  # Inspect the same steps as the base job, after its range and Linux owner are final.
+  # Unknown steps leave all preparation enabled. Never read cache keys or run a command.
+  while IFS= read -r path; do
+    case "$path" in
+      .github/*|client/*|cloud/*|libs/*|pion/*|scripts/*|shared/*|station/*|test/*|vendor/*|web/*|bin/*) ;;
+      *) exit 0 ;;
+    esac
+  done <<EOF
+$changed
+EOF
+  packages=false
+  host=false
+  cloud=false
+  prep() {
+    case "$1" in
+      root|station|cloud) packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  parsed() { packages=true; }
+  remembered() {
+    case "$1" in
+      'tests: Pion station sessions host (G3)') host=true ;;
+      'tests: cloud') cloud=true; packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  step() {
+    case "$1" in
+      --inline) ;;
+      'typecheck: station'|'station: time through its clock'|'what is deployed for each file') packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  wasm_pkg() { exit 0; }
+elif [ "$mode" = plan-base ]; then
+  # Stop before installing packages, reading cache keys or spawning any check.
+  prep() { exit 0; }
+  remembered() { exit 0; }
+  parsed() { exit 0; }
+  step() { exit 0; }
+  wasm_pkg() { exit 0; }
+fi
+
 tests_ran=0
+root_tests_ran=""
+record_root_tests() {
+  _rt_saw=0
+  _rt_skip=0
+  for _rt_a in "$@"; do
+    case "$_rt_a" in
+      --test) _rt_saw=1 ;;
+      --test-skip-pattern=*|--test-name-pattern=*) _rt_skip=1 ;;
+    esac
+  done
+  [ "$_rt_saw" = 1 ] && [ "$_rt_skip" = 0 ] || return 0
+  for _rt_a in "$@"; do
+    case "$_rt_a" in
+      test/*.test.ts) root_tests_ran="$root_tests_ran $_rt_a" ;;
+    esac
+  done
+}
 plan_covers_ran=0
 # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
 # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
@@ -305,29 +418,71 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
-  for p in $1; do
-    printf '%s\n' "^$(printf '%s' "$p" | sed 's/[.]/\\./g')(/|\$)"
-  done | paste -sd '|' -
+  for p in $1; do printf '%s\n' "$p"; done |
+    sed 's/[.]/\\./g; s/^/^/; s@$@(/|$)@' | paste -sd '|' -
 }
 ts_cloud=$(paths_re "$cloud_inputs")
+# The gates that read code by TypeScript's parser: the ts part's (check-linux), and the station part's where this run
+# has no ts part (check-base): plan leaves check-linux out of a change to the station alone, and they ran nowhere then.
+# Only plan can delegate these checks. A regular ts run always owns them.
+delegate=false
+if [ "$mode" = plan-linux ] || [ -n "${STILLFAIL_NO_PREP:-}" ]; then
+  if [ "${STILLFAIL_CHECK_BASE_RUNS:-}" = true ]; then delegate=true; fi
+fi
+parser_gates() {
+  if [ "$delegate" = true ]; then return 0; fi
+  # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
+  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
+    # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
+    case "$mode" in
+      commit) sleeps_base="--base $against" ;;
+      push|full) sleeps_base="--base ${range%%..*}" ;;
+      *) sleeps_base="" ;;
+    esac
+    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
+  fi
+  if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
+    # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
+    # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
+    # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
+    # (each file read whole by TypeScript's parser, as the change left it)
+    case "$mode" in
+      commit) git diff --cached -U0 "$against" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
+      push|full) git diff -U0 "$range" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
+      *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
+    esac
+    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
+  fi
+  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, read from
+  # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
+  # mesh/native.ts. No tunnel in the station or the cloud.
+  if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
+    parsed "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
+  fi
+}
+
+# What makes check-linux (the ts part) read what is deployed for each file: said once, as check-base reads it too.
+ts_plan_covers_paths='^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
   # (the core's own files the web imports and typechecks under its stricter settings: a change there alone, #2395's
   # util.ts import in error.ts, passed its own check and turned main red at the next change to the web, 8cb036d5)
   web_reads='^client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|^shared/whitespace\.ts$'
-  # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
-  # their JS dependencies and the real wasm package even when no TS file changed.
+  # Core tests also run for Rust-only client changes and non-standalone files under test/.
+  # Standalone root test/*.test.ts edits run only the changed test files (below) instead of all 121.
   core_tests=0
-  if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
+  if [ $full = 1 ] && { touches '^(client|web/src/core)/|^package\.json$' || touches_but '^test/' '^test/[A-Za-z0-9._-]+\.test\.ts$'; }; then core_tests=1; fi
 
   # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
   # does not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
   if touches "$ts_cloud"; then
+    # after_cloud_types is the ts job's only user of the check cache.
+    if [ "$mode" = plan-linux ]; then echo cache; exit 0; fi
     prep cloud deps cloud
     prep cloud-types after_cloud_types
     # (with a part named, the cloud's tests are part cloud-tests', below)
@@ -361,6 +516,8 @@ if part ts; then
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
     step "clients' types" node scripts/shapes.ts --check
   fi
+  # (what reads code by TypeScript's parser: parser_gates, check-base's too)
+  parser_gates
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
     step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'
@@ -369,46 +526,44 @@ if part ts; then
   if touches '^web/ui/src/palette\.ts$|^scripts/tokens\.ts$'; then
     step "colours: each ink on its grounds" node scripts/tokens.ts --check
   fi
+  # The service worker is made from its source, invar's SFDELTA1 decoder and the push words' renderer with what it imports
+  # (scripts/build-sw.mjs), never edited.
+  if touches '^web/(src/(sw\.js|push-notice\.ts)$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$|^shared/plain\.ts$|^client/i18n/brand\.ts$'; then
+    step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
+  fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
-  step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  step --inline "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
+    step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
+    parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
+  fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
   if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
-    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
+    step --inline "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
     step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
   fi
-  # Release signing keys mirror SSOT cleanly across TS/Pion/Rust and Pion station release checks wire ML-DSA-87 verify_fn.
-  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^pion/station-host/.*\.pion$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
-    step "pq-release: key parity and ML-DSA-87 verifier wiring" node scripts/pq-release-guard.ts
+  # Release signing keys mirror SSOT byte-for-byte across TS/Pion/Rust.
+  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release: RELEASE_KEYS byte parity across TS/Pion/Rust" node scripts/pq-release-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
     step "pq-release guard test" node --test test/pq-release-guard.test.ts
   fi
-  # Hybrid X25519 + ML-KEM-768 vault/password boxes stay wired end-to-end across TS, Rust, rules, and Pion.
-  if touches '^shared/box-keys\.ts$|^shared/tofu-form\.ts$|^station/src/(secret-run/seal|vault/crypto|passwords/crypto|mesh/device-keys)\.ts$|^client/shell/src/(crypto|lib)\.rs$|^pion/rules/packages/vault/|^pion/client-core/packages/(vault|passwords|sync|core_runtime)/|^pion/station-main/packages/station_vault/|^pion/station-host/host_(native|vault|passwords)/|^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
-    step "pq-vault: hybrid X25519+ML-KEM-768 wiring across TS/Rust/rules/Pion" node scripts/pq-vault-guard.ts
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
-    step "pq-vault guard test" node --test test/pq-vault-guard.test.ts
-  fi
-  if touches '^shared/(pq-sig|lock)\.ts$|^cloud/src/(api|env|grants|index|lock|personal-lock)\.ts$|^station/src/(mesh/credential|secret-run/seal)\.ts$|^pion/rules/packages/(lock|vault)/|^pion/client-core/packages/vault/|^pion/station-main/packages/(station_vault|station_rules_bridge)/|^pion/station-host/host_(mesh|main)/|^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
-    step "pq-identity: ML-DSA-87 credentials, lock, and vault wiring" node scripts/pq-identity-guard.ts
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
-    step "pq-identity guard test" node --test test/pq-identity-guard.test.ts
-  fi
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
-  step "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
-  if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step "mesh front generation guard test" node --test test/front-generation.test.ts; fi
+  step --inline "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
+  if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step --inline "mesh front generation guard test" node --test test/front-generation.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
-  step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
+  step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
+  if touches "$ts_plan_covers_paths"; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
@@ -416,6 +571,9 @@ if part ts; then
   # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
   if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
     step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
+  fi
+  if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
+    step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
   fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
   if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
@@ -443,9 +601,27 @@ if part ts; then
   if touches '^scripts/download-artifact'; then
     step "artifact download: whole by digest or nothing there" bash scripts/download-artifact-test.sh
   fi
-  # Workflow-only changes can skip the root test suite. Check the checkout before a release job needs it.
+  if touches '^scripts/e2e-local'; then
+    step "CI: sparse E2E source checkout" node --test scripts/e2e-local-sparse.test.mjs
+  fi
+  # A sparse checkout's lazy blob fetch, retried after a network reset and failing with git's own status after three.
+  if touches '^scripts/git-sparse-expand'; then
+    step "CI: sparse checkout widening retries" node --test scripts/git-sparse-expand.test.mjs
+  fi
+  # History deepening and PLAN_RANGE fetches, bounded by per-attempt timeout and retried with real exit status.
+  if touches '^scripts/git-history'; then
+    step "CI: git history fetch timeout and retries" node --test scripts/git-history.test.mjs
+  fi
+  # A networked pionc fetch, bounded by per-attempt timeout and retried so one stalled git-remote-https cannot hang a job.
+  if touches '^scripts/pion-fetch-retry'; then
+    step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
+  fi
+  if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
+    step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
+  fi
+  # Workflow-only changes can skip the root test suite. Run all pipeline checks here.
   if [ $tests_ran = 0 ] && touches '^\.github/(workflows/|actions/)|^scripts/.*\.(ts|mjs|sh)$|^test/pipeline-gates\.test\.ts$'; then
-    step "CI: sparse checkout dependencies" node --test --test-name-pattern='sparse checkouts' test/pipeline-gates.test.ts
+    step "CI: pipeline gates" node --test test/pipeline-gates.test.ts
   fi
   # A rerun passes only after failure before work starts or infrastructure failure (pipeline.yml's gate).
   if touches '^scripts/gate-rerun-check'; then
@@ -455,8 +631,8 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/ci-time\.ts$|^test/ci-time-retry\.test\.ts$'; then
     step "CI timing: transient GitHub API 5xx retry" node --test test/ci-time-retry.test.ts
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(check\.sh|share-stripped-tests\.mjs)$|^station/test/(run-files|setup-env)\.mjs$|^test/share-stripped-tests\.test\.ts$'; then
-    step "CI: shared TypeScript test modules" node --test test/share-stripped-tests.test.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/check\.sh$|^station/test/(run-files|setup-env)\.mjs$|^test/run-files-compile-cache\.test\.ts$'; then
+    step "CI: the station test runner's compile cache" node --test test/run-files-compile-cache.test.ts
   fi
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then
@@ -473,7 +649,7 @@ if part ts; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs
   fi
   # (a Pion part's key, and what plans its checks, against what its binary builds from: the manifests and build scripts)
-  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-test-harness/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/(station|station-host|cli|runner|launcher)/scripts/build\.sh$|^pion/station-test-harness/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
     step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
   fi
   # (each station part's key held to the change's merge base with main: the root's tests run it too, when they run)
@@ -495,14 +671,31 @@ if part ts; then
   if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
     step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
   fi
+  if touches '^\.github/((test_)?cargo_(cache|mtime)\.py|workflows/(native-cargo-cache|pipeline|main-natives-linux)\.yml)$|^scripts/native\.ts$'; then
+    step "CI: native Cargo cache" python3 .github/test_cargo_cache.py
+  fi
   if touches '^\.github/(mac_signing|test_mac_signing)\.py$'; then
     step "macOS notary: one submission, its verdict waited for until a bound" python3 -m unittest discover -s .github -p 'test_mac_signing.py'
   fi
   if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
     step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^\.github/deploy-enterprise\.sh$|^test/deploy-enterprise-sh\.test\.ts$'; then
+    step "CI: enterprise deploy bridge fails closed and keeps public logs clean" node --test test/deploy-enterprise-sh.test.ts
+  fi
+  # Include new workflow checks by default. Only the planners and shared actions need the plan simulations.
+  native_full_re='^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'
+  native_plan_wf_re='^\.github/(workflows/(pipeline|pion-station-main)\.yml$|actions/)'
+  native_wf_skip="^((every|one) part's key|main-natives-linux\.yml|one missing|plan\.sh triggers|native\.ts |a skipped draft|pipeline_run |only a successful shell|acquire-shell-station|wait-shell|acquire-pipeline-natives|Linux runner builds|a sparse checkout|pionGitAuthEnv|rustEnv)"
+  native_wf_static_skip="$native_wf_skip|^(pipeline\.yml plan |plan asks pion-station-main)"
+  if [ $tests_ran = 0 ] && touches "$native_full_re"; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
+  fi
+  if [ $tests_ran = 0 ] && ! touches "$native_full_re" && touches "$native_plan_wf_re"; then
+    step "CI: workflow and action plan guards" node --test --test-skip-pattern="$native_wf_skip" test/native-missing-plan.test.ts
+  fi
+  if [ $tests_ran = 0 ] && ! touches "$native_full_re" && ! touches "$native_plan_wf_re" && touches '^\.github/workflows/'; then
+    step "CI: workflow static guards" node --test --test-skip-pattern="$native_wf_static_skip" test/native-missing-plan.test.ts
   fi
   # A release's deltas within the job's end, the package and its feed put after them (pion/app/scripts/beta.sh publish).
   if touches '^pion/app/scripts/beta\.sh$|^scripts/beta-deadline'; then
@@ -510,7 +703,18 @@ if part ts; then
   fi
   # Reversible-undo guard (scripts/undone.sh) self-tests when the check or its test suite changes.
   if touches '^scripts/(undone(_test)?\.sh|(test_)?undone\.py)$'; then
-    step "undone guard self-test" sh -c 'sh scripts/undone_test.sh && STILLFAIL_UNDONE_NO_PY=1 sh scripts/undone_test.sh && python3 -m unittest scripts/test_undone.py'
+    step "undone guard self-test" sh -c '
+      d=$(mktemp -d)
+      trap '\''rm -rf "$d"'\'' EXIT
+      sh scripts/undone_test.sh > "$d/1.log" 2>&1 & p1=$!
+      STILLFAIL_UNDONE_NO_PY=1 sh scripts/undone_test.sh > "$d/2.log" 2>&1 & p2=$!
+      python3 -m unittest scripts/test_undone.py > "$d/3.log" 2>&1 & p3=$!
+      rc=0
+      wait "$p1" || { rc=$?; echo "=== undone_test.sh (python) failed ($rc) ===" >&2; cat "$d/1.log" >&2; }
+      wait "$p2" || { r=$?; [ "$rc" -eq 0 ] && rc=$r; echo "=== undone_test.sh (no-py) failed ($r) ===" >&2; cat "$d/2.log" >&2; }
+      wait "$p3" || { r=$?; [ "$rc" -eq 0 ] && rc=$r; echo "=== test_undone.py failed ($r) ===" >&2; cat "$d/3.log" >&2; }
+      exit "$rc"
+    '
   fi
   # Release included-changes manifests, signing verification, and pruning rules.
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
@@ -531,7 +735,7 @@ if part ts; then
     fi
   fi
   # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
-  if [ $tests_ran = 0 ] && touches '^pion/app/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^pion/app/(variants\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
     step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
   fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
@@ -590,15 +794,8 @@ if part ts; then
     # popovers (a notice, ⌘K, the composer's list of chats).
     step "small panels on one ground" sh -c '! git grep -n "\.\.\.surface(" -- "web/src/*.css.ts" "web/ui/*.css.ts" ":!web/ui/src/styles/controls.css.ts" ":!web/src/SystemBubbles.css.ts" ":!web/src/Switcher.css.ts" ":!web/src/ChatRef.css.ts"'
   fi
-  # (Its own condition: inside the web pages' block it ran only when a change touched web/src or web/ui.)
-  if touches '^(station/src|cloud/src)/'; then
-    # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
-    # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
-    # says on its line which it is with "timer:" (a heartbeat, a sample of this machine, a retry after a failure, a
-    # timeout or deadline, a debounce, an outside system that tells nothing). (`.every(` with a time: a list's is not one.)
-    added 'station/src/*.ts' 'cloud/src/*.ts' | grep -nE '\.every\(([A-Z0-9]|this\.timing)|setInterval\(|Schedule\.(spaced|fixed|exponential)|Effect\.repeat\(|Effect\.forever\(' \
-      | grep -v 'timer:' > "$tmp/timers" || true
-    step "no polling between still.fail's parts (in what this adds)" sh -c "! grep . '$tmp/timers'"
+  if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
+    parsed "timers check's own test" node --test test/timers.test.ts
   fi
   # The station's main thread waits on nothing (station/AGENTS.md): what a change adds there calls no synchronous file
   # call, process or compression of node's (fs, child_process, zlib) unless its line says why with "sync:". What runs on
@@ -614,7 +811,7 @@ if part ts; then
         'station/src/read/*-builder.ts' 'station/src/read/*-requests.ts' ':(exclude,glob)station/src/**/*worker.ts'
     } | grep -nE '\b(access|appendFile|chmod|chown|close|copyFile|cp|exists|fchmod|fchown|fdatasync|fstat|fsync|ftruncate|futimes|lchown|link|lstat|lutimes|mkdir|mkdtemp|open|opendir|read|readdir|readFile|readlink|readv|realpath|rename|rm|rmdir|stat|statfs|symlink|truncate|unlink|utimes|write|writeFile|writev|exec|execFile|spawn|gzip|gunzip|deflate|deflateRaw|inflate|inflateRaw|unzip|brotliCompress|brotliDecompress|zstdCompress|zstdDecompress)Sync(\.native)?\(' \
       | grep -v 'sync:' > "$tmp/syncs" || true
-    step "the station's main thread waits on nothing (in what this adds)" sh -c "! grep . '$tmp/syncs'"
+    step --inline "the station's main thread waits on nothing (in what this adds)" sh -c "! grep . '$tmp/syncs'"
     # A database the process serving writes as the next one starts beside it (a handover): what a change adds opens no
     # SQLite connection without a busy timeout, and begins no transaction but BEGIN IMMEDIATE outside one already open:
     # a deferred BEGIN or a SAVEPOINT begun outside a transaction that reads and then writes is refused the write at once,
@@ -622,7 +819,7 @@ if part ts; then
     # only reads, or one of its own (":memory:", a file no other connection opens), says so on its line with "deferred:".
     added 'station/src/*.ts' | grep -nE 'new DatabaseSync\(' | grep -vE 'timeout|":memory:"|deferred:' > "$tmp/sqlite" || true
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
-    step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
+    step --inline "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
   # Route handlers never silently drop caller-supplied items via `.slice(`: reject oversized inputs with 400 instead.
   # Any legitimate `.slice(` added or modified in a route file (display cap, string/path prefix strip, ISO timestamp)
@@ -637,11 +834,12 @@ if part ts; then
       'pion/station-host/host_sessions/src/message_quotes.pion' \
       ':(exclude,glob)pion/station-host/host_sessions/src/*_test.pion' \
       | grep -vE '^\+[[:space:]]*//' | grep -nE '\.slice\(' | grep -v 'cap:' > "$tmp/route_slices" || true
-    step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
+    step --inline "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
-  # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
+  # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
+  # pion/ui/packages or pion/tui/packages beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,pion-tui}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -658,7 +856,7 @@ if part ts; then
   esac
   if touches '^station/src/|^scripts/(station|i18n)-words\.ts$|^scripts/station-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
+    step --inline "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
   fi
   if touches '^shared/|^scripts/i18n-words\.ts$|^scripts/shared-words\.allow$'; then
     # shellcheck disable=SC2086
@@ -671,28 +869,47 @@ if part ts; then
   fi
   if touches '^pion/client-core/packages/|^scripts/i18n-words\.ts$|^scripts/pion-core-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "pion core words: no Chinese literal in pion/client-core/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-core $words_args
+    step --inline "pion core words: no Chinese literal in pion/client-core/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-core $words_args
   fi
   if touches '^pion/station-main/packages/|^scripts/i18n-words\.ts$|^scripts/pion-station-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
+    step --inline "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
+  fi
+  if touches '^pion/station-host/|^scripts/i18n-words\.ts$|^scripts/pion-station-host-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step --inline "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
+  fi
+  if touches '^pion/app/packages/|^pion/app/scripts/gen-carried\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion app words: no Chinese literal in pion/app/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-app $words_args
+  fi
+  if touches '^pion/ui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-ui-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion ui words: no Chinese literal in pion/ui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-ui $words_args
+  fi
+  if touches '^pion/tui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-tui-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion tui words: no Chinese literal in pion/tui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-tui $words_args
+  fi
+  if touches '^client/i18n/catalog/[^/]+/tui\.json$|^pion/tui/'; then
+    step "TUI words_gen.pion is what the catalog generates" node pion/tui/scripts/gen-words.mjs --check
+  fi
+  if [ $tests_ran = 0 ] && touches '^pion/tui/scripts/gen-words\.mjs$|^test/tui-words\.test\.ts$'; then
+    prep root deps .
+    step "TUI words generator's own test" after root node --test test/tui-words.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
     step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
   fi
-  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, and says
-  # so on its line (127.0.0.1; the fd the launcher holds, a Unix socket's path); the mesh's endpoint is bound by
-  # mesh/native.ts. No tunnel in the station or the cloud. (A `.listen(` given a function is an event's, not a socket's.)
-  if touches '^(station/src|station/native|cloud/src)/'; then
-    step "stations listen on this machine only" sh -c '! git grep -nE "\.listen\((\{|[^()=>]*,)|TcpListener::bind|UdpSocket::bind" -- station/src station/native cloud/src ":!*/tests/*" ":!*.test.*" | grep -vE "127\.0\.0\.1|\bfd\b|\bpath\b"'
-    step "no tunnel into a station" sh -c '! git grep -niE "tailcat|ngrok|cloudflared|localtunnel|trycloudflare|tailscale (funnel|serve)" -- station/src station/native cloud/src'
+  if [ $tests_ran = 0 ] && touches '^scripts/check-listeners\.ts$|^test/check-listeners\.test\.ts$'; then
+    parsed "listeners guard test" node --test test/check-listeners.test.ts
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
   # still.fail's name in its code (scripts/mesh-base.ts lists the set and the leaves it may import).
   if touches '^station/src/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
-    step "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
+    step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
   if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
     case "$mode" in
@@ -708,45 +925,22 @@ if part ts; then
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086
-    step "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
+    step --inline "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
   # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git
   # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.
   if touches '^"?pion/'; then
-    step "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
+    step --inline "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
   fi
   # The SQLite handle tables are looked up with no lock: only what changes a table takes it (station_sqlite.c's head).
   if touches '^pion/station/packages/sqlite_ffi/native/station_sqlite\.[ch]$|^scripts/sqlite-table-lock\.py$'; then
     step "sqlite_ffi: the table lock stays off the lookups" python3 scripts/sqlite-table-lock.py
     step "sqlite_ffi: the table lock check's own test" python3 scripts/sqlite-table-lock.py --self-test
   fi
-  if touches '^pion/station-host/|^pion/station-main/packages/station_cloud/src/state\.pion$|^scripts/check\.sh$'; then
-    case "$mode" in
-      commit) access_base=$against ;;
-      push|full) access_base=${range%%..*} ;;
-      all) access_base=$(git merge-base origin/main HEAD 2>/dev/null || true) ;;
-    esac
-    step "station-host: approved configuration reads and worker entry points" python3 pion/station-host/scripts/station_access.py --base "$access_base"
-  fi
   # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
-  if touches '^pion/station-host/(host_sessions/src/|scripts/|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
-    step "station-host: the read lane's routes generated anew" python3 pion/station-host/scripts/read_lane_routes.py --check
-  fi
-  # Members' reads run on the read lane, never the sessions actor (host_sessions member_read_lane.pion): a `ReadConn`
-  # is made only there (tests apart), and the actor's file names no read.
-  if touches '^pion/station-host/host_sessions/src/'; then
-    step "station-host: members' reads off the sessions actor" sh -c '
-      cd pion/station-host/host_sessions/src || exit 1
-      bad=$(grep -ln "ReadConn::of(\|ReadConn::{" -- *.pion | grep -v "_test\.pion$" | grep -vx member_read_lane.pion)
-      [ -z "$bad" ] || { echo "ReadConn made outside member_read_lane.pion: $bad"; exit 1; }
-      # (a wait pool job reads on a connection of its own: only the files of those jobs wrap one, never the actor code)
-      pool=$(grep -ln "pool_read_conn(" -- *.pion | grep -v "_test\.pion$" | grep -vxE "(member_read_lane|comma_outflow_job|infer_job|machine_sessions|member_ops_more|member_session_preview)\.pion")
-      [ -z "$pool" ] || { echo "pool_read_conn outside the wait pool jobs: $pool"; exit 1; }
-      if grep -nE "read_indexes\(|answer_read|member_read(_view|_view_at|_at)?\(" actor.pion; then echo "a member read named in actor.pion"; exit 1; fi
-      cd ../.. || exit 1
-      used=$(grep -rlnE "hold_next\(|hold_next_in_sql\(|tell_when_closed\(|set_read_lane_inline\(|read_as_actor_did\(|read_op_as_actor_did\(|answer_read_at_with_cancel_for_test\(|timeline_ends_taken\(" --include="*.pion" . | grep -v "_test\.pion$" | grep -v "^\./host_connects/tests/" | grep -v "^\./tests/hub_rig/" | grep -vx "./host_sessions/src/member_read_lane.pion")
-      [ -z "$used" ] || { echo "the read lane test entries called outside tests: $used"; exit 1; }'
+  if touches '^pion/station-host/(host_sessions/src/|tests/e2e/(read_lane_routes|pion_routes|pion_cond|route_scan_common)\.py$|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
+    step --inline "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
@@ -755,31 +949,39 @@ if part ts; then
   # the client core's the keys its sources name and every station key (a notice's code), each a `tr` call names being in
   # the catalog.
   if touches '^client/i18n/|^scripts/gen-pion-i18n\.mjs$|^pion/station-main/scripts/gen-i18n\.mjs$|^pion/station-main/packages/station_ops/src/i18n_catalog\.pion$|^pion/client-core/packages/'; then
-    step "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
+    step --inline "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
   fi
   # The shapes the Pion client core puts its values through are generated from the shared schema (shared/shapes/schema.ts:
   # pion/client-core/scripts/gen-pion-shapes.mjs).
   if touches '^shared/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from the shared schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
   fi
+  # A push's words said on a device, tested by the client core from the vectors the web's worker is held to too.
+  if touches '^client/i18n/push-notice-vectors\.json$|^pion/client-core/scripts/gen-push-vectors\.mjs$|^pion/client-core/packages/views/src/push_notice_vectors_test\.pion$'; then
+    step "pion client core push words test from the shared vectors" node pion/client-core/scripts/gen-push-vectors.mjs --check
+  fi
   # A formula's glyphs (math_font_gen.pion, MathJax's TeX font as the core lays it out) are each an outline the UIs hold
   # (pion/client-core/scripts/gen-math-font.mjs --check), or the app draws the formula as its source.
-  if touches '^pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
+  if touches '^pion/ui/packages/sf_assets_data/src/math_glyphs\.(pion|gz)$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
     step "pion client core math font: every glyph an outline the UIs hold" node pion/client-core/scripts/gen-math-font.mjs --check
   fi
   # The workspace core_gate pc-scale grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, of
   # pion/client-core/test/scale/real-size.ts): checked in, as pion-client-core-test's sparse checkout runs no TypeScript.
   if touches '^pion/client-core/test/scale/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.gz$'; then
-    step "pion client core scale gate fixture from the real-size workspace" node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
+    # real-size.ts imports the root packages. A clean checkout can reach it before pnpm links them.
+    scale_wait=""
+    if [ -z "${STILLFAIL_NO_PREP:-}" ]; then prep root deps .; scale_wait="after root"; fi
+    # shellcheck disable=SC2086 # step takes "after root" as two arguments.
+    step "pion client core scale gate fixture from the real-size workspace" $scale_wait node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
   fi
   # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are, and
-  # the iOS share extension's words (pion/app/ios/share) the catalog's (pion/app/scripts/gen-carried.mjs: written again
-  # by it). Each key the app's sources name is in the tables.
-  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$|^pion/app/ios/share/'; then
+  # the iOS share extension's words (pion/app/ios/share) the catalog's and its notification service extension's
+  # (pion/app/ios/notify/words) web/push-words.ts's (pion/app/scripts/gen-carried.mjs: written again by it). Each key the app's sources name is in the tables.
+  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$|^pion/app/ios/(share|notify/words)/|^web/(push-words|admin-build)\.ts$'; then
     step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
   fi
-  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$|^web/push-words\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
   fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
@@ -802,7 +1004,7 @@ if part ts; then
   # - no raw SQLite transaction SQL at statement start in string literals (case-sensitive; allows CREATE TRIGGER and prose/labels);
   # - listeners stay local ("127.0.0.1"/"::1"/"localhost", unix_listen, tcp_listen_fd, or { fd: ... }) and no tunnel names appear.
   if touches '^pion/station-main/packages/|^scripts/check\.sh$'; then
-    step "pion station-main: static invariants (timers, proc.run/sync, sqlite tx, local listeners, tunnels)" node --input-type=module -e '
+    step --inline "pion station-main: static invariants (timers, proc.run/sync, sqlite tx, local listeners, tunnels)" node --input-type=module -e '
       import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
       import { join } from "node:path";
 
@@ -979,15 +1181,6 @@ if part ts; then
   if touches '^pion/base/packages/wire/src/sse_made_test\.pion$|^shared/sse\.ts$|^scripts/pion-base-sse\.ts$'; then
     step "the base in Pion reads an event stream as the device base does" node scripts/pion-base-sse.ts --check
   fi
-  # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
-    step "station/src synced with pion/station-main" node scripts/station-pion-sync.ts "$range"
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/station-pion-sync\.ts$|^test/station-pion-sync\.test\.ts$'; then step "station pion sync guard test" node --test test/station-pion-sync.test.ts; fi
-  # The Node -> Pion parity audit holds its own rules to its fixtures and goldens (pion/station-host/AGENTS.md).
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/(src|test)/|^pion/station-host/|^pion/station-main/packages/|^pion/station/packages/'; then
-    step "Node -> Pion parity audit self-test" python3 pion/station-host/scripts/parity_audit.py --self-test
-  fi
   # The stable channel's release notes (scripts/changelog.ts): each one read as CI will.
   if touches '^docs/releases/|^scripts/changelog\.ts$'; then step "release notes" sh -c 'node scripts/changelog.ts --stable > /dev/null'; fi
   # (the root's tests reach the station's sources too, test/pq-identity-mldsa87.test.ts its credentials: its
@@ -1004,25 +1197,70 @@ if part ts; then
   if touches '^(pion/client-core/packages/store/src/(schema|schema_open|chat_tag|slack_said)\.pion|pion/client-core/scripts/open-o1-guard\.mjs)$'; then step "CHAT_COLUMNS append-only and ensure* O(1) guard" node pion/client-core/scripts/open-o1-guard.mjs --self-test --check; fi
 
 fi
+
+# Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches '^pion/station-host/|^scripts/station-shared-table-guard\.ts$|^test/station-shared-table-guard\.test\.ts$'; then
+  step --inline "station: shared table writes go through host_sessions" node scripts/station-shared-table-guard.ts
+  if [ $tests_ran = 0 ]; then
+    step --inline "station shared table guard test" node --test test/station-shared-table-guard.test.ts
+  fi
+fi
+
+# Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches '^pion/station-host/|^scripts/station-windows-posix-guard\.ts$|^test/station-windows-posix-guard\.test\.ts$'; then
+  step --inline "station: Windows paths and environment reads" node scripts/station-windows-posix-guard.ts
+  if [ $tests_ran = 0 ]; then
+    step --inline "station Windows POSIX guard test" node --test test/station-windows-posix-guard.test.ts
+  fi
+fi
+
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
 # check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
 # alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven
-# (2026-12-10). Four files at a time on the job's four vCPUs, as in check-linux.
+# (2026-12-10). While install and admin-scale wait on child processes and I/O, other files can use the CPU.
+# Six files at a time used 93–95% of four Linux vCPUs without running out of memory or timing out.
 if [ -n "${STILLFAIL_CHECK_PART:-}" ] && part cloud-tests && [ $full = 1 ] && touches "$ts_cloud"; then
   prep cloud deps cloud
   # shellcheck disable=SC2086 # the inputs are paths, split on purpose
-  remembered "tests: cloud" "$cloud_inputs" after cloud env STILLFAIL_NODE_TEST_JOBS=4 sh -c 'cd cloud && pnpm test'
+  remembered "tests: cloud" "$cloud_inputs" after cloud env STILLFAIL_NODE_TEST_JOBS=6 sh -c 'cd cloud && pnpm test'
 fi
 
 if [ $full = 1 ]; then
-  # `stillfail admin`, through stillfail-cli (its test is one of those, run alone where only the commands changed).
-  if part ts && [ $tests_ran = 0 ] && touches_but '^bin/(stillfail|stillfail\.(cmd|ps1)|admin-cli\.ts)$|^pion/cli/' '^pion/cli/.*(_test\.pion|\.md)$'; then step "stillfail admin wrapper test" node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts; fi
+  # `stillfail admin`, through stillfail-cli (its test is one of those, run alone where only the commands or the test changed).
+  if part ts && [ $tests_ran = 0 ] && touches_but '^bin/(stillfail|stillfail\.(cmd|ps1)|admin-cli\.ts)$|^pion/cli/|^test/stillfail-admin-wrapper\.test\.ts$' '^pion/cli/.*(_test\.pion|\.md)$'; then step "stillfail admin wrapper test" node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts; fi
+  # Run standalone changed root test/*.test.ts files not already executed by a targeted rule above.
+  if [ $full = 1 ] && part ts && [ $tests_ran = 0 ] && [ $core_tests = 0 ]; then
+    changed_root_tests=""
+    while IFS= read -r _rt_f; do
+      case "$_rt_f" in
+        test/*/*.test.ts) continue ;;
+        test/*.test.ts)
+          [ -f "$_rt_f" ] || continue
+          case " $root_tests_ran " in *" $_rt_f "*) continue ;; esac
+          case " $changed_root_tests " in *" $_rt_f "*) continue ;; esac
+          if [ "$_rt_f" = "test/core-client.test.ts" ] && { [ -f web/src/core/iroh-pkg/.stand-in ] || [ ! -f web/src/core/iroh-pkg/built.js ]; }; then
+            later "tests (need the iroh wasm)"
+            continue
+          fi
+          changed_root_tests="${changed_root_tests:+$changed_root_tests }$_rt_f"
+          ;;
+      esac
+    done <<EOF
+$changed
+EOF
+    if [ -n "$changed_root_tests" ]; then
+      # shellcheck disable=SC2086 # safe names enforced by core_tests' regex
+      step "tests: changed" after root after station node --test --test-timeout=60000 $changed_root_tests
+    fi
+  fi
   # The station: it and its tests run whenever it, one of its native parts (the Pion reader's sources and the shell's
   # Cargo files among them, as plan.sh's station says them) or the words it says changed (station_paths and
   # station_paths_but: scripts/plan.sh reads them from these lines for CI's check-station).
-  station_paths='^station/|^shared/|^vendor/|^client/whitespace\.ts$|^client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|^client/shell/|^libs/mesh-transport/|^pion/rules/js/|^scripts/native\.ts$|^scripts/station-slice\.sh$|^scripts/check\.sh$|^client/Cargo\.(toml|lock)$|^pion/station/(packages|pion\.(toml|lock)|TOOLCHAIN|scripts/)|^pion/base/packages/base_codec/|^pion/cli/|^bin/stillfail$|^scripts/share-stripped-tests\.mjs$|^scripts/scale-gate\.ts$'
+  station_paths='^station/|^shared/|^vendor/|^client/whitespace\.ts$|^client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|^client/shell/|^libs/mesh-transport/|^pion/rules/js/|^scripts/native\.ts$|^scripts/station-slice\.sh$|^scripts/check\.sh$|^client/Cargo\.(toml|lock)$|^pion/station/(packages|pion\.(toml|lock)|TOOLCHAIN|scripts/)|^pion/base/packages/base_codec/|^pion/cli/|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^bin/stillfail$|^scripts/scale-gate\.ts$'
   # (of the Pion reader's sources, its own tests and READMEs, which no station test runs: as plan.sh's station leaves them)
-  station_paths_but='^pion/(station|base/packages/base_codec)/(.*_test\.(pion|c)|(.*/)?README\.md)$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
+  station_paths_but='^pion/(station|runner|launcher|base/packages/base_codec)/(.*_test\.(pion|c)|(.*/)?README\.md)$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   # Its tests' native parts, prebuilt (mesh addon, runner, the reader, and for darwin-arm64 and linux-x64 the Rust
   # station's archive command and the launcher).
   station_natives="mesh runner pion-reader cli"
@@ -1033,10 +1271,18 @@ if [ $full = 1 ]; then
     # The station's time is its Clock's (写法): the machine's only through ops/fibers.ts' wall.
     step "station: time through its clock" sh -c '! git grep -nE "Date\.now\(|new Date\(\)|setTimeout\(|setInterval\(" -- station/src ":!station/src/ops/fibers.ts"'
   fi
-  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/'; then
+  # (not where check-linux, in the same run, reads it for the change's other paths: STILLFAIL_CHECK_LINUX_RUNS)
+  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/' && ! { [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" = 1 ] && touches "$ts_plan_covers_paths"; }; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
+  fi
+  # (check-linux, run beside it whenever plan sets STILLFAIL_CHECK_LINUX_RUNS, reads them in its own ts part)
+  if part station && ! part ts && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; then parser_gates; fi
+  # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
+  if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
+    parsed "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts
+    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then parsed "reader skips guard test" node --test test/reader-skips.test.ts; fi
   fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,
@@ -1055,7 +1301,7 @@ if [ $full = 1 ]; then
       # Node --test sorts its file arguments; run-files preserves the slice's longest-first order.
       # (STILLFAIL_NODE_TEST_JOBS: that many files at a time rather than Node's own count)
       # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
-      remembered "tests: station${slice:+ $slice}" "scripts/share-stripped-tests.mjs scripts/scale-gate.ts station shared client/i18n/brand.ts client/i18n/notice-code.ts client/i18n/notice-codes.json client/i18n/notice-edit-vectors.json client/i18n/catalog/zh/station.json client/i18n/catalog/zh-TW/station.json client/i18n/catalog/en/station.json client/i18n/catalog/ja/station.json client/i18n/catalog/ko/station.json client/i18n/catalog/zh/station.refused.json client/i18n/catalog/zh-TW/station.refused.json client/i18n/catalog/en/station.refused.json client/i18n/catalog/ja/station.refused.json client/i18n/catalog/ko/station.refused.json client/whitespace.ts client/shell libs/mesh-transport vendor pion/rules/js scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli bin/stillfail client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
+      remembered "tests: station${slice:+ $slice}" "scripts/scale-gate.ts station shared client/i18n/brand.ts client/i18n/notice-code.ts client/i18n/notice-codes.json client/i18n/notice-edit-vectors.json client/i18n/catalog/zh/station.json client/i18n/catalog/zh-TW/station.json client/i18n/catalog/en/station.json client/i18n/catalog/ja/station.json client/i18n/catalog/ko/station.json client/i18n/catalog/zh/station.refused.json client/i18n/catalog/zh-TW/station.refused.json client/i18n/catalog/en/station.refused.json client/i18n/catalog/ja/station.refused.json client/i18n/catalog/ko/station.refused.json client/whitespace.ts client/shell libs/mesh-transport vendor pion/rules/js scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli pion/runner pion/launcher bin/stillfail client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
     fi
   fi
   # The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts): the
@@ -1064,16 +1310,17 @@ if [ $full = 1 ]; then
   # fail-stop, in seconds (none of them skipped: a skip fails it; each test held to 15 s). Part station: CI's
   # check-base, in gate.needs, runs it on every branch where what it runs changed (g3_paths; the binaries come from
   # this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
-  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-host/scripts/parity_audit_lib/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
+  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
+  case "$mode" in plan-base|base-deps) g3_host=1 ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
-    prep station deps station
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
+    # The host test imports only Node built-ins and local files. Its four binaries come from native.ts.
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts pion/runner pion/launcher pion/cli/scripts/pe-imports.py station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station, and
   # `stillfail` through bin/stillfail, held call by call to the sh it was.
-  if part station && [ -n "$g3_host" ] && touches '^pion/cli/|^bin/stillfail$|^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$'; then
+  if part station && [ -n "$g3_host" ] && touches '^pion/cli/|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^bin/stillfail$|^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$'; then
     step "pion/cli: stillfail-cli's checks, build, stillfail-job and stillfail tests" bash pion/cli/scripts/test.sh
   fi
   if [ "${STILLFAIL_CHECK_PART:-}" = rust ] && touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$' && has node; then
@@ -1105,4 +1352,16 @@ if [ -n "$failed" ]; then
   echo "failed:$failed"
   [ $full = 0 ] && echo "(fix it; or, knowing why, skip once with git's --no-verify)"
   exit 1
+fi
+if [ "$mode" = plan-base ]; then echo empty; fi
+if [ "$mode" = plan-linux ]; then echo inline; fi
+
+if [ "$mode" = base-deps ]; then
+  if [ "$host" = true ]; then
+    if [ "$packages" = false ]; then echo host-only; fi
+  elif [ "$cloud" = true ]; then
+    echo cloud
+  elif [ "$packages" = true ]; then
+    echo packages
+  fi
 fi

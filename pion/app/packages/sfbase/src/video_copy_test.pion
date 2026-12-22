@@ -28,7 +28,7 @@ fn video_test_rig(platform? : Int) -> ui::Tester {
   sf::set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(c) { keeps_frame(c) }, tree=fn(root) {
     toasts_node(root, fn() { 0.0 }) |> ignore
-  }, platform=platform.unwrap_or(0), env=[("MBUI_DOWNLOADS_DIR", "/Downloads")], loc="src/sfbase/video_copy_test.pion:25")
+  }, platform=platform.unwrap_or(0), env=[("INVAR_DOWNLOADS_DIR", "/Downloads")], loc="src/sfbase/video_copy_test.pion:25")
   t.set_reveals(true)
   t.draw()
   t

@@ -56,7 +56,7 @@ test "dismissals go with the first batch on still.fail's plane alone, alone too 
   }
   let d = base_codec::json_obj([("to", base_codec::json_arr([base_codec::json_str("ada@x.com")])), ("session", base_codec::json_str("k")), ("at", sql_db::int64_to_json(7L))])
   let posts : Array[base_codec::Json] = []
-  let send = fn(_ : String, _ : String, body : base_codec::Json) -> Result[Unit, String] {
+  let send = fn(_ : base_codec::Json, _ : String, _ : String, body : base_codec::Json) -> Result[Unit, String] {
     posts.push(body)
     Ok(())
   }
@@ -65,4 +65,31 @@ test "dismissals go with the first batch on still.fail's plane alone, alone too 
   dismiss_must(base_codec::json_stringify(posts[0]) == "{\"notices\":[],\"dismiss\":[{\"to\":[\"ada@x.com\"],\"session\":\"k\",\"at\":7}]}", "notices then dismiss: " + base_codec::json_stringify(posts[0]))
   dismiss_must(post_cloud_notify_batch_with("/x", Some("w2"), [], read("comma"), send, dismiss=[d]).is_ok(), "comma ok")
   dismiss_must(posts.length() == 1, "Comma's plane takes none")
+}
+
+test "Live Activity: only the first actual turn after a request announces a resume" {
+  let q = CloudNotifier::new(0L)
+  let request = base_codec::json_obj([
+    ("kind", base_codec::json_str("block")),
+    ("ws", base_codec::json_str("ws")),
+    ("to", base_codec::json_arr([base_codec::json_str("Ada@example.test")])),
+    ("session", base_codec::json_str("k")),
+  ])
+  q.enqueue([request], 1000L)
+  q.pushed.sent("ws", [request], 1000L)
+  dismiss_must(q.pushed.take("ws", "k", "ada@example.test", 1200L), "read first")
+  q.resumed("ws", "elsewhere", 1300L)
+  q.resumed("other", "k", 1300L)
+  dismiss_must(q.waiting_dismiss.length() == 0, "reading is not answering")
+  q.resumed("ws", "k", 1400L)
+  q.resumed("ws", "k", 1600L)
+  let sent = q.take_dismiss()
+  dismiss_must(sent.length() == 1 && sent[0].0 == "ws", "one dismissal")
+  let wire = sent[0].1
+  dismiss_must(field(wire, "session") == "k" && prop(wire, "resumed") is Bool(true), "resumed")
+  dismiss_must(base_codec::json_stringify(prop(wire, "to")) == "[\"ada@example.test\"]", "only the person asked")
+  q.enqueue([with_key(request, "kind", base_codec::json_str("failed"))], 1700L)
+  q.resumed("ws", "k", 1800L)
+  let retry = q.take_dismiss()
+  dismiss_must(retry.length() == 1 && prop(retry[0].1, "resumed") is Bool(true), "retry after failure")
 }

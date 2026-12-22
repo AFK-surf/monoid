@@ -316,7 +316,9 @@ fn handle_group_inbound_message(
   // (the chat it made, where it made one)
   made~ : Array[String] = [],
   on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
+  console_only~ : Option[Bool] = None,
 ) -> Result[Bool, String] {
+  let eff_console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let (target_ws, live_mode, live_require_mention) = verify_group_connect_scope(w, data, connect_id, connect_ws, server, key_hex)?
   let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
   let surface = "group:" + connect_id
@@ -326,7 +328,10 @@ fn handle_group_inbound_message(
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let now = clock_now_ms(w)
   let mut moved = 0L
+  // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
+  let delivered : Array[String] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    delivered.clear()
     // P1-1: verify bound session's workspace matches connect.workspace; if moved to another joined
     // workspace, look up or create a single-session binding in the new workspace instead of dropping!
     let mut bound_opt : Option[String] = None
@@ -468,23 +473,25 @@ fn handle_group_inbound_message(
         if already.is_some() { return Ok(false) }
       }
       if self_archived_at {
-        let _ = t.run("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(target_key)])?
+        let _ = t.run_opened_view_session("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(target_key)], target_key, true)?
       }
       if thread_hidden_at && existing_tid > 0L {
-        let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL WHERE id=?1", [sql_db::int64_to_json(existing_tid)])?
+        let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL WHERE id=?1", [sql_db::int64_to_json(existing_tid)], existing_tid)?
       }
     }
     if wanted && !exists {
-      let usual = resolve_connect_profile(data, bind_runtime, bind_profile)
+      let usual = resolve_connect_profile(data, bind_runtime, bind_profile, ws=target_ws, home=optional(home_ws_str), console_only=eff_console_only)
       let run = match account {
         Some(pick) => match pick(connect_id, target_ws, usual.0, usual.1, usual.2) { Ok(run) => run; Err(e) => return Err(reject(CONNECT_REFUSED + e)) }
         None => InboundRun::{ runtime: usual.0, profile: usual.1, profiles: base_codec::json_null(), pinned: false, model: usual.2, effort: base_codec::json_null() }
       }
+      if run.profile == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
       let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(target_key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
-      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, author, run, wd, token, now, ws_json)?
+      let created_by = person_of_platform_author("group", connect_id, author)
+      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
       made.push(target_key)
       if single {
         let _ = t.run(
@@ -501,7 +508,7 @@ fn handle_group_inbound_message(
     let mut tid = existing_tid
     if tid == 0L {
       // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
-      tid = station_store::open_thread(t, create_surf, channel, thread_ts, Some(author), now)?
+      tid = station_store::open_thread(t, create_surf, channel, thread_ts, Some(person_of_platform_author("group", connect_id, author)), now)?
     }
     if wanted && (left || !has_member_for_key) {
       let _ = station_store::join_thread(t, tid, target_key, connect_id, now)?
@@ -525,12 +532,19 @@ fn handle_group_inbound_message(
     }
     let targets : Array[String] = if wanted { [target_key] } else { [] }
     let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
+    for k in targets { delivered.push(k) }
     insert_group_deferred_files_in_tx(t, tid, entry_n, final_files_json)?
     moved = tid
     Ok(wanted)
   })
   match res {
-    Ok(v) => { comma_inbound_rows(on_rows, moved, made); Ok(v) }
+    Ok(v) => {
+      let sessions : Array[String] = []
+      for k in made { if !sessions.contains(k) { sessions.push(k) } }
+      for k in delivered { if !sessions.contains(k) { sessions.push(k) } }
+      comma_inbound_rows(on_rows, moved, sessions)
+      Ok(v)
+    }
     Err(e) => Err(e.message)
   }
 }
@@ -561,7 +575,7 @@ fn dispatch_group_local_inbound_cb(
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
     ForwardFailed => Err("routed group forward failed")
-    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=remoting.events.on_rows) {
+    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data))) {
       Ok(delivered) => {
         for k in made { chat_made(owner, k, clock_now_ms(w)) }
         if delivered {
@@ -622,7 +636,7 @@ fn dispatch_group_local_edit(
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
     ForwardFailed => Err("routed group edit forward failed")
-    Local => handle_group_local_edit(w, db, data, ge, remoting.events.on_rows)
+    Local => handle_group_local_edit(w, db, data, ge, events_rows_sink(remoting.events))
   }
 }
 
@@ -730,7 +744,7 @@ fn handle_group_rpc(
             }
             Ok(())
           })
-          match rec { Ok(_) => { comma_inbound_rows(remoting.events.on_rows, posted, []); Ok("ok") }; Err(e) => Err(e.message) }
+          match rec { Ok(_) => { comma_inbound_rows(events_rows_sink(remoting.events), posted, []); Ok("ok") }; Err(e) => Err(e.message) }
         }
       }
     }

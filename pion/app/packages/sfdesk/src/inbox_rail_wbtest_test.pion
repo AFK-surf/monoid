@@ -230,3 +230,44 @@ test "dock_edge_node draws peeking solid border above side_node band in glass_so
     panic("expected single dock solid border drawn after side_band (band_idx=\{band_idx}, edges=\{edge_indices.length()})")
   }
 }
+
+///|
+test "inbox rail: 0-station workspace keeps a rail entry (stations, or chats when org hides stations)" {
+  sfbase::reset()
+  attention_reset()
+  let make_src = fn(hide_stations : Bool) -> sfbase::Source {
+    let ws = ir_obj([
+      ("id", ir_str("ws1")),
+      ("name", ir_str("Empty")),
+      ("stations", codec::Json::Number(0.0, Option::None)),
+      ("role", ir_str("owner")),
+      ("org", ir_obj([("id", ir_str("org1")), ("name", ir_str("Org"))])),
+      ("ui_config", ir_obj([("hidden", if hide_stations { ir_words(["stations"]) } else { codec::Json::Array([]) })])),
+    ])
+    let accounts = codec::Json::Array([ir_obj([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([ws]))])])
+    sfbase::workspaces_of(Some(accounts)) |> ignore
+    sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "prefs" => Some(ir_prefs(["chats", "stations", "files"], true))
+        "workspaces" => Some(accounts)
+        "stations" => Some(codec::Json::Array([]))
+        "workspace" => Some(ir_obj([]))
+        "hub" => Some(codec::Json::Null)
+        _ => Option::None
+      }
+    })
+  }
+  let shown_stations = rail_shown_entries(make_src(false), ir_w)
+  if shown_stations != [(true, "stations")] { panic("expected stations fallback entry, got " + collections::arr_map(shown_stations, fn(e) { e.1 }).join(",")) }
+  let shown_chats = rail_shown_entries(make_src(true), ir_w)
+  if shown_chats != [(true, "chats")] { panic("expected chats fallback when org hides stations, got " + collections::arr_map(shown_chats, fn(e) { e.1 }).join(",")) }
+  sfbase::reset()
+}
+
+///|
+test "inbox rail: legacy bell dot tone maps alert red, wait amber, done and longJobs blue" {
+  if rail_bell_dot_tone("alert") != .CountRed { panic("alert must map to CountRed") }
+  if rail_bell_dot_tone("wait") != .CountWarn { panic("wait must map to CountWarn") }
+  if rail_bell_dot_tone("done") != .CountBlue { panic("done must map to CountBlue") }
+  if rail_bell_dot_tone("") != .CountBlue { panic("empty tone (longJobs only) must map to CountBlue") }
+}

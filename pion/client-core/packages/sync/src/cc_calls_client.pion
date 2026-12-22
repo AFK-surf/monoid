@@ -25,6 +25,9 @@ struct ClientReports {
   // the station request whose answer is being told now, as its route (`take_answering`): what a step of the core's
   // thread was
   mut answering : String
+  // the core's named timers fired since last asked (`take_timer_who`), their names joined by `+`: what a turn's
+  // `timer` step was
+  mut timer_who : String
   calls : Map[Int64, ClientSpan]
   file_spans : Map[String, Bool]
   span_paths : Map[String, Option[String]]
@@ -43,6 +46,8 @@ struct ClientReports {
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
+  /// Latest known build per station, retained across reconnects.
+  station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
@@ -50,7 +55,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -389,6 +394,14 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     Some(s) => s
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (every readable station's part kept read in one statement, as a station's rows are: each read after asks none)
+  if store::row_cache_trusted(self.db) {
+    let readable : Array[String] = []
+    for s in infos {
+      if self.can_read_station(s.address) && self.can_read_station_key(s.address, "chats:" + s.address) { readable.push(s.address) }
+    }
+    if readable.length() >= 2 { let _ = store::station_part_batch(self.db, readable, "connects") }
+  }
   let stations : Array[present::ConnectsStation] = []
   for s in infos {
     if !self.can_read_station(s.address) {
@@ -405,7 +418,22 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let held = present::connects_view(stations, me, members, mine, self.station_clock())
+  let (hub_waiting, hub_failing, hub_has_items) = if mine {
+    (false, None, false)
+  } else {
+    let (w, f) = self.hub_connects_wait_state(ws)
+    (w, f, self.hub_connect_has_rows(ws))
+  }
+  let held = present::connects_view(
+    stations,
+    me,
+    members,
+    mine,
+    self.station_clock(),
+    hub_waiting=hub_waiting,
+    hub_failing=hub_failing,
+    hub_has_items=hub_has_items,
+  )
   Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))
 }
 

@@ -592,6 +592,41 @@ test("gone on afresh, its row keeps read_back so a process after a restart reads
   await r.close();
 });
 
+test("afreshAfterCompactions is 0 (off) when the station says none, 8 turns it on, and 0 turns it off again", async () => {
+  const r = new Rig();
+  const { m, key, session } = await done(r);
+  assert.equal(r.hub.config().afreshAfterCompactions, 0, "none in config.json: the default, off");
+
+  // Off by default: no number of compactions starts it afresh.
+  r.store.db.prepare("UPDATE sessions SET compactions = 20 WHERE key = ?").run(key);
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "off by default");
+  await r.accept(reply(m, "9999.2", "<@UBOT> still the same", { addressed: true }));
+  await settle();
+  assert.equal(r.claude.last(), session, "off: the same runtime session goes on");
+  await r.call(key, "chat_state", { kind: "all_done", done: "replied with automatic afresh off" });
+  session.complete();
+  await settle();
+
+  // Set to 8: 7 compactions are not yet, the next idle turn after the 8th goes afresh.
+  r.edit((raw) => (raw.afreshAfterCompactions = 8));
+  r.store.db.prepare("UPDATE sessions SET compactions = 7 WHERE key = ?").run(key);
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "7 compactions: not yet");
+  r.store.db.prepare("UPDATE sessions SET compactions = 8 WHERE key = ?").run(key);
+  assert.equal(goesAfresh(r.hub, key, Date.now()), "compactions");
+  await r.accept(reply(m, "9999.3", "<@UBOT> go on", { addressed: true }));
+  await settle();
+  const fresh = r.claude.last();
+  assert.notEqual(fresh, session, "8 compactions start a fresh runtime session once set to 8");
+  assert.ok(fresh.prompts[0]!.includes("session_history"), fresh.prompts[0]);
+  assert.equal(r.store.getSession(key)!.compactions, undefined, "compactions reset after afresh");
+
+  // Back to 0: off again.
+  r.edit((raw) => (raw.afreshAfterCompactions = 0));
+  r.store.db.prepare("UPDATE sessions SET compactions = 20 WHERE key = ?").run(key);
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "0 turns it off");
+  await r.close();
+});
+
 test("an afresh whose read-back cannot be kept leaves its old context and compactions as they were, told nothing, and goes through when asked again", async () => {
   const r = new Rig();
   const { m, key } = await done(r);

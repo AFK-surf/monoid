@@ -8,7 +8,7 @@ import "wasm_vm"
 
 // A workspace plugin's view (`contributes.views[]`, `monoid-plugin-v1`'s UI ops) on `pion/wasm_vm`, beside the
 // mini-programs' host (viz_wasm_vm.pion): it decodes and runs nothing itself, and draws nothing of its own. What the
-// view shows is an `.mbui` widget's `root` (viz_mbui_node.pion's viz_render_node over a store of its own), which the
+// view shows is an `.mbui` widget's `root` (viz_widget_node.pion's viz_render_node over a store of its own), which the
 // plugin sets with `UiSetTree` and whose state it patches with `UiPatchState`; a press of a node with an `id` is the
 // plugin's `OP_UI_EVENT`, its `event` that node's (`id`, `type`, `label`) with the view's whole `state` as the app holds
 // it, so a plugin keeps nothing of its own between calls.
@@ -36,7 +36,7 @@ import "wasm_vm"
 // `api_alpha_disabled`), no module compiled, no memory held. `OP_UI_INIT` tells it what it runs under: `hostApi` (the
 // version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
 //
-// Its linear memory is let go of as the mini-programs' is (viz_mbui_release_idle) and as no page shows it any longer
+// Its linear memory is let go of as the mini-programs' is (viz_widget_release_idle) and as no page shows it any longer
 // (plugin_view_left: nothing follows its plugin then), and its module begun again as it is
 // next pressed (`monoid_plugin_init`, never `OP_UI_INIT` again: the tree and state shown are the app's). A plugin that
 // no longer may run here (turned off, uninstalled, quarantined, needing approval again, another module named, the core
@@ -49,6 +49,10 @@ pub let plugin_view_fuel_most : Int64 = 10_000_000L
 ///|
 /// The most bytes a view's state is, as JSON.
 pub let plugin_view_state_most : Int = 65536
+
+///|
+/// The most keys a view's state has: none counted but its bytes (plugin_view_state_most).
+pub let plugin_view_keys_most : Int = 1_000_000
 
 ///|
 /// The most bytes one `crypto_*` call hashes (its key's and its data's together).
@@ -103,7 +107,7 @@ pub struct PluginView {
   /// The fuel left of what the press under way may burn (plugin_view_fuel_most).
   mut fuel_left : Int64
   /// What it draws: a widget's store of its own (no mini-program in it), its presses told to `plugin_view_event`.
-  store : VizMbuiStore
+  store : VizWidgetStore
   pub state : signals::Signal[PluginViewState]
   /// The host-mediated embed requested by a `main_page` view (`None` for pure `.mbui` views or `sidebar_applet`).
   pub embed : signals::Signal[PluginViewEmbed]
@@ -144,10 +148,22 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
       return v
     }
   }
-  let store = VizMbuiStore::{
+  let store = VizWidgetStore::{
     key: key,
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    // (a view's state as its API promises it: 64 KiB in all, its keys not counted)
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
+    held: false,
+    defaults: collections::ordered_map_new(),
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
     wasm: Option::None,
     wasm_bytes: Option::None,
     released: false,
@@ -255,7 +271,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
 
 ///|
 /// Lets go of the views' linear memory: of every one (`include_shown`), or of those no page shows; as the
-/// mini-programs' (viz_mbui_release_idle).
+/// mini-programs' (viz_widget_release_idle).
 pub fn plugin_views_release_idle(include_shown : Bool) -> Unit {
   for v in plugin_views {
     if v.mounts > 0 && !include_shown {
@@ -811,12 +827,9 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 ///|
 /// What a press staged, shown: its state, then its tree.
 fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
-  { let it = collections::ordered_map_iter_lazy(stage.patch); while true { match (it.next)() { Some((k, x)) => {
-    let sig = viz_state_sig(v.store, k, x)
-    if sig.untracked() != x {
-      sig.set(x)
-    }
-  }, None => break } } }
+  // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
+  // key: a key let go of after one added would make the one between too large)
+  viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
   match stage.root {
     Some(root) if v.store.root_sig.untracked() != root => {
       v.store.root_sig.set(root)

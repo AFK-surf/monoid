@@ -9,8 +9,10 @@ import { createRoot } from "preact/compat/client";
 import { I18nRoot, lang, t, useLang } from "../i18n.ts";
 import { Illustration } from "../brand.tsx";
 import { signInFrom } from "../login/return-to.ts";
+import { signInAnother } from "../login/select-account.ts";
 import { ToastProvider } from "@stillfail/ui/toast.tsx";
 import { Button, WaitLine } from "../ui.tsx";
+import { AdminEnterpriseContext, NO_ADMIN_ENTERPRISE, setAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Console } from "./console.tsx";
 import { useAdminAccount } from "./account.ts";
 import { loadAccounts, retryAccounts, useAccounts, useRetired, useStorageFailure } from "./auth.ts";
@@ -139,12 +141,13 @@ function NoPermission() {
       <h1>{t("web-pages.admin.noPermission.title")}</h1>
       <p>{t("web-pages.admin.noPermission.body", { emails: list.map((a) => a.email).join(t("web-pages.admin.noPermission.separator")), name: NAME })}</p>
       <Button variant="primary" busy={signOut.busy()} onClick={() => { for (const a of list) void signOut.signOut(a.sub); }}>{t("web-pages.admin.signOut")}</Button>
-      <Button variant="ghost" onClick={() => location.assign(signInHere())}>{t("web-pages.admin.switchAccount")}</Button>
+      <Button variant="ghost" onClick={() => location.assign(signInAnother(location))}>{t("web-pages.admin.switchAccount")}</Button>
     </div>
   );
 }
 
-export async function show(root: HTMLElement): Promise<void> {
+export async function show(root: HTMLElement, enterprise: AdminEnterprisePlugin = NO_ADMIN_ENTERPRISE): Promise<void> {
+  setAdminEnterprise(enterprise);
   followAppearance();
   startScrollbars();
   // (the accounts and the words at once: neither waits on the other; either failing is said as the page is drawn)
@@ -155,5 +158,5 @@ export async function show(root: HTMLElement): Promise<void> {
   if (signedIn.length === 1) followEarly(signedIn[0]!.sub);
   // (in place of the splash index.html paints first)
   root.replaceChildren();
-  createRoot(root).render(<StrictMode><I18nRoot><AdminApp /></I18nRoot></StrictMode>);
+  createRoot(root).render(<StrictMode><I18nRoot><AdminEnterpriseContext.Provider value={enterprise}><AdminApp /></AdminEnterpriseContext.Provider></I18nRoot></StrictMode>);
 }

@@ -55,10 +55,10 @@ fn cor_before(a : CorCand, b : CorCand, asked : String) -> Bool {
 }
 
 /// Each target's winner as `stmt` gives its candidates, by `station \u{1} asked`, and how many rows it gave.
-fn cor_winners(db : sql::Sql, stmt : String, targets : Array[(String, String)]) -> (Map[String, CorCand], Int) {
+fn cor_winners(db : sql::Sql, stmt : String, binding : String) -> (Map[String, CorCand], Int) {
   let best : Map[String, CorCand] = Map::new()
   let mut rows = 0
-  cor_ok(db.query_each(stmt, [sql::SqlParam::Text(cor_pairs(targets))], fn(r : sql::SqlRow) -> Bool {
+  cor_ok(db.query_each(stmt, [sql::SqlParam::Text(binding)], fn(r : sql::SqlRow) -> Bool {
     rows += 1
     let c = CorCand::{
       station: r.col_text(0),
@@ -82,8 +82,8 @@ fn cor_winners(db : sql::Sql, stmt : String, targets : Array[(String, String)]) 
 }
 
 fn cor_named_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> (Int, Int) {
-  let (was, rows_was) = cor_winners(db, COR_NAMED_BEFORE, targets)
-  let (now, rows_now) = cor_winners(db, store::sql_chat_named_many(), targets)
+  let (was, rows_was) = cor_winners(db, COR_NAMED_BEFORE, cor_pairs(targets))
+  let (now, rows_now) = cor_winners(db, store::sql_chat_named_many(), store::grouped_station_keys_json(targets))
   cor_must(was.length() == now.length(), what + ": as many found, " + was.length().to_string() + " vs " + now.length().to_string())
   for k in was.keys() {
     let a = match was.get(k) { Some(a) => a; None => continue }
@@ -110,6 +110,7 @@ fn cor_chat(db : sql::Sql, station : String, id : String, session : String, arch
 
 test "chat_named_many reads each chat that is its own session once and finds the same winners" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many")
   let db = cor_ok(store::open_account_db(s.sh, "named-many")).db
   // An archived chat that is its own session, and a listed one of that session apart.
   cor_chat(db, "ws/a", "s1", "s1", 1, 1.0, "old", 11)
@@ -126,6 +127,11 @@ test "chat_named_many reads each chat that is its own session once and finds the
   // The same names on another station.
   cor_chat(db, "ws/b", "s1", "s1", 0, 1.0, "b one", 51)
   let targets = [("ws/a", "s1"), ("ws/a", "s2"), ("ws/a", "s3"), ("ws/a", "s4"), ("ws/a", "s9"), ("ws/a", "none"), ("ws/b", "s1"), ("ws/b", "s2"), ("ws/a", "s1")]
+  for station in ["", "ws/\"\\雪"] {
+    cor_chat(db, station, "quoted\"id", "session", 0, 1.0, "special", 52)
+    targets.push((station, "quoted\"id"))
+    targets.push((station, "session"))
+  }
   let (was, now) = cor_named_same(db, targets, "cases")
   cor_must(now < was, "fewer rows: " + now.to_string() + " vs " + was.to_string())
   let read = cor_ok(store::chat_named_many(db, [("ws/a", "s1")], false))
@@ -137,6 +143,7 @@ test "chat_named_many reads each chat that is its own session once and finds the
 
 test "chat_named_many winners hold over thousands of chats, most their own session and archived" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many-scale")
   let db = cor_ok(store::open_account_db(s.sh, "named-many-scale")).db
   cor_ok(db.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6000) " +
@@ -192,6 +199,7 @@ fn cor_moved_same(db : sql::Sql, targets : Array[(String, String)], what : Strin
 
 test "moved_stations_for from each pair's first move answers as the walk from the pair itself" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-walk")
   let db = cor_ok(store::open_account_db(s.sh, "moved-walk")).db
   // None moved.
   let none = cor_moved_same(db, [("ws/a", "s0"), ("ws/b", "s0")], "empty")
@@ -225,6 +233,7 @@ test "moved_stations_for from each pair's first move answers as the walk from th
 
 test "moved_stations_for over hundreds of pairs, few moved, reads fewer SQLite steps" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-scale")
   let db = cor_ok(store::open_account_db(s.sh, "moved-scale")).db
   let targets : Array[(String, String)] = []
   for i in 0..<500 {
@@ -276,6 +285,7 @@ fn cor_text(v : Option[base_codec::Json]) -> String {
 
 test "session_details_many reads each agent's detail as session_detail does, in three statements" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("details-many")
   let db = cor_ok(store::open_account_db(s.sh, "details-many")).db
   let st = "ws/a"
   for t in 1..<9 { cor_thread(db, st, t, 100 - (t % 3) * 10, t, if t % 2 == 0 { Some(t * 5) } else { None }) }

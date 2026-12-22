@@ -34,6 +34,7 @@ pub fn BootstrapState::new() -> BootstrapState {
 }
 
 fn is_allowed_bootstrap_runtime(id : String) -> Bool {
+  if id == "qoder" || id == "qodercn" { return true }
   match station_drivers::runtime_kind_from_str(id) {
     Some(Acp) | None => false
     Some(_) => true
@@ -536,13 +537,12 @@ fn bootstrap_put_locked(
 }
 
 pub fn bootstrap_get(state : BootstrapState, data : String, updates : Option[UpdatesDoor]) -> host_http::Reply {
-  let trigger_errors = state.mu.lock()
-  let reply = match read_bootstrap_persisted(data) {
-    Ok(p) => bootstrap_snapshot_locked(trigger_errors, data, p, updates)
-    Err(e) => bootstrap_err(500, e)
-  }
-  state.mu.unlock()
-  reply
+  state.mu.with_lock(fn(trigger_errors) {
+    match read_bootstrap_persisted(data) {
+      Ok(p) => bootstrap_snapshot_locked(trigger_errors, data, p, updates)
+      Err(e) => bootstrap_err(500, e)
+    }
+  })
 }
 
 fn bootstrap_put_with(
@@ -554,10 +554,9 @@ fn bootstrap_put_with(
   on_config_changed : () -> Unit,
   trigger : (UpdatesDoor, String) -> Result[Unit, (Int, String, Option[String])],
 ) -> host_http::Reply {
-  let trigger_errors = state.mu.lock()
-  let reply = bootstrap_put_locked(trigger_errors, data, text, share, updates, on_config_changed, trigger)
-  state.mu.unlock()
-  reply
+  state.mu.with_lock(fn(trigger_errors) {
+    bootstrap_put_locked(trigger_errors, data, text, share, updates, on_config_changed, trigger)
+  })
 }
 
 pub fn bootstrap_put(

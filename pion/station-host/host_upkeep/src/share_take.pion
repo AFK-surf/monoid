@@ -73,7 +73,7 @@ struct HostMove {
 }
 
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
-let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
+let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe"]
 
 // The files a profile's login is in, under its home (index.ts `signInFiles`): a subscription's by its runtime, a
 // service's (Colab's), an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one signed in to Kimi; a
@@ -96,6 +96,7 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
         "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
         "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
         "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
+        "vibe" => { out.push("vibe/home/oidc_tokens.json"); out.push("vibe/home/auth_mechanism.json") }
         _ => ()
       }
     }
@@ -117,7 +118,7 @@ fn own_file(home : String, name : String) -> Option[String] {
 fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]], restore_id : String, policy_checked~ : Bool = false) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   let check_policy = fn() {
-    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",MODEL_POLICY_CAPS)])
+    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",model_policy_caps())])
     self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,restore_id))
   }
   // (one under way already: asked again as it was, to that station alone)
@@ -155,7 +156,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
     let path = match own_file(home,name) { Some(path) => path; None => continue }
     match sh_read(w,path) { Ok(t) => { files.push(name); credentials.push((name,base_codec::json_str(base_codec::base64_encode(t.to_bytes())))) }; Err(e) => { fail("the account's sign-in could not be read: " + e); return } }
   }
-  let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
+  let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)).unwrap_or("") } else { "" }
   let share = jget(p,"share")
   // (one shared by a selector is handed over with it, only to a station the selector lends it to (the new host is one
   // that may use it, as every other) and that reads selectors: one that does not would keep its `allow` and lend it
@@ -169,7 +170,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let given = obj_fields(portable_moving(p))
   base_codec::json_obj_set(given,"access",jget(p,"access"))
   let send_pid = if restore_id != "" { restore_id } else { profile }
-  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
+  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(if said_lang(w,self.data) is station_ops::Lang::En { "en" } else { "zh" })),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
     HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
   }

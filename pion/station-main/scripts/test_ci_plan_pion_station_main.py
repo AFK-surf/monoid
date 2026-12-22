@@ -2,12 +2,15 @@
 """Unit tests for pion/station-main/scripts/ci_plan_pion_station_main.py."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import textwrap
 import tomllib
@@ -56,7 +59,8 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
 
 
 class TestPionCas(unittest.TestCase):
-    action = (REPO_ROOT / ".github/actions/pion-cas/action.yml").read_text(encoding="utf-8")
+    action_dir = REPO_ROOT / ".github/actions/pion-cas"
+    action = (action_dir / "action.yml").read_text(encoding="utf-8")
 
     def step(self, name: str) -> str:
         return self.action.split(f"    - id: {name}\n", 1)[1].split("\n    - ", 1)[0]
@@ -73,19 +77,28 @@ class TestPionCas(unittest.TestCase):
 
     def test_seed_uses_slot_toolchain_and_sources(self) -> None:
         script = textwrap.dedent(self.step("key").split("      run: |\n", 1)[1])
+        # hashFiles hashes the concatenated binary file digests in root order.
+        toolchain = hashlib.sha256(b"tc").digest()
+        tc = hashlib.sha256(toolchain).hexdigest()
+        sources = hashlib.sha256(toolchain + hashlib.sha256(b"src").digest()).hexdigest()
         for seed in ("station-host", ""):
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
-                output = pathlib.Path(tmp) / "output"
+                root = pathlib.Path(tmp)
+                (root / "pion/station").mkdir(parents=True)
+                (root / "pion/station/TOOLCHAIN").write_bytes(b"tc")
+                (root / "pion/station-host").mkdir()
+                (root / "pion/station-host/main.pion").write_bytes(b"src")
+                output = root / "output"
                 env = dict(os.environ, SLOT="station-host-upkeep", SEED=seed, SCOPE="host",
-                           TOOLCHAIN="tc", SOURCES="", HOST_SOURCES="src", HOST_GIT_LOCKS="locks",
-                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(pathlib.Path(tmp) / "env"))
+                           GITHUB_ACTION_PATH=str(self.action_dir),
+                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(root / "env"))
                 subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, check=True)
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertEqual(values["key"], "pion-cas-v2-station-host-upkeep-tc-src")
-                self.assertEqual(values["prefix"], "pion-cas-v2-station-host-upkeep-tc-")
+                self.assertEqual(values["key"], f"pion-cas-v2-station-host-upkeep-{tc}-{sources}")
+                self.assertEqual(values["prefix"], f"pion-cas-v2-station-host-upkeep-{tc}-")
                 if seed:
-                    self.assertEqual(values["seed_key"], "pion-cas-v2-station-host-tc-src")
-                    self.assertEqual(values["seed_prefix"], "pion-cas-v2-station-host-tc-")
+                    self.assertEqual(values["seed_key"], f"pion-cas-v2-station-host-{tc}-{sources}")
+                    self.assertEqual(values["seed_prefix"], f"pion-cas-v2-station-host-{tc}-")
                 else:
                     self.assertNotIn("seed_key", values)
                     self.assertNotIn("seed_prefix", values)
@@ -134,6 +147,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pnpm-lock.yaml",
             "cloud/package.json",
             "cloud/pnpm-lock.yaml",
+            "cloud/patches/miniflare.patch",
         ):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
         # Mapped non-PR inputs on push: main map to their exact consumer groups instead of failing open.
@@ -195,7 +209,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
         # gate and the token check, never ignored as pion/client-core/scripts/ or e2e/ are.
         for p in ("e2e/pion-core-driver.ts", "client/client-auth.ts", "client/delta-apply.ts",
-                  "pion/client-core/scripts/build-e2e-stdio.sh",
+                  "pion/client-core/scripts/build-e2e-stdio.sh", "pion/app/TOOLCHAIN",
                   "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
                   "pion/client-core/packages/core_runtime/native/core_secure_e2e.c"):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
@@ -409,6 +423,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
             grep_args.extend(["--", *station_specs])
             res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stderr or res.stdout)
             self.assertEqual(
                 res.stdout.strip(),
                 "",
@@ -629,6 +644,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_runner_runs_host_runtime(self) -> None:
+        res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
+        for key in planner.HOST_RUNTIME_KEYS:
+            self.assertTrue(res[key], key)
+
     def test_cli_runs_the_host_jobs_given_stillfail_cli(self) -> None:
         res = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli.pion"])
         self.assertTrue(res["host_unit"])
@@ -640,6 +660,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
+        for pr in (False, True):
+            self.assertEqual(planner.plan_paths(["station/native/launcher/src/run.rs"], pr=pr),
+                             planner.plan_paths(["pion/launcher/launcher/src/run.pion"], pr=pr))
         self.assertTrue(res["host_portable_x64"])
         self.assertTrue(res["host_token"])
         self.assertTrue(res["host_engines"])
@@ -899,9 +922,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             found = set(path_re.findall(code))
             # Expand the suite references in this job, including the matrix and the engine loops.
             names = re.findall(r"load_suite ([\w-]+:[\w-]+)", code)
-            if 'load_suite "e2e:$SHARD"' in code:
-                names.extend("e2e:" + shard for shard in re.findall(r"- shard: (\S+)", code)
-                             if not shard.startswith("blackbox-"))
+            if job_name == "station-host-e2e":
+                self.assertIn('load_suite "e2e:$suite"', code)
+                shards = re.findall(r"- shard: (\S+)(?:\n +suites: (.+))?", code)
+                self.assertCountEqual(
+                    [f"{job_name} ({shard})" for shard, _ in shards],
+                    planner.GROUP_RUNS[expected_key],
+                )
+                for shard, group in shards:
+                    if not shard.startswith("blackbox-"):
+                        names.extend("e2e:" + name for name in (group or shard).split())
+                self.assertCountEqual(names, [name for name in suites if name.startswith("e2e:")])
             if 'node "$helper" list engines: > "$RUNNER_TEMP/engines"' in code:
                 names.extend(name for name in suites if name.startswith("engines:"))
             for name in names:
@@ -990,7 +1021,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
         self.assertIn(
-            "pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            "pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
             sh_block,
         )
 
@@ -999,17 +1030,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         upkeep_block = m_upkeep.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
         self.assertIn(
-            "pionc test --json --package host_upkeep pion/station-host",
+            "pionc test --json --timings --package host_upkeep pion/station-host",
             upkeep_block,
         )
-        self.assertIn("pionc test --json --package host_connects pion/station-host", upkeep_block)
+        self.assertIn("pionc test --json --timings --package host_connects pion/station-host", upkeep_block)
         self.assertNotIn("--package host_mesh", upkeep_block)
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
-        self.assertIn("pionc test --json --package host_mesh pion/station-host", sched_block)
+        self.assertIn("pionc test --json --timings --package host_mesh pion/station-host", sched_block)
         self.assertNotIn("--package host_connects", sched_block)
         self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertNotIn("--package host_sessions", sched_block)
@@ -1021,7 +1052,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIsNotNone(m_sess, "pipeline.yml must define gate-blocking station-host-sessions")
         sess_block = m_sess.group(1)
         self.assertIn("needs.plan.outputs.station_host_sessions == 'true'", sess_block)
-        self.assertIn("pionc test --json --package host_sessions pion/station-host", sess_block)
+        self.assertIn("pionc test --json --timings --package host_sessions pion/station-host", sess_block)
 
         m_gate = re.search(r"^  gate:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
         self.assertIsNotNone(m_gate, "pipeline.yml must define gate")
@@ -1138,6 +1169,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # while companion station/src/** edits alongside a trigger path still enable host_rows_parity.
         self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
+
+    def test_member_routes_run_rows_parity_on_pr(self) -> None:
+        for path in (
+            "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+            "pion/station-host/host_sessions/src/member_reads.pion",
+            "pion/station-host/host_sessions/src/member_marks.pion",
+            "pion/station-host/host_sessions/src/members.pion",
+            "station/src/api/routes/new.ts",
+            "station/src/api/admin.ts",
+            "station/src/api/seen.ts",
+            "station/src/terminals/module.ts",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
         # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
@@ -1520,14 +1564,297 @@ def _station_api_jobs(*skipped: str, linux_bin_ran: bool | None = None) -> list[
     return jobs
 
 
+class TestPlanHttp(unittest.TestCase):
+    def test_stale_get_reconnects_once_without_sleep(self):
+        import http.client
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/jobs")
+        for error in (http.client.RemoteDisconnected(), BrokenPipeError(), ConnectionResetError()):
+            with self.subTest(error=error), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session(), \
+                    patch("time.monotonic", side_effect=[1, 2]), patch("time.sleep") as sleep:
+                conn = factory.return_value
+                response = conn.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = None
+                response.read.return_value = b'{"jobs": []}'
+                if isinstance(error, http.client.RemoteDisconnected):
+                    conn.getresponse.side_effect = [error, response]
+                else:
+                    conn.request.side_effect = [error, None]
+                self.assertEqual(planner._read_json(req, 5), {"jobs": []})
+                self.assertEqual(conn.request.call_count, 2)
+                self.assertEqual(conn.timeout, 4)
+                conn.close.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_protocol_errors_close_connection_and_reach_caller_retry_policy(self):
+        import http.client
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/jobs")
+        for error in (http.client.IncompleteRead(b"{"), http.client.BadStatusLine("bad"), http.client.ResponseNotReady()):
+            with self.subTest(error=error), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session():
+                conn = factory.return_value
+                if isinstance(error, http.client.IncompleteRead):
+                    conn.getresponse.return_value.status = 200
+                    conn.getresponse.return_value.read.side_effect = error
+                else:
+                    conn.getresponse.side_effect = error
+                with self.assertRaises(urllib.error.URLError) as caught:
+                    planner._read_json(req, 5)
+                self.assertIs(caught.exception.reason, error)
+                conn.request.assert_called_once()
+                conn.close.assert_called_once()
+
+    def test_fresh_disconnect_does_not_trigger_another_reconnect(self):
+        import http.client
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+
+        for reused in (False, True):
+            with self.subTest(reused=reused), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session():
+                conn = factory.return_value
+                if not reused:
+                    conn.sock = None
+                conn.getresponse.side_effect = http.client.RemoteDisconnected()
+                with self.assertRaises(urllib.error.URLError):
+                    planner._read_json(urllib.request.Request("https://api.github.com/jobs"), 5)
+                self.assertEqual(conn.request.call_count, 2 if reused else 1)
+
+    def test_expired_plan_runs_all_work_without_contacting_github(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        env = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "test",
+               "GITHUB_RUN_ID": "100", "GITHUB_RUN_NUMBER": "100", "GITHUB_SHA": "a" * 40}
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env), patch.object(planner, "MAIN_DEADLINE_S", 0), \
+                patch.object(planner, "_git", return_value=b"a" * 40), patch.object(planner, "_read_json") as read, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(planner.main(["--main"]), 0)
+        read.assert_not_called()
+        self.assertIn("planning deadline", err.getvalue())
+        result = dict(line.split("=", 1) for line in out.getvalue().splitlines())
+        for key in planner.ALL_BOOL_KEYS:
+            self.assertEqual(result[key], "true", key)
+        self.assertEqual(result["host_linux_bin_cache"], "false")
+
+    def test_reuses_connection_with_remaining_timeout_and_closes_at_end(self):
+        import gzip
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/repos/o/r")
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory:
+            conn = factory.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = [" GZip ", None]
+            response.read.side_effect = [gzip.compress(b'{"id": 1}'), b'{"id": 2}']
+            with planner._github_session():
+                self.assertEqual(planner._read_json(req, 10), {"id": 1})
+                self.assertEqual(planner._read_json(req, 2), {"id": 2})
+                conn.sock.settimeout.assert_called_with(2)
+                self.assertEqual(conn.timeout, 2)
+                self.assertEqual(conn.request.call_count, 2)
+                self.assertEqual(conn.request.call_args.kwargs["headers"]["Accept-Encoding"], "gzip")
+            factory.assert_called_once_with("api.github.com")
+            conn.close.assert_called_once()
+
+    def test_exhausted_budget_and_failed_connection_cannot_supply_evidence(self):
+        import time
+        import urllib.error
+        from unittest.mock import patch
+
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory, \
+                planner._github_session(), patch("time.sleep") as sleep:
+            conn = factory.return_value
+            with self.assertRaises(TimeoutError):
+                planner._gh("https://api.github.com", "/jobs", "test", time.monotonic())
+            conn.request.assert_not_called()
+            response = conn.getresponse.return_value
+            response.status = 503
+            with self.assertRaises(urllib.error.HTTPError):
+                planner._gh("https://api.github.com", "/jobs", "test", time.monotonic() + 30)
+            self.assertEqual(conn.request.call_count, 2)
+            self.assertEqual(conn.close.call_count, 2)
+            sleep.assert_called_once()
+            response.read.assert_not_called()
+
+    def test_invalid_gzip_discards_connection_and_never_returns_jobs(self):
+        import urllib.request
+        from unittest.mock import patch
+
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory, \
+                planner._github_session():
+            conn = factory.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "gzip"
+            response.read.return_value = b'{"jobs": []}'
+            with self.assertRaises(OSError):
+                planner._read_json(urllib.request.Request("https://api.github.com/jobs"), 2)
+            conn.close.assert_called_once()
+
+    def test_custom_endpoint_and_proxy_use_urllib(self):
+        import io
+        import urllib.request
+        from unittest.mock import patch
+
+        for proxy, url in (({}, "https://git.example.com/jobs"), ({"https": "proxy"}, "https://api.github.com/jobs")):
+            with patch("urllib.request.getproxies", return_value=proxy), patch("http.client.HTTPSConnection") as factory, \
+                    patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")), planner._github_session():
+                self.assertEqual(planner._read_json(urllib.request.Request(url), 3), {})
+                factory.return_value.request.assert_not_called()
+
+
+class TestListedTree(unittest.TestCase):
+    def test_only_exclude_unrelated_commits(self):
+        from unittest.mock import Mock, patch
+
+        sha, target, other = "a" * 40, "b" * 40, "c" * 40
+        for commit in (None, "bad", {"id": sha, "tree_id": 1}, {"id": sha, "tree_id": "bad"},
+                       {"id": other, "tree_id": other}, {"id": sha, "tree_id": target},
+                       {"id": sha, "tree_id": other}):
+            run = {"id": 1, "head_sha": sha, "head_commit": commit}
+            jobs = Mock(return_value=[])
+            find, _ = planner._make_verified_matcher("", "", "", [run], jobs, float("inf"), self.fail)
+            with self.subTest(commit=commit), patch.object(planner, "_commit_tree", return_value=other) as lookup:
+                self.assertIsNone(find(target)[0])
+                jobs.assert_not_called()
+                self.assertEqual(lookup.call_count, 0 if commit == {"id": sha, "tree_id": other} else 1)
+                # A miss for HEAD can still match an ancestor.
+                if commit != {"id": sha, "tree_id": target}:
+                    self.assertEqual(find(other)[0], run)
+                    jobs.assert_called_once_with(1)
+                self.assertEqual(lookup.call_count, 1)
+
+
+class TestJobReads(unittest.TestCase):
+    def test_probe_and_ordered_failure(self):
+        for failure in (OSError, TimeoutError):
+            for stop in (1, 3):
+                calls = []
+
+                def fetch(rid):
+                    calls.append(rid)
+                    if rid == stop:
+                        raise failure("not available")
+                    return [rid]
+
+                with self.subTest(stop=stop, failure=failure), planner.ThreadPoolExecutor(6) as pool:
+                    read = planner._JobReads(pool, fetch, float("inf"))
+                    read.hints = range(2, 20)
+                    with self.assertRaises(failure):
+                        for rid in range(1, 20):
+                            self.assertEqual(read(rid), [rid])
+                            if rid == 1:
+                                self.assertEqual(calls, [1])
+                self.assertEqual(sorted(calls), [1] if stop == 1 else list(range(1, 8)))
+
+    def test_cache_stops_at_first_writer_or_bad_plan(self):
+        from unittest.mock import patch
+
+        for stop in (1, 3):
+            for failed in (False, True):
+                calls = []
+
+                def fetch(rid):
+                    calls.append(rid)
+                    if rid == stop:
+                        return [] if failed else _station_api_jobs()
+                    return _station_api_jobs("main_unit")
+
+                runs = [dict(id=i, run_number=100 - i, event="push", head_branch="main", path=planner.WORKFLOW,
+                             status="completed", conclusion="success", run_attempt=1, head_sha="a" * 40,
+                             head_repository={"full_name": "o/r"}, updated_at="2027-01-15T07:00:00Z")
+                        for i in range(1, 20)]
+                with planner.ThreadPoolExecutor(6) as pool, patch.object(planner, "_git", return_value=b""):
+                    read = planner._JobReads(pool, fetch, float("inf"))
+                    result = planner._fresh_main_cache_groups(
+                        runs, "o/r", 100, 100, read, {"main_unit"}, 1800000000, float("inf"), self.fail, {})
+                self.assertEqual(result, set() if failed else {"main_unit"})
+                self.assertEqual(sorted(calls), [1] if stop == 1 else list(range(1, 8)))
+
+    def test_unused_exception_does_not_poison_next_scan(self):
+        calls = []
+
+        def fetch(rid):
+            calls.append(rid)
+            if rid == 3 and calls.count(3) == 1:
+                raise TimeoutError()
+            return [rid]
+
+        with planner.ThreadPoolExecutor(6) as pool:
+            read = planner._JobReads(pool, fetch, float("inf"))
+            read(1)
+            read.hints = [3]
+            self.assertEqual(read(2), [2])
+            self.assertIsInstance(read.pending[3].exception(), TimeoutError)
+            read.begin()
+            self.assertEqual(read(3), [3])
+        self.assertEqual(calls.count(3), 2)
+
+    def test_expired_lookahead_starts_no_extra_reads(self):
+        calls = []
+        with planner.ThreadPoolExecutor(6) as pool:
+            read = planner._JobReads(pool, calls.append, 0)
+            read(1)
+            read.hints = range(3, 20)
+            read(2)
+        self.assertEqual(calls, [1, 2])
+
+
 class TestStationMainPushAndSchedule(unittest.TestCase):
+    seed = None
+
+    def test_concurrent_listings_use_separate_connections(self):
+        import threading
+        from unittest.mock import patch, Mock
+
+        barrier = threading.Barrier(3, timeout=5)
+        seen = {}
+
+        def get(api, path, token, deadline):
+            seen[threading.get_ident()] = planner._connection.get()
+            barrier.wait()
+            return {"workflow_runs": []}
+
+        with patch("urllib.request.getproxies", return_value={}), \
+                patch("http.client.HTTPSConnection", side_effect=lambda host: Mock()), \
+                patch.object(planner, "_gh", side_effect=get), \
+                patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="o/r", GITHUB_TOKEN="t",
+                           GITHUB_RUN_ID="100", GITHUB_RUN_NUMBER="100", GITHUB_SHA="a" * 40), \
+                patch.object(planner, "_git", return_value=b"a" * 40):
+            planner.main_push(lambda _: None)
+        self.assertEqual(len(set(seen.values())), 3)
+        for conn in seen.values():
+            conn.close.assert_called_once()
+
     def setUp(self) -> None:
         self._old_git_env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
         os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
         os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-        self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-")
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
         self.addCleanup(self._restore_git_env)
+        try:
+            self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-", dir="/dev/shm")
+        except OSError:
+            self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        if self.seed:
+            root, shas = self.seed
+            shutil.copytree(root, self.tmp, dirs_exist_ok=True)
+            self.shas = list(shas)
+            return
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
@@ -1567,7 +1894,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def run_main(
         self, runs, jobs=None, attempt="1", sha=None, fail=None,
-        pr_runs=None, mg_runs=None, pr_trees=None, now_epoch=1800000000.0,
+        pr_runs=None, mg_runs=None, pr_trees=None, now_epoch=1800000000.0, include_guards=False,
     ):
         jobs = _station_api_jobs() if jobs is None else jobs
         pr_runs = [] if pr_runs is None else pr_runs
@@ -1582,14 +1909,14 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
                 tsha = pr_trees.get(csha)
                 return {"tree": {"sha": tsha}} if tsha else {}
             if "event=merge_group" in path:
-                return {"workflow_runs": mg_runs}
+                return {"workflow_runs": mg_runs[:50 if "per_page=50" in path else 25]}
             if "event=pull_request" in path:
                 return {"workflow_runs": pr_runs}
             if "/jobs?" in path:
                 rid = int(path.split("/")[-2])
                 rows = jobs[rid] if isinstance(jobs, dict) else jobs
                 return {"total_count": len(rows), "jobs": rows}
-            return {"workflow_runs": runs}
+            return {"workflow_runs": runs[25:50] if "page=2" in path.split("&") else runs[:25]}
 
         env = {
             "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t",
@@ -1612,6 +1939,8 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             planner._gh = old_gh
             os.environ.clear()
             os.environ.update(old_env)
+        if not include_guards:
+            res.pop("launcher_guards", None)
         return {k for k, v in res.items() if v}, logs
 
     def test_planned_skip_matches_real_github_matrix_names(self) -> None:
@@ -1728,17 +2057,34 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         mg = self.base("c" * 40, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
         return self.run_main(runs, jobs=jobs, mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
 
+    def test_ui_does_not_select_station_or_bypass_cache_refresh(self) -> None:
+        ui = "pion/ui/packages/sf/src/example.pion"
+        self.assertEqual(planner._input_changes([ui, "pion/ui/pion.lock"]), {})
+        mixed = planner._input_changes([ui, "station/test/front-wire-golden.json"])
+        self.assertEqual(set(mixed), {"host_upkeep"})
+        unknown = planner._input_changes([ui, "pion/ui-new/src/app.pion"])
+        self.assertEqual(set(unknown), set(planner.ALL_WORK_KEYS))
+
+        self.commit(ui)
+        for hour, refresh in (("07", False), ("03", True)):
+            with self.subTest(hour=hour):
+                got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{hour}:00:00Z")])
+                self.assertEqual("host_upkeep" in got, refresh, logs)
+
     def test_main_cache_hard_inputs_refresh_only_their_scope(self) -> None:
         station = {"main_unit", "test_harness"}
         groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        host_scope = groups - station - {"host_token"} | {"host_linux_bin_cache"}
         for path, expected in (
-            ("pion/station-host/pion.lock", groups - station),
-            ("pion/station-host/host_upkeep/pion.lock", groups - station),
-            ("pion/station-host/pion.toml", groups - station),
-            ("pion/tools/codecgen/pion.toml", groups - station),
-            ("pion/sched/pion.toml", groups - station),
+            ("pion/client-core/pion.lock", {"host_token"}),
+            ("pion/client-core/pion.toml", {"host_token"}),
+            ("pion/station-host/pion.lock", host_scope),
+            ("pion/station-host/host_upkeep/pion.lock", host_scope),
+            ("pion/station-host/pion.toml", host_scope),
+            ("pion/tools/codecgen/pion.toml", host_scope),
+            ("pion/sched/pion.toml", host_scope),
             ("pion/base/pion.toml", groups),
-            ("pion/rules/pion.toml", groups),
+            ("pion/rules/pion.toml", host_scope | station),
             ("pion/station/pion.toml", station),
             ("pion/station/pion.lock", station),
             ("pion/station-test-harness/packages/example/pion.lock", station),
@@ -1757,7 +2103,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def test_main_cache_shared_source_throttle(self) -> None:
         self.commit("pion/station/packages/sql_db/src/meter.pion")
-        expected_refresh = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        expected_refresh = (set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin", "host_token"}) | {"host_linux_bin_cache"}
         for ts, refresh in (("07:15:00", True), ("07:29:59", True), ("07:30:00", False), ("07:45:00", False)):
             with self.subTest(ts=ts):
                 got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{ts}Z")])
@@ -1767,27 +2113,34 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def test_main_cache_shared_source_scopes_and_exemptions(self) -> None:
         groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
-        hosts = groups - {"main_unit", "test_harness"}
+        shared = groups - {"host_token"} | {"host_linux_bin_cache"}
+        hosts = shared - {"main_unit", "test_harness"}
         for path, expected in (
             ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
             ("pion/station/packages/sql_db/README.md", set()),
             ("pion/station-host/tests/e2e/foo.test.ts", set()),
             ("pion/station-host/tests/steady/opens.py", set()),
             ("pion/station-host/tests/cards.mjs", set()),
+            ("pion/station-host/host_main/src/main.pion", hosts - {"host_upkeep"}),
+            ("pion/station-host/scripts/build.sh", hosts),
+            ("pion/client-core/packages/sync/src/a.pion", {"host_token"}),
+            ("pion/client-core/packages/sync/src/a_test.pion", set()),
+            ("pion/client-core/packages/core_gate/src/a.pion", set()),
+            *((f"pion/station-host/host_plugins/tests/a.{ext}", set()) for ext in ("ts", "mjs", "json", "py", "sh")),
             ("pion/station-host/tests/hub_rig/hub_rig.test.mjs", set()),
-            ("pion/station-host/tests/hub_rig/src/main.pion", hosts),
-            ("pion/station-host/tests/runtime/src/main.pion", hosts),
-            ("pion/station-host/tests/streams/src/main.pion", hosts),
-            ("pion/station-host/tests/streams/sockets.c", hosts),
-            ("pion/station-host/tests/runtime/pion.toml", hosts),
+            ("pion/station-host/tests/hub_rig/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/runtime/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/streams/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/streams/sockets.c", {"host_upkeep"}),
+            ("pion/station-host/tests/runtime/pion.toml", {"host_upkeep"}),
             ("pion/station-main/scripts/test_ci_plan_pion_station_main.py", set()),
             ("pion/station-test-harness/pion.toml", set()),
             ("pion/station-host/host_runtime/src/x.pion", hosts),
-            ("pion/station-host/host_connects/tests/src/main.pion", hosts),
-            ("pion/station-main/packages/station_common/src/x.pion", groups),
+            ("pion/station-host/host_connects/tests/src/main.pion", {"host_upkeep"}),
+            ("pion/station-main/packages/station_common/src/x.pion", shared),
             ("pion/base/packages/base_codec/notes.md", set()),
             ("pion/base/packages/base_codec/src/json.pion", groups),
-            ("pion/rules/packages/form/src/form.pion", groups),
+            ("pion/rules/packages/form/src/form.pion", shared),
             ("pion/sched/packages/sched_core/src/core.pion", hosts),
             ("pion/tools/codecgen/packages/codecgen_rt/src/runtime.pion", hosts),
         ):
@@ -2181,6 +2534,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             planner._gh = old_gh
             os.environ.clear()
             os.environ.update(old_env)
+        self.assertTrue(res.pop("launcher_guards"))
         got = {k for k, v in res.items() if v}
         self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}, logs)
         self.assertFalse(res["c_shims"], logs)
@@ -2316,27 +2670,141 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         )
         self.assertEqual(got_side, set(planner.ALL_BOOL_KEYS), logs_side)
 
-    def test_main_can_reuse_a_pass_across_up_to_sixteen_planned_skips(self) -> None:
-        self.assertEqual(planner.MAX_SKIP_REUSE_DEPTH, 16)
-        first_sha = self.commit("docs/pass-root.md")
-        r_pass = self.base(first_sha, id=10, run_number=10)
-        skipped_c_shims = _station_api_jobs("c_shims")
-        chain_runs = [r_pass]
-        chain_jobs = {10: _station_api_jobs()}
+    def test_main_guard_inputs_and_workflow_contract(self):
+        wf = (REPO_ROOT / planner.WORKFLOW).read_text()
+        self.assertIn('"launcher_guards"', wf.split("validate_plan()")[1].split("emit_plan()")[0])
+        self.assertNotIn('echo "launcher_guards=', wf)
+        base = self.shas[-1]
+        for path, expected in (("docs/ignore.md", False), ("pion/launcher/x.pion", True),
+                               ("station/native/launcher/x.rs", True), ("pion/station-test-harness/src/x.pion", True)):
+            sha = self.commit(path)
+            got, logs = self.run_main([self.base(base)], include_guards=True)
+            self.assertEqual("launcher_guards" in got, expected, logs)
+            base = sha
+        self.assertIn("launcher_guards", self.run_main([], include_guards=True)[0])
 
-        for step_idx in range(1, 18):
-            rid = 10 + step_idx
-            sha = self.commit(f"docs/skip-{step_idx}.md")
-            r = self.base(sha, id=rid, run_number=rid)
-            chain_runs.insert(0, r)
-            chain_jobs[rid] = skipped_c_shims
-            head_sha = self.commit(f"docs/head-{step_idx}.md")
-            got, logs = self.run_main(chain_runs, jobs=chain_jobs, sha=head_sha)
-            if step_idx <= 16:
-                self.assertEqual(got, set(), (step_idx, logs))
-            else:
-                self.assertEqual(got, {"c_shims"}, (step_idx, logs))
+    def test_rerun_only_warms_cache_and_never_renews_age(self):
+        base = self.shas[-1]
+        self.commit("pion/client-core/packages/sync/src/a.pion")
+        for created, expected in (("07:45:00", set()), ("07:29:59", {"host_token"}),
+                                  ("03:59:59", set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"})):
+            r = self.base(base, run_attempt=2, updated_at="2027-01-15T07:59:00Z",
+                          created_at=f"2027-01-15T{created}Z")
+            got, logs = self.run_cached_main([r])
+            self.assertEqual(got, expected, logs)
+            got, logs = self.run_main([r], include_guards=True)
+            self.assertEqual(got, set(planner.ALL_BOOL_KEYS) | {"launcher_guards"}, logs)
+
+    def test_failed_writer_blocks_older_cache(self):
+        jobs = _station_api_jobs()
+        for j in jobs:
+            if j["name"] == "station-host-token":
+                j["conclusion"] = "failure"
+        got, logs = self.run_cached_main(
+            [self.base(self.shas[-1], conclusion="failure"), self.base(self.shas[1], id=40, run_number=40)],
+            {50: jobs, 40: _station_api_jobs(), 95: _station_api_jobs()})
+        self.assertEqual(got, {"host_token"}, logs)
+
+    def test_older_merge_group_needs_clean_tree_and_first_attempt(self):
+        base = self.commit("pion/station/packages/host_shim/native/host_shim_test.c")
+        self.commit("docs/x.md")
+        runs = [self.base(base), self.base(self.shas[-1], id=40, run_number=40)]
+        mg = [self.base(f"{i:040x}", id=i, run_number=i, event="merge_group") for i in range(95, 68, -1)]
+        jobs = {50: _station_api_jobs("c_shims"), 69: _station_api_jobs()}
+        for run in mg[:-1]:
+            run["head_commit"] = {"id": run["head_sha"], "tree_id": "d" * 40}
+        for sha, attempt, expected in ((base, 1, set()), (base, 2, {"c_shims"}), (self.shas[-1], 1, {"c_shims"})):
+            mg[-1]["run_attempt"] = attempt
+            mg[-1]["head_commit"] = {"id": mg[-1]["head_sha"], "tree_id": self.git("rev-parse", f"{sha}^{{tree}}")}
+            got, logs = self.run_main(runs, jobs=jobs, mg_runs=mg,
+                                      pr_trees={mg[-1]["head_sha"]: self.git("rev-parse", f"{sha}^{{tree}}")})
+            self.assertEqual(got, expected, logs)
+
+    def test_older_queue_tree_between_pushes_stops_at_input_change(self):
+        first = self.shas[-1]
+        boundary = self.commit("pion/station/packages/host_shim/native/host_shim_test.c")
+        base = self.commit("docs/skip.md")
+        self.commit("docs/head.md")
+        runs = [self.base(base), self.base(first, id=40, run_number=40)]
+        mg = [self.base(f"{i:040x}", id=i, run_number=i, event="merge_group") for i in range(95, 78, -1)]
+        jobs = {50: _station_api_jobs("c_shims"), 79: _station_api_jobs()}
+        for sha, expected in ((boundary, set()), (first, {"c_shims"})):
+            mg[-1]["head_sha"] = sha
+            got, logs = self.run_main(runs, jobs=jobs, mg_runs=mg,
+                                      pr_trees={sha: self.git("rev-parse", f"{sha}^{{tree}}")})
+            self.assertEqual(got, expected, logs)
+
+    def test_verified_head_does_not_extend_skip_search(self):
+        from unittest.mock import patch
+
+        base = self.shas[-1]
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=95, run_number=95, event="merge_group")
+        with patch.object(planner, "_list_verified_runs", wraps=planner._list_verified_runs) as listing:
+            got, logs = self.run_main(
+                [self.base(base), self.base(self.shas[1], id=40, run_number=40)],
+                jobs={50: _station_api_jobs("c_shims"), 95: _station_api_jobs("host_e2e")},
+                mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(listing.call_count, 1)
+
+    def test_main_reuses_second_push_page_but_stops_at_failure(self):
+        runs = [self.base(self.shas[-1], id=10, run_number=10)]
+        jobs = {10: _station_api_jobs()}
+        for rid in range(11, 37):
+            runs.insert(0, self.base(self.commit(f"docs/{rid}.md"), id=rid, run_number=rid))
+            jobs[rid] = _station_api_jobs("c_shims")
+        self.commit("docs/head.md")
+        got, logs = self.run_main(runs, jobs=jobs)
+        self.assertEqual(got, set(), logs)
+        runs[24]["conclusion"] = "failure"
+        self.assertEqual(self.run_main(runs, jobs=jobs)[0], {"c_shims"})
+
+
+def _run_case(case, seed):
+    import io
+
+    TestStationMainPushAndSchedule.seed = seed
+    stream = io.StringIO()
+    result = unittest.TextTestRunner(stream=stream).run(case)
+    return result.testsRun, "" if result.wasSuccessful() and not result.skipped else stream.getvalue()
+
+
+def _parallel():
+    from concurrent.futures import ProcessPoolExecutor
+
+    started = time.monotonic()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    cases = [case for group in suite for case in group]
+    if not cases:
+        sys.exit("No planner tests discovered")
+    # Start the tests that build real Git histories first. Each process takes
+    # the next available case and owns its environment and writable checkout.
+    cases.sort(key=lambda case: not isinstance(case, TestStationMainPushAndSchedule))
+    fixture = TestStationMainPushAndSchedule()
+    try:
+        from unittest.mock import patch
+        with patch.dict(os.environ):
+            fixture.setUp()
+        seed = (fixture.tmp, tuple(fixture.shas))
+        with ProcessPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_run_case, cases, [seed] * len(cases)))
+    finally:
+        if not fixture.doCleanups():
+            sys.exit("Failed to remove the planner test fixture")
+    count = sum(n for n, _ in results)
+    errors = [message for _, message in results if message]
+    for message in errors:
+        print(message, file=sys.stderr)
+    if count != suite.countTestCases() or errors:
+        sys.exit(f"Failed: ran {count} of {suite.countTestCases()} tests, {len(errors)} unsuccessful")
+    print(f"Ran {count} tests in {time.monotonic() - started:.3f}s\n\nOK", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 1:
+        _parallel()
+    else:
+        if "--serial" in sys.argv:
+            sys.argv.remove("--serial")
+        unittest.main()

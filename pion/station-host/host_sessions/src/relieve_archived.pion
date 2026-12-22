@@ -10,6 +10,7 @@ import "station_ops"
 import "station_sys"
 
 let ARCHIVE_RETRY_MS : Int64 = 5000L
+let ARCHIVE_CLEARED_RECONCILE_MS : Int64 = 21600000L
 
 fn relieve_disk_is_low(probe : () -> Option[(Int64, Int64)]) -> Bool {
   match probe() {
@@ -23,13 +24,46 @@ struct ArchiveSweep {
   age : Int64
   mut through : Option[(Int64, String)]
   mut after : Option[(Int64, String)]
+  mut cleared_prefix : Option[(Int64, String)]
+  mut prefix_open : Bool
+  watermark_gen : Int
+  full_sweep : Bool
   seen : Map[String, Bool]
   pending : Array[(String, Int64, String)]
   mut exhausted : Bool
 }
 
 fn ArchiveSweep::new(now : Int64, age : Int64) -> ArchiveSweep {
-  ArchiveSweep::{ cutoff: now - age, age, through: None, after: None, seen: Map::new(), pending: [], exhausted: false }
+  ArchiveSweep::new_from(now, age, None, host_upkeep::archive_watermark_gen(), true)
+}
+
+fn ArchiveSweep::new_from(
+  now : Int64,
+  age : Int64,
+  start_after : Option[(Int64, String)],
+  watermark_gen : Int,
+  full_sweep : Bool,
+) -> ArchiveSweep {
+  ArchiveSweep::{
+    cutoff: now - age,
+    age,
+    through: None,
+    after: start_after,
+    cleared_prefix: start_after,
+    prefix_open: true,
+    watermark_gen,
+    full_sweep,
+    seen: Map::new(),
+    pending: [],
+    exhausted: false,
+  }
+}
+
+enum ArchiveVisit {
+  Empty
+  Cleared
+  Skipped
+  YieldBlocked
 }
 
 enum ArchiveStep {
@@ -47,6 +81,18 @@ fn ArchiveSweep::page(
   probe : () -> Option[(Int64, Int64)],
   visit : (String, Int64, String, Bool) -> Bool,
 ) -> ArchiveStep {
+  self.page_classified(db, stop, probe, fn(key : String, at : Int64, ws : String, emergency : Bool) -> ArchiveVisit {
+    if visit(key, at, ws, emergency) { ArchiveVisit::YieldBlocked } else { ArchiveVisit::Skipped }
+  })
+}
+
+fn ArchiveSweep::page_classified(
+  self : ArchiveSweep,
+  db : sql_db::Db,
+  stop : host_runtime::CancelToken,
+  probe : () -> Option[(Int64, Int64)],
+  visit : (String, Int64, String, Bool) -> ArchiveVisit,
+) -> ArchiveStep {
   if self.age <= 0L || host_runtime::cancelled(stop) { return ArchiveStep::Done(None) }
   let idx = if db.has_schema("index", "sessions_put_away").unwrap_or(false) {
     " INDEXED BY sessions_put_away"
@@ -58,7 +104,10 @@ fn ArchiveSweep::page(
       " WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, key DESC LIMIT 1"
       let row = match db.first(sql, []) {
         Ok(Some(r)) => r
-        Ok(None) => return ArchiveStep::Done(None)
+        Ok(None) => {
+          self.cleared_prefix = None
+          return ArchiveStep::Done(None)
+        }
         Err(_) => return ArchiveStep::Retry
       }
       let at = match sql_db::row_val(row, "archived_at") { Num(n, _) => n.to_int64(); _ => return ArchiveStep::Retry }
@@ -68,7 +117,20 @@ fn ArchiveSweep::page(
     }
   }
   if self.pending.length() == 0 && !self.exhausted {
+    if let Some((at, key)) = self.after {
+      if at > last || (at == last && key >= name) {
+        self.exhausted = true
+        return self.next_due(db, idx)
+      }
+    }
     let low = last > self.cutoff && relieve_disk_is_low(probe)
+    if !low {
+      if let Some((at, _)) = self.after {
+        if at > self.cutoff {
+          return self.next_due(db, idx)
+        }
+      }
+    }
     let args = [base_codec::json_int64(last), base_codec::json_str(name)]
     let mut sql = "SELECT key, workspace, archived_at FROM sessions" + idx +
     " WHERE archived_at IS NOT NULL AND (archived_at, key) <= (?1, ?2)"
@@ -97,13 +159,34 @@ fn ArchiveSweep::page(
     for item in page { self.pending.push(item) }
   }
   while self.pending.pop() is Some((key, at, ws)) {
-    if host_runtime::cancelled(stop) { return ArchiveStep::Done(None) }
+    if host_runtime::cancelled(stop) {
+      self.prefix_open = false
+      return ArchiveStep::Done(None)
+    }
     let emergency = at > self.cutoff
-    if emergency && !relieve_disk_is_low(probe) { return self.next_due(db, idx) }
+    if emergency && !relieve_disk_is_low(probe) {
+      self.prefix_open = false
+      return self.next_due(db, idx)
+    }
     self.after = Some((at, key))
-    if key == "" || at < 0L || self.seen.contains(key) { continue }
+    if key == "" || at < 0L { continue }
+    if self.seen.contains(key) {
+      self.prefix_open = false
+      continue
+    }
     self.seen.set(key, true)
-    if visit(key, at, ws, emergency) { return ArchiveStep::More }
+    match visit(key, at, ws, emergency) {
+      ArchiveVisit::Empty => if self.prefix_open { self.cleared_prefix = Some((at, key)) }
+      ArchiveVisit::Cleared => {
+        if self.prefix_open { self.cleared_prefix = Some((at, key)) }
+        return ArchiveStep::More
+      }
+      ArchiveVisit::Skipped => self.prefix_open = false
+      ArchiveVisit::YieldBlocked => {
+        self.prefix_open = false
+        return ArchiveStep::More
+      }
+    }
   }
   if !self.exhausted {
     if let Some((at, key)) = self.after {
@@ -114,9 +197,19 @@ fn ArchiveSweep::page(
 }
 
 fn ArchiveSweep::next_due(self : ArchiveSweep, db : sql_db::Db, idx : String) -> ArchiveStep {
-  let sql = "SELECT archived_at FROM sessions" + idx +
-  " WHERE archived_at > ?1 ORDER BY archived_at, key LIMIT 1"
-  match db.first(sql, [base_codec::json_int64(self.cutoff)]) {
+  let res = match self.cleared_prefix {
+    Some((cat, ckey)) if cat > self.cutoff => {
+      let sql = "SELECT archived_at FROM sessions" + idx +
+      " WHERE archived_at IS NOT NULL AND (archived_at, key) > (?1, ?2) ORDER BY archived_at, key LIMIT 1"
+      db.first(sql, [base_codec::json_int64(cat), base_codec::json_str(ckey)])
+    }
+    _ => {
+      let sql = "SELECT archived_at FROM sessions" + idx +
+      " WHERE archived_at > ?1 ORDER BY archived_at, key LIMIT 1"
+      db.first(sql, [base_codec::json_int64(self.cutoff)])
+    }
+  }
+  match res {
     Ok(Some(row)) => match sql_db::row_val(row, "archived_at") {
       Num(n, _) => ArchiveStep::Done(Some(n.to_int64() + self.age))
       _ => ArchiveStep::Retry
@@ -209,7 +302,7 @@ fn lease_archive(
   }) { return None }
   for start in pending {
     let (session, cwd) = match start {
-      Mcp(id, _, _, path, _, _, _, _, _) => (id, path)
+      Mcp(id, _, _, path, _, _, _, _, _, _) => (id, path)
       Admin(id, _, _, path, _, _, _) => (id, path)
     }
     if session == key { return None }
@@ -242,31 +335,52 @@ fn visit_archive(
   lease : (String, Int64, String, String) -> Option[ImmArray[String]],
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Unit,
-  age : Int64, policy_changed : () -> Unit = fn() -> Unit {},
+  age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
 ) -> Bool {
-  let room = match archived_room(data, ws) { Some(p) => p; None => return false }
-  if !contents(key, room) || host_runtime::cancelled(stop) { return false }
-  if emergency && !relieve_disk_is_low(probe) { return false }
-  let paths = match lease(key, at, ws, room) { Some(p) => p; None => return false }
+  match visit_archive_classified(
+    db, stop, data, key, at, ws, emergency, probe, contents, lease, release,
+    fn(k : String, r : String, path : String) -> Bool { empty(k, r, path); true },
+    age, policy_changed, cache=cache,
+  ) {
+    ArchiveVisit::Cleared => true
+    ArchiveVisit::Empty | ArchiveVisit::Skipped | ArchiveVisit::YieldBlocked => false
+  }
+}
+
+fn visit_archive_classified(
+  db : sql_db::Db, stop : host_runtime::CancelToken, data : String,
+  key : String, at : Int64, ws : String, emergency : Bool,
+  probe : () -> Option[(Int64, Int64)],
+  contents : (String, String) -> Bool,
+  lease : (String, Int64, String, String) -> Option[ImmArray[String]],
+  release : (String, String) -> Unit,
+  empty : (String, String, String) -> Bool,
+  age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
+) -> ArchiveVisit {
+  if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
+  let room = match archived_room(data, ws) { Some(p) => p; None => return ArchiveVisit::Empty }
+  if !contents(key, room) { return ArchiveVisit::Empty }
+  if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
+  if emergency && !relieve_disk_is_low(probe) { return ArchiveVisit::Skipped }
+  let paths = match lease(key, at, ws, room) { Some(p) => p; None => return ArchiveVisit::Skipped }
   // A transfer can use this room as its destination while closing a different key.
   // Never wait for the other room or the actor while holding this lock.
-  let visit = fn() -> Bool {
+  let visit = fn() -> ArchiveVisit {
     if host_runtime::cancelled(stop) || !archive_matches(db, key, at, ws) ||
-    archived_room(data, ws) != Some(room) { return false }
+    archived_room(data, ws) != Some(room) { return ArchiveVisit::Skipped }
     for path in paths {
-      if archive_conflict(path, room) { return false }
+      if archive_conflict(path, room) { return ArchiveVisit::Skipped }
     }
-    if !exclusive_paths(db, key, stop=Some(stop), archive_room=Some(room)) { return false }
-    if host_runtime::cancelled(stop) { return false }
-    if !archive_policy_current(data, age) { policy_changed(); return false }
-    if host_runtime::cancelled(stop) { return false }
+    if !exclusive_paths_cached(db, key, cache=cache, stop=Some(stop), archive_room=Some(room)) { return ArchiveVisit::Skipped }
+    if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
+    if !archive_policy_current(data, age) { policy_changed(); return ArchiveVisit::YieldBlocked }
+    if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if archived_room(data, ws) != Some(room) || (emergency && !relieve_disk_is_low(probe)) ||
-    !archive_matches(db, key, at, ws) || host_runtime::cancelled(stop) { return false }
-    empty(key, room, ws)
-    true
+    !archive_matches(db, key, at, ws) || host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
+    if empty(key, room, ws) { ArchiveVisit::Cleared } else { ArchiveVisit::YieldBlocked }
   }
-  let attempted = if host_runtime::cancelled(stop) || archived_room(data, ws) != Some(room) {
-    false
+  let outcome = if host_runtime::cancelled(stop) || archived_room(data, ws) != Some(room) {
+    ArchiveVisit::Skipped
   } else {
     match station_sys::flock_try_nofollow(room + "/archive.lock", true) {
       Acquired(lock) => {
@@ -274,11 +388,11 @@ fn visit_archive(
         let _ = lock.unlock()
         result
       }
-      Busy | Missing | Error => false
+      Busy | Missing | Error => ArchiveVisit::Skipped
     }
   }
   release(key, room)
-  attempted
+  outcome
 }
 
 // Only the worker that owns the single slot ever touches the sweep. The
@@ -286,6 +400,10 @@ fn visit_archive(
 struct ArchiveProgress {
   mut scan : Option[ArchiveSweep]
   mut step : Option[ArchiveStep]
+  mut cleared_after : Option[(Int64, String)]
+  mut cleared_age : Int64
+  mut cleared_gen : Int
+  mut cleared_reconciled_ms : Int64
 }
 
 struct EmptyWorkspaceJob {
@@ -302,30 +420,95 @@ struct EmptyWorkspaceJob {
 }
 
 fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSweep], step : ArchiveStep) -> Unit {
-  let p = self.progress.lock()
-  p.scan = scan
-  p.step = Some(step)
-  self.progress.unlock()
+  self.progress.with_lock(fn(p) {
+    p.scan = scan
+    p.step = Some(step)
+  })
   self.finished.store(1)
   self.inflight.store(0)
   wake()
 }
 
+fn EmptyWorkspaceJob::finish_done(
+  self : EmptyWorkspaceJob,
+  scan : ArchiveSweep,
+  step : ArchiveStep,
+  invalidated : Bool,
+) -> Unit {
+  self.progress.with_lock(fn(p) {
+    p.scan = None
+    p.step = Some(step)
+    if invalidated {
+      p.cleared_after = None
+      p.cleared_reconciled_ms = -1L
+    } else {
+      p.cleared_after = scan.cleared_prefix
+      p.cleared_age = scan.age
+      p.cleared_gen = scan.watermark_gen
+      if scan.full_sweep {
+        p.cleared_reconciled_ms = self.now
+      }
+    }
+  })
+  self.finished.store(1)
+  self.inflight.store(0)
+  wake()
+}
+
+// The sweep's own connection to the store: writes refused, and the read connection's page cache and temporary b-trees
+// in memory (`sql_db::READ_CONN_PRAGMAS`) for the scans of each archived chat's rooms, set as the connection's own
+// (`Db::set_read_pragmas`), which lets go no cache the process keeps by its shared write generations.
+fn archive_reader(data : String) -> Option[sql_db::Db] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => Some(db)
+    Err(_) => { db.close(); None }
+  }
+}
+
 fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
-  let p = self.progress.lock()
-  let scan = match p.scan {
+  let cur_gen = host_upkeep::archive_watermark_gen()
+  let mut saved : Option[ArchiveSweep] = None
+  let mut cleared_after : Option[(Int64, String)] = None
+  let mut cleared_age = 0L
+  let mut cleared_gen = 0
+  let mut cleared_reconciled_ms = -1L
+  self.progress.with_lock(fn(p) {
+    saved = p.scan
+    p.scan = None
+    cleared_after = p.cleared_after
+    cleared_age = p.cleared_age
+    cleared_gen = p.cleared_gen
+    cleared_reconciled_ms = p.cleared_reconciled_ms
+  })
+  let scan = match saved {
     Some(cur) if cur.age == self.age => cur
-    _ => ArchiveSweep::new(self.now, self.age)
+    _ => {
+      let use_watermark = cleared_after is Some(_) &&
+      cleared_age == self.age &&
+      cleared_gen == cur_gen &&
+      cleared_reconciled_ms >= 0L &&
+      self.now >= cleared_reconciled_ms &&
+      self.now - cleared_reconciled_ms < ARCHIVE_CLEARED_RECONCILE_MS
+      if use_watermark {
+        ArchiveSweep::new_from(self.now, self.age, cleared_after, cur_gen, false)
+      } else {
+        ArchiveSweep::new_from(self.now, self.age, None, cur_gen, true)
+      }
+    }
   }
-  p.scan = None
-  self.progress.unlock()
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db") {
-    Ok(d) => d
-    Err(_) => { self.finish(Some(scan), ArchiveStep::Retry); return }
+  let db = match archive_reader(self.data) {
+    Some(d) => d
+    None => { self.finish(Some(scan), ArchiveStep::Retry); return }
   }
-  let outcome = if db.exec("PRAGMA query_only = ON").is_ok() { self.inspect(w, db, scan) } else { ArchiveStep::Retry }
+  let (outcome, changed) = self.inspect(w, db, scan)
   db.close()
-  self.finish(if outcome is Done(_) { None } else { Some(scan) }, outcome)
+  if outcome is Done(_) {
+    let invalidated = changed || host_runtime::cancelled(self.stop) || host_upkeep::archive_watermark_gen() != scan.watermark_gen
+    self.finish_done(scan, outcome, invalidated)
+  } else {
+    self.finish(Some(scan), outcome)
+  }
 }
 
 fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String, room : String) -> Unit {
@@ -334,7 +517,7 @@ fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key :
   release_room(box, rooms, key)
 }
 
-fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> ArchiveStep {
+fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {
   let disk = fn() -> Option[(Int64, Int64)] { host_upkeep::disk_space(self.data) }
   let holds = fn(_key : String, room : String) -> Bool { host_upkeep::holds_more(room) }
   let mut retry = false
@@ -352,22 +535,26 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
   let release = fn(key : String, room : String) -> Unit {
     release_archive(self.box, self.rooms, key, room)
   }
-  let empty = fn(key : String, room : String, ws : String) -> Unit {
-    match host_upkeep::empty_workspace(w, self.stop, self.data, room, raw_room=del_dirname(archive_path_name(ws))) {
-      Ok(_) => ()
+  let empty = fn(key : String, room : String, ws : String) -> Bool {
+    let ok = match host_upkeep::empty_workspace(w, self.stop, self.data, room, raw_room=del_dirname(archive_path_name(ws))) {
+      Ok(_) => true
       Err(e) => {
         retry = true
         io_eprintln(w, "expire_archived_workspaces: " + e)
+        false
       }
     }
     if let Some(ch) = self.on_done { let _ = ch.try_send(key) }
+    ok
   }
   let mut changed = false
-  let result = scan.page(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> Bool {
-    visit_archive(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
-      self.age, fn() -> Unit { changed = true }) || changed || retry
+  let paths_cache = SessionPathsCache::new()
+  let result = scan.page_classified(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> ArchiveVisit {
+    let outcome = visit_archive_classified(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
+      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache))
+    if changed || retry { ArchiveVisit::YieldBlocked } else { outcome }
   })
   // Discard this page and its cutoff before recomputing the policy.
-  if changed { return ArchiveStep::Done(Some(clock_now_ms(w) + ARCHIVE_RETRY_MS)) }
-  if retry { ArchiveStep::Retry } else { result }
+  if changed { return (ArchiveStep::Done(Some(clock_now_ms(w) + ARCHIVE_RETRY_MS)), true) }
+  if retry { (ArchiveStep::Retry, false) } else { (result, false) }
 }

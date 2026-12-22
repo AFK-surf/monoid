@@ -120,13 +120,13 @@ fn ds_rm_rf(path : String) -> Unit {
 fn ds_write(path : String, text : String) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, text.to_bytes()), "ds_write: " + path)
+  ds_must(station_sys::write_file_mode(path, text.to_bytes(), 420, false), "ds_write: " + path)
 }
 
 fn ds_write_bytes(path : String, data : Bytes) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, data), "ds_write_bytes: " + path)
+  ds_must(station_sys::write_file_mode(path, data, 420, false), "ds_write_bytes: " + path)
 }
 
 fn ds_read(path : String) -> Option[String] {
@@ -169,12 +169,13 @@ fn ds_open_station(
   clock : Array[Int64],
   shell_id_offset : Int64,
   proc_offset : Int64,
+  world~ : Option[World] = None,
 ) -> DsStation {
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/remote")
   let init_db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
-  let _ = init_db.exec("PRAGMA synchronous=OFF")
   ds_must(station_store::init_schema(init_db).is_ok(), "init_schema")
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
   init_db.close()
   let cloud_json = base_codec::json_obj([
     ("station", base_codec::json_str(id)),
@@ -243,7 +244,7 @@ fn ds_open_station(
   let disk_fn : Array[() -> Option[station_ops::DiskSpace]] = [fn() -> Option[station_ops::DiskSpace] { disk_ref[0] }]
   let disk_fn_ref = disk_fn
   let remoting = open_remoting_opt(
-    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
+    world, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
     rig_only=true,
     now_fn=fn() -> Int64 { clock_ref[0] },
     disk_fn=Some(fn() -> Option[station_ops::DiskSpace] { (disk_fn_ref[0])() }),
@@ -608,7 +609,7 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
           Ok(Some(Job::PlaceCheck(job))) => {
             let _ = waits.held.fetch_add(-1)
             did = true
-            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts, flight=Some(job.flight))
+            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts.to_array(), flight=Some(job.flight))
             let (reason, msg) = match places.directory(job.path, host_connects::PlaceAsker::agent(self_read=true)) {
               Ok(_) => ("", "")
               Err(r) => (r.reason, r.message)

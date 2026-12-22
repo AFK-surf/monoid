@@ -6,13 +6,13 @@ Program-agnostic pure-Pion client base workspace (`pion.toml`), on top of offici
 
 Declared in `[workspace.dependencies]` in `pion.toml` via official Git tags:
 
-- `base64` (`base64-v0.1.0`): RFC 4648 Base64 / Base64URL and hex codecs.
+- `base64` (`base64-v0.1.2`): RFC 4648 Base64 / Base64URL and hex codecs.
 - `effect` (`effect-v0.1.3`): single-threaded cooperative fiber runtime (`Runtime`, `Fiber`, `Deferred`, `EffectScope`, `Queue`, `Semaphore`, `Rng`, deterministic `TestClock`, interruption) plus built-in priority lane `Scheduler` / `Preempt` / `priority_*`, and a host's turn a task at a time (`run_ready_while`, `tick_while`, `ready_mark` / `run_ready_from`, `last_task_name`).
-- `crypto` (`crypto-v0.8.0`): SHA-256, SHA-512, SHA-1, HMAC-SHA-256, strict RFC 8032 Ed25519 signing/verification, and P-256 ECDSA/SEC1 verification (`p256_validate_pubkey`, `p256_verify_der`, `p256_verify_es256`).
+- `crypto` (`crypto-v0.8.8`): SHA-256, SHA-512, SHA-1, HMAC-SHA-256, strict RFC 8032 Ed25519 signing/verification, and P-256 ECDSA/SEC1 verification (`p256_validate_pubkey`, `p256_verify_der`, `p256_verify_es256`).
 - `flate` (`flate-v0.1.4`): RFC 1951/1950/1952 deflate/zlib/gzip and IEEE CRC-32 / Adler-32 checksums.
-- `url` (`url-v0.1.0`): WHATWG URL parsing and percent-encoding.
+- `url` (`url-v0.1.4`): WHATWG URL parsing and percent-encoding.
 - `time` (`time-v0.1.0`): Gregorian calendar and ISO 8601 / RFC 3339 formatting/parsing.
-- `http1` (`http1-v0.1.0`): HTTP/1.1 parser/encoder and WHATWG `SseDecoder`.
+- `http1` (`http1-v0.2.0`): HTTP/1.1 parser/encoder and WHATWG `SseDecoder`.
 - `json5` (`json5-v0.1.0`): JSON5 / JSONC / strict JSON parser, serializer, Pointer, and Patch.
 
 ## Local Packages
@@ -38,6 +38,7 @@ Declared in `[workspace.dependencies]` in `pion.toml` via official Git tags:
   sent meanwhile behind it.
 - A `SqlDriver` answers what the shell answers via `sql.*`: the same files, rows, changes, SQLite's errors, `ASK_PREEMPTED` / `ASK_REFUSED` messages, meter fingerprints and tally, so no caller tells the two apart; only `sql.total`'s `cache_miss` (`sql::total_cache_misses`) is the driver's alone, and a reader takes it as unsaid where the shell says none. `packages/shell` and `packages/sql` stay pure (no `extern "C"`); the driver's natives live in the host's package.
 - A statement under a budget (`sql`'s `all_within`, `run_within`, `within_step`) runs only outside any transaction or in a step of its own, a `SELECT`/`WITH` read alone also inside one: SQLite rolls a whole transaction back when a write in it is interrupted, and `run_soon` keeps one open across turns. The shell refuses the rest (`shell::ASK_REFUSED`), never runs it unbudgeted.
+- What a handle owes its WAL (`Sql::wal_dirty_writes`, `wal_dirty_bytes`) is counted from its own writes; the WAL file is looked at only as a driver opens a database (`SqlDriver::open_wal_bytes`), never on a commit or wake: a `PASSIVE` checkpoint never shrinks the file, so its size polled keeps asking for checkpoints that give nothing back.
 - Run `shell_abi_test.c` with `shell_pion.c` under `-Wall -Wextra -Werror` plain, `-fsanitize=thread`, and `-fsanitize=address,undefined`.
 - Qualify hash calls as `crypto::sha256` / `crypto::sha256_hex` (avoid unqualified `sha256_hex` shadowing in `pionc 0.1.0`).
 - Verify with `pionc fmt --check pion/base`, `pionc check --json pion/base`, `pionc test --json pion/base`, `cc -Wall -Wextra -Werror -fsyntax-only -I"$HOME/.pion/share/pion/runtime" pion/base/packages/shell/native/shell_pion.c`, and `pionc build --target wasm32 pion/base/packages/mesh`.

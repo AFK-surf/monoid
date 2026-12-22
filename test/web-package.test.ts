@@ -66,3 +66,26 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
   ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
 });
+
+test("buildJson emits appVersion alongside version, build, revision and wasmHashes when app is present", async () => {
+  const { buildJson } = await import("../web/build-assets.ts");
+  const withApp = JSON.parse(buildJson("0.1.42", "a".repeat(40), {
+    version: "0123456789abcdef0123456789abcdef",
+    wasmHashes: { "core.wasm": "f".repeat(64) },
+  }));
+  assert.deepEqual(withApp, {
+    version: "0.1.42",
+    build: 42,
+    revision: "a".repeat(40),
+    appVersion: "0123456789abcdef0123456789abcdef",
+    wasmHashes: { "core.wasm": "f".repeat(64) },
+  });
+
+  const withoutApp = JSON.parse(buildJson("0.1.42", "a".repeat(40), undefined));
+  assert.deepEqual(withoutApp, {
+    version: "0.1.42",
+    build: 42,
+    revision: "a".repeat(40),
+  });
+  assert.equal("appVersion" in withoutApp, false);
+});

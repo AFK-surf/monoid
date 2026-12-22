@@ -18,24 +18,26 @@ import "view"
 /// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
 /// theme follows it.
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: all windows share the device palette and comma_ui theme.
+let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
-/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
+/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-4xl: 24 pt: its 32 round keys concentric in its foot corners, 8 in).
 pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
 pub let comma_control_corner : Double = comma_tokens::radius_md
 pub let comma_float_corner : Double = comma_tokens::radius_xl
 pub let comma_card_corner : Double = comma_tokens::radius_2xl
-pub let comma_composer_corner : Double = comma_tokens::radius_3xl
+pub let comma_composer_corner : Double = comma_tokens::radius_4xl
 
 /// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
-pub let comma_icon_key_corner : Double = 6.0
+pub let comma_icon_key_corner : Double = comma_tokens::radius_sm
 
 /// The Comma look's corner of a panel's tab (RightSidebar's tabs: radius-xs, 4 pt; its × a key's radius-sm).
-pub let comma_tab_corner : Double = 4.0
+pub let comma_tab_corner : Double = comma_tokens::radius_xs
 
 /// The Comma look's room between two keys side by side (a bar's keys, a group's: WindowBar's and RightSidebar's
 /// actions, gap-xs, 4 pt), so the grounds of two lit at once never meet.
-pub let comma_keys_gap : Double = 4.0
+pub let comma_keys_gap : Double = comma_tokens::space_xs
 
 /// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
 /// holds concentric with it.
@@ -164,6 +166,25 @@ let quiet_chevron : Double = 14.0
 // origin: agent_stats_node.mbt:259:5:33:33
 pub let reveal_least : Double = 44.0
 
+///|
+/// What folds open and shut (a control's part: fold_part_node, a card's: reveal_part_node, a list's section under
+/// its curtain) comes into focus as
+/// it opens and goes out of it as it shuts, by how far open it is: blurred this far (points) shut, sharp open.
+pub let fold_blur : Double = 6.0
+
+///|
+/// And as big as this shut, whole open, about its top's middle (it grows from under its heading).
+pub let fold_zoom : Double = 0.96
+
+///|
+/// And this far (points) up shut, in its place open: as far as a list's curtain slides its section.
+pub let fold_rise : Double = 10.0
+
+///|
+/// How far (points) the Move that opens and shuts a control's part is timed by, whatever it holds: as long opening as
+/// closing, the first time as every time after.
+pub let fold_far : Double = 240.0
+
 // origin: align.mbt:112:5:29:29
 pub let columns : Columns = Columns::{
   model_control: 11.0,
@@ -183,7 +204,7 @@ pub let panel_pad : Double = 6.0
 pub let text_in : Double = 16.0
 
 // origin: agent_stats_node.mbt:26:5:39:39
-pub let quiet_row_style : ui::Style = ui::css("row w=Full min_h=S11 py=S1 gap=S3").then(ui::style(px=room_of(text_in)))
+pub let quiet_row_style : ui::Style = ui::css("row w=Full py=S1 gap=S3").then(ui::style(px=room_of(text_in)))
 
 // origin: agent_stats_node.mbt:31:5:40:40
 pub let quiet_row_middle : ui::Style = quiet_row_style.then(ui::css("align=ACenter"))
@@ -614,7 +635,7 @@ let news_card_close_side : Double = 32.0
 
 // origin: chat_notice_pill_node.mbt:532:1:35:35
 fn news_card_close() -> ui::Style {
-  css_kept(25, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept(25, fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())) })
 }
 
 // origin: check_node.mbt:97:1:27:27
@@ -838,22 +859,22 @@ fn dt_body_row_plain() -> ui::Style {
 
 // origin: data_table_node.mbt:661:1:42:42
 fn dt_sort_btn_card_start() -> ui::Style {
-  css_kept(43, "row px=S1_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(43, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:665:1:40:40
 fn dt_sort_btn_card_end() -> ui::Style {
-  css_kept(44, "row px=S1_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(44, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:669:1:43:43
 fn dt_sort_btn_plain_start() -> ui::Style {
-  css_kept(45, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(45, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:673:1:41:41
 fn dt_sort_btn_plain_end() -> ui::Style {
-  css_kept(46, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(46, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:677:1:36:36
@@ -1056,7 +1077,7 @@ let card_button_side : Double = 22.0
 
 // origin: files.mbt:221:1:35:35
 fn card_button_box() -> ui::Style {
-  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=.Full, align=.ACenter, justify=.JCenter) })
+  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=icon_key_radius(), align=.ACenter, justify=.JCenter) })
 }
 
 // origin: files.mbt:235:1:35:35
@@ -1319,7 +1340,7 @@ let filter_pill_words_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading
 
 // origin: filter_pill_node.mbt:410:1:36:36
 fn count_chip_small() -> ui::Style {
-  style_kept(90, fn() { ui::css("row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=rounded(capsule_control_corner()))) })
+  style_kept(90, fn() { ui::css("row min_h=S8 px=S2_5 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=.Exact(capsule_control_corner()))) })
 }
 
 // origin: filter_pill_node.mbt:419:1:40:40
@@ -1335,10 +1356,10 @@ let count_chip_words_fill : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6
 let count_chip_words_chosen : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.AccentText, wrap=false, w=.Cut)
 
 // origin: filter_pill_node.mbt:435:1:44:44
-let count_chip_words_row : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+let count_chip_words_row : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut, tabular=true)
 
 // origin: filter_pill_node.mbt:439:1:46:46
-let count_chip_words_alarm : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Danger, wrap=false, w=.Cut)
+let count_chip_words_alarm : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Danger, wrap=false, w=.Cut, tabular=true)
 
 // origin: filter_pill_node.mbt:444:1:40:40
 let count_chip_count : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, tabular=true)
@@ -1951,11 +1972,19 @@ let parsed_prefix : Array[ParsedPrefix] = []
 
 let parsed_prefix_most : Int = 8
 
+/// The latest exact `(text, nodes)` pairs looked up in or stored into `parsed`, so repeated queries for the same
+/// message within a frame return by pointer without hashing `text` again; kept separate from `parsed_prefix` so its
+/// invariants stay unchanged.
+// monoid-process-global: what a message's words and nodes read as, the same in every window (as parsed is)
+let parsed_fast : Array[(String, Array[codec::Json], Array[MdBlock])] = []
+
+let parsed_fast_most : Int = 16
+
 // origin: markdown.mbt:116:1:9:40
 // origin-probes: mbt_val_set_probe=118:76,119:64
 let init_markdown : Unit = {
   ui::on_reset(fn() {
-    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear()
+    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear(); parsed_fast.clear()
     markdown_asked.clear(); markdown_read.v = Option::None
   })
 }
@@ -2107,7 +2136,7 @@ let init_math : Unit = {
 }
 
 // origin: md_core.mbt:329:5:31:31
-pub let no_link_to : LinkTo = LinkTo::{ chat: false, card: "", station: "", screen: "", job: "", peek: "", bare: false }
+pub let no_link_to : LinkTo = LinkTo::{ chat: false, member: false, card: "", station: "", screen: "", job: "", peek: "", bare: false }
 
 // origin: media.mbt:9:5:35:35
 pub let media_bar_most : Double = 1080.0
@@ -2210,7 +2239,7 @@ let menu_none : MenuItem = MenuItem::{
   icon: "",
   mark: Option::None,
   danger: false,
-  disabled: true,
+  disabled: true, disabled_by: Option::None, stays_open: false,
   chosen: Option::None,
   checkbox: false,
   heading: false,
@@ -3474,7 +3503,7 @@ let steps_reshaping : collections::OrderedMap[Int, () -> Unit] = collections::or
 let button_reshape : motion::Spec = motion::moved()
 
 // origin: parts.mbt:27:1:28:28
-let button_padx : Double = 14.0
+pub let button_padx : Double = 14.0
 
 // origin: parts.mbt:37:1:28:28
 let button_icon : Double = 16.0
@@ -3668,6 +3697,7 @@ let first_title : ui::TextStyle = ui::text_style(size=ui::TextSize::Title, weigh
 
 // origin: parts.mbt:482:1:34:34
 let first_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true)
+let first_lead_balanced : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true, balance=true)
 
 // origin: parts.mbt:490:1:33:33
 fn first_actions() -> ui::Style {
@@ -3765,6 +3795,10 @@ let input_size : Double = 14.0
 
 // origin: parts.mbt:705:1:36:36
 let select_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L6, wrap=false, color=.Fg)
+
+/// What is chosen in a select at a row's end (select_node's `row_end`): a row's title's size (Rows::title), the
+/// segmented control's too.
+let select_row_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, wrap=false, color=.Fg)
 
 // origin: parts.mbt:709:1:32:32
 let one_of_listed_most : Int = 5
@@ -4098,6 +4132,14 @@ let drawables : signals::Ref[collections::OrderedMap[String, pixels::Vector]] = 
 // origin: picture.mbt:13:1:49:80
 let station_glyphs : signals::Ref[collections::OrderedMap[String, String]] = signals::ref_new(collections::ordered_map_new())
 
+// monoid-process-global: the host app's drawables as text (register_drawable_lines), registered once as it starts and
+// the same in every window; where each line is, found as the first is asked for
+let drawable_lines : signals::Ref[LinesTable] = signals::ref_new(LinesTable::{ text: "", at: Option::None })
+
+// monoid-process-global: the host app's station glyphs as text (register_station_glyph_lines), registered once as it
+// starts and the same in every window; where each line is, found as the first is asked for
+let glyph_lines : signals::Ref[LinesTable] = signals::ref_new(LinesTable::{ text: "", at: Option::None })
+
 // origin: picture.mbt:71:1:35:35
 let mono_makers : Array[String] = ["anthropic", "openai", "kimi", "xai", "mistral", "xiaomi", "ant-ling", "openrouter", "command-code", "open-design", "vercel", "cloudflare", "azure", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "dsh", "cursor", "devin", "hermes", "copilot", "github", "kiro", "fx", "meta", "stepfun", "tencent", "meituan", "ollama", "lmstudio", "llamacpp"]
 
@@ -4411,6 +4453,9 @@ let tree_as_sheet : collections::OrderedMap[Int, Bool] = collections::ordered_ma
 let window_tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: presented_node.mbt:554:1:42:42
+let foot_room_lent : view::Lent[Double] = view::Lent::new()
+
+///|
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
@@ -4539,6 +4584,14 @@ let sheet_win_h : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { 0.0 }, sam
 
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
+
+// (how tall a sheet's compact head drawn over what it holds stands over it: sheet_head_cover_of)
+let sheet_head_cover_lent : view::Lent[() -> Double] = view::Lent::new()
+
+// (a compact head's end key (a chat's ↗) as tall as it stands, and how far its blur goes on past it)
+let sheet_compact_head_end_h : Double = 32.0
+
+let sheet_head_blur_past : Double = 16.0
 
 let sheet_solid_ground_lent : view::Lent[() -> Option[Int64]] = view::Lent::new()
 
@@ -5364,6 +5417,9 @@ let select_y : Double = 6.0
 // origin: select_node.mbt:97:1:27:27
 let select_gap : Double = 8.0
 
+/// Between a select's words and its chevron at a row's end (its sides a segmented option's, segmented_in).
+let select_row_gap : Double = 6.0
+
 // origin: select_node.mbt:100:1:38:38
 let select_disabled_alpha : Double = 0.55
 
@@ -5577,6 +5633,8 @@ let dialog_close_key_icon : Double = 16.0
 // origin: sheet_node.mbt:1979:1:40:40
 let sheet_head_words : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, center=true)
 
+let sheet_head_words_one_line : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, center=true, wrap=false, max_lines=1, w=.Cut)
+
 // origin: sheet_node.mbt:1982:1:43:43
 fn sheet_title_room_center() -> ui::Style {
   css_kept(311, "w=Full align=ACenter")
@@ -5776,6 +5834,8 @@ let pg_row_title_in : ui::TextStyle = body.then(row_title_weight).then(one_line)
 
 // origin: parts.mbt:1102:1:40:40
 let dialog_title_one : ui::TextStyle = dialog_title.then(one_line)
+
+let dialog_title_cut : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
 // origin: settings_rows_node.mbt:188:1:47:47
 let note_link_inline_narrow : ui::TextStyle = secondary.then(one_line)
@@ -6292,6 +6352,16 @@ pub let pg_said_row : ui::Style = ui::css("row w=Full gap=S3 radius=Inner align=
 // origin: tokens.mbt:815:5:29:29
 pub let button_h : Double = 32.0
 
+// A compact button under a pointer (compact_button_height): its height, its words' ends, and its corner in Comma's look.
+pub let compact_button_h : Double = 28.0
+
+let compact_button_padx : Double = ui::Space::S2_5.px()
+
+let comma_compact_corner : Double = comma_tokens::radius_sm
+
+// How far an Ink button's ground stays its ink under the hand, the rest the page's (button_node).
+let ink_hover : Double = 0.85
+
 // origin: tokens.mbt:820:5:29:29
 pub let list_pad : Double = lit_reach
 
@@ -6361,9 +6431,87 @@ let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
-let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xCE2518FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x3B7CFFFFL, code_ink: 0x1A1B1DFFL, code_ground: 0xF5F5F6FFL }
+let comma_light_palette : Palette = Palette::{
+  ..web_light,
+  bg: comma_tokens::light.bg_primary,
+  canvas: comma_tokens::light.bg_popup_primary,
+  raised: comma_tokens::light.bg_popup_secondary,
+  sidebar: comma_tokens::light.bg_window,
+  list: comma_tokens::light.bg_tertiary,
+  text: comma_tokens::light.text_primary,
+  muted: comma_tokens::light.text_secondary,
+  subtle: comma_tokens::light.text_tertiary,
+  line: comma_tokens::light.border_primary,
+  line_strong: comma_tokens::light.border_menu_primary,
+  hover: 0x1A1B1D0FL,
+  selected: 0xE8E9EBFFL,
+  paper: comma_tokens::light.bg_secondary,
+  accent: comma_tokens::light.bg_brand_solid,
+  accent_text: comma_tokens::light.text_brand_tertiary,
+  accent_bg: alpha(0x092FC0FFL, tone_light),
+  green: comma_tokens::light.text_success_primary,
+  green_ink: comma_tokens::light.utility_success_700,
+  warn_ink: comma_tokens::light.utility_warning_700,
+  red: 0xCE2518FFL,
+  red_bg: alpha(0xD92D20FFL, tone_light),
+  green_bg: alpha(0x067647FFL, tone_light),
+  blue_bg: alpha(0x092FC0FFL, tone_light),
+  amber_bg: alpha(0xB54708FFL, tone_light),
+  neutral_bg: 0x1A1B1D13L,
+  secondary_bg: 0x1A1B1D17L,
+  overlay: 0x11121466L,
+  shadow: 0x1018281AL,
+  primary: comma_tokens::light.button_primary_bg,
+  primary_hover: comma_tokens::light.button_primary_bg_hover,
+  on_primary: comma_tokens::light.button_primary_fg,
+  card: comma_tokens::light.bg_tertiary,
+  card2: comma_tokens::light.bg_quaternary,
+  chip: 0xE8E9EBFFL,
+  blue: comma_tokens::light.markdown_text_link,
+  code_ink: comma_tokens::light.text_primary,
+  code_ground: comma_tokens::light.bg_tertiary,
+}
 
-let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x619EFFFFL, code_ink: 0xF6F6F7FFL, code_ground: 0x18191BFFL }
+let comma_dark_palette : Palette = Palette::{
+  ..web_dark,
+  bg: comma_tokens::dark.bg_primary,
+  canvas: comma_tokens::dark.bg_popup_primary,
+  raised: comma_tokens::dark.bg_popup_secondary,
+  sidebar: comma_tokens::dark.bg_secondary,
+  list: comma_tokens::dark.bg_secondary,
+  text: comma_tokens::dark.text_primary,
+  muted: comma_tokens::dark.text_secondary,
+  subtle: comma_tokens::dark.text_tertiary,
+  line: comma_tokens::dark.border_primary,
+  line_strong: comma_tokens::dark.border_menu_primary,
+  hover: 0xFFFFFF14L,
+  selected: 0x26282BFFL,
+  paper: comma_tokens::dark.bg_secondary,
+  accent: comma_tokens::dark.bg_brand_solid,
+  accent_text: 0x8CBFFFFFL,
+  accent_bg: alpha(0x8CBFFFFFL, tone_dark),
+  green: comma_tokens::dark.text_success_primary,
+  green_ink: comma_tokens::dark.text_success_primary,
+  warn_ink: comma_tokens::dark.text_warning_primary,
+  red: comma_tokens::dark.text_error_primary,
+  red_bg: alpha(0xF97066FFL, tone_dark),
+  green_bg: alpha(0x47CD89FFL, tone_dark),
+  blue_bg: alpha(0x8CBFFFFFL, tone_dark),
+  amber_bg: alpha(0xFDB022FFL, tone_dark),
+  neutral_bg: 0xF6F6F718L,
+  secondary_bg: 0xF6F6F71EL,
+  overlay: 0x00000099L,
+  shadow: 0x0000007AL,
+  primary: comma_tokens::dark.button_primary_bg,
+  primary_hover: comma_tokens::dark.button_primary_bg_hover,
+  on_primary: comma_tokens::dark.button_primary_fg,
+  card: comma_tokens::dark.bg_secondary,
+  card2: comma_tokens::dark.bg_tertiary,
+  chip: 0x333538FFL,
+  blue: comma_tokens::dark.markdown_text_link,
+  code_ink: comma_tokens::dark.text_primary,
+  code_ground: comma_tokens::dark.bg_secondary,
+}
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
@@ -6753,7 +6901,7 @@ pub let mouse_found : Found = Found::{
 pub let touch_found : Found = Found::{
   row_h: touch_found_row_h,
   two_h: touch_found_two_h,
-  head_h: 41.0,
+  head_h: 34.0,
   quiet_h: 44.0,
   first_least: 22.0,
   second_least: 20.0,
@@ -6771,8 +6919,8 @@ pub let touch_found : Found = Found::{
   under_words: ui::text_style(size=.Meta, leading=.L6, color=.Muted, max_lines=1, w=grow, tabular=false),
   meta: ui::text_style(size=.Meta, color=.Muted, wrap=false),
   link: ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false, w=grow, tabular=false),
-  head: ui::css("w=Full pt=S3_5 pb=S1_5"),
-  head_words: ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false),
+  head: ui::css("w=Full pt=S3 pb=S1"),
+  head_words: ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false),
   quiet: ui::css("w=Full py=S4"),
   quiet_words: ui::text_style(size=.Meta, color=.Muted, w=.Full),
   wait: ui::css("w=Full py=S3"),
@@ -7062,7 +7210,7 @@ pub let file_capsule_words_end : Double = 24.0
 
 // origin: files.mbt:160:1:28:28
 fn card_box() -> ui::Style {
-  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
+  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), min_h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), py=.S1_5, gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
 }
 
 // origin: tokens.mbt:2309:5:33:33
@@ -7623,6 +7771,16 @@ pub let top_bar_title_look : view::WordsLook = view::WordsLook::{
   line: 30.0,
   wrap: false,
   tracking: .ScaledPoints(-0.4),
+  balance: false,
+  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+}
+
+pub let top_bar_title_desktop_look : view::WordsLook = view::WordsLook::{
+  size: 16.0,
+  weight: 600,
+  line: 22.0,
+  wrap: false,
+  tracking: .ScaledPoints(-0.2),
   balance: false,
   max_lines: 0, diagonal_fractions: false, tabular: Option::None
 }
@@ -8223,6 +8381,10 @@ fn count_chip_row() -> ui::Style {
   style_kept(431, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
 }
 
+fn count_chip_row_hug() -> ui::Style {
+  style_kept(458, fn() { ui::css("row min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
+}
+
 // origin: tokens.mbt:2317:5:36:36
 pub let peek_card_in_px : Double = corner_inset
 
@@ -8258,7 +8420,7 @@ pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_
 
 // origin: menu_node.mbt:1541:1:32:32
 fn menu_end_box() -> ui::Style {
-  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
+  style_kept(433, fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())).then(menu_row_end) })
 }
 
 // origin: tokens.mbt:2997:5:33:33
@@ -8395,6 +8557,7 @@ let init_icons : Unit = {
     accent_set.set("")
     grounds_plain.set(false)
     set_comma_look(false)
+    set_comma_theme(None)
     rainbow_hue.set(default_rainbow_hue)
     custom_hue_kept.v = 210
     { let r = current; r.v = (Theme::{
@@ -8435,33 +8598,43 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(437, fn() { ui::style(px=room(card_pad), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S3_5) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
-  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad)) })
+  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad_now())) })
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
-  style_kept(439, fn() { ui::style(w=.Full, pt=.S2, pb=.S4) })
+  style_kept(439, fn() { ui::style(w=.Full, pb=.S4) })
 }
 
 // origin: tokens.mbt:783:5:37:37
-pub let card_mark_out : ui::Style = ui::style(ml=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_mark_out() -> ui::Style {
+  ui::style(ml=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:791:5:36:36
-pub let card_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad))
+pub fn card_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()))
+}
 
 // origin: secret_field_node.mbt:348:1:31:31
 fn secret_line() -> ui::Style {
-  style_kept(440, fn() { ui::css("row w=Full gap=S1 align=AStart").then(card_end_out) })
+  // (in Comma's look its keys at its foot, where they stand in the card's foot corner (card_end_out, card_foot_out): as
+  // far from the card's foot as from its side, however taller its words are than they)
+  style_kept(440, fn() { ui::css(if comma_look_set.untracked() { "row w=Full gap=S1 align=AEnd" } else { "row w=Full gap=S1 align=AStart" }).then(card_end_out()) })
 }
 
 // origin: tokens.mbt:796:5:40:40
-pub let card_top_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_top_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:804:5:37:37
-pub let card_foot_out : ui::Style = ui::style(mb=room(card_corner - small_corner - card_pad))
+pub fn card_foot_out() -> ui::Style {
+  ui::style(mb=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:810:5:32:32
 pub let panel_words : Double = card_pad
@@ -8478,8 +8651,8 @@ fn sheet_title_row() -> ui::Style {
 }
 
 ///|
-/// The title row of a sheet with `compact_head` and an end (`head_end`: a drawer's ↗): drawn up into the stack's top
-/// bleed (`sheet_stack_over`), 5pt under the grabber, its title and its end on one middle at least a 32pt button tall,
+/// The title row of a sheet with `compact_head` and an end (`head_end`: a drawer's ↗): drawn up into the grabber's
+/// band (`sheet_grab_h`), 5pt under the grabber, its title and its end on one middle at least a 32pt button tall,
 /// 4pt over what it holds; 51pt from the sheet's top to its foot where the grabber's band and `sheet_title_row` take 73pt.
 fn sheet_title_row_compact() -> ui::Style {
   style_kept(455, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides)) })
@@ -8650,6 +8823,8 @@ pub let viewer_bar_in : Double = 12.0
 
 // origin: viewer_bar_node.mbt:12:1:63:63
 let viewer_bars_at_once_lent : view::Lent[(Double) -> Bool] = view::Lent::new()
+
+let player_bar_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: viewer_bar_node.mbt:35:1:70:70
 let viewer_bar_backdrop_lent : view::Lent[() -> ViewerBarBackdrop] = view::Lent::new()
@@ -8836,11 +9011,6 @@ fn window_keys_pill_h() -> Double {
 
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
-
-// origin: window_keys.pion: Comma's window bar's divider before its keys, and its room each side
-let window_keys_rule_w : Double = 1.0
-
-let window_keys_rule_room : Double = ui::Space::S1.px()
 
 // Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
 // each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating

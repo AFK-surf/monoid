@@ -161,13 +161,14 @@ if (process.argv[2] === "device") {
   };
   // (`plain`: a device from before, whose host seals nothing; `page`: a web page's host, no app's keys and nothing
   // sealed. The core offers `lock.handOver` to this driver, as no app's host does; with E2E_HANDOVER=call a chain is
-  // not handed over by itself as it is from HAND_OVER_FROM, e2e/locks-moved.ts)
+  // not handed over by itself as it is from HAND_OVER_FROM, e2e/locks-moved.ts, nor by a device that holds it
+  // (`holds`, E2E_DEVICE_HOLDS=1), as no app's host does)
   const core = start(join(data, "core"), origin, (_c, json) => {
     if (process.connected) process.send!(json);
   }, undefined, {
     mode: kind,
     askedLog: kind === "sealed" ? askedFile(data) : "",
-    env: { STILLFAIL_E2E_HANDOVER_AUTO: process.env.E2E_HANDOVER === "call" ? "0" : "1", STILLFAIL_E2E_TRACE_REQUESTS: "1" },
+    env: { STILLFAIL_E2E_HANDOVER_AUTO: process.env.E2E_HANDOVER === "call" || process.env.E2E_DEVICE_HOLDS === "1" ? "0" : "1", STILLFAIL_E2E_TRACE_REQUESTS: "1" },
     stderr: traced,
     exited: (code, sig) => {
       process.stderr.write(`pion-core exited unexpectedly (code=${code}, signal=${sig})\n`);
@@ -237,10 +238,14 @@ export class Device {
   page: boolean;
   /// The release it says it is (`client.device`'s `build`, `0.1.<n>`, said with each request to a station, which keeps
   /// the highest a device of a lock said: station/src/mesh/device-builds.ts); none: `0.1.0`, a build from the sources,
-  /// taken as one that takes a moved workspace (client/core-ts src/lock-handover.ts `ableBuild`). An owner's app of a
-  /// release before MOVED_FROM_BUILD moves nothing itself (views/lock.ts `heldBack`, its own build), so a workspace
-  /// whose owners' apps all say one stays as before a move; no other device's build holds a move back.
+  /// taken as one that takes a moved workspace (client/core-ts src/lock-handover.ts `ableBuild`). A release under the
+  /// stations' OLDEST_CORE (station/src/api/oldest.ts) is told to update (426) before anything else, so no build says a
+  /// release under MOVED_FROM_BUILD any more: a chain is held unmoved by `holds`.
   build: string | undefined;
+  /// Whether its core hands no chain over by itself, as every app's host (HAND_OVER_FROM is none, views/lock.ts
+  /// `handsOver`): a workspace whose owners' devices all hold stays as before a move, as every real workspace does.
+  /// Taken as its core starts (`restart` after a change).
+  holds: boolean;
   /// Each request of its core's to a station whose answer it read to its end (`watchRequests`), across its restarts,
   /// as this driver heard of it (`at`: its clock then); and the waits for one (`answered`).
   answers: StationAnswer[] = [];
@@ -248,11 +253,12 @@ export class Device {
   /// (`stopped`, its scheduler's), heard at `at`, asked at `asked`.
   moves: { station: string; path: string; at: number; asked: number; stopped: { item: string; waitsFor: string }[] }[] = [];
   #heard = new Set<() => void>();
-  constructor(name: string, user = "alice", opts: { sealed?: boolean; page?: boolean; build?: string } = {}) {
+  constructor(name: string, user = "alice", opts: { sealed?: boolean; page?: boolean; build?: string; holds?: boolean } = {}) {
     this.name = name;
     this.user = user;
     this.page = opts.page ?? false;
     this.build = opts.build;
+    this.holds = opts.holds ?? false;
     this.sealed = !this.page && (opts.sealed ?? true);
     this.child = this.#fork(false);
   }
@@ -261,7 +267,7 @@ export class Device {
     // environment: E2E_PION_CORE_BIN, pion-core-driver.ts)
     coreBinary();
     const kind = this.page ? "page" : this.sealed ? "sealed" : "plain";
-    const child = fork(fileURLToPath(import.meta.url), ["device", this.name, again ? "again" : "new", kind], { stdio: ["ignore", "inherit", "pipe", "ipc"] });
+    const child = fork(fileURLToPath(import.meta.url), ["device", this.name, again ? "again" : "new", kind], { stdio: ["ignore", "inherit", "pipe", "ipc"], env: { ...process.env, E2E_DEVICE_HOLDS: this.holds ? "1" : "0" } });
     // (its core's messages are its JSON; what watchRequests tells, an object)
     child.on("message", (m: J) => {
       if (typeof m === "string") return this.#got(JSON.parse(m));

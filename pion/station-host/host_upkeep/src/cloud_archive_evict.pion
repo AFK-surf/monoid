@@ -26,7 +26,10 @@ struct PreparedEvict {
   real_data : String
   target : station_replica::NormalizedS3Target
   target_scope : String
-  source : CloudSource
+  /// Whether the catalog read the archive was verified under still holds (its local pin unchanged), all `commit_evict`
+  /// needs of the archive: the pin check alone, never the opened catalog, whose pages and leaves a round of up to
+  /// `CLOUD_EVICT_MOST` prepared conversations would otherwise keep until it commits.
+  check_read : () -> Result[Unit, String]
 }
 
 /// A regular file as `lstat` said it (`kind|size|exec|mtime_ms|dev|ino|mode|uid`); None: not a regular file, or one the
@@ -164,7 +167,11 @@ fn CloudArchive::prepare_evict_inner(
       if e == s3_error_text(station_replica::S3ErrorKind::NotFound) {
         let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
       }
-      (self.cfg.log_warn)("Archive verification failed: "+e)
+      if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
+        (self.cfg.log_info)("Archive verification cancelled")
+      } else {
+        (self.cfg.log_warn)("Archive verification failed: "+e)
+      }
       return Ok(None)
     }
   }
@@ -222,6 +229,18 @@ fn CloudArchive::prepare_evict_inner(
     transcripts: sources,
     receipt: Some((receipt.target_id, receipt.archive_id, receipt.manifest_sha256)),
   }
+  // (the read's pin check alone, captured apart from the catalog, which goes with `source` as this returns)
+  let check_read : () -> Result[Unit, String] = match source.catalog {
+    Some(c) => {
+      let f = match c.read {
+        Some(r) => r.check
+        None => fn() -> Result[Unit, String] { Ok(()) }
+      }
+      c.release_caches()
+      f
+    }
+    None => fn() -> Result[Unit, String] { Ok(()) }
+  }
   Ok(Some(PreparedEvict::{
     anchor: anchor,
     plan: plan,
@@ -230,7 +249,7 @@ fn CloudArchive::prepare_evict_inner(
     real_data: real_data,
     target: target,
     target_scope: station_replica::cloud_target_scope(target),
-    source: source,
+    check_read: check_read,
   }))
 }
 
@@ -257,7 +276,7 @@ fn CloudArchive::commit_evict(self : CloudArchive, db : sql_db::Db, prep : Prepa
       }
     }
     if !still_same || cloud_is_deleting(prep.anchor) { return Ok(false) }
-    prep.source.check_read()?
+    (prep.check_read)()?
     match station_store::cloud_evict(db, prep.plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
       Ok(v) => Ok(v)
       Err(e) => Err(e.message)

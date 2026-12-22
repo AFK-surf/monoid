@@ -3,6 +3,7 @@
 // thread's order, and a chat of many agents reading their sessions in one statement, no `thread_member` or `thread`.
 
 import "base_codec"
+import "session_state"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -98,7 +99,7 @@ fn cab_before_all(db : sql::Sql, st : String, keys : Array[String], row : base_c
 
 fn cab_now_all(db : sql::Sql, st : String, keys : Array[String], row : base_codec::Json) -> String {
   let (raw, jobs) = chat_agents_raw_many(db, st, keys, row)
-  cab_said(raw, jobs)
+  cab_said(session_state::raw_sessions_json(raw), jobs)
 }
 
 let CAB_ROW : String = "{\"connect\":\"slack\",\"agents\":[{\"key\":\"row-only\",\"runtime\":\"codex\"},{\"key\":\"bad-detail\",\"runtime\":\"claude\",\"connect\":\"x\"},{\"key\":\"no-session\",\"runtime\":\"claude\"}]}"
@@ -146,6 +147,7 @@ fn cab_asked(s : sqlite_shell::SqliteShell, run : () -> Unit) -> (Int, Int, Int)
 
 test "a chat's agents read at once are each as read one at a time, in the thread's order, in one statement" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-batch")
   let db = cab_ok(store::open_account_db(s.sh, "agents-batch")).db
   let st = "ws/a"
   let keys = cab_cases(db, st)
@@ -196,6 +198,7 @@ fn cab_thread_json(keys : Array[String]) -> String {
 /// A chat of `n` agents opened: its agents shown, and its statements reading sessions and threads' members.
 fn cab_open(n : Int) -> (Int, Int, Int) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-open-" + n.to_string())
   let db = cab_ok(store::open_account_db(s.sh, "agents-open-" + n.to_string())).db
   let st = "ws/a"
   let keys : Array[String] = []
@@ -235,6 +238,7 @@ test "a chat of 26 agents reads their sessions in one statement and no thread's 
 
 test "unchatted and missing thread views batch eight session reads and reuse the cards" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-fallback")
   let db = cab_ok(store::open_account_db(s.sh, "agents-fallback")).db
   let st = "ws/a"
   let agents : Array[base_codec::Json] = []
@@ -261,6 +265,33 @@ test "unchatted and missing thread views batch eight session reads and reuse the
       cab_must(n == count, "session reads " + n.to_string())
     }
   }
+  db.close()
+  s.dispose()
+}
+
+test "Slack classification: a recovered member row supersedes the stale thread" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("slack-classification")
+  let db = cab_ok(store::open_account_db(s.sh, "slack-classification")).db
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 7, 1, 0, 1, 1, 'slack', 'k1', ?)",
+    params=[sql::SqlParam::Text("{\"id\":7,\"surface\":\"slack\",\"sessions\":[{\"session\":\"k1\"}],\"project\":\"old\",\"tags\":[\"old\"]}")],
+  ))
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'row', 0, 1, 'k1', ?)",
+    params=[sql::SqlParam::Text("{\"id\":\"row\",\"session\":\"k1\",\"project\":\"Monoid\",\"projectLocked\":true,\"tags\":[\"ui\"]}")],
+  ))
+  let open_chat = fn() -> base_codec::Json {
+    cab_ok(project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some([])))
+  }
+  let view = open_chat()
+  cab_must(j_str(view, "project") == "Monoid" && j_bool(view, "projectLocked") && base_codec::json_stringify(base_codec::json_arr(j_arr(view, "tags"))) == "[\"ui\"]", base_codec::json_stringify(view))
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO changing (station, id, json) VALUES ('ws/a', 1, ?)",
+    params=[sql::SqlParam::Text("{\"kind\":\"classify\",\"thread\":7,\"row\":{\"project\":\"Pion\",\"tags\":[\"edit\"]}}")],
+  ))
+  let edited = open_chat()
+  cab_must(j_str(edited, "project") == "Pion" && base_codec::json_stringify(base_codec::json_arr(j_arr(edited, "tags"))) == "[\"edit\"]", base_codec::json_stringify(edited))
   db.close()
   s.dispose()
 }

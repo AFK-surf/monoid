@@ -1,0 +1,159 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+fn sds_dump(db : sql::Sql) -> String {
+  let lines : Array[String] = []
+  for q in [
+    "SELECT * FROM chat ORDER BY station, archived, id",
+    "SELECT * FROM shared_sidecar ORDER BY station, id",
+    "SELECT * FROM chat_tag ORDER BY station, archived, id, tag",
+    "SELECT * FROM chat_agent ORDER BY station, session, archived, id",
+    "SELECT * FROM sync_tag ORDER BY station, kind",
+    "SELECT * FROM shared_meta ORDER BY station",
+  ] {
+    for row in mt_rows(db, q) { lines.push(base_codec::json_stringify(base_codec::json_arr(row))) }
+  }
+  lines.join("\n")
+}
+
+fn sds_run(mode : String, n : Int, removed : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "slice-" + mode)
+  let ev = core.events
+  let db = ev.db
+  let before : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  let gone : Array[String] = []
+  let updates = if n == 83 { 38 } else { n / 2 }
+  for i in 0..<updates { before.push(ses_shared_row(i)) }
+  for i in 0..<removed {
+    before.push(ses_shared_row(n + i))
+    gone.push("sh-" + (n + i).to_string())
+  }
+  for i in 0..<n { truth.push(ses_shared_row(i, rev=2)) }
+  b6c1_seed_baseline(ev, before)
+  let _ = pcb_ok(db.flush_soon())
+  let auth = AuthGenTracker::new()
+  let cred = [1L]
+  let acct = [1L]
+  let probe = [0]
+  let confirmed : Array[String] = []
+  let answers : Array[effect::Exit[Int]] = []
+  let changes : Array[Int] = []
+  ev.woke.on_chats_changed = Some(fn(_station, ids, _commit) { changes.push(ids.length()) })
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) {
+      ses_must(m == "POST" && p == "/changed/shared", "expected shared delta")
+      let _ = rt.fork_quiet_named("shared-probe", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        probe[0] = ev.woke.shared_delta_projected
+        done(effect::Exit::Succeeded(()))
+      })
+      k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, truth, headers=[("etag", "fresh")])))
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  sy.set_cred_epoch_getter(fn() -> Int64 { cred[0] })
+  sy.set_account_epoch_getter(fn() -> Int64 { acct[0] })
+  sy.set_auth_tracker(auth)
+  sy.set_on_resource_confirmed(fn(resource, _gen, _epoch) { confirmed.push(resource) })
+  let start = sh.ran.length()
+  let _ = rt.fork_quiet_named("shared-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let seen = [0]
+  let turns = [0]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = ev.woke.shared_delta_projected
+    if now == seen[0] { return true }
+    let delta = now - seen[0] + (if seen[0] == 0 { removed } else { 0 })
+    ses_must(delta <= SHARED_DELTA_SLICE_ROWS, mode + " too many rows")
+    seen[0] = now
+    turns[0] += 1
+    if now < n && answers.length() == 0 {
+      ses_must(confirmed.length() == 0 && sy.completed_order.length() == 0, "early confirmation")
+      ses_must(ev.read_sync_tag("shared").is_none(), "early etag")
+      for i in start..<sh.ran.length() { ses_must(!sh.ran[i].contains("INSERT INTO shared_meta"), "early shared meta") }
+      if turns[0] == 1 {
+        match mode {
+          "transport" => sy.transport_epoch += 1L
+          "cred" => cred[0] += 1L
+          "account" => acct[0] += 1L
+          "auth" => { let _ = auth.bump_workspace("ws") }
+          "stop" => ev.stop()
+          "marks" => ev.marks_pending = true
+          "viewer" => ev.shared_viewer = Some(SharedViewer::{ me: "alice@example.com", selves: ["alice@example.com"], hidden_known: false, muted_known: true })
+          "fence" => ev.shared_epoch += 1L
+          "replace" => { let _ = pcb_ok(ev.apply_shared_changed_delta([], [])) }
+          "sql" => mt_run(db, "CREATE TEMP TRIGGER fail_slice BEFORE INSERT ON shared_sidecar WHEN NEW.id = 'sh-20' BEGIN SELECT RAISE(ABORT, 'slice failed'); END")
+          "live" => {
+            let _ = pcb_ok(ev.apply_sse_batch([
+              wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(25, rev=3)) },
+              wire::Event::{ id: Some("live.2"), name: "chat-shared-removed", data: "{\"id\":\"sh-26\"}" },
+            ]))
+            core.local_outbox.set_online(false)
+            let _ = pcb_ok(core.archive_chat("sh-27", thread=Some(327)))
+          }
+          _ => ()
+        }
+      }
+    }
+    true
+  })
+  ses_must(answers.length() == 1 && !ev.shared_list_read, mode + " settled once")
+  ses_must(ev.woke.shared_slice_touched.is_none() && !ev.woke.shared_slice_applying, "released slice")
+  if mode == "live" {
+    ses_must(answers[0] is effect::Exit::Succeeded(_) && confirmed.length() == 1, "live delta completed")
+    ses_must(ev.read_sync_tag("shared").is_none(), "no stale validator")
+    ses_must(mt_rows(db, "SELECT id FROM chat WHERE id = 'sh-26'").length() == 0, "removed chat stays deleted")
+    let mut held = false
+    for ov in core.local_outbox.queued_overlays.values() {
+      if ov.chat_id == "sh-27" && overlay_archives(ov) { held = true }
+    }
+    ses_must(held, "local archive remains pending")
+    let rows = mt_rows(db, "SELECT digest FROM shared_sidecar WHERE id IN ('sh-25','sh-26','sh-27') ORDER BY id")
+    ses_must(rows.length() == 2 && sql::col_text(rows[0], 0) == "dig-25-3" && sql::col_text(rows[1], 0) == "dig-27-1", "newer changes win")
+  } else if mode == "whole" {
+    ses_must(answers[0] is effect::Exit::Succeeded(_), "completed")
+    ses_must(probe[0] == (if n + removed <= 16 { n } else { 16 - removed }), "queued work runs before second slice")
+    ses_must(turns[0] == (n + removed + 15) / 16, "exact slice count")
+    ses_must(confirmed.length() == 1 && confirmed[0] == "chats:" + ev.station, "one confirmation")
+    ses_must(changes.length() == 1 && changes[0] == n + removed, "one notification")
+    ses_must(sbs_count(sh, start, "COMMIT") == 0, "no intermediate commit")
+    let ref_sh = sqlite_shell::SqliteShell::new(rt)
+    let other = or_core(rt, ref_sh, "slice-reference")
+    b6c1_seed_baseline(other.events, before)
+    let tag_scope = ev.shared_sync_scope("alice@example.com", ["alice@example.com"])
+    let _ = pcb_ok(other.events.apply_shared_changed_delta(truth, gone, shared_tag=Some(("fresh", tag_scope))))
+    ses_must(sds_dump(db) == sds_dump(other.db), "all persisted columns match a synchronous delta")
+    ref_sh.dispose()
+  } else {
+    ses_must(answers[0] is effect::Exit::Failed(_) && confirmed.length() == 0 && sy.completed_order.length() == 0, mode + " aborted")
+    ses_must(ev.read_sync_tag("shared").is_none(), "no validator on abort")
+    ses_must(mt_rows(db, "SELECT id FROM shared_sidecar WHERE digest LIKE '%-2'").length() == 16, mode + " only first slice")
+    if mode != "stop" { ses_must(changes.length() == 1 && changes[0] == 16, mode + " notified committed rows") }
+  }
+  sh.dispose()
+}
+
+test "shared delta: one turn at threshold and bounded turns with removals" {
+  sds_run("whole", 16, 0)
+  sds_run("whole", 83, 3)
+}
+
+test "shared delta: later stream changes and a local archive win" {
+  sds_run("live", 83, 0)
+}
+
+test "shared delta: partial writes are told but never confirmed after losing ownership or a failed savepoint" {
+  for mode in ["transport", "cred", "account", "auth", "stop", "marks", "viewer", "fence", "replace", "sql"] {
+    sds_run(mode, 83, 0)
+  }
+}

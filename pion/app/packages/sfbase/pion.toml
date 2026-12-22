@@ -26,6 +26,7 @@ utf16 = { workspace = true }
 view = { workspace = true }
 wasm_vm = { workspace = true }
 words = { workspace = true }
+ws_records = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
@@ -35,3 +36,7 @@ base_codec = { workspace = true }
 [targets]
 "src/adb_texts_android.pion" = ["android"]
 "src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]
+"src/push_lang_ios.pion" = ["ios"]
+"src/push_lang_other.pion" = ["android", "macos", "linux", "windows", "wasm"]
+"src/push_texts_android.pion" = ["android"]
+"src/push_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]

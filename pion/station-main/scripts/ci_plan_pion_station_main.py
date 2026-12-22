@@ -11,11 +11,12 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_upkeep         station-host-upkeep (host_mesh/host_upkeep/host_connects unit tests + host_upkeep/connects/devices/mesh/vault/plugins/runtime/streams/hub_rig contracts)
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, blackbox-0, blackbox-1, blackbox-2)
+  host_e2e            station-host-e2e shards (faults, moves-0, moves-1, blackbox-0, blackbox-1, blackbox-2)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
+  launcher_guards       Run the launcher checks when their inputs change or the harness runs
   host_linux_bin_cache  Run station-host-linux-bin alone on push: main to refresh its shared CAS slot when no consumer runs
   portable_targets    JSON array of targets for station-host-portable matrix
 
@@ -29,7 +30,13 @@ Modes:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import cache
+from contextvars import ContextVar
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -184,6 +191,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
 
 HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/e2e/cmft-handover-mcp.test.ts",
     "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
@@ -196,6 +204,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 })
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
+    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
@@ -221,6 +230,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 # natives and lockfile, the base packages it links beyond base_codec, and the header the core answers.
 CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
+    "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
@@ -265,6 +275,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",
     "pion/station-host/tests/e2e/dirsync-remote-task.test.ts",
     "pion/station-host/tests/e2e/drive-transfers-stations.test.ts",
+    "pion/station-host/tests/e2e/extreme-env-budget.test.ts",
     "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
     "pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts",
     "pion/station-host/tests/e2e/fault-replica-retire-move.test.ts",
@@ -285,6 +296,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/plugins-install-sched.test.ts",
     "pion/station-host/tests/e2e/rescue.test.ts",
     "pion/station-host/tests/e2e/scheduling-policy-stations.test.ts",
+    "pion/station-host/tests/e2e/steady-mesh-budget.test.ts",
     "pion/station-host/tests/e2e/vault-plain.test.ts",
     "pion/station-host/tests/e2e/ways-told.test.ts",
     "pion/station-host/tests/e2e/whole-move.test.ts",
@@ -294,12 +306,13 @@ HOST_E2E_ONLY_EXACT = frozenset({
 
 # The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
 # claude-token-e2e.ts in station-host-token): the driver, the client files it imports, the script that builds the
-# core's stdio driver and the natives only that driver links (the rest of the core is the core-station suite's).
+# core's stdio driver, the compiler it is built with (pion/app/TOOLCHAIN) and the natives only that driver links (the rest of the core is the core-station suite's).
 SIDE_CORE_EXACT = frozenset({
     "e2e/pion-core-driver.ts",
     "client/client-auth.ts",
     "client/delta-apply.ts",
     "pion/client-core/scripts/build-e2e-stdio.sh",
+    "pion/app/TOOLCHAIN",
     "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
     "pion/client-core/packages/core_runtime/native/core_secure_e2e.c",
 })
@@ -366,7 +379,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("host_unit", "host_upkeep", "host_e2e")),
     (("scripts/check.sh", "scripts/mesh-base.ts", "scripts/i18n-words.ts"),
      ("test_harness", "host_unit")),
-    (("scripts/gen-pion-i18n.mjs", "scripts/git-history.sh"),
+    (("scripts/gen-pion-i18n.mjs", "scripts/git-history.sh", "scripts/git-sparse-expand.sh"),
      ("main_unit",)),
     (("scripts/station-bundle.sh",),
      ("host_upkeep",)),
@@ -387,7 +400,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("host_unit", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
     (("package.json",),
      ("test_harness", "host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
-    (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml"),
+    (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml", "cloud/patches/"),
      ("host_portable_x64", "host_token")),
     (("shared/shapes/",),
      NODE_HOST_KEYS),
@@ -444,6 +457,7 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
             "station/native/launcher/",
+            "pion/launcher/",
             "client/shell/",
             "libs/mesh-transport/",
         ))
@@ -453,6 +467,11 @@ def _is_host_portable_pr_direct(path: str) -> bool:
 def _is_host_rows_parity_pr_direct(path: str) -> bool:
     return (
         path in HOST_ROWS_PARITY_TESTS_EXACT
+        or path.startswith("station/src/api/routes/")
+        or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
+                    "pion/station-host/host_sessions/src/member_reads.pion",
+                    "pion/station-host/host_sessions/src/member_marks.pion",
+                    "pion/station-host/host_sessions/src/members.pion")
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )
@@ -463,12 +482,13 @@ def _is_host_token_pr_direct(path: str) -> bool:
         path in HOST_TOKEN_TESTS_EXACT
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
-        or path.startswith("station/native/launcher/")
+        or path.startswith(("station/native/launcher/", "pion/launcher/"))
         or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
     )
 
 
 HOST_ENGINES_DIRECT_PREFIXES = (
+    "pion/launcher/",
     "station/native/launcher/",
     "pion/station-host/host_sessions/src/move",
     "pion/station-host/host_sessions/src/handover",
@@ -522,6 +542,21 @@ def _is_host_upkeep_pr_direct(path: str) -> bool:
         ))
         or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock", CI_NODE_TMP)
     )
+
+
+UPKEEP_CONTRACTS = (
+    "pion/station-host/host_upkeep/tests/",
+    "pion/station-host/host_connects/tests/",
+    "pion/station-host/host_devices/tests/",
+    "pion/station-host/host_mesh/integration/",
+    "pion/station-host/host_vault/tests/",
+    "pion/station-host/host_plugins/tests/",
+    "pion/station-host/tests/runtime/",
+    "pion/station-host/tests/streams/",
+    "pion/station-host/tests/hub_rig/",
+)
+
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|(?:station/native/launcher|pion/launcher)/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
 
 
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
@@ -630,6 +665,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out[k] = True
             continue
 
+        if p.startswith("pion/runner/"):
+            for k in HOST_RUNTIME_KEYS:
+                out[k] = True
+            continue
+
         if p.startswith("pion/cli/"):
             # stillfail-cli: the jobs' stillfail-job in the host's own tests (STILLFAIL_CLI); pion/cli's tests are
             # scripts/check.sh's.
@@ -654,17 +694,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if p.startswith("pion/station-host/"):
-            if p.startswith((
-                "pion/station-host/host_upkeep/tests/",
-                "pion/station-host/host_connects/tests/",
-                "pion/station-host/host_devices/tests/",
-                "pion/station-host/host_mesh/integration/",
-                "pion/station-host/host_vault/tests/",
-                "pion/station-host/host_plugins/tests/",
-                "pion/station-host/tests/runtime/",
-                "pion/station-host/tests/streams/",
-                "pion/station-host/tests/hub_rig/",
-            )):
+            if p.startswith(UPKEEP_CONTRACTS):
                 out["host_upkeep"] = True
                 if p.endswith(".pion"):
                     out["host_unit"] = True
@@ -709,7 +739,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                     out[k] = True
             continue
 
-        if p.startswith("station/native/launcher/"):
+        if p.startswith(("station/native/launcher/", "pion/launcher/")):
             out["host_portable_x64"] = True
             out["host_token"] = True
             out["host_engines"] = True
@@ -776,7 +806,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
 
 WORKFLOW = ".github/workflows/pion-station-main.yml"
 MAIN_RUNS_LOOKED_AT = 5
-MAX_SKIP_REUSE_DEPTH = 16
+MAX_SKIP_REUSE_DEPTH = 48
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
@@ -817,6 +847,12 @@ MAIN_SOFT_CACHE_SEED_INPUTS = {
     )
     for k in MAIN_CACHE_GROUPS
 }
+# The token job downloads the host and builds only the client stdio bridge.
+MAIN_HARD_CACHE_SEED_INPUTS["host_token"] = (
+    "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+    "pion/client-core/pion.toml", "pion/base/pion.toml",
+)
+MAIN_SOFT_CACHE_SEED_INPUTS["host_token"] = ("pion/client-core/", "pion/base/")
 MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
     "pion/station-host/tests/e2e/", "pion/station-host/tests/steady/",
     "pion/station-main/scripts/", "pion/station/scripts/", "pion/station/docs/",
@@ -827,11 +863,27 @@ MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
 def _hard_cache_input(k: str, path: str) -> bool:
     if path in MAIN_HARD_CACHE_SEED_INPUTS[k] or path.startswith(".github/actions/pion-cas/"):
         return True
+    if k == "host_token":
+        return (path.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
+                and not path.startswith(CORE_E2E_NON_RUNTIME_PACKAGES) and path.endswith("/pion.lock"))
     # The station scope hashes the harness lockfiles, but excludes its sources and manifest.
     roots = ("pion/station-host/",) if k.startswith("host_") else (
         "pion/station/", "pion/station-main/", "pion/station-test-harness/",
     )
     return path.endswith("/pion.lock") and path.startswith(roots)
+
+
+def _soft_cache_input(k: str, path: str) -> bool:
+    if (not path.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k]) or path.startswith(MAIN_SOFT_CACHE_EXCLUDED_PREFIXES)
+            or is_test_source(path) or is_doc_only(path) or path.endswith(".md")):
+        return False
+    if k == "host_token":
+        return not path.startswith((*CORE_E2E_NON_RUNTIME_PACKAGES, "pion/client-core/test/"))
+    if re.match(r"pion/station-host/(?:[^/]+/)?tests/", path) and path.endswith((".ts", ".mjs", ".json", ".py", ".sh")):
+        return False
+    if k == "host_upkeep":
+        return not path.startswith("pion/station-host/host_main/")
+    return not path.startswith(UPKEEP_CONTRACTS)
 
 
 PLAN_STEP = "Plan pion-station-main jobs"
@@ -853,8 +905,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host_portable_x64": {"station-host-portable (linux-x64)": ()},
     "host_portable_arm64": {"station-host-portable (linux-arm64)": ()},
     "host_e2e": {
-        "station-host-e2e (faults-0)": (),
-        "station-host-e2e (faults-1)": (),
+        "station-host-e2e (faults)": (),
         "station-host-e2e (moves-0)": (),
         "station-host-e2e (moves-1)": (),
         "station-host-e2e (blackbox-0)": (),
@@ -968,7 +1019,72 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
     return True
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_requests = ContextVar("pion_plan_requests", default=None)
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
+    requests = _requests.get()
+    if requests is not None:
+        requests.append("jobs" if "/jobs?" in path else "commits" if "/git/commits/" in path else "runs")
     for attempt in range(2):
         left = deadline - time.monotonic()
         if left <= 1:
@@ -979,8 +1095,7 @@ def _gh(api: str, path: str, token: str, deadline: float) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
-                return json.load(r)
+            return _read_json(req, timeout=min(10.0, max(1.0, left)))
         except urllib.error.HTTPError as e:
             if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
                 raise
@@ -1073,6 +1188,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     ".github/actions/msvc/",
     ".github/actions/natives/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
     "pion/ui/",
@@ -1128,13 +1244,21 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
 # ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss (unknown new scripts still fail open).
 MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/agents-paths.ts",
+    "scripts/app-station.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",
+    "scripts/check-hub-inbox.sh",
+    "scripts/check-hub-routing.sh",
+    "scripts/check-listeners.ts",
     "scripts/ci-needs.py",
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
+    "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",
     "scripts/fonts.py",
@@ -1147,30 +1271,40 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/gate-rerun-check.test.mjs",
     "scripts/gen-pion-i18n.d.mts",
     "scripts/gen-usage-cache-pion.ts",
+    "scripts/git-history.test.mjs",
+    "scripts/git-sparse-expand.test.mjs",
     "scripts/github-ci-wait-test.sh",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
+    "scripts/lex.ts",
     "scripts/mac-feeds.sh",
+    "scripts/mac-natives-matrix.sh",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",
+    "scripts/mq-mac-station-pion.sh",
     "scripts/native-download-test.mjs",
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
+    "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-fetch-retry.sh",
+    "scripts/pion-fetch-retry.test.mjs",
+    "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",
     "scripts/pion-station-words.allow",
+    "scripts/pion-tui-words.allow",
+    "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan.sh",
-    "scripts/pq-identity-guard.ts",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
-    "scripts/pq-vault-guard.ts",
     "scripts/promote-web.py",
+    "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",
     "scripts/release-drop.ts",
     "scripts/release-included.test.ts",
@@ -1182,17 +1316,20 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/set-slack-tokens.py",
     "scripts/shapes.ts",
     "scripts/share-looks.ts",
-    "scripts/share-stripped-tests.mjs",
     "scripts/shared-words.allow",
     "scripts/side.sh",
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
+    "scripts/station-deltas.sh",
     "scripts/station-host-macos-cleanup.sh",
-    "scripts/station-pion-sync.ts",
+    "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
+    "scripts/test-sleeps.allow.json",
+    "scripts/test-sleeps.ts",
     "scripts/test_undone.py",
     "scripts/testflight-distribute-test.sh",
     "scripts/testflight-distribute.sh",
@@ -1200,15 +1337,19 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/testflight-products.sh",
     "scripts/testflight-tests-test.sh",
     "scripts/testflight-tests.sh",
+    "scripts/timers.ts",
     "scripts/tokens.ts",
     "scripts/tui-release.ts",
     "scripts/undone.py",
     "scripts/undone.sh",
     "scripts/undone_test.sh",
+    "scripts/wait-natives.sh",
     "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
+    "scripts/windows-checks.ts",
     "scripts/with-timeout-test.sh",
+    "scripts/workflow-guards.test.mjs",
 })
 
 # Client-only `shared/*.ts` files with zero references in station/pion-station (guarded by anti-drift test).
@@ -1383,8 +1524,74 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
     return out, why
 
 
-def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of, head: str,
-                 changed: dict[str, str], deadline: float, pr_passed_for_tree=None) -> dict[str, int]:
+JOB_BATCH_SIZE = 6
+
+
+class _JobReads:
+    """Only the planner consumes evidence. Workers fetch at most one window ahead."""
+
+    def __init__(self, pool, fetch, deadline):
+        self.pool = pool
+        self.fetch = fetch
+        self.deadline = deadline
+        self.ready = {}
+        self.pending = {}
+        self.waves = 0
+        self.begin()
+
+    def begin(self, deadline=None):
+        if deadline is not None:
+            self.deadline = deadline
+        # Unused reads must not make a later scan inherit a speculative failure.
+        for rid, future in self.pending.items():
+            if not future.cancel() and future.exception() is None:
+                self.ready[rid] = future.result()
+        self.pending.clear()
+        self.probed = False
+        self.hints = ()
+
+    def __call__(self, rid):
+        if rid in self.ready:
+            return self.ready[rid]
+        if rid not in self.pending:
+            # Do not open another window for an unpredicted read in this one.
+            if not self.probed or self.pending or not self.hints:
+                self.probed = True
+                self.ready[rid] = self.fetch(rid)
+                return self.ready[rid]
+            self.waves += 1
+            self.pending[rid] = self.pool.submit(self.fetch, rid)
+            # Hints are local only. Leave any error to the ordered scan at its
+            # original position, even if it never reaches that candidate.
+            try:
+                for other in self.hints:
+                    if time.monotonic() >= self.deadline:
+                        break
+                    if other not in self.ready and other not in self.pending:
+                        self.pending[other] = self.pool.submit(self.fetch, other)
+                        if len(self.pending) == JOB_BATCH_SIZE:
+                            break
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                pass
+        self.ready[rid] = self.pending.pop(rid).result()
+        return self.ready[rid]
+
+
+def _local_match(runs, tree):
+    # A missing tree in the listing might win before the next exact match.
+    # Never ask GitHub for a commit speculatively.
+    for r in runs:
+        listed = _listed_tree(r)
+        if listed is None:
+            return
+        if listed == tree:
+            if _local_tree(r["head_sha"]) == tree:
+                yield r["id"]
+            return
+
+
+def _reuse_skips(prior_chain, base: dict, jobs: list[dict], jobs_of, head: str,
+                 changed: set[str], deadline: float, eligible: list[tuple[str, set[str]]], pr_passed_for_tree=None, verified=()) -> dict[str, int]:
     if base["conclusion"] != "success" or base.get("run_attempt") != 1:
         return {}
     if not _plan_passed(jobs):
@@ -1398,58 +1605,118 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
         for k, pr_rid in pr_passed_for_tree(base_tree, pending).items():
             reused[k] = pr_rid
         pending -= set(reused)
-    cur = base
-    for prev in prior_chain:
-        if not pending or time.monotonic() >= deadline:
-            break
-        if prev["conclusion"] != "success" or prev.get("run_attempt") != 1:
-            break
-        start, end = str(prev.get("head_sha") or ""), str(cur.get("head_sha") or "")
-        if prev["id"] == cur["id"] or not re.fullmatch(r"[0-9a-f]{40}", start) or start in (end, head):
-            break
+    # Record only trees reached through clean, unchanged planned skips. A changed
+    # segment ends eligibility before its older endpoint, even after a revert.
+    if not pending:
+        return reused
+    eligible.append((base["head_sha"], pending.copy()))
+
+    jobs_of.begin()
+
+    @cache
+    def segment(start, end):
         try:
             _git("merge-base", "--is-ancestor", start, end)
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 1:
                 raise
-            # GitHub Actions can assign a lower run_number to a newer main commit (end < start < head).
-            # Skip such an out-of-order entry on linear main history while keeping fail-open for forks.
+            # A later commit can have a lower run number. Skip it only on linear main.
             _git("merge-base", "--is-ancestor", end, start)
             _git("merge-base", "--is-ancestor", start, head)
-            continue
-        seg_changed = _input_changes(_changes(start, end))
-        pending -= set(seg_changed)
-        if not pending or time.monotonic() >= deadline:
+            return None
+        return _input_changes(_changes(start, end))
+
+    def segments(page, cur):
+        for i, prev in enumerate(page):
+            if time.monotonic() >= deadline or prev["conclusion"] != "success" or prev.get("run_attempt") != 1:
+                return
+            start, end = str(prev.get("head_sha") or ""), str(cur.get("head_sha") or "")
+            if prev["id"] == cur["id"] or not re.fullmatch(r"[0-9a-f]{40}", start) or start in (end, head):
+                return
+            changed_here = segment(start, end)
+            yield i, prev, start, end, changed_here
+            if changed_here is not None:
+                cur = prev
+
+    def upcoming(page, index, current, groups):
+        if verified:
+            yield from _local_match(verified, _local_tree(current["head_sha"]))
+        for _, prev, start, _, changed_here in segments(page[index + 1:], current):
+            if changed_here is None:
+                continue
+            groups = groups.difference(changed_here)
+            if not groups:
+                break
+            yield prev["id"]
+            if verified:
+                yield from _local_match(verified, _local_tree(start))
+
+    cur = base
+    for page in prior_chain:
+        last = -1
+        for index, prev, start, end, seg_changed in segments(page, cur):
+            last = index
+            if seg_changed is None:
+                continue
+            # A push path filter can hide the queue commit that changed the input.
+            # Check intermediate trees back to (but never across) that change.
+            affected = pending.intersection(seg_changed)
+            if affected:
+                tail = end
+                between = _git("rev-list", "--first-parent", "-n", str(ANCESTOR_MG_DEPTH),
+                               f"{start}..{end}").decode().splitlines()
+                for sha in between[1:]:
+                    if time.monotonic() >= deadline:
+                        break
+                    affected.difference_update(_input_changes(_changes(sha, tail)))
+                    if not affected:
+                        break
+                    eligible.append((sha, affected.copy()))
+                    tail = sha
+            pending -= set(seg_changed)
+            if not pending or time.monotonic() >= deadline:
+                return reused
+            jobs_of.hints = upcoming(page, index, prev, pending)
+            earlier = jobs_of(prev["id"])
+            if time.monotonic() >= deadline or not _plan_passed(earlier):
+                return reused
+            ev = group_evidence(earlier)
+            still_pending: set[str] = set()
+            for k in pending:
+                if ev.get(k) is None and _exact_runs(k, earlier):
+                    reused[k] = prev["id"]
+                elif _planned_skip(k, earlier):
+                    still_pending.add(k)
+            if still_pending and pr_passed_for_tree is not None and time.monotonic() < deadline:
+                prev_tree = _git("rev-parse", f"{start}^{{tree}}").decode().strip()
+                for k, pr_rid in pr_passed_for_tree(prev_tree, still_pending).items():
+                    reused[k] = pr_rid
+                still_pending -= set(reused)
+            pending = still_pending
+            eligible.append((start, pending.copy()))
+            cur = prev
+            if not pending:
+                return reused
+        if last != len(page) - 1:
             break
-        earlier = jobs_of(prev["id"])
-        if time.monotonic() >= deadline or not _plan_passed(earlier):
-            break
-        ev = group_evidence(earlier)
-        still_pending: set[str] = set()
-        for k in pending:
-            if ev.get(k) is None and _exact_runs(k, earlier):
-                reused[k] = prev["id"]
-            elif _planned_skip(k, earlier):
-                still_pending.add(k)
-        if still_pending and pr_passed_for_tree is not None and time.monotonic() < deadline:
-            prev_tree = _git("rev-parse", f"{start}^{{tree}}").decode().strip()
-            for k, pr_rid in pr_passed_for_tree(prev_tree, still_pending).items():
-                reused[k] = pr_rid
-            still_pending -= set(reused)
-        pending = still_pending
-        cur = prev
     return reused
 
 
-def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log) -> list[dict]:
+def _verified_path(repo, event, size):
+    return (f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?event={event}"
+            f"&status=completed&per_page={size}")
+
+
+def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log, *, older=False, initial=None) -> list[dict]:
     """List recent completed attempt-1 same-repo merge_group (preferred) and pull_request runs."""
     out: list[dict] = []
-    for ev_name, limit in (("merge_group", MG_RUNS_LOOKED_AT), ("pull_request", PR_RUNS_LOOKED_AT)):
+    events = (("merge_group", 40),) if older else (("merge_group", MG_RUNS_LOOKED_AT), ("pull_request", PR_RUNS_LOOKED_AT))
+    for ev_name, limit in events:
         if time.monotonic() >= deadline:
             break
         try:
-            listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?event={ev_name}"
-                          f"&status=completed&per_page=25", token, deadline)
+            listing = (initial[ev_name].result() if initial else
+                       _gh(api, _verified_path(repo, ev_name, 50 if older else 25), token, deadline))
         except Exception as e:
             log(f"{ev_name} lookup skipped ({type(e).__name__}: {e})")
             continue
@@ -1468,6 +1735,29 @@ def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log) -
     return out
 
 
+def _listed_tree(run: dict) -> str | None:
+    # Use the run listing only to rule out unrelated trees. Every possible match
+    # still needs the commit lookup and the same job evidence as before.
+    commit = run.get("head_commit")
+    if not isinstance(commit, dict) or commit.get("id") != run["head_sha"]:
+        return None
+    tree = commit.get("tree_id")
+    return tree if isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40}", tree) else None
+
+
+def _local_tree(sha):
+    return _git("--no-lazy-fetch", "rev-parse", "--verify", f"{sha}^{{tree}}").decode().strip()
+
+
+def _commit_tree(api, repo, token, deadline, sha):
+    # Successful queue commits are often already in main's history.
+    try:
+        return _local_tree(sha)
+    except subprocess.CalledProcessError:
+        obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
+        return (obj.get("tree") or {}).get("sha")
+
+
 def _make_verified_matcher(api: str, repo: str, token: str, verified_cands: list[dict], jobs_of, deadline: float, log):
     tree_cache: dict[str, str | None] = {}
     jobs_cache: dict[int, tuple[list[dict], dict[str, str | None]] | None] = {}
@@ -1476,12 +1766,13 @@ def _make_verified_matcher(api: str, repo: str, token: str, verified_cands: list
         for r in verified_cands:
             if time.monotonic() >= deadline:
                 break
+            if _listed_tree(r) not in (None, target_tree):
+                continue
             sha = r["head_sha"]
             ev_name = r.get("event") or "verified"
             if sha not in tree_cache:
                 try:
-                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
-                    tree_cache[sha] = (commit_obj.get("tree") or {}).get("sha")
+                    tree_cache[sha] = _commit_tree(api, repo, token, deadline, sha)
                 except Exception as e:
                     log(f"{ev_name} commit {sha[:12]} lookup skipped ({type(e).__name__}: {e})")
                     tree_cache[sha] = None
@@ -1542,16 +1833,23 @@ def _fresh_main_cache_groups(
     except Exception as e:
         log(f"main CAS freshness check skipped ({type(e).__name__}: {e})")
         return fresh
-    for r in cands:
+    def writers():
+        for r in cands:
+            attempt = r.get("run_attempt")
+            if type(attempt) is not int or attempt < 1:
+                break
+            # A late rerun must not renew either freshness window.
+            age = _run_age_seconds(r if attempt == 1 else {"created_at": r.get("created_at")}, now_epoch)
+            if age is None or age > MAIN_CACHE_MAX_AGE_S:
+                break
+            yield r, age
+
+    jobs_of.begin(deadline)
+    candidates = list(writers())
+    for i, (r, age) in enumerate(candidates):
         if not remaining or time.monotonic() >= deadline:
             break
-        age = _run_age_seconds(r, now_epoch)
-        if age is None:
-            continue
-        if age > MAIN_CACHE_MAX_AGE_S:
-            break
-        if r.get("run_attempt") != 1:
-            continue
+        jobs_of.hints = (x["id"] for x, _ in candidates[i + 1:])
         try:
             r_jobs = jobs_of(r["id"])
         except Exception as e:
@@ -1559,6 +1857,10 @@ def _fresh_main_cache_groups(
             break
         ev = group_evidence(r_jobs)
         passed = {k for k in remaining if ev.get(k) is None and _exact_runs(k, r_jobs)}
+        plan = [j for j in r_jobs if j.get("name") == "pion-main-unit"]
+        plan_clean = _job_problem(plan, "pion-main-unit", (PLAN_STEP,)) is None
+        # Only an intentional skip lets us look behind this run for a writer.
+        remaining = {k for k in remaining if k in passed or (plan_clean and _planned_skip(k, r_jobs))}
         if not passed:
             continue
         # Runs are newest first. An older pass cannot override this cache writer.
@@ -1581,10 +1883,7 @@ def _fresh_main_cache_groups(
             if hard:
                 log(f"{k}: refreshing main CAS cache (hard cache input {hard!r} changed since main run {rid})")
                 continue
-            soft = next((p for p in paths if p.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
-                         and not p.startswith(MAIN_SOFT_CACHE_EXCLUDED_PREFIXES)
-                         and not (p.startswith("pion/station-host/tests/") and p.endswith((".ts", ".mjs", ".json")))
-                         and not is_test_source(p) and not is_doc_only(p) and not p.endswith(".md")), None)
+            soft = next((p for p in paths if _soft_cache_input(k, p)), None)
             if soft:
                 reason = f"shared source {soft!r} changed since main run {rid} {int(age)}s ago"
                 if age > SOFT_CACHE_MAX_AGE_S:
@@ -1595,8 +1894,41 @@ def _fresh_main_cache_groups(
     return fresh
 
 
+@_github_session()
 def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
-    deadline = time.monotonic() + MAIN_DEADLINE_S
+    started = time.monotonic()
+    connections = []
+    requests = []
+    reset = _requests.set(requests)
+
+    def connect():
+        _requests.set(requests)
+        if not urllib.request.getproxies().get("https"):
+            conn = http.client.HTTPSConnection("api.github.com")
+            connections.append(conn)
+            _connection.set(conn)
+
+    try:
+        with ThreadPoolExecutor(max_workers=JOB_BATCH_SIZE, initializer=connect) as pool:
+            return _main_plan(log, now_epoch, started, pool)
+    finally:
+        _requests.reset(reset)
+        for conn in connections:
+            conn.close()
+        log(f"plan elapsed={time.monotonic() - started:.3f}s logical GETs: "
+            f"runs={requests.count('runs')} jobs={requests.count('jobs')} commits={requests.count('commits')}")
+
+
+def _main_plan(log, now_epoch, started, pool):
+    deadline = started + MAIN_DEADLINE_S
+    last = started
+
+    def mark(stage):
+        nonlocal last
+        now = time.monotonic()
+        log(f"plan {stage}={now - last:.3f}s cumulative job batches={jobs_of.waves}")
+        last = now
+
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
     all_true = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
@@ -1613,23 +1945,91 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
     paths_by_sha: dict[str, list[str]] = {head: []}
-    jobs_cache: dict[int, list[dict]] = {}
 
-    def jobs_of(rid: int) -> list[dict]:
-        if rid not in jobs_cache:
-            got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
-            jobs = got.get("jobs")
-            if not isinstance(jobs, list) or got.get("total_count") != len(jobs):
-                raise ValueError(f"run {rid}: its jobs are not listed whole")
-            jobs_cache[rid] = jobs
-        return jobs_cache[rid]
+    def fetch_jobs(rid):
+        got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
+        jobs = got.get("jobs")
+        if not isinstance(jobs, list) or got.get("total_count") != len(jobs):
+            raise ValueError(f"run {rid}: its jobs are not listed whole")
+        return jobs
 
-    verified_cands = _list_verified_runs(api, repo, token, deadline, log)
+    jobs_of = _JobReads(pool, fetch_jobs, deadline)
+    push_path = (f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
+                 "&exclude_pull_requests=true&per_page=25")
+    initial = {ev: pool.submit(_gh, api, _verified_path(repo, ev, 25), token, deadline)
+               for ev in ("merge_group", "pull_request")}
+    push = pool.submit(_gh, api, push_path, token, deadline)
+    verified_cands = _list_verified_runs(api, repo, token, deadline, log, initial=initial)
+    mark("listings")
     verified_ids = {r["id"] for r in verified_cands}
     verified_event_by_id = {r["id"]: r.get("event") or "verified" for r in verified_cands}
     find_verified_for_tree, verified_passed_for_tree = _make_verified_matcher(
         api, repo, token, verified_cands, jobs_of, deadline, log,
     )
+
+    def older_passes(unresolved):
+        # Widen the window only after exhausting local evidence. Leave time for CAS checks.
+        if sum(r["event"] == "merge_group" for r in verified_cands) < MG_RUNS_LOOKED_AT:
+            return {}
+        cutoff = deadline - 8
+        extra = [r for r in _list_verified_runs(api, repo, token, cutoff, log, older=True)
+                 if r["id"] not in verified_ids and r["run_number"] < run_number]
+        if not extra:
+            return {}
+        targets = {}
+        for sha, groups in unresolved:
+            tree = _git("rev-parse", f"{sha}^{{tree}}").decode().strip()
+            targets.setdefault(tree, set()).update(groups)
+        remaining = set().union(*targets.values())
+        found = {}
+
+        def older_ids(rest):
+            for candidate in rest:
+                tree = _listed_tree(candidate)
+                if tree is None:
+                    break
+                if targets.get(tree, set()) & remaining and _local_tree(candidate["head_sha"]) == tree:
+                    yield candidate["id"]
+
+        jobs_of.begin(cutoff)
+        for i, r in enumerate(extra):
+            if not remaining or time.monotonic() >= cutoff:
+                break
+            listed = _listed_tree(r)
+            if listed is not None and listed not in targets:
+                continue
+            try:
+                tree = _commit_tree(api, repo, token, cutoff, r["head_sha"])
+                needed = targets.get(tree, set()) & remaining
+                if not needed:
+                    continue
+                jobs_of.hints = older_ids(extra[i + 1:])
+                jobs = jobs_of(r["id"])
+                if not _plan_passed(jobs):
+                    continue
+                evidence = group_evidence(jobs)
+                for k in needed:
+                    if evidence.get(k) is None and _exact_runs(k, jobs):
+                        found[k] = r["id"]
+                        remaining.remove(k)
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                log(f"older merge_group run {r['id']} unavailable ({e})")
+                break
+        return found
+
+    def prior_runs(chain):
+        yield chain
+        if len(raw_runs) != 25 or time.monotonic() >= deadline - 8:
+            return
+        # Require an uninterrupted page boundary even if new pushes shifted the list.
+        page = _gh(api, push_path + "&page=2", token, deadline)
+        more = page.get("workflow_runs") or []
+        if not more or more[0]["run_number"] >= raw_runs[-1]["run_number"]:
+            return
+        extended, _, _, prior = choose_baseline(raw_runs + more, jobs_of, repo, run_id, run_number)
+        if extended == base and prior[:len(chain)] == chain:
+            yield prior[len(chain):]
+
     verified_run, verified_jobs, verified_ev = find_verified_for_tree(head_tree)
     verified_passed: set[str] = set()
     if verified_run is not None:
@@ -1637,6 +2037,11 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         log(f"{v_event} tree match: run {verified_run['id']} (#{verified_run['run_number']}) at tree {head_tree[:12]}")
         verified_passed = {g for g in ALL_BOOL_KEYS if verified_ev.get(g) is None and _exact_runs(g, verified_jobs)}
 
+    guards_verified = _job_problem(
+        [j for j in verified_jobs if j.get("name") == "launcher-guards-and-harness"],
+        "launcher-guards-and-harness", (HARNESS_RUN_STEP,),
+    ) is None
+    guards = not guards_verified
     tree_reused: set[str] = set()
     if verified_run is not None and verified_passed == set(ALL_BOOL_KEYS):
         v_event = verified_run["event"]
@@ -1644,23 +2049,23 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         why = {k: f"passed in {v_event} run {verified_run['id']} at same tree {head_tree[:12]}" for k in ALL_BOOL_KEYS}
         tree_reused = set(ALL_BOOL_KEYS)
         try:
-            listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
-                          f"&exclude_pull_requests=true&per_page=25", token, deadline)
+            listing = push.result()
             raw_runs = listing.get("workflow_runs") or []
         except Exception as e:
             log(f"main push runs lookup skipped after verified full pass ({type(e).__name__}: {e}); refreshing main CAS cache groups only")
             raw_runs = []
     else:
-        listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
-                      f"&exclude_pull_requests=true&per_page=25", token, deadline)
+        listing = push.result()
         raw_runs = listing.get("workflow_runs") or []
         base, api_jobs, passed, prior_chain = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
+        mark("head and baseline")
         for x in passed:
             log(f"passed over {x}")
 
         out = {k: True for k in ALL_BOOL_KEYS}
         why = {k: "no earlier run of main given its jobs" for k in ALL_BOOL_KEYS}
         valid_base = False
+        eligible = []
         if base is not None:
             sha = str(base.get("head_sha") or "")
             log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
@@ -1677,6 +2082,8 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                     valid_base = False
             if valid_base:
                 paths = paths_by_sha[sha] = _changes(sha, "HEAD")
+                if base.get("conclusion") == "success" and base.get("run_attempt") == 1 and _plan_passed(api_jobs):
+                    guards = guards and any(LAUNCHER_INPUT.match(p) for p in paths)
                 log(f"{len(paths)} files changed since the baseline")
                 if base.get("run_attempt") != 1:
                     evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_BOOL_KEYS}
@@ -1687,8 +2094,9 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                 if prior_chain or (verified_cands and not passed):
                     try:
                         reused = _reuse_skips(
-                            prior_chain, base, api_jobs, jobs_of, head, changed, deadline,
-                            pr_passed_for_tree=verified_passed_for_tree if verified_cands else None,
+                            prior_runs(prior_chain), base, api_jobs, jobs_of, head,
+                            changed.keys() | verified_passed, deadline, eligible,
+                            pr_passed_for_tree=verified_passed_for_tree if verified_cands else None, verified=verified_cands,
                         )
                         for k, passed_rid in reused.items():
                             out[k] = False
@@ -1696,10 +2104,12 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                             if passed_rid in verified_ids:
                                 tree_reused.add(k)
                     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+                        eligible.clear()
                         log(f"cannot verify earlier runs ({e}), using the baseline alone")
         else:
             log("no earlier run of main given its jobs: fallback to all for groups without merge_group/PR evidence")
 
+        mark("reuse")
         head_disqualified: set[str] = set()
         if verified_run is not None:
             v_event = verified_run["event"]
@@ -1716,9 +2126,13 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         remaining = {k for k in ALL_BOOL_KEYS if out[k] and k not in head_disqualified}
         if remaining and verified_cands and time.monotonic() < deadline:
             anc_changed_cache: dict[str, dict[str, str]] = {}
-            for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
+            jobs_of.begin()
+            ancestors = _first_parent_ancestors(ANCESTOR_MG_DEPTH)
+            for i, (anc_sha, anc_tree) in enumerate(ancestors):
                 if not remaining or time.monotonic() >= deadline:
                     break
+                jobs_of.hints = (rid for _, tree in ancestors[i + 1:]
+                                 for rid in _local_match(verified_cands, tree))
                 anc_passed = verified_passed_for_tree(anc_tree, remaining)
                 if not anc_passed:
                     continue
@@ -1740,7 +2154,18 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                         )
                         tree_reused.add(k)
                         remaining.discard(k)
+                        if k == "test_harness" and not any(LAUNCHER_INPUT.match(p) for p in paths_by_sha[anc_sha]):
+                            guards = False
 
+        mark("ancestors")
+        unresolved = [(sha, groups & remaining) for sha, groups in eligible if groups & remaining]
+        if unresolved:
+            for k, rid in older_passes(unresolved).items():
+                out[k] = False
+                why[k] = f"passed in older merge_group run {rid}, unchanged across planned skips"
+                tree_reused.add(k)
+
+    mark("older" if verified_passed != set(ALL_BOOL_KEYS) else "verified head")
     out["host_linux_bin_cache"] = False
     why["host_linux_bin_cache"] = "not needed"
 
@@ -1770,6 +2195,8 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         elif "host_linux_bin" in fresh:
             why["host_linux_bin_cache"] = "station-host-linux-bin CAS cache is fresh on main"
 
+    mark("cache")
+    out["launcher_guards"] = out["test_harness"] or guards
     for k in ALL_BOOL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
     log(f"host_linux_bin_cache: {'run' if out['host_linux_bin_cache'] else 'skip'} ({why['host_linux_bin_cache']})")
@@ -1856,6 +2283,7 @@ def _emit_result(res: dict[str, bool]) -> None:
     for k in ALL_BOOL_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
     print(f"host_linux_bin_cache={'true' if res.get('host_linux_bin_cache') else 'false'}")
+    print(f"launcher_guards={'true' if res.get('launcher_guards', res['test_harness']) else 'false'}")
     print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
 
 
@@ -1892,6 +2320,7 @@ def main(argv: list[str] | None = None) -> int:
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
     res = plan_paths(paths, force_all=args.all, pr=args.pr)
+    res["launcher_guards"] = args.all or res["test_harness"] or any(LAUNCHER_INPUT.match(p) for p in paths)
     _emit_result(res)
     return 0
 

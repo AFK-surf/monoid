@@ -16,12 +16,14 @@ import {
   ReaderTelemetry,
   classifyProgram,
   cpuMsOf,
+  createTelemetryFlusher,
   programsByEngineMode,
   readerTelemetry,
 } from "../src/read/reader-telemetry.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
 import { measureRoom, measured } from "../src/sessions/footprint.ts";
 import { MinuteReader } from "../src/usage/minute-reader.ts";
+import { readerSkip } from "./prereq.ts";
 
 const KiB = 1024;
 const MiB = 1024 * 1024;
@@ -804,7 +806,7 @@ test("cpuMsOf takes only a finite, non-negative number", () => {
 const readerForCpu = pionBinary();
 test(
   "the real footprint builder says a finite cpuMs on the wire, summed into cpuMsTotal and never in the Room",
-  { skip: readerForCpu === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false },
+  { skip: readerSkip(readerForCpu, "stillfail-pion is not built here (pion/station/scripts/build.sh)") },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "cpu-ms-"));
     try {
@@ -834,3 +836,57 @@ test(
     }
   },
 );
+
+test("createTelemetryFlusher says each tick's window, the partial tail at stop once, and nothing from a tick settling after stop", async () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  let nowMs = 0;
+  const said: { windowSec: number; ops: number; cpuMsTotal?: number }[] = [];
+  const flusher = createTelemetryFlusher(t, (s) => said.push(s), () => nowMs);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // ① a periodic tick says the full window after its sample settles
+    t.recordCall("pion", "footprint", 3, true, 1.2);
+    nowMs = 600_000;
+    let sampled = 0;
+    flusher.onTick(async () => { sampled++; });
+    assert.equal(said.length, 0, "nothing is said before the sample settles");
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sampled, 1);
+    assert.deepEqual(said.map((s) => [s.windowSec, s.ops, s.cpuMsTotal]), [[600, 1, 1]]);
+
+    // ⑤ a rejected sample still says the window and leaves no unhandled rejection
+    t.recordCall("pion", "footprint", 3, true);
+    nowMs = 1_200_000;
+    flusher.onTick(() => Promise.reject(new Error("no process table")));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(said.map((s) => s.windowSec), [600, 600]);
+
+    // ③ a tick whose sample is still pending when stop says the tail says nothing more
+    t.recordCall("pion", "footprint", 3, true, 2.6);
+    t.recordCall("pion", "footprint", 3, false, 0.4);
+    nowMs = 1_500_000;
+    let settle!: () => void;
+    flusher.onTick(() => new Promise<void>((r) => { settle = r; }));
+    // ② stop says the partial window at once, with its own length and counts
+    flusher.stop();
+    assert.deepEqual(said.slice(2).map((s) => [s.windowSec, s.ops, s.cpuMsTotal]), [[300, 2, 3]]);
+    // ④ stop again says nothing
+    t.recordCall("pion", "footprint", 3, true);
+    flusher.stop();
+    settle();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(said.length, 3, "neither a second stop nor the late tick says anything");
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("createTelemetryFlusher stop with no active bucket says nothing", () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  const said: unknown[] = [];
+  createTelemetryFlusher(t, (s) => said.push(s), () => 60_000).stop();
+  assert.deepEqual(said, []);
+});

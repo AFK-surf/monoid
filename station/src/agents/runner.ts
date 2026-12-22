@@ -16,6 +16,7 @@ import { platform } from "../platform/index.ts";
 import { runnerBinary, runnerBinarySoon } from "../platform/processes.ts";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
+import { wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { agentScopes, dropMarker, markerMissing } from "../jobs/agent-scope.ts";
 
 export type RunnerInfo = {
@@ -72,6 +73,10 @@ export async function startRunner(data: string, id: string, program: string, arg
   // Looked for as the runner would (its PATH is `env`'s): one not there is told apart from a runner that failed.
   env = await withShellCommand(program, env);
   if (!/[\\/]/.test(program) && (await platform.findCommandSoon(program, env)) === null) return Promise.reject(new CommandMissing(program));
+  const cgroup = wrapCgroupSpawn(program, args, env);
+  program = cgroup.program;
+  args = cgroup.args;
+  env = cgroup.env;
   const binary = await runnerBinarySoon();
   // Lower than the station (ops/nice.ts), the runtime it starts and what that starts too.
   const [command, given] = niced(binary, ["--dir", dir, "--id", id, "--cwd", cwd, ...(pty ? ["--pty", `${pty.cols}x${pty.rows}`] : []), "--", program, ...args]);

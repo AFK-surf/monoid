@@ -211,6 +211,7 @@ fn MeshStationTransport::dial_attempt_k(
             done(effect::Exit::Interrupted)
             return
           }
+          self.watch_station_removed(link)
           link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
             match aex {
               effect::Exit::Interrupted => {
@@ -257,6 +258,37 @@ fn MeshStationTransport::dial_attempt_k(
     off=self.off,
     said=said,
   )
+}
+
+/// Watch a link once so a remote `station_removed` close (for example after a station switches to tasks-only)
+/// notifies the runtime even if `admitted_k` fails before admission or `/v1/events` missed the roster update.
+fn MeshStationTransport::watch_station_removed(self : MeshStationTransport, link : mesh::Link) -> Unit {
+  let cb = match self.config.on_station_removed {
+    Some(cb) => cb
+    None => return
+  }
+  if self.removed_watch_uid == link.uid {
+    return
+  }
+  self.removed_watch_uid = link.uid
+  let _ = self.sh.rt.fork_quiet_named("station-removed:" + self.config.peer_id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.closed_k(fn(ex : effect::Exit[mesh::Closed]) -> Unit {
+      if self.closed {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      match ex {
+        effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+        effect::Exit::Succeeded(closed) => {
+          if closed.kind == "application" && closed.reason == "station_removed" {
+            cb()
+          }
+          fk(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Failed(_) => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
 }
 
 /// What a dial presents for this device on mesh `m`: the member credential and the lock it carries, the credential

@@ -42,6 +42,37 @@ let STATS_AGE_CANDIDATES_SCOPED : String = "SELECT s.rowid AS id, lower(hex(CAST
 " AND a.station IN (SELECT value FROM json_each(?2)) AND a.day >= ?1" +
 " ) AND s.removed = 0 ORDER BY s.rowid"
 
+let STATS_ALL_ACTIVE : String = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid"
+
+// The candidates' statements with each row's age beside it (`stats_age_candidates_sql`).
+let STATS_AGE_OF_ROW : String = ", CASE WHEN a.kind IN (1, 4) AND a.station IS NOT NULL THEN 1 ELSE 0 END AS has_age, COALESCE(a.day, '') AS age_day, COALESCE(a.station, '') AS age_station" +
+" FROM stats_index s LEFT JOIN comma_stats_age a ON a.id = s.rowid AND a.generation = " + AGE_GENERATION_SQL
+
+let STATS_ALL_ACTIVE_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.removed = 0 ORDER BY s.rowid"
+
+let STATS_AGE_CANDIDATES_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.rowid IN (" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (0, 3)" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4) AND a2.day >= ?1" +
+" ) AND s.removed = 0 ORDER BY s.rowid"
+
+let STATS_AGE_CANDIDATES_SCOPED_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.rowid IN (" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (0, 3)" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_station" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4) AND a2.station IS NULL" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_station" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4)" +
+" AND a2.station IN (SELECT value FROM json_each(?2)) AND a2.day >= ?1" +
+" ) AND s.removed = 0 ORDER BY s.rowid"
+
 fn age_json_i64(v : base_codec::Json) -> Option[Int64] {
   match v {
     base_codec::Json::Num(d, repr) => {
@@ -132,9 +163,8 @@ fn stats_age_is_installed(db : sql_db::Db) -> Result[Bool, String] {
 }
 
 fn stats_age_has_scope(db : sql_db::Db) -> Result[Bool, String] {
-  if !ix(db.has_schema("index", "comma_stats_age_station"))? { return Ok(false) }
-  if !ix(db.has_schema("table", "comma_stats_age_station_gen"))? { return Ok(false) }
-  ix(db.has_schema("trigger", "comma_stats_age_dirty_station"))
+  let got = ix(db.has_schemas([("index", "comma_stats_age_station"), ("table", "comma_stats_age_station_gen"), ("trigger", "comma_stats_age_dirty_station")]))?
+  Ok(got[0] && got[1] && got[2])
 }
 
 fn install_stats_age(db : sql_db::Db) -> Result[Unit, String] {
@@ -344,7 +374,27 @@ fn stats_age_probe(db : sql_db::Db, day : String, names : Array[String], large :
   Ok(ix(db.first(sql, args))?.is_some())
 }
 
-fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[Array[(Int64, String, String)], String] {
+// The statement (and its parameters) reading the active rows a usage build may tombstone, chosen by what
+// `comma_stats_age` holds before any of the build's writes: id, key hex and body, in rowid order.
+fn stats_age_candidates_query(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[(String, Array[base_codec::Json]), String] {
+  let (which, params) = stats_age_candidates_choice(db, from_day, stations)?
+  Ok((stats_age_candidates_sql(which, false), params))
+}
+
+// Statement `which` of `stats_age_candidates_choice`; `with_age`: its rows each with the age the age index files it
+// under (`has_age` 1, `age_day`, `age_station` for `STATS_AGE_STRING` or `STATS_AGE_LARGE_STRING` with its station
+// known; else 0), joined by its rowid, as a usage build keeps them as its scope (`TableWriteCache::load_scope`).
+fn stats_age_candidates_sql(which : Int, with_age : Bool) -> String {
+  if with_age {
+    if which == 0 { STATS_ALL_ACTIVE_WITH_AGE } else if which == 1 { STATS_AGE_CANDIDATES_WITH_AGE } else { STATS_AGE_CANDIDATES_SCOPED_WITH_AGE }
+  } else {
+    if which == 0 { STATS_ALL_ACTIVE } else if which == 1 { STATS_AGE_CANDIDATES } else { STATS_AGE_CANDIDATES_SCOPED }
+  }
+}
+
+// Which statement reads a usage build's candidates (0: every active row; 1: `STATS_AGE_CANDIDATES`; 2: its scoped
+// form), and its parameters.
+fn stats_age_candidates_choice(db : sql_db::Db, from_day : String, stations : Option[Array[String]]) -> Result[(Int, Array[base_codec::Json]), String] {
   let day = stats_age_day_key(from_day)
   let selected = stats_age_scope(stations)
   let omitted = match selected {
@@ -362,22 +412,36 @@ fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Ar
       }
     }
   }
-  let out : Array[(Int64, String, String)] = []
-  let take = fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.i64(0, 0L), cur.str(1), cur.str(2))) }
   if !omitted {
-    ix(db.each_row("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", [], take))?
-  } else {
-    match selected {
-      None => ix(db.each_row(STATS_AGE_CANDIDATES, [base_codec::json_str(day)], take))?
-      Some(names) => {
-        let items : Array[base_codec::Json] = []
-        for name in names { items.push(base_codec::json_str(name)) }
-        let encoded = base_codec::json_stringify(base_codec::json_arr(items))
-        ix(db.each_row(STATS_AGE_CANDIDATES_SCOPED, [base_codec::json_str(day), base_codec::json_str(encoded)], take))?
-      }
+    return Ok((0, []))
+  }
+  match selected {
+    None => Ok((1, [base_codec::json_str(day)]))
+    Some(names) => {
+      let items : Array[base_codec::Json] = []
+      for name in names { items.push(base_codec::json_str(name)) }
+      let encoded = base_codec::json_stringify(base_codec::json_arr(items))
+      Ok((2, [base_codec::json_str(day), base_codec::json_str(encoded)]))
     }
   }
+}
+
+fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[Array[(Int64, String, String)], String] {
+  let (sql, params) = stats_age_candidates_query(db, from_day, stations=stations)?
+  let out : Array[(Int64, String, String)] = []
+  ix(db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.i64(0, 0L), cur.str(1), cur.str(2))) }))?
   Ok(out)
+}
+
+// `stats_age_candidates` as `RevIndex::write` streams it: the statement chosen now, its rows read once the given rows
+// are written, a row's body only for a key not given. Rows the build did not give are the same either way (its writes
+// change only its own keys' rows and age marks), so the rows looked at and their order are those read before the
+// writes.
+fn stats_age_each_candidate(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[((String, () -> String) -> Unit) -> Result[Unit, String], String] {
+  let (sql, params) = stats_age_candidates_query(db, from_day, stations=stations)?
+  Ok(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
+    ix(db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { look(cur.str(1), fn() -> String { cur.str(2) }) }))
+  })
 }
 
 fn is_busy_err_msg(msg : String) -> Bool {
@@ -426,8 +490,10 @@ fn stats_row_day_ge(row : base_codec::Json, from_day : String) -> Result[Bool, S
 // Bounded preparation + fair application (`CommaStats.#applyBuild` in `station/src/comma/stats.ts`):
 // prepares `comma_stats_age` in bounded steps, tracks `PRAGMA data_version` so a steady older writer
 // cannot starve a build (`ACTIVE_REPAIR_TURNS`), retries SQLITE_BUSY/LOCKED with backoff, checks
-// `valid()` before applying, and uses `stats_age_candidates` inside the write transaction. `usage_scope`: the stations
+// `valid()` before applying, and streams `stats_age_each_candidate` inside the write transaction. `usage_scope`: the stations
 // whose usage was read when not every station's was (stats.ts `spentBy`): a usage row of another is kept.
+// `write_cache`: what the builder's kept connection keeps of the index between builds (comma_index_write_cache.pion),
+// taken only while it stands and changed only by a transaction that commits.
 fn comma_prepare_and_apply_stats(
   idb : sql_db::Db,
   stats : RevIndex,
@@ -442,51 +508,79 @@ fn comma_prepare_and_apply_stats(
   sleep_retry : (Int64) -> Unit,
   task_drop : Option[CommaTaskDrop] = None,
   usage_scope : Option[Array[String]] = None,
+  write_cache : Option[IndexDbWriteCache] = None,
 ) -> Result[Option[(Int, Int)], String] {
   let read_ok = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
   let usage_read = fn(row : base_codec::Json) -> Bool { match usage_scope { None => read_ok(row); Some(sc) => sc.contains(field(row, "station")) } }
   // (a build of some stations: what `task_drop` says goes, stats.ts `#goneOf`; else every chat of a station read not given)
   let task_gone = match task_drop { Some(d) => d.drop; None => read_ok }
+  // (`task_gone` told by a row's station alone, where that settles it)
+  let task_station_decision = match task_drop {
+    Some(d) => d.station_decision
+    None => fn(at : String, _hex : String, _task_eq_key : Bool) -> Option[Bool] { Some(!unread.contains(at)) }
+  }
   let mut installed = false
   let mut retry_ms : Int64 = 25L
   let mut version : Option[Int64] = None
   let mut active_turns = 0
   while valid() {
     let apply_once = fn(use_age : Bool, dirty_limit : Option[Int]) -> Result[Option[(Int, Int)], String] {
-      idb.tx_err(fn(t : sql_db::Db) -> Result[Option[(Int, Int)], String] {
+      // (the file as the transaction read it, for the cache once it committed)
+      let mut seen : Option[(Int64, Int64, Int64, Int64)] = None
+      let res = idb.tx_err(fn(t : sql_db::Db) -> Result[Option[(Int, Int)], String] {
         if !valid() {
           return Ok(None)
         }
         if use_age && !stats_age_ready(t, max_dirty=dirty_limit)? {
           return Ok(None)
         }
-        let sc = if usage {
-          let cands : Option[Array[(String, String)]] = if use_age {
-            let raw = stats_age_candidates(t, from_day, stations=usage_scope)?
-            let pairs : Array[(String, String)] = []
-            for item in raw {
-              pairs.push((item.1, item.2))
-            }
-            Some(pairs)
-          } else {
-            None
+        let cache = match write_cache {
+          Some(c) => {
+            let dv = ix(t.data_version())?
+            let sv = stats_age_schema_version(t)?
+            let s_rev = stats.rev()
+            let t_rev = tasks.rev()
+            c.begin(dv, sv, t.total_changes(), s_rev, t_rev)
+            seen = Some((dv, sv, s_rev, t_rev))
+            Some(c)
           }
+          None => None
+        }
+        let sc = if usage {
+          let (walk, each) = if use_age {
+            match cache {
+              Some(c) => stats_scope_each(t, stats, c.stats, from_day, usage_scope, unread)?
+              None => (None, Some(stats_age_each_candidate(t, from_day, stations=usage_scope)?))
+            }
+          } else { (None, None) }
           stats.write(
             stats_rows,
             fn(_row : base_codec::Json) -> Bool { false },
-            candidates=cands,
+            each_candidate=each,
+            scope_candidates=walk,
             drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] {
               let ge = stats_row_day_ge(row, from_day)?
               Ok(ge && usage_read(row))
             }),
+            cache=match cache { Some(c) => Some(c.stats); None => None },
           )?
         } else {
-          stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false)?
+          stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false, cache=match cache { Some(c) => Some(c.stats); None => None })?
         }
         let gone = match task_drop { Some(d) => d.candidates(t)?; None => None }
-        let tc = tasks.write(task_rows, task_gone, candidates=gone)?
+        // (every active Task row looked at: kept as the one scope of the tasks' cache)
+        let walk_task = match (cache, gone) {
+          (Some(c), None) => task_scope_each(t, tasks, c.tasks, task_station_decision)?
+          _ => None
+        }
+        let tc = tasks.write(task_rows, task_gone, candidates=gone, scope_candidates=walk_task, cache=match cache { Some(c) => Some(c.tasks); None => None })?
         Ok(Some((sc, tc)))
       }, index_db_err)
+      match (res, write_cache, seen) {
+        (Ok(Some((sc, tc))), Some(c), Some((dv, sv, s_rev, t_rev))) => c.commit(dv, sv, idb.total_changes(), s_rev + sc.to_int64(), t_rev + tc.to_int64())
+        _ => ()
+      }
+      res
     }
     let step_res : Result[Option[(Int, Int)], String] = if !usage {
       apply_once(false, Some(0))
@@ -504,7 +598,13 @@ fn comma_prepare_and_apply_stats(
         None => {
           let ready_res : Result[Bool, String] = match stats_age_ready(idb, max_dirty=Some(0)) {
             Ok(true) => Ok(true)
-            Ok(false) => match stats_age_step(idb, limit=64) { Ok((_, d)) => Ok(d); Err(e) => Err(e) }
+            Ok(false) => {
+              // (a step writes the age index alone: the cache stands across it)
+              let tc0 = idb.total_changes()
+              let stepped = stats_age_step(idb, limit=64)
+              match write_cache { Some(c) => c.note_sanctioned(idb.total_changes() - tc0); None => () }
+              match stepped { Ok((_, d)) => Ok(d); Err(e) => Err(e) }
+            }
             Err(e) => Err(e)
           }
           match ready_res {
@@ -556,6 +656,86 @@ fn comma_prepare_and_apply_stats(
         retry_ms = if doubled > 2000L { 2000L } else { doubled }
       }
     }
+  }
+  Ok(None)
+}
+
+// The rows a usage build of `from_day` and `usage_scope` looks at for tombstones: `cache`'s walk of its own scope or of
+// one holding it (`covering_scope`), passing over unread each row whose kept age says it is no build's to look at (a
+// day before `from_day`, a station not of `usage_scope`, or, of every station, one `unread`: its body would be kept
+// as it is); else read once now, before any write (each body's digest kept, so the rows given are compared with them, never
+// asked; the rows kept as its scope when they fit), or, more than fit, streamed after the writes as
+// `stats_age_each_candidate` does (the second).
+fn stats_scope_each(
+  t : sql_db::Db,
+  stats : RevIndex,
+  cache : TableWriteCache,
+  from_day : String,
+  usage_scope : Option[Array[String]],
+  unread : Array[String],
+) -> Result[(Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], Option[((String, () -> String) -> Unit) -> Result[Unit, String]]), String] {
+  let selected = stats_age_scope(usage_scope)
+  let key = index_scope_key(from_day, selected)
+  let day_key = stats_age_day_key(from_day)
+  // (as the age index's statements choose, `stats_age_candidates_query`, and as `look` would keep it)
+  let skip = fn(day : String, station : String) -> Bool {
+    if day < day_key { return true }
+    match selected { Some(names) => if !names.contains(station) { return true }; None => () }
+    match usage_scope { None => unread.contains(station); Some(_) => false }
+  }
+  // (its own scope holds only rows its statement gave or it may need: ages pass over rows only of an unread station)
+  let own = cache.scopes.contains(key)
+  match cache.covering_scope(key, day_key, selected) {
+    Some(s) => {
+      if own && (usage_scope is Some(_) || unread.length() == 0) { return Ok((Some(cache.each_of(t, stats.name, s)), None)) }
+      return Ok((Some(cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key))), None))
+    }
+    None => ()
+  }
+  // (the statement chosen once: with ages for a scope kept, without for rows past the room)
+  let (which, params) = stats_age_candidates_choice(t, from_day, usage_scope)?
+  let sql = stats_age_candidates_sql(which, false)
+  if !cache.is_overflow_scope(key) {
+    if cache.load_scope(t, stats_age_candidates_sql(which, true), params, key, false, selected, day_key, track_stats_age=true)? {
+      match cache.scope_of(key) {
+        Some(s) => return Ok((Some(if usage_scope is None && unread.length() > 0 { cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key)) } else { cache.each_of(t, stats.name, s) }), None))
+        None => ()
+      }
+    }
+  }
+  Ok((None, Some(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
+    ix(t.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+      let hex = cur.str(1)
+      look(hex, fn() -> String {
+        let body = cur.str(2)
+        if !cache.digests.contains(hex) && cache.digests.length() < cache.digest_most {
+          cache.keep_digest(hex, cache.digest_of(body))
+        }
+        body
+      })
+    }))
+  })))
+}
+
+// Every active Task row in rowid order from `cache`'s one scope (each row's station and task/key comparison, for
+// `station_decision`), read once now (as the stats' are) when it keeps none; None (the write's own scan) when they do
+// not fit.
+fn task_scope_each(
+  t : sql_db::Db,
+  tasks : RevIndex,
+  cache : TableWriteCache,
+  station_decision : (String, String, Bool) -> Option[Bool],
+) -> Result[Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], String] {
+  match cache.scope_of(INDEX_TASK_SCOPE) {
+    Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision))))
+    None => ()
+  }
+  if cache.is_overflow_scope(INDEX_TASK_SCOPE) {
+    return Ok(None)
+  }
+  let sql = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM " + tasks.name + " WHERE removed IS 0 ORDER BY rowid"
+  if cache.load_scope(t, sql, [], INDEX_TASK_SCOPE, true, None, "", track_station=true)? {
+    match cache.scope_of(INDEX_TASK_SCOPE) { Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision)))); None => () }
   }
   Ok(None)
 }

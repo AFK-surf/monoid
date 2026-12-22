@@ -120,11 +120,13 @@ pub fn push_new(out : Array[String], seen : Map[String, Bool], s : String) -> Un
   }
 }
 
-/// The threads the sessions a JSON array names take part in, each once: one statement however many there are (a list of
-/// `?` made one per count, each a statement of its own in the connection's cache).
-pub let THREADS_OF_SESSIONS_SQL : String = "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))"
+/// The threads the sessions a JSON array names take part in, one row a membership: json_each (`key_set_json`'s list)
+/// drives a seek of `thread_sessions_session` a key, with no list subquery or temp B-tree for DISTINCT.
+pub let THREADS_OF_SESSIONS_SQL : String = "SELECT ts.thread FROM json_each(?1) j CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session ON ts.session = j.value"
 
-/// `store.ts` `threadsOfSessions`: the threads sessions take part in, each once.
+/// `store.ts` `threadsOfSessions`: the threads sessions take part in, each once, in the order the `SELECT DISTINCT
+/// ... IN` statement gave them (the keys in BINARY order, each key's rows in its index's order, the first of a thread
+/// kept).
 pub fn threads_of_sessions(
   db : sql_db::Db,
   keys : Array[String],
@@ -132,17 +134,19 @@ pub fn threads_of_sessions(
   if keys.length() == 0 {
     return Ok([])
   }
-  let named : Array[base_codec::Json] = []
-  for i in 0..<keys.length() {
-    named.push(base_codec::json_str(keys[i]))
-  }
-  let rows = match db.all(THREADS_OF_SESSIONS_SQL, [readops_core::ids_json(named)]) {
+  let rows = match db.all(THREADS_OF_SESSIONS_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
   for i in 0..<rows.length() {
-    out.push(readops_core::field(rows[i], "thread"))
+    let t = readops_core::field(rows[i], "thread")
+    let k = readops_core::id_key(t)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push(t)
+    }
   }
   Ok(out)
 }
@@ -1064,6 +1068,11 @@ fn collect_thread_connects(thread : Map[String, base_codec::Json], sessions : Ar
   }
 }
 
+fn shared_created_at(source : Map[String, base_codec::Json]) -> base_codec::Json {
+  let created = readops_core::num(readops_core::field(source, "created_at"))
+  if created > 0.0 { base_codec::json_num(created) } else { base_codec::json_null() }
+}
+
 pub fn shared_rows(
   db : sql_db::Db,
   known : readops_core::Known,
@@ -1071,8 +1080,8 @@ pub fn shared_rows(
   archived : Bool = false,
   skip_said : Bool = false,
 ) -> Result[Array[base_codec::Json], readops_core::ReadError] {
-  let (_, reviews) = match known.config() {
-    Ok(c) => c
+  match known.config() {
+    Ok(_) => ()
     Err(e) => return Err(e)
   }
   let sessions : Array[Map[String, base_codec::Json]] = match chat_scope {
@@ -1427,15 +1436,16 @@ pub fn shared_rows(
       for i in 0..<wj.length() {
         waiting_jobs.set(readops_core::js_text(readops_core::field(wj[i], "session_key")), true)
       }
-      let wl = match db.all(readops_core::WAITING_LED_ALL_SQL, []) {
-        Ok(rs) => rs
-        Err(e) => return Err(readops_core::map_sql_err(e))
+      let wl = match waiting_led_all_cached(db) {
+        Ok(ps) => ps
+        Err(e) => return Err(e)
       }
-      for i in 0..<wl.length() {
-        waiting_led.set(readops_core::js_text(readops_core::field(wl[i], "parent")), true)
+      for p in wl {
+        waiting_led.set(p, true)
       }
     }
     Some(_) => {
+      // (a map's keys: each once, as WAITING_LED_OF_SQL takes them)
       let all_keys = all.keys()
       if all_keys.length() > 0 {
         let js : Array[base_codec::Json] = []
@@ -1710,15 +1720,6 @@ pub fn shared_rows(
       None => answered.set(k, [v])
     }
   }
-  // (the archive suggestions of every chat listed at once, not one a chat; archived ones are shown none)
-  let suggested = if archived {
-    Map::new()
-  } else {
-    match archive_suggested_of(db, item_thread_ids) {
-      Ok(m) => m
-      Err(e) => return Err(e)
-    }
-  }
   let rows : Array[base_codec::Json] = []
   let ids : Array[String] = []
   let row_members : Array[Array[String]] = []
@@ -1927,14 +1928,6 @@ pub fn shared_rows(
       Some(s) => s
       None => base_codec::json_null()
     }
-    let arch_rec = if !archived {
-      match suggested.get(id_str) {
-        Some(b) => b
-        None => false
-      }
-    } else {
-      false
-    }
     let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(key)),
       ("session", base_codec::json_str(key)),
@@ -1944,6 +1937,7 @@ pub fn shared_rows(
       ("last", last),
       ("unread", base_codec::json_bool(false)),
       ("mine", base_codec::json_bool(false)),
+      ("createdAt", shared_created_at(t.thread)),
       ("lastActiveAt", base_codec::json_num(t.activity_at)),
       ("connect", connect_val),
       ("origin", origin),
@@ -2012,22 +2006,6 @@ pub fn shared_rows(
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     row.push(("said", said_val))
     row.push(("archiveReminderDismissed", base_codec::json_bool(false)))
-    row.push(("archiveRecommended", base_codec::json_bool(arch_rec)))
-    if reviews {
-      row.push(("archiveReviewed", base_codec::json_bool(true)))
-      let verdict = if archived {
-        base_codec::json_null()
-      } else {
-        match archive_verdict(db, id) {
-          Ok(v) => v
-          Err(e) => return Err(e)
-        }
-      }
-      match verdict {
-        base_codec::Json::Null => ()
-        _ => row.push(("archiveCheck", verdict))
-      }
-    }
     match known.client_keys.get(key) {
       Some(ck) => row.push(("clientKey", base_codec::json_str(ck)))
       None => ()
@@ -2360,6 +2338,7 @@ pub fn shared_rows(
       ("last", base_codec::json_null()),
       ("unread", base_codec::json_bool(false)),
       ("mine", base_codec::json_bool(false)),
+      ("createdAt", shared_created_at(ax)),
       ("lastActiveAt", base_codec::json_num(at)),
       ("connect", connect_val),
       ("origin", origin),

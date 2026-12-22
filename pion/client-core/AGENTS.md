@@ -11,10 +11,11 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 
 - `i18n`: the words people read, in their language (`tr`, `tr_branded`, `client/i18n/brand.ts`).
 - `outbox`: `FrameOutbox[T]`, the typed core-to-frame batching queue.
+- `session_state`: where a `RawSession` stands, never asked of a page's `ShownChatAgent`.
 - `store`: the account's SQLite (schema, chat list, transcripts, `MdStore`, prefs).
 - `protocol`: `CoreRequest` / `CoreEvent` / `Topic`, the JSON wire codec (`shared/topics.ts`, `shared/shapes/`), keyed deltas, topic policy and the local router.
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
-- `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `usage_summary` and `views`. Code that needs `ClientCore`, the database or a station stays in `sync`.
+- `present`: what `sync` shows from its inputs alone. It has no state, database, station or clock. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `session_state`, `usage_summary`, `views` and `words`. Code that needs `ClientCore`, the database or a station stays in `sync`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
 - Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.

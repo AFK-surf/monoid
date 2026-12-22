@@ -31,7 +31,7 @@ struct UekEnv {
 }
 
 fn uek_env(name : String) -> UekEnv {
-  let dir = "/tmp/usage-etag-kept-" + host_shim::pid().to_string() + "-" + name
+  let dir = station_sys::tmpdir() + "/usage-etag-kept-" + host_shim::pid().to_string() + "-" + name
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   uek_must(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
@@ -40,7 +40,7 @@ fn uek_env(name : String) -> UekEnv {
 }
 
 fn uek_viewer(workspace : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: workspace, device: "d1", home: home, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: workspace, device: "d1", home: home, lock_base: None, lock_proof: None }
 }
 
 fn uek_heads(inm : Option[String], sse : Bool) -> String {
@@ -112,7 +112,8 @@ fn UekEnv::key_of(self : UekEnv, reads : Array[LaneRead]) -> String {
 
 let UEK_WINDOW : Array[(String, String)] = [("from", "1000"), ("to", "90000000"), ("tz", "0")]
 
-test "GET /usage: a tag held and nothing changed is 304 on the actor, no read dispatched, no statement but the counter" {
+test "GET /usage: a tag held and nothing changed is 304 on the actor, no read dispatched, no statement but the counter" (w : World) {
+  host_shim::set_world(w)
   let env = uek_env("hit")
   let (now1, reads1) = env.ask(UEK_WINDOW, None)
   uek_must(now1.is_none(), "first ask read on the lane")
@@ -143,7 +144,8 @@ test "GET /usage: a tag held and nothing changed is 304 on the actor, no read di
   env.db.close()
 }
 
-test "GET /usage: daily=index with prefix and owners is 304 only to the asker holding the tag, never another body" {
+test "GET /usage: daily=index with prefix and owners is 304 only to the asker holding the tag, never another body" (w : World) {
+  host_shim::set_world(w)
   let env = uek_env("index")
   let day = 86400000L
   let from = 100L * day
@@ -168,7 +170,8 @@ test "GET /usage: daily=index with prefix and owners is 304 only to the asker ho
   env.db.close()
 }
 
-test "GET /usage: a write to the store, here or on another connection, is read again" {
+test "GET /usage: a write to the store, here or on another connection, is read again" (w : World) {
+  host_shim::set_world(w)
   let env = uek_env("write")
   let (_, reads1) = env.ask(UEK_WINDOW, None)
   let (_, tag) = env.lane(reads1)
@@ -188,7 +191,8 @@ test "GET /usage: a write to the store, here or on another connection, is read a
   env.db.close()
 }
 
-test "GET /usage: the configuration, the model catalog, a names file or the names given the read changed are read again" {
+test "GET /usage: the configuration, the model catalog, a names file or the names given the read changed are read again" (w : World) {
+  host_shim::set_world(w)
   let env = uek_env("aux")
   // (the configuration last: one written a moment ago has no stable stamp yet, so nothing is kept until it settles)
   let changes : Array[(String, () -> Unit)] = [
@@ -214,7 +218,8 @@ test "GET /usage: the configuration, the model catalog, a names file or the name
   env.db.close()
 }
 
-test "GET /usage: another workspace, home or request never takes another's tag" {
+test "GET /usage: another workspace, home or request never takes another's tag" (w : World) {
+  host_shim::set_world(w)
   let env = uek_env("keys")
   let (_, reads) = env.ask(UEK_WINDOW, None)
   let (_, tag) = env.lane(reads)

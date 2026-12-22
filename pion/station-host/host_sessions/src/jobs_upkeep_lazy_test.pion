@@ -9,7 +9,8 @@ import "sql_db"
 import "station_jobs"
 import "station_sys"
 
-test "job upkeep: a steady pass over cached ended jobs opens no reader and still answers" {
+test "job upkeep: a steady pass over cached ended jobs opens no reader and still answers" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("jobs-upkeep-lazy")
   let db_path = dir + "/stillfail.db"
   let st = jpi_open_file(db_path)
@@ -28,10 +29,7 @@ test "job upkeep: a steady pass over cached ended jobs opens no reader and still
   let mut opens = 0
   let open = fn() -> Result[sql_db::Db, String] {
     opens = opens + 1
-    match sql_db::Db::attach(db_path, wait_ms=250) {
-      Ok(ro) => match ro.exec("PRAGMA query_only = ON;") { Ok(_) => Ok(ro); Err(e) => { ro.close(); Err(e.message) } }
-      Err(e) => Err(e.message)
-    }
+    job_upkeep_reader(db_path)
   }
   let pass = fn() -> Int {
     let ch : Channel[host_http::Reply] = Channel::new(1)
@@ -60,7 +58,8 @@ test "job upkeep: a steady pass over cached ended jobs opens no reader and still
   jno_rm_dir(dir)
 }
 
-test "job upkeep: a fresh ask reads ended jobs again, idle or joining a pass in flight" {
+test "job upkeep: a fresh ask reads ended jobs again, idle or joining a pass in flight" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("jobs-upkeep-fresh")
   let st = jpi_open_file(dir + "/stillfail.db")
   jp_add_session(st.db, "s1", None)

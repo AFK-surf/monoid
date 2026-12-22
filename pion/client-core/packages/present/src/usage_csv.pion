@@ -740,14 +740,8 @@ pub fn usage_csv_result(
         ])
       }
       let person = uv_person_shown(raw, me, member_index, lang)
-      let key = match cj_text(person, "email") {
-        Some(em) => em
-        None => match reference {
-          Some(r) => usage_person_ref(r)
-          None => cj_text(person, "id").unwrap_or("")
-        }
-      }
-      (known.is_some(), mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+      let key = uv_person_key(person, reference, me)
+      (known.is_some(), key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
     let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()

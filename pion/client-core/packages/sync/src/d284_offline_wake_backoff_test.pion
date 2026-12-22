@@ -13,6 +13,7 @@ struct D284Env {
   rt : effect::Runtime
   ev : StationEvents
   // each stream asked, its end
+  chunks : Array[(Bytes) -> Unit]
   streams : Array[(effect::Exit[Unit]) -> Unit]
 }
 
@@ -55,7 +56,7 @@ fn d284_env(reach : Bool, cloud_offline : Bool = false) -> D284Env {
     let _ = rt.run_ready()
   }
   rt.advance(20)
-  D284Env::{ rt: rt, ev: ev, streams: streams }
+  D284Env::{ rt: rt, ev: ev, chunks: chunks, streams: streams }
 }
 
 /// The latest stream ended by a failure.

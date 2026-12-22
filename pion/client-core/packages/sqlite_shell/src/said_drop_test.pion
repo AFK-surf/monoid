@@ -70,6 +70,7 @@ fn sdr_legacy_drop_ddl() -> String {
 
 test "said_drop covering subquery preserves exact said semantics across message and edit deletions" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-semantics")
   let db = sdr_ok(store::open_account_db(s.sh, "sd-semantics")).db
   sdr_put(db, 7, 1, "{\"kind\":\"message\",\"at\":100,\"text\":\"v0\"}")
   sdr_put(db, 7, 2, "{\"kind\":\"message\",\"at\":200,\"text\":\"plain\"}")
@@ -179,6 +180,7 @@ test "legacy 3-col entry_edit and legacy said_drop upgrade smoothly with zero-wr
 
 fn sdr_measure_delete_steps(total : Int) -> Int64 {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-scale-" + total.to_string())
   let db = sdr_ok(store::open_account_db(s.sh, "sd-scale-" + total.to_string())).db
   sdr_ok(db.exec(
     "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < " + total.to_string() + ") " +
@@ -200,6 +202,7 @@ fn sdr_measure_delete_steps(total : Int) -> Int64 {
 
 test "said_drop edit subquery hits COVERING INDEX entry_edit and delete VM steps do not grow linearly" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-plan")
   let db = sdr_ok(store::open_account_db(s.sh, "sd-plan")).db
   let plan_rows = sdr_ok(db.all(
     "EXPLAIN QUERY PLAN " +

@@ -1,5 +1,5 @@
 // List/reconnect sync reads (`sessions`, `threads`) are classified as `bounded` while slow `changed` ops
-// (`chats`/`sessions`/`threads`) and `policyChecks` stay `bulk` so they cannot starve `interactive` reads;
+// (`chats`/`sessions`/`threads`) and `sessionsAtWork` stay `bulk` so they cannot starve `interactive` reads;
 // default 3-slot `Readers` strictly reserves the 3rd slot for `interactive` reads even when slow `bulk`
 // (`recentConnectPeople`) and slow `bounded` (`threads`) occupy the first two slots; `background: true` stays `bulk`;
 // concurrent `threads` reads coalesce strictly per real `Viewer` scope; `waitWarm` waits for all kept `moved`
@@ -92,7 +92,7 @@ function movedHarness(t: TestContext, size?: number, slowOps: ReadonlySet<string
   return { readers, starts, running, timers, drain };
 }
 
-test("sessions and threads are bounded, while changed(chats/sessions/threads) and policyChecks stay bulk", async (t) => {
+test("sessions and threads are bounded, while changed(chats/sessions/threads) and sessionsAtWork stay bulk", async (t) => {
   const { readers, starts, drain } = movedHarness(t, 2);
   const viewer = makeViewer();
 
@@ -102,7 +102,7 @@ test("sessions and threads are bounded, while changed(chats/sessions/threads) an
   const changedThreads = readers.read("changed", { op: "threads", args: { viewer } }, "en");
   const changedSessions = readers.read("changed", { op: "sessions", args: { viewer } }, "en");
   const changedChats = readers.read("changed", { op: "chats", args: { viewer } }, "en");
-  const policyChecks = readers.read("policyChecks", { viewer }, "en");
+  const sessionsAtWork = readers.read("sessionsAtWork", { viewer }, "en");
   // Interactive and bounded reads queued AFTER them still take the reserved slot immediately.
   const interactiveThread = readers.read("thread", { viewer, id: "1" }, "en");
   const interactiveChats = readers.read("chats", { viewer }, "en");
@@ -115,7 +115,7 @@ test("sessions and threads are bounded, while changed(chats/sessions/threads) an
     changedThreads,
     changedSessions,
     changedChats,
-    policyChecks,
+    sessionsAtWork,
     interactiveThread,
     interactiveChats,
     sessions,
@@ -138,7 +138,7 @@ test("sessions and threads are bounded, while changed(chats/sessions/threads) an
     ["changed(threads)", startOf((a) => a.op === "changed" && (a.args as { op?: string })?.op === "threads")],
     ["changed(sessions)", startOf((a) => a.op === "changed" && (a.args as { op?: string })?.op === "sessions")],
     ["changed(chats)", startOf((a) => a.op === "changed" && (a.args as { op?: string })?.op === "chats")],
-    ["policyChecks", startOf((a) => a.op === "policyChecks")],
+    ["sessionsAtWork", startOf((a) => a.op === "sessionsAtWork")],
   ] as const) {
     assert.ok(entry, `${label} started`);
     assert.ok(entry.at >= 5000, `${label} must stay bulk and never borrow the reserved interactive slot (started at ${entry.at}ms)`);

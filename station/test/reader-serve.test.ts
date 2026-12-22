@@ -27,6 +27,7 @@ import { READS_PENDING } from "../src/read/pool.ts";
 import { changed } from "../src/api/routes/changed.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = fileURLToPath(new URL("./fixtures/reader-serve/golden.json", import.meta.url));
 const PIPE_END = 0xfffffffe;
@@ -378,10 +379,13 @@ const BASE_HEADERS = {
   "stillfail-lang": "en",
 };
 
+/// A core over the station's own floor (api/oldest.ts OLDEST_CORE), for a station's real `Served` (not the fixture's `set`).
+const SERVED_HEADERS = { ...BASE_HEADERS, "stillfail-build": "0.1.12191" };
+
 test("`--serve` as its golden answers: framing, viewer gating, local reads, batch, Refused pending, zstd, marks, say, relay, wall clock, and write-lock contention", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -1014,7 +1018,7 @@ async function servedChat(t: TestContext, binary: string, viewer = BASE_VIEWER) 
       },
     };
     const reply = await sendFramed(socket, 42, {
-      method: "POST", path: `/admin/api/threads/${id}/messages`, headers: { ...BASE_HEADERS, "idempotency-key": key },
+      method: "POST", path: `/admin/api/threads/${id}/messages`, headers: { ...SERVED_HEADERS, "idempotency-key": key },
     }, JSON.stringify(body));
     assert.ok(reachedClaim, "request never reached claim: " + reply.head.status + " " + reply.text);
     if (hooks.expectMoving) assert.equal(reply.head.status, 503, reply.text);
@@ -1030,7 +1034,7 @@ async function servedChat(t: TestContext, binary: string, viewer = BASE_VIEWER) 
 
 test("served chat commits its ordered deliveries before Node wakes actors under a second writer", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary);
   const db = store.db;
   joinSession(thread, "s2", 2);
@@ -1080,7 +1084,7 @@ test("served chat commits its ordered deliveries before Node wakes actors under 
 
 test("served chat checks the workspace again at commit and skips missing and departed recipients", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary, { ...BASE_VIEWER, home: false });
   const db = store.db;
   db.exec("UPDATE sessions SET ws = 'ws' WHERE key = 's2'");
@@ -1103,7 +1107,7 @@ test("served chat checks the workspace again at commit and skips missing and dep
 
 test("served chat rolls back the message, deliveries, activity, card and read together and releases the key", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { cardThread: id, cardN, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(id, "s2");
   joinSession(id, "s3");
@@ -1137,7 +1141,7 @@ test("served chat rolls back the message, deliveries, activity, card and read to
 
 test("served chat fails cleanly without orphan rows or crashing when another SQLite connection holds BEGIN IMMEDIATE", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, other, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const db = store.db;
@@ -1170,7 +1174,7 @@ test("served chat fails cleanly without orphan rows or crashing when another SQL
 
 test("served chat never queues commands as prompts or wakes a later member", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary);
   const db = store.db;
   const changed = await post(thread, "empty", { text: "first" }, { claimed: () => { joinSession(thread, "elsewhere"); } });
@@ -1209,7 +1213,7 @@ test("served chat never queues commands as prompts or wakes a later member", asy
 
 test("served chat sends commands once to a held actor and keeps only ordinary messages pending", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.holdChat("s2", "moving");
@@ -1234,7 +1238,7 @@ test("served chat sends commands once to a held actor and keeps only ordinary me
 
 test("served chat refuses a new claim in a quiet workspace before the reader writes", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.quiet("ws");
@@ -1252,7 +1256,7 @@ test("served chat refuses a new claim in a quiet workspace before the reader wri
 for (const [text, action] of [["wait here", null], ["-stop", "stop"], ["-compact", "compact true"], ["-clear", "clear true"]] as const) {
   test(`served chat goes quiet after the claim for ${action ?? "an ordinary message"}`, async (t) => {
     const binary = resolvePion();
-    if (!binary) return t.skip("requires the station reader");
+    if (!binary) return missing(t, "requires the station reader");
     const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
     joinSession(thread, "s2");
     const reply = await post(thread, "moving", { text }, {
@@ -1278,7 +1282,7 @@ for (const [text, action] of [["wait here", null], ["-stop", "stop"], ["-compact
 
 test("served chat warns without identifying the recipient when a command loses its target", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.holdChat("s2", "moving");
@@ -1300,7 +1304,7 @@ test("served chat warns without identifying the recipient when a command loses i
 
 test("served chat tolerates an actor whose kick returns undefined synchronously", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const syncCalls: string[] = [];
@@ -1323,7 +1327,7 @@ test("served chat tolerates an actor whose kick returns undefined synchronously"
 
 test("served chat leaves delivery to an older Node that answers a claim with only a timestamp", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { dir, admin, thread, store, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const srv = new RawServeHarness(binary, dir, join(dir, "legacy.sock"));
@@ -1332,7 +1336,7 @@ test("served chat leaves delivery to an older Node that answers a claim with onl
     srv.tell({ set: DEFAULT_SET, wall: 1750000000000 });
     srv.tell({ viewer: { conn: 20, viewer: BASE_VIEWER, moved: false, floor: null } });
     const response = srv.request(20, {
-      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: BASE_HEADERS,
+      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: SERVED_HEADERS,
     }, JSON.stringify({ text: "hello" }));
     const claim = await srv.nextMessage((m) => typeof m.claim === "number");
     srv.tell({ claimed: claim.claim, ts: "1750000010.000001" });
@@ -1352,10 +1356,37 @@ test("served chat leaves delivery to an older Node that answers a claim with onl
   }
 });
 
+test("served direct send records thread_mentions and emits mentioned change with monotonic n (#1)", async (t) => {
+  const binary = resolvePion();
+  if (!binary) return missing(t, "requires the station reader");
+  const { dir, thread, store } = await servedChat(t, binary);
+  const srv = new RawServeHarness(binary, dir, join(dir, "mention.sock"));
+  try {
+    await srv.waitListening();
+    srv.tell({ set: DEFAULT_SET, wall: 1750000000000 });
+    srv.tell({ viewer: { conn: 21, viewer: BASE_VIEWER, moved: false, floor: null } });
+    const response = srv.request(21, {
+      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: SERVED_HEADERS,
+    }, JSON.stringify({ text: "ping [@Zhou](mailto:ZHOU@example.com)" }));
+    const claim = await srv.nextMessage((m) => typeof m.claim === "number");
+    const changesP = srv.nextMessage((m) => Array.isArray(m.changes) && m.changes.some((c: any) => c.type === "mentioned"));
+    srv.tell({ claimed: claim.claim, ts: "1750000020.000001" });
+    const [reply, changesMsg] = await Promise.all([response, changesP]);
+    assert.equal(reply?.head.status, 200, reply?.text);
+    const body = JSON.parse(reply!.text);
+    const row = store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'zhou@example.com' AND thread = ?").get(thread) as { n: number } | undefined;
+    assert.equal(row?.n, body.n, "direct send must write thread_mentions watermark in same tx");
+    const mentionEv = (changesMsg.changes as Array<any>).find((c) => c.type === "mentioned");
+    assert.deepEqual(mentionEv, { type: "mentioned", viewer: "zhou@example.com", thread, n: body.n }, "direct send must emit mentioned change event");
+  } finally {
+    await srv.close();
+  }
+});
+
 test("Real Served integration: spawns the station's stillfail-pion --serve (verified via MbProcess.live()) and answers requests, over the mesh front too", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -1434,7 +1465,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
   const directSessions = await sendFramed(paths[0], 42, {
     method: "GET",
     path: "/admin/api/sessions",
-    headers: BASE_HEADERS,
+    headers: SERVED_HEADERS,
   });
   assert.equal(directSessions.head.status, 200);
   const parsedSessions = JSON.parse(directSessions.text);
@@ -1444,7 +1475,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
   const fallbackRes = await sendFramed(paths[1], 42, {
     method: "GET",
     path: "/admin/api/chats",
-    headers: { ...BASE_HEADERS, "stillfail-runtimes": "claude" },
+    headers: { ...SERVED_HEADERS, "stillfail-runtimes": "claude" },
   });
   assert.equal(fallbackRes.head.status, 200);
   assert.deepEqual(JSON.parse(fallbackRes.text), { fallback: true });
@@ -1498,7 +1529,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
     served.viewer(stationConn.handed!, BASE_VIEWER);
 
     const s = await clientConn.openBi();
-    await s.write(Buffer.from(`${JSON.stringify({ method: "GET", path: "/admin/api/sessions", headers: BASE_HEADERS })}\n`));
+    await s.write(Buffer.from(`${JSON.stringify({ method: "GET", path: "/admin/api/sessions", headers: SERVED_HEADERS })}\n`));
     await s.finish();
     const resp = await readAll(s);
     const nl = resp.indexOf(0x0a);
@@ -1514,7 +1545,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
 test("a refusal the reader and the Node routes both give (POST /changed/<list>: too large, no held) has the same body on both paths", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
   const root = mkdtempSync(join(tmpdir(), "w7g-serve-same-"));
@@ -1531,12 +1562,12 @@ test("a refusal the reader and the Node routes both give (POST /changed/<list>: 
   // (the Node route refuses before it reads: a read that is called is a bug)
   const read = (() => assert.fail("the route read before it refused")) as never;
   const viaNode = async (body: Buffer) =>
-    String((await changed(read, { method: "POST", path: "/changed/sessions", query: [], headers: BASE_HEADERS, body, viewer: BASE_VIEWER as never, lang: "en" }, "sessions", {}, "key")).body);
+    String((await changed(read, { method: "POST", path: "/changed/sessions", query: [], headers: SERVED_HEADERS, body, viewer: BASE_VIEWER as never, lang: "en" }, "sessions", {}, "key")).body);
   for (const [status, body] of [
     [413, " ".repeat(1_000_001)],
     [400, "{}"],
   ] as const) {
-    const viaReader = (await srv.request(20, { method: "POST", path: "/admin/api/changed/sessions", headers: BASE_HEADERS }, body))!;
+    const viaReader = (await srv.request(20, { method: "POST", path: "/admin/api/changed/sessions", headers: SERVED_HEADERS }, body))!;
     assert.equal(viaReader.head.status, status);
     const node = await viaNode(Buffer.from(body));
     assert.equal(viaReader.text, node, `${status}: the reader answers as the Node route`);

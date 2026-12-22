@@ -63,7 +63,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
     let address = ws + "/" + id
     let (state, last, cause) = self.station_link_of(address)
     let online = match is_online {
-      Some(f) => f(address)
+      Some(f) => !self.station_link_shown(address, f(address)).down
       None => !present::link_down(state, last, cause)
     }
     if with_last_seen && !online { offline.push(address) }
@@ -247,14 +247,18 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
       // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
       // `#stationShownOf`'s `full`, through `present.ts` `made`; decorated once for the page and its parts while it and
       // that moment hold: `overview_full_shown.pion`)
-      let (overview_clock, decorated) = match input.overview {
+      // (and put through the page's shape and summed up once for what it was decorated as: the page made again as its
+      // link, machine or way moves walks none of it again)
+      let c = self.station_clock()
+      let (overview_clock, decorated, station_overview, profile_summary) = match input.overview {
         Some(o) => {
           let oc = self.made_clock_json("overview", address, o)
-          (Some(oc), Some(self.full_overview_shown(address, o, oc)))
+          let e = self.full_overview_entry(address, o, oc)
+          (Some(oc), Some(e.shown), Some(full_shown_station_overview(e)), Some(full_shown_summary(e, s, stations, c.lang)))
         }
-        None => (None, None)
+        None => (None, None, None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~, decorated~), None))
+      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~), None))
     }
   }
 }
@@ -290,21 +294,21 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
       self.overview_cache.station_part_runs += 1
       self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
         let part = topic_text(topic, "part")
-        let is_settings = part == "archiving" || part == "automaticDecisions"
+        let is_settings = part == "archiving"
         let is_profiled = part == "profiles" || part == "machineLogins"
         if is_profiled {
           match self.overview_readable(s.address) {
             Some(true) => {
               // (of the moment its profiled slice was first decorated in this minute while it is the same: `views.ts`
               // `#stationShownOf`'s `profile` through `present.ts` `made`)
-              let (shown, c) = match self.overview_profiled(s.address) {
+              let value = match self.overview_profiled(s.address) {
                 Some(p) => {
                   let c = self.made_clock_json("overview.profiled", s.address, p)
-                  (self.profiled_overview_shown(s.address, p, c), c)
+                  self.profiled_overview_part(s.address, p, part, c)
                 }
-                None => (base_codec::Json::Null, self.station_clock())
+                None => base_codec::Json::Null
               }
-              return Some(protocol::CoreEvent::Value(id, present::station_part_from_shown(shown, part, c), None))
+              return Some(protocol::CoreEvent::Value(id, value, None))
             }
             Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
             None => ()

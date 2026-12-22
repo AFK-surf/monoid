@@ -47,22 +47,21 @@ fn ClientCore::organize_folders(self : ClientCore, ws : String) -> Array[base_co
 /// `organizeAsk`: the workspace's chats the list shows first in no folder (`include_classified`: or in one no member
 /// put them in), at most ORGANIZE_CHATS_MOST (store's `sql_chat_organize`), each by its station's id, thread, title
 /// and tags.
-fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool) -> Array[base_codec::Json] {
+fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false) -> Array[base_codec::Json] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     let id = organize_str(st, "id")
     let mode = organize_str(st, "mode")
-    if id != "" && mode != "tasks" && mode != "rig" { stations.push(ws + "/" + id) }
+    if id != "" && mode != "tasks" && mode != "rig" && (!personal || (self.can_read_station(ws + "/" + id) && self.folders_enabled(ws + "/" + id))) { stations.push(ws + "/" + id) }
   }
   let out : Array[base_codec::Json] = []
-  let found = match store::query_chat_organize(self.db, stations, include_classified, ORGANIZE_CHATS_MOST) {
+  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~) {
     sql::SqlResult::Ok(f) => f
     sql::SqlResult::Err(_) => return out
   }
   for w in found {
-    let (station, cid) = w
-    let rec = match store::get_chat_by_key(self.db, station, 0, cid) { sql::SqlResult::Ok(Some(r)) => r; _ => continue }
-    let row = match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+    let (station, _, raw_json) = w
+    let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
     let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
     let title = organize_title(row)
     let snippet = organize_snippet(row)
@@ -122,11 +121,15 @@ fn organize_snippet(row : base_codec::Json) -> String {
 
 /// `planOf`: a station's plan, its moves by their station's address in `ws`, each called as the chat asked was.
 fn organize_plan_of(ws : String, res : base_codec::Json, asked : Array[base_codec::Json]) -> base_codec::Json {
-  let title_of = fn(st : String, n : Double) -> String {
-    for c in asked {
-      match base_codec::json_get(c, "thread") { Some(base_codec::Json::Num(t, _)) if t == n && organize_str(c, "station") == st => return organize_str(c, "title"); _ => () }
+  let titles : Map[String, String] = Map::new()
+  for c in asked {
+    match base_codec::json_get(c, "thread") {
+      Some(base_codec::Json::Num(t, _)) => {
+        let k = organize_str(c, "station") + "\u{0}" + t.to_string()
+        if !titles.contains(k) { titles.set(k, organize_str(c, "title")) }
+      }
+      _ => ()
     }
-    ""
   }
   let folders : Array[base_codec::Json] = []
   match base_codec::json_get(res, "newFolders") {
@@ -139,7 +142,7 @@ fn organize_plan_of(ws : String, res : base_codec::Json, asked : Array[base_code
       for m in xs {
         match (base_codec::json_get(m, "station"), base_codec::json_get(m, "thread"), base_codec::json_get(m, "project")) {
           (Some(base_codec::Json::Str(st)), Some(base_codec::Json::Num(n, r)), Some(base_codec::Json::Str(p))) =>
-          moves.push(base_codec::json_obj([("station", base_codec::json_str(ws + "/" + st)), ("thread", base_codec::Json::Num(n, r)), ("project", base_codec::json_str(p)), ("title", base_codec::json_str(title_of(st, n)))]))
+          moves.push(base_codec::json_obj([("station", base_codec::json_str(ws + "/" + st)), ("thread", base_codec::Json::Num(n, r)), ("project", base_codec::json_str(p)), ("title", base_codec::json_str(titles.get(st + "\u{0}" + n.to_string()).unwrap_or("")))]))
           _ => ()
         }
       }

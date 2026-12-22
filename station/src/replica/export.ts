@@ -14,7 +14,7 @@ export type Told = {
   /// The sessions whose transcripts changed (a `session` or `conversation` change) between whole sweeps: only their
   /// files are looked at (`transcripts` says nothing then).
   transcriptSessions?: string[];
-  /// No place wants the transcripts (no S3 target with `includeTranscripts`; keepers hold the chats alone): the export
+  /// No enabled target requests transcripts. The export
   /// packs none and lets go of what it packed. Said each pass; a pass that does not say it keeps the last word.
   noTranscripts?: boolean;
 };

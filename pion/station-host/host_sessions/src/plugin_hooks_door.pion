@@ -140,7 +140,8 @@ fn HookFeed::close(self : HookFeed) -> Unit {
 }
 
 struct PluginHookJob {
-  feed : HookFeed
+  // (the feed's queue alone: the feed is the sessions actor's)
+  queue : host_plugins::HookQueue
   tools : host_plugins::PluginTools
   data : String
   key : String
@@ -205,7 +206,7 @@ fn hook_found_in(db : sql_db::Db, e0 : host_plugins::HookEvent, home : String) -
 }
 
 fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::CancelToken) -> Unit {
-  let e = match self.feed.queue.take(self.key) {
+  let e = match self.queue.take(self.key) {
     Some(e) => e
     None => return
   }

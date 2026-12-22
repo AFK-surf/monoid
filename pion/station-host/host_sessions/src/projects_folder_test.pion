@@ -20,43 +20,6 @@ test "a folder's prompt: none with no note and no refs, Node's bytes otherwise" 
   debug_assert(folder_block("") == "" && folder_block("x") == "\n\nx", "block")
 }
 
-test "a folder's change: the first look taken as told, a change said once, leaving a prompted folder said as none" {
-  let first = match folder_context_delta([], "A", "PA") { Some(d) => d; None => panic("first") }
-  debug_assert(first.0 == "" && first.1.length() == 2 && first.1[0] == "A", "first look says nothing")
-  debug_assert(folder_context_delta(first.1, "A", "PA").is_none(), "unchanged")
-  let moved = match folder_context_delta(first.1, "B", "PB") { Some(d) => d; None => panic("moved") }
-  debug_assert(moved.0 == "<folder-context-changed folder=\"B\">\nPB\n</folder-context-changed>", moved.0)
-  let edited = match folder_context_delta(moved.1, "B", "PB2") { Some(d) => d; None => panic("edited") }
-  debug_assert(edited.0 == "<folder-context-changed folder=\"B\">\nPB2\n</folder-context-changed>", edited.0)
-  let out = match folder_context_delta(edited.1, "", "") { Some(d) => d; None => panic("out") }
-  debug_assert(out.0 == "<folder-context-changed folder=\"\" />", out.0)
-  let quiet = match folder_context_delta(out.1, "C", "") { Some(d) => d; None => panic("quiet") }
-  debug_assert(quiet.0 == "" && quiet.1[0] == "C", "from none to none: nothing said")
-}
-
-test "a chat's folder: its home chat's, else the first thread it joined's; its prompt read from PROJECTS.jsonl" {
-  let dir = station_sys::tmpdir() + "/host-sessions-folder-" + host_shim::pid().to_string()
-  let _ = station_sys::mkdir_p(dir + "/agent")
-  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,project) VALUES(1,'slack:c','C','1',1,NULL,'Ops'),(2,'slack:c','C','2',1,NULL,'Docs'),(3,'chat','CHAT','3',1,'chat:c-1','Docs')", []).is_ok(), "threads")
-  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:s','c',1),(2,'slack:s','c',2),(3,'chat:c-1','chat',1)", []).is_ok(), "members")
-  debug_assert(session_folder(db, "slack:s") == "Ops", "the first thread it joined")
-  debug_assert(session_folder(db, "chat:c-1") == "Docs", "its home chat")
-  debug_assert(session_folder(db, "none") == "", "none")
-  let home = dir + "/agent"
-  debug_assert(update_project_info(home, "Ops", Some(base_codec::json_str("Deploy with care.")), None, false, 1000.0, None).is_ok(), "note")
-  let (name, text) = session_folder_instructions(db, dir, "slack:s", None, None)
-  debug_assert(name == "Ops" && text == folder_instructions("Ops", "Deploy with care.", []), text)
-  let (dname, dtext) = session_folder_instructions(db, dir, "chat:c-1", None, None)
-  debug_assert(dname == "Docs" && dtext == "", "a folder with no prompt says none")
-  debug_assert(update_project_info(home, "Ops", Some(base_codec::json_null()), None, false, 2000.0, None).is_ok(), "note cleared")
-  let (none_name, none_text) = session_folder_instructions(db, dir, "slack:s", None, None)
-  debug_assert(none_name == "" && none_text == "", "no folder of a prompt: its chats' folders not read")
-  let (_, unknown_home) = session_folder_instructions(db, dir, "slack:s", Some("w1"), None)
-  debug_assert(unknown_home == "", "this station's own workspace unknown: none")
-}
-
 test "a chat opened with a project named is kept there from agents; a preset's default or none is not" {
   let named = base_codec::json_obj([("project", base_codec::json_str("Ops"))])
   debug_assert(opener_locks_project(named, Some("Ops")), "named")
@@ -66,7 +29,8 @@ test "a chat opened with a project named is kept there from agents; a preset's d
 }
 
 // Twin of arc-folders.test.ts' "a chat's project_rev".
-test "a chat's project_rev: one more each time its project is written, by one chat or many, none for the same again; said as projectRev" {
+test "a chat's project_rev: one more each time its project is written, by one chat or many, none for the same again; said as projectRev" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-rev")
   let home = dir + "/agent"
   let rev_of = fn(r : host_http::Reply) -> (Int, Bool) {
@@ -91,4 +55,39 @@ test "a chat's project_rev: one more each time its project is written, by one ch
   // (said in the reader's thread too)
   let row = match db.first("SELECT * FROM threads WHERE id = 7", []) { Ok(Some(r)) => r; _ => panic("row") }
   if !base_codec::json_stringify(readops_core::thread_json(row)).contains("\"projectRev\":4") { panic("thread_json") }
+}
+
+// Check the indexed legacy queries used by the Node store. No agent reads them.
+fn session_folder(db : sql_db::Db, key : String) -> String {
+  let k = [base_codec::json_str(key)]
+  let home = match db.first("SELECT project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", k) {
+    Ok(r) => r
+    Err(_) => return ""
+  }
+  let row = match home {
+    Some(r) => Some(r)
+    None => match db.first("SELECT t.project AS project FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.rowid LIMIT 1", k) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  match row {
+    Some(r) => match sql_db::row_val(r, "project") { Str(p) => p; _ => "" }
+    None => ""
+  }
+}
+
+test "legacy project lookup by home or earliest thread does not supply launch instructions" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-folder-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir + "/agent")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,project) VALUES(1,'slack:c','C','1',1,NULL,'Ops'),(2,'slack:c','C','2',1,NULL,'Docs'),(3,'chat','CHAT','3',1,'chat:c-1','Docs')", []).is_ok(), "threads")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:s','c',1),(2,'slack:s','c',2),(3,'chat:c-1','chat',1)", []).is_ok(), "members")
+  debug_assert(session_folder(db, "slack:s") == "Ops", "the first thread it joined")
+  debug_assert(session_folder(db, "chat:c-1") == "Docs", "its home chat")
+  debug_assert(session_folder(db, "none") == "", "none")
+  debug_assert(initial_folder_instructions(db, "slack:s", "ws").is_none(), "no personal launch binding")
+  db.close()
 }

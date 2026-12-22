@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy, and how usage is attributed (session_usage). Read it before using any of these."
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archiving another chat, and how usage is attributed (session_usage). Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -55,4 +55,9 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.
-- The station may recommend a chat marked all_done for the archive by its archive policy. When someone says a recommendation is wrong, read archive_policy: change it if the policy caused it (an option counted the wrong way, a situation missing, a rubric unclear), giving the policy's words or the list of options whole, or say the model misjudged.
+
+## Personal folders (`folders_organize`)
+
+- Personal folders belong to each person; ask the owner for approval via `folders_organize` rather than modifying them directly.
+- `folders_organize {action: "list"}` reads only this chat starter's synced personal folders and local pins on this station.
+- `folders_organize {action: "propose", reason, create?, update?, delete?, moves?, person?}` posts an in-chat approval card assigned to the owner (`person`, defaulting to this chat's starter). When approved in the app, the client applies the folder changes and cross-station pins with the owner's own credential and notifies this chat; pass `cancel: "fo_..."` to withdraw a pending proposal.

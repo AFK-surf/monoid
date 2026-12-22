@@ -5,9 +5,56 @@
 // profiles this making did not write are read a batch at a time (`pc_allowed_of_pairs`), never one an account.
 
 import "base_codec"
+import "crypto"
 import "present"
 import "sql"
 import "store"
+
+/// A share's lists a profile keeps (`users`, `allow`) at most.
+let PC_SHARE_LIST_MOST : Int = 8
+
+/// Profile `p` as kept: its share's lists cut to `PC_SHARE_LIST_MOST`, each saying how many more it had
+/// (`usersMore`, `allowMore`); whom it allows whole is kept apart (`pc_share_allow`).
+fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
+  let share = present::cj_at(p, "share")
+  if !present::cj_is_obj(share) {
+    return p
+  }
+  let mut out = share
+  for k in ["users", "allow"] {
+    match present::cj_get(share, k) {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() > PC_SHARE_LIST_MOST {
+        let kept : Array[base_codec::Json] = []
+        for i in 0..<PC_SHARE_LIST_MOST {
+          kept.push(xs[i])
+        }
+        out = present::cj_with(present::cj_with(out, k, base_codec::json_arr(kept)), k + "More", base_codec::json_int(xs.length() - PC_SHARE_LIST_MOST))
+      }
+      _ => ()
+    }
+  }
+  present::cj_with(p, "share", out)
+}
+
+/// Project profile `p` to its kept shape (`slim`), serialize it once (`raw`), extract its full `allow` list, and
+/// compute a SHA-256 digest over `(slim, full allow)` so dropped fields never trigger `pc_profile` writes while
+/// changes beyond `PC_SHARE_LIST_MOST` in `share.allow` always change the digest.
+fn pc_profile_kept_digest(p : base_codec::Json, share : base_codec::Json) -> (base_codec::Json, String, String, Array[String]) {
+  let slim = pc_share_cut(pc_profile_fields(p))
+  let raw = base_codec::json_stringify(slim)
+  let allow = pc_allow_list(share)
+  let sum = if present::cj_arr(share, "allow").length() <= PC_SHARE_LIST_MOST {
+    crypto::sha256_hex(("v2\n" + raw).to_bytes())
+  } else {
+    let allow_json_items : Array[base_codec::Json] = []
+    for s in allow {
+      allow_json_items.push(base_codec::json_str(s))
+    }
+    let allow_json = base_codec::json_stringify(base_codec::json_arr(allow_json_items))
+    crypto::sha256_hex(("v2\n" + raw + "\n" + allow_json).to_bytes())
+  }
+  (slim, raw, sum, allow)
+}
 
 /// The stations a share's `allow` names, as its station says them (their order, any said twice).
 fn pc_allow_list(share : base_codec::Json) -> Array[String] {

@@ -1,7 +1,9 @@
+import "station_sys"
 import "crypto"
 import "station_replica"
 
-test "catalog mark reads a bundle across sixteen leaves and stops on a missing leaf" {
+test "catalog mark reads a bundle across sixteen leaves and stops on a missing leaf" (w : World) {
+  station_sys::set_world(w)
   let objects : Map[String,Bytes] = Map::new()
   let ranges = HrRanges::{ asked:0, change_after:0 }
   let read_range = hr_range_send(objects,ranges)
@@ -77,7 +79,8 @@ test "catalog mark reads a bundle across sixteen leaves and stops on a missing l
   match cat.entries("d:") { Ok(rows) => debug_assert(rows.length()==0,"marker removed"); Err(e) => panic(e) }
 }
 
-test "catalog mark publishes 150 attachments together and rewrites the last live item" {
+test "catalog mark publishes 150 attachments together and rewrites the last live item" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]
   let now = 1700000000000L
@@ -124,7 +127,8 @@ test "catalog mark publishes 150 attachments together and rewrites the last live
   debug_assert(!bucket.objects.contains(packs[0]) && archive_bundle_keys(bucket.objects).length()==1,"the old pack is gone")
 }
 
-test "catalog mark publishes a mixed pack rewrite before deleting the old pack and retries retirement" {
+test "catalog mark publishes a mixed pack rewrite before deleting the old pack and retries retirement" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]
   let now = 1700000000000L
@@ -185,7 +189,8 @@ test "catalog mark publishes a mixed pack rewrite before deleting the old pack a
   debug_assert(!bucket.objects.contains(retiring) && archive_bundle_keys(bucket.objects).length()==1,"reopening can finish the committed retirement")
 }
 
-test "catalog mark fences a paused writer and gives orphans a full day" {
+test "catalog mark fences a paused writer and gives orphans a full day" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]
   let first_seen = 1700000000000L

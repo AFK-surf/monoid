@@ -1,0 +1,303 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "protocol"
+import "sqlite_shell"
+
+fn refresh_card(placeholder : String) -> base_codec::Json {
+  base_codec::json_obj([("type", kj_str("text")), ("assignee", kj_str("lin@example.com")), ("placeholder", kj_str(placeholder))])
+}
+
+fn refresh_entry(n : Int, rich : Bool, source : String = "blue") -> base_codec::Json {
+  let id = n.to_string()
+  let name = id + ".html"
+  let bare = n % 20 == 10
+  let text = if !rich || bare { "message " + id } else { co_md(n) + "\n[preview](" + name + ") [child](/chats/sub-0)" }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(7)), ("ts", kj_str("9." + id)),
+    ("kind", kj_str("message")), ("authorKind", kj_str("agent")), ("author", kj_str("parent-0")),
+    ("at", base_codec::json_int64(1_790_000_000_000L + n.to_int64() * 1000L)), ("text", kj_str(text)),
+  ]
+  if rich && !bare {
+    fields.push(("attachments", base_codec::json_arr([base_codec::json_obj([
+      ("name", kj_str(name)), ("path", kj_str("/w/" + name)), ("size", base_codec::json_int(source.length())), ("inlinePreview", kj_str(source)),
+    ])])))
+  }
+  if rich && n % 10 == 0 { fields.push(("card", refresh_card("reply"))) }
+  base_codec::json_obj(fields)
+}
+
+fn refresh_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chat", params: [("station", kj_str(CO_ST)), ("thread", base_codec::json_int(7))] }
+}
+
+fn refresh_answer(c : ClientCore) -> base_codec::Json {
+  b5cj_event_val(c.answer_chat_topic(1L, refresh_topic(), c.own_topic_host()))
+}
+
+fn refresh_page(c : ClientCore) -> ChatPage {
+  let pg = ChatPage::new(false)
+  c.chat_pages.set(chat_page_key(CO_ST, 7), pg)
+  pg
+}
+
+fn refresh_view(m : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("messages", base_codec::json_arr([m]))])
+}
+
+fn refresh_draw(c : ClientCore, memo : DrawReads, v : base_codec::Json, lang : String) -> base_codec::Json {
+  let got = c.draw_files_and_links(v, CO_ST, memo, lang)
+  let cold = c.draw_files_and_links(v, CO_ST, DrawReads::new(), lang)
+  dns_must(base_codec::json_stringify(got) == base_codec::json_stringify(cold), "cached draw differs from cold")
+  co_messages(got)[0]
+}
+
+test "W152 links, record changes, origin, language and files invalidate the drawn message" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "refresh-links", 0)
+  let memo = refresh_page(c).draw
+  co_keep_one(c)
+  c.cloud_origin = "https://app.still.fail"
+  let raw = j_set_field(refresh_entry(1, true), "seq", base_codec::json_int(1))
+  let v = refresh_view(j_set_field(raw, "text", kj_str("[child](https://app.still.fail/o/ws/a/sub-0)")))
+  let first = refresh_draw(c, memo, v, "en")
+  dns_must(present::hw_arr(first, "chats").length() == 1 && physical_equal(first, refresh_draw(c, memo, v, "en")), "warm linked message")
+  let mut prior = first
+  for step in ["title", "agents", "archive", "held", "upload", "lang", "origin"] {
+    match step {
+      "title" => dob_run(c.db, "UPDATE chat SET title='changed' WHERE id='sub-0'")
+      "agents" => dob_run(c.db, "UPDATE chat SET json=json_set(json,'$.agents',json('[{\"key\":\"x\",\"runtime\":\"codex\",\"model\":\"new\"}]')) WHERE id='sub-0'")
+      "archive" => dob_run(c.db, "UPDATE chat SET archived=1, archived_mark=1 WHERE id='sub-0'")
+      "held" => {
+        dob_keep(c, "1.html")
+        c.forget_drawn_file(CO_ST, "parent-0", Some("1.html"))
+      }
+      "upload" => c.uploaded_here.set(CO_ST + "\n1.html", "upload-id")
+      "origin" => c.cloud_origin = "https://example.com"
+      _ => ()
+    }
+    if step == "title" || step == "agents" || step == "archive" { c.forget_drawn_chats(CO_ST, ["sub-0"]) }
+    let lang = if step == "lang" || step == "origin" { "zh" } else { "en" }
+    let now = refresh_draw(c, memo, v, lang)
+    dns_must(!physical_equal(prior, now) && base_codec::json_stringify(prior) != base_codec::json_stringify(now), "draw invalidation " + step)
+    prior = now
+  }
+  s.dispose()
+}
+
+test "W152 cached draw still records imageNear reads and held flags" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "refresh-read", 0)
+  co_keep_one(c)
+  dob_keep(c, "1.html")
+  let memo = refresh_page(c).draw
+  let v = refresh_view(j_set_field(refresh_entry(1, true), "seq", base_codec::json_int(1)))
+  let first = c.draw_files_and_links(v, CO_ST, memo, "en")
+  let reader = PageReader::{ id: 8L, epoch: 0L, name: "imageNear", immediate: true, keys: Map::new(), overview: Map::new() }
+  c.chat_page_reads.deps.reading = Some(reader)
+  let next = c.draw_files_and_links(v, CO_ST, memo, "en")
+  c.chat_page_reads.deps.reading = None
+  let suffix = "\u{1}parent-0\u{1}"
+  let prefix = c.page_station(CO_ST) + suffix
+  dns_must(physical_equal(co_messages(first)[0], co_messages(next)[0]), "draw hit")
+  dns_must(memo.held.get(CO_ST + suffix + "1.html") == Some(true), "held after hit")
+  dns_must(reader.keys.contains("file:" + prefix + "1.html") && reader.keys.contains("files:" + prefix), "both image sources")
+  s.dispose()
+}
+
+fn refresh_pv(m : base_codec::Json) -> String {
+  j_str(present::hw_arr(m, "attachments")[0], "pv")
+}
+
+test "W152 placement retains empty results and spends preview budget again before reusing versions" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "refresh-preview", 0)
+  let pg = refresh_page(c)
+  let rows : Array[(Int, base_codec::Json)] = []
+  for i in 1..<6 { rows.push((i, refresh_entry(i, true))) }
+  rows.push((6, j_set_field(refresh_entry(6, true), "text", kj_str("no placement"))))
+  cap_chat_window(pg, rows, false)
+  let first = refresh_answer(c)
+  let a = co_messages(first)[0]
+  let pv = refresh_pv(a)
+  dns_must(pv != "" && base_codec::json_get(present::cj_at(first, "inlinePreviews"), "/w/1.html").is_none(), "fifth preview excluded")
+  let empty = match pg.draw.msg_placed.get(6) { Some(e) => e.names; None => panic("missing empty placement") }
+  pg.at = Some(1)
+  let next = refresh_answer(c)
+  let texts = present::cj_at(next, "inlinePreviews")
+  dns_must(physical_equal(a, co_messages(next)[0]) && j_str(texts, "/w/1.html") == "blue" && base_codec::json_get(texts, "/w/5.html").is_none(), "budget moves, message stays")
+  match pg.draw.msg_placed.get(6) {
+    Some(e) => dns_must(empty.length() == 0 && physical_equal(empty, e.names), "empty names reused")
+    None => panic("missing empty placement after refresh")
+  }
+  let before = match pg.draw.msg_placed.get(1) { Some(e) => e; None => panic("placed message") }
+  let changed = rows.copy()
+  changed[0] = (1, refresh_entry(1, true, source="gold"))
+  cap_chat_window(pg, changed, false)
+  let after = refresh_answer(c)
+  dns_must(!physical_equal(a, co_messages(after)[0]) && refresh_pv(co_messages(after)[0]) != pv, "source version changed")
+  // Exercise a changed digest even when the projected message itself stayed identical.
+  pg.draw.msg_placed.set(1, before)
+  let placed = chat_placed(refresh_view(before.raw), Some((pg, CO_ST, 7)), c.db)
+  dns_must(!physical_equal(before.item, co_messages(placed)[0]) && refresh_pv(co_messages(placed)[0]) == refresh_pv(co_messages(after)[0]), "version guards identical raw")
+  c.device_pages.chat_shaped.clear()
+  let cold = refresh_page(c)
+  cold.at = Some(1)
+  cap_chat_window(cold, rows, false)
+  dns_must(base_codec::json_stringify(next) == base_codec::json_stringify(refresh_answer(c)), "budget cold")
+  let fresh = refresh_page(c)
+  cap_chat_window(fresh, changed, false)
+  c.device_pages.chat_shaped.clear()
+  fresh.at = Some(1)
+  dns_must(base_codec::json_stringify(after) == base_codec::json_stringify(refresh_answer(c)), "source cold")
+  s.dispose()
+}
+
+test "W152 card decisions, assignee label and language follow the current viewer" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "refresh-card", 0)
+  let pg = refresh_page(c)
+  let rows = [(10, refresh_entry(10, true)), (20, refresh_entry(20, true))]
+  cap_chat_window(pg, rows, false)
+  let first = co_messages(refresh_answer(c))
+  let same = co_messages(refresh_answer(c))
+  for i in 0..<2 {
+    dns_must(base_codec::json_get(first[i], "card").is_some() && physical_equal(first[i], same[i]), "retained card " + i.to_string())
+  }
+  let changed = [(10, j_set_field(rows[0].1, "card", refresh_card("changed"))), rows[1]]
+  cap_chat_window(pg, changed, false)
+  let updated = refresh_answer(c)
+  let now = co_messages(updated)
+  dns_must(!physical_equal(now[0], first[0]) && physical_equal(now[1], first[1]) && j_str(present::cj_at(now[0], "card"), "placeholder") == "changed", "card edit")
+  c.device_pages.chat_shaped.clear()
+  cap_chat_window(refresh_page(c), changed, false)
+  dns_must(base_codec::json_stringify(refresh_answer(c)) == base_codec::json_stringify(updated), "cold card edit")
+  let raw = refresh_view(first[0])
+  let show = fn(viewer : String, lang : String, page : ChatPage) -> base_codec::Json {
+    let host = TopicHost::{ now_ms: 0L, utc_offset_min: 0, lang, viewer_email: viewer, is_online: None }
+    let v = j_set_field(raw, "me", base_codec::json_obj([("email", kj_str(viewer))]))
+    c.chat_shown_out(v, CO_ST, host, topic=Some(refresh_topic()), page=Some((page, CO_ST, 7)))
+  }
+  let mut last = ""
+  for who in [("lin@example.com", "en"), ("other@example.com", "en"), ("other@example.com", "zh")] {
+    let v = show(who.0, who.1, pg)
+    let label = j_str(present::cj_at(co_messages(v)[0], "card"), "assigneeText")
+    dns_must(label != "" && label != last, "label change")
+    last = label
+    c.device_pages.chat_shaped.clear()
+    dns_must(base_codec::json_stringify(v) == base_codec::json_stringify(show(who.0, who.1, ChatPage::new(false))), "cold label")
+  }
+  s.dispose()
+}
+
+test "W152 exact card reuse distinguishes key order, number spelling, signed zero and duplicate sequences" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "refresh-exact", 0)
+  let memo = DrawReads::new()
+  let card = refresh_card("type")
+  let make = fn(x : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("seq", base_codec::json_int(1)), ("card", card), ("x", x)])
+  }
+  let a = ("a", base_codec::json_bool(true))
+  let b = ("b", base_codec::Json::Null)
+  for pair in [(base_codec::json_obj([a, b]), base_codec::json_obj([b, a])), (base_codec::Json::Num(1.0, "1"), base_codec::Json::Num(1.0, "1.0")), (base_codec::json_num(0.0), base_codec::json_num(-0.0))] {
+    let first = refresh_draw(c, memo, refresh_view(make(pair.0)), "en")
+    let other = make(pair.1)
+    let v = base_codec::json_obj([("messages", base_codec::json_arr([make(pair.0), other]))])
+    let got = co_messages(c.draw_files_and_links(v, CO_ST, memo, "en"))
+    dns_must(physical_equal(got[0], first) && physical_equal(got[1], other), "duplicate skips memo")
+    dns_must(physical_equal(refresh_draw(c, memo, refresh_view(other), "en"), other), "strict card comparison")
+  }
+  s.dispose()
+}
+
+// The measured call includes projection, preview selection, labelling and shaping.
+// The typed bus checks the identity of these shaped elements by message key.
+fn refresh_window(mode : String, repeats : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, mode, 0)
+  let rich = mode != "plain_append_50"
+  let older = mode == "capped_older_150_rich" || mode == "partial_cap_older_120_150"
+  let count = if !rich { 50 } else if mode == "partial_cap_older_120_150" { 120 } else { 150 }
+  let overlap = if older { 100 } else if rich { 149 } else { 50 }
+  let expected = if older { overlap - 1 } else { overlap }
+  let total = count + (if older { 50 } else { 1 })
+  let old : Array[(Int, base_codec::Json)] = []
+  let all : Array[(Int, base_codec::Json)] = []
+  for n in 1..<(total + 1) {
+    let row = (n, refresh_entry(n, rich))
+    all.push(row)
+    if (older && n > 50) || (!older && n <= count) { old.push(row) }
+  }
+  let pg = refresh_page(c)
+  let mut us = 0L
+  let mut hits = 0
+  let mut result = base_codec::Json::Null
+  let topic = refresh_topic()
+  let host = c.own_topic_host()
+  for turn in 0..<(repeats + 1) {
+    pg.last = None
+    cap_chat_window(pg, old, false)
+    let prior = co_messages(refresh_answer(c))
+    cap_chat_window(pg, all, older)
+    let t = clock_monotonic_us()
+    result = b5cj_event_val(c.answer_chat_topic(2L, topic, host))
+    let elapsed = clock_monotonic_us() - t
+    if turn > 0 { us += elapsed }
+    let current = co_messages(result)
+    dns_must(prior.length() == count && current.length() == (if rich { 150 } else { 51 }), "window lengths " + mode)
+    hits = 0
+    for i in 0..<overlap {
+      let a = prior[if !older && rich { i + 1 } else { i }]
+      let b = current[if older { i + 50 } else { i }]
+      dns_must(j_int(a, "seq") == j_int(b, "seq"), "matching keys")
+      // The last card stops being replaced when the next card leaves the window.
+      if older && j_int(a, "seq") == 150 {
+        let was = present::cj_at(a, "decision")
+        let now = present::cj_at(b, "decision")
+        dns_must(!physical_equal(a, b) && j_str(was, "text") != "" && base_codec::json_get(now, "text").is_none(), "last card decision")
+        dns_must(json_exact_eq(j_set_field(b, "decision", was), a), "only the decision changed")
+      } else {
+        if physical_equal(a, b) { hits += 1 }
+        else { dns_must(base_codec::json_stringify(a) == base_codec::json_stringify(b), "unexpected change " + j_int(a, "seq").to_string()) }
+      }
+    }
+    if repeats == 0 { dns_must(hits == expected, mode + " hits " + hits.to_string() + "/" + expected.to_string()) }
+  }
+  if rich {
+    let sample = co_messages(result)[1]
+    dns_must(present::hw_arr(sample, "chats").length() > 0 && present::hw_arr(sample, "placed").length() > 0 && refresh_pv(sample) != "" && base_codec::json_get(sample, "md").is_some(), "rich fixture " + mode)
+  }
+  c.device_pages.chat_shaped.clear()
+  cap_chat_window(refresh_page(c), all, older)
+  let cold = refresh_answer(c)
+  let bytes = base_codec::json_stringify(result)
+  dns_must(bytes == base_codec::json_stringify(cold), "cold output " + mode)
+  if repeats > 0 {
+    cw_say("W152," + mode + "," + repeats.to_string() + "," + us.to_string() + "," + hits.to_string() + "," + expected.to_string() + "," + crypto::sha256_hex(bytes.to_bytes()))
+  }
+  s.dispose()
+}
+
+fn refresh_scenarios(repeats : Int) -> Unit {
+  for mode in ["capped_older_150_rich", "partial_cap_older_120_150", "live_append_150_rich", "plain_append_50"] {
+    refresh_window(mode, repeats)
+  }
+}
+
+test "W152 answer_chat_topic reuses every overlapping shaped message" {
+  refresh_scenarios(0)
+}
+
+test "W152 paired refresh release measurements" {
+  let flag = cw_getenv(str_data_ptr("W152_BENCH\u{0}"))
+  if ptr_is_null(flag) || cstr_to_str(flag) != "1" { return }
+  refresh_scenarios(30)
+}

@@ -37,7 +37,9 @@ class StablePlanTest(unittest.TestCase):
         self.newer = self.commit('beta advances')
         self.git('update-ref', 'refs/remotes/origin/main', self.newer)
         self.conclusion = 'success'
+        self.run_ids = None
         self.expired = False
+        self.expired_runs = set()
         self.artifact = 'cloud-web-pion'
         self.original_output = module.output
         self.mock = patch.object(module, 'output', self.output)
@@ -53,13 +55,17 @@ class StablePlanTest(unittest.TestCase):
             return json.dumps([{'version': int(f.name.split('.')[2])} for f in Path('docs/releases').glob('0.1.*.md')])
         if args[:3] == ('gh', 'run', 'list'):
             self.asked = (args[args.index('--branch') + 1], args[args.index('--commit') + 1])
+            if self.run_ids is not None:
+                return json.dumps(self.run_ids)
             return json.dumps([{'databaseId': 1, 'conclusion': self.conclusion}])
         if args[:2] == ('gh', 'api'):
-            return json.dumps({'artifacts': [{'name': f'{self.artifact}-{self.release}', 'expired': self.expired}]})
+            run_id = int(args[2].split('/runs/')[1].split('/')[0])
+            expired = self.expired or (run_id in self.expired_runs)
+            return json.dumps({'artifacts': [{'name': f'{self.artifact}-{self.release}', 'expired': expired}]})
         return self.original_output(*args)
 
     def test_default_remains_pinned_when_beta_advances(self):
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'pipeline_run': '1'})
         self.assertEqual(self.asked, ('main', self.release))
         self.assertEqual(module.plan(self.release)['sha'], self.release)
 
@@ -74,7 +80,27 @@ class StablePlanTest(unittest.TestCase):
 
     def test_expired_artifact_is_built_again_from_the_release(self):
         self.expired = True
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build', 'pipeline_run': '1'})
+
+    def test_pipeline_run_selects_matching_main_or_latest_successful_run(self):
+        self.run_ids = [
+            {'databaseId': 103, 'conclusion': 'failure'},
+            {'databaseId': 102, 'conclusion': 'success'},
+            {'databaseId': 101, 'conclusion': 'success'},
+        ]
+        self.expired_runs = {102}
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'pipeline_run': '101'})
+        self.expired_runs = {102, 101}
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build', 'pipeline_run': '102'})
+
+    def test_pipeline_run_on_release_branch_returns_latest_successful_run(self):
+        tip = self.release_branch()
+        self.run_ids = [
+            {'databaseId': 203, 'conclusion': 'cancelled'},
+            {'databaseId': 202, 'conclusion': 'success'},
+            {'databaseId': 201, 'conclusion': 'success'},
+        ]
+        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build', 'pipeline_run': '202'})
 
     def test_a_base_on_main_is_found_by_its_count_with_its_notes_merged_after_it(self):
         self.git('rm', '-q', 'docs/releases/0.1.2.md')
@@ -83,7 +109,7 @@ class StablePlanTest(unittest.TestCase):
         Path('docs/releases/0.1.3.md').write_text('---\nversion: 3\ndate: 2026-11-10\nparts: [web]\n---\n- The day before\n')
         self.git('update-ref', 'refs/remotes/origin/main', self.commit('notes for the day before'))
         self.release = self.newer
-        self.assertEqual(module.plan(), {'sha': self.newer, 'version': '3', 'web': 'artifact'})
+        self.assertEqual(module.plan(), {'sha': self.newer, 'version': '3', 'web': 'artifact', 'pipeline_run': '1'})
         self.git('tag', 'deployed/stable', self.git('rev-list', '--max-parents=0', 'HEAD'))
         self.assertEqual(module.plan(self.newer)['sha'], self.newer)
 
@@ -101,7 +127,7 @@ class StablePlanTest(unittest.TestCase):
 
     def test_a_release_branch_is_its_newest_commit_built_here_its_number_a_main_commit_s_too(self):
         tip = self.release_branch()
-        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build'})
+        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build', 'pipeline_run': '1'})
         self.assertEqual(self.asked, ('release/2026-11-10', tip))
         self.assertEqual(module.plan(tip)['sha'], tip)
         self.git('tag', 'deployed/stable', tip)
@@ -118,7 +144,7 @@ class StablePlanTest(unittest.TestCase):
         Path('docs/releases/0.1.5.md').write_text('---\nversion: 5\ndate: 2026-11-11\nparts: [web]\n---\n- Next day\n')
         self.git('update-ref', 'refs/remotes/origin/main', self.commit('the next notes'))
         self.release = self.git('rev-parse', 'HEAD')
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '5', 'web': 'artifact'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '5', 'web': 'artifact', 'pipeline_run': '1'})
 
     def test_not_above_the_last_release_rejects(self):
         tip = self.release_branch()
@@ -143,6 +169,20 @@ class StablePlanTest(unittest.TestCase):
         self.git('tag', '-f', 'deployed/stable', self.newer)
         with self.assertRaises(subprocess.CalledProcessError):
             module.plan()
+
+    def test_deployment_takes_priority_over_the_legacy_tag(self):
+        self.git('tag', 'deployed/stable', self.newer)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=' ' + self.release + ' '):
+            self.assertEqual(module.plan()['sha'], self.release)
+        self.git('tag', '-f', 'deployed/stable', self.release)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=self.newer), self.assertRaises(subprocess.CalledProcessError):
+            module.plan()
+
+    def test_deployment_must_be_a_commit(self):
+        for invalid in ['--help', 'HEAD', '0' * 40, self.release.upper(), self.git('rev-parse', 'HEAD^{tree}')]:
+            with self.subTest(invalid=invalid), patch.dict(os.environ, DEPLOYED_STABLE_SHA=invalid):
+                with self.assertRaisesRegex(SystemExit, 'DEPLOYED_STABLE_SHA'):
+                    module.plan()
 
     def test_untrusted_revision_is_not_a_git_option(self):
         with self.assertRaisesRegex(SystemExit, 'full commit SHA'):
@@ -192,14 +232,14 @@ elif a[:2] == ['run', 'download']:
 
 
 class StablePinTest(unittest.TestCase):
-    """stable.yml's mbui-web pin step, run as it is over a release's files."""
+    """stable.yml's app-web pin step, run as it is over a release's files."""
     A = ('0123456789abcdef' * 3)[:40]
     B = ('fedcba9876543210' * 3)[:40]
 
     @classmethod
     def setUpClass(cls):
         text = Path(__file__).with_name('workflows').joinpath('stable.yml').read_text()
-        job = text[text.index('\n  mbui-web:\n'):]
+        job = text[text.index('\n  app-web:\n'):]
         at = job.index('      - id: pin\n')
         body = job[job.index('        run: |\n', at) + len('        run: |\n'):]
         lines = []

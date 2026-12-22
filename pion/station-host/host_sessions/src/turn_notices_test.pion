@@ -56,3 +56,40 @@ test "a restart's cut-off notice is the catalog's, coded" {
   let (said, code) = cut_off_notice(tn_words("en"))
   debug_assert(said == tn_words("en").tr("station.notice.cutOffRestart", []) && tn_key(code) == "station.notice.cutOffRestart", "cutOffRestart")
 }
+
+test "a failure said in Japanese is cut by UTF-16 units, never half a character, and a short one is whole" {
+  let ja = host_upkeep::words_for("ja")
+  let not_renewed = ja.tr("station.share.notRenewed", [])
+  let (text, code) = failed_turn_notice_payload(not_renewed, words=Some(ja))
+  debug_assert(tn_key(code) == "station.notice.failedWhy" && text.contains(not_renewed), "the whole Japanese notRenewed is kept: " + text)
+  let long = StringBuilder::new()
+  for _ in 0..<300 { long.write_string("あ") }
+  let (cut, _) = failed_turn_notice_payload(long.to_string(), words=Some(ja))
+  debug_assert(cut.contains("あ…"), "a long one is cut whole characters and marked")
+  debug_assert(!cut.contains("�"), "no broken character")
+  let astral = StringBuilder::new()
+  for _ in 0..<150 { astral.write_string("𠮷") }
+  let (cut2, _) = failed_turn_notice_payload(astral.to_string(), words=Some(ja))
+  debug_assert(cut2.contains("𠮷…") && !cut2.contains("�"), "never half a surrogate pair")
+}
+
+test "non-auth HTTP 403 notices are distinguished from auth failures" {
+  let zh = tn_words("zh")
+  let policy = "403: {\"code\":\"policy_violation\",\"message\":\"The request was blocked by a safety policy.\",\"type\":\"policy_error\",\"param\":\"messages\"}"
+  let (t_den, n_den) = failed_turn_notice_payload(policy, words=Some(zh))
+  debug_assert(tn_key(n_den) == "station.notice.denied", "403 policy_violation -> denied, got: " + tn_key(n_den))
+  debug_assert(t_den.contains("policy_violation") && !t_den.contains("账号认证失败"), "403 policy_violation keeps body and not auth: " + t_den)
+  let (_, n_blk) = failed_turn_notice_payload("unexpected status 403 Forbidden: <html><head><title>Attention Required! | Cloudflare</title>", words=Some(zh))
+  debug_assert(tn_key(n_blk) == "station.notice.blocked", "403 cloudflare -> blocked")
+  let (_, n_ref) = failed_turn_notice_payload("unexpected status 403 Forbidden: Workspace is not authorized in this region.", words=Some(zh))
+  debug_assert(tn_key(n_ref) == "station.notice.refused", "403 region -> refused")
+  let (_, n_auth403) = failed_turn_notice_payload("403: OAuth token does not meet scope requirement", words=Some(zh))
+  debug_assert(tn_key(n_auth403) == "station.notice.auth", "403 scope -> auth")
+  let (_, n_exp_auth) = failed_turn_notice_payload(policy, words=Some(zh), kind=TurnFailKind::Auth)
+  debug_assert(tn_key(n_exp_auth) == "station.notice.auth", "explicit TurnFailKind::Auth stays auth")
+  let (t_pref_den, n_pref_den) = failed_turn_notice_payload("denied: 403: policy_violation", words=Some(zh))
+  debug_assert(tn_key(n_pref_den) == "station.notice.denied", "prefixed denied -> denied, got: " + tn_key(n_pref_den))
+  debug_assert(!t_pref_den.contains("denied: 403") && t_pref_den.contains("403: policy_violation"), "prefixed denied strips prefix: " + t_pref_den)
+  let (_, n_model_403) = failed_turn_notice_payload("403: OAuth token does not meet scope requirement", words=Some(zh), kind=TurnFailKind::Model)
+  debug_assert(tn_key(n_model_403) == "station.notice.modelWhy", "explicit TurnFailKind::Model stays modelWhy, got: " + tn_key(n_model_403))
+}

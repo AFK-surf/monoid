@@ -11,8 +11,8 @@ import "station_jobs"
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
 pub struct SessionMaintenance {
-  pub with_idle : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
-  pub with_archived : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_idle : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_archived : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
   pub pack_history : (String,host_runtime::CancelToken) -> Result[Unit,String]
 }
 
@@ -31,25 +31,27 @@ pub fn ColdPackControl::new() -> ColdPackControl {
 }
 
 pub fn ColdPackControl::cancel_pack(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  cleared.set(key, true)
-  self.cleared_busy.unlock()
+  self.cleared_busy.with_lock(fn(cleared) {
+    cleared.set(key, true)
+  })
   let queued = self.pack_queue.cancel_pack(key)
-  let cancels = self.active_cancels.lock()
-  let mut active = false
-  if let Some(tok) = cancels.get(key) {
-    host_runtime::cancel(tok)
-    active = true
-  }
-  self.active_cancels.unlock()
+  let active = self.active_cancels.with_lock(fn(cancels) {
+    let mut active = false
+    if let Some(tok) = cancels.get(key) {
+      host_runtime::cancel(tok)
+      active = true
+    }
+    active
+  })
   queued || active
 }
 
 fn ColdPackControl::consume_cleared_busy(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  let hit = cleared.contains(key)
-  if hit { let _ = cleared.remove(key) }
-  self.cleared_busy.unlock()
+  let hit = self.cleared_busy.with_lock(fn(cleared) {
+    let hit = cleared.contains(key)
+    if hit { let _ = cleared.remove(key) }
+    hit
+  })
   hit
 }
 
@@ -346,11 +348,11 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
       self.pack_control.pack_queue.release()
       return Err("archive upkeep cancelled")
     }
-    let cancels = self.pack_control.active_cancels.lock()
-    cancels.set(key, pack_tok)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels) {
+      cancels.set(key, pack_tok)
+    })
     attempted += 1
-    let result = (owner.with_archived)(key,at,fn() -> Result[Unit,String] {
+    let result = (owner.with_archived)(db,key,at,fn() -> Result[Unit,String] {
       pack_archived_room_with(
         combined_tok,
         self.busy_retries,
@@ -386,9 +388,9 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
         has_cwd=has_cwd,
       )
     })
-    let cancels_done = self.pack_control.active_cancels.lock()
-    let _ = cancels_done.remove(key)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels_done) {
+      let _ = cancels_done.remove(key)
+    })
     self.pack_control.pack_queue.release()
     match result { Ok(true) => packed += 1; Ok(false) => (); Err(e) => error = Some(e) }
     if attempted == max_attempts { break }
@@ -625,7 +627,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
       if station_common::json_int64_field(base_codec::json_obj(memo),key) == Some(at) { continue }
       let ws = match row.get("workspace") { Some(Str(s)) => archive_path(data,s); _ => continue }
       if room_for(data,ws).is_none() { continue }
-      match (owner.with_idle)(key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
+      match (owner.with_idle)(db,key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
         Ok(true) => {
           base_codec::json_obj_set(memo,key,base_codec::json_int64(at))
           added.push((key,at))
@@ -702,7 +704,7 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     None => None
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_read_pragmas(); d }
     Err(e) => {
       match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
       return Err(e.message)

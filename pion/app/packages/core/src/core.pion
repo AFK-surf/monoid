@@ -7,7 +7,7 @@ import "signals"
 import "utf16"
 
 // The app's one core: the engine (src/host/core_api.h; Hermes on the Rust shell, on macOS, iOS, Android and Windows)
-// linked into the app, its messages posted by core_native.c to mbui's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
+// linked into the app, its messages posted by core_native.c to Invar's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
 // on the UI thread as the next frame begins (the app's `@ui.on_message("core", @core.receive)`). In a browser it is the
 // page's (js.mbt: still.fail's web core worker, its messages posted to the same queue).
 
@@ -20,6 +20,7 @@ struct Engine {
   restarts : Array[Double]
   auths : collections::OrderedMap[Int, (Result[String, String]) -> Unit]
   mut next_auth : Int
+  mut in_receive_said : Bool
 }
 
 ///|
@@ -70,6 +71,7 @@ pub fn serve(send : (String) -> Unit, bus? : Bool, clock? : () -> Double) -> Int
   wall_override.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
+  typed_prune_sensitive()
   // (a made-up core says JSON unless it says it hands frames on the bus: nothing of the engine's bus read else)
   bus_off()
   served_on_bus.v = bus == Some(true)
@@ -100,6 +102,7 @@ pub fn serve_end() -> Unit {
     }
     transport.v = engine_send
     parsed_left.v = Option::None
+    typed_prune_sensitive()
     drag_reset()
   }
 }
@@ -109,8 +112,8 @@ pub fn serve_end() -> Unit {
 // moved to 00_init_order.pion: client
 
 ///|
-/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $MBUI_CORE_DATA),
-/// still.fail cloud at `cloud`. What it says is taken as a frame begins (mbui's queue, the app's handler for "core":
+/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $STILLFAIL_CORE_DATA),
+/// still.fail cloud at `cloud`. What it says is taken as a frame begins (Invar's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
   let data_dir = match data_dir { Some(v) => v, None => "" }
@@ -133,10 +136,10 @@ pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
 
 ///|
 /// The core's bus on for the core about to start (`core_bus::enable`), where it runs in this process: its frames come
-/// as values from then on. Not while the host keeps the run's tape (MBUI_DRAW_LOG=1), whose MSG lines are the
+/// as values from then on. Not while the host keeps the run's tape (INVAR_DRAW_LOG=1), whose MSG lines are the
 /// messages' text: a marker kept there would read as nothing as it is given again.
 fn bus_on() -> Unit {
-  if bus_supported() && hostapi::env("MBUI_DRAW_LOG") != "1" {
+  if bus_supported() && hostapi::env("INVAR_DRAW_LOG") != "1" {
     // (views typed where the app reads them so, and nothing keeps the messages' text: a run's trace)
     core_bus_gen.v = core_bus::enable(typed=typed_views_on.v && tracer.v is Option::None)
   } else {
@@ -158,7 +161,7 @@ fn bus_off() -> Unit {
 /// Whether the views the core may hand this app typed (the `chats` list, a `chat`) come so from the next start on:
 /// their value then holds what the list says beside its rows, or the chat beside its messages, alone, and the rows are
 /// read of `typed_of` (sfbase's), the messages of `typed_messages_beside`. Not for
-/// an app that prints or keeps the values' text (MBUI_CORE_DUMP, a run's trace, MBUI_DRAW_LOG: those take JSON), nor
+/// an app that prints or keeps the values' text (INVAR_CORE_DUMP, a run's trace, INVAR_DRAW_LOG: those take JSON), nor
 /// one that reads the list's JSON itself (the TUI).
 pub fn typed_views(on : Bool) -> Unit {
   typed_views_on.v = on
@@ -175,6 +178,7 @@ pub fn cloud() -> String {
 /// core worker thread has been joined by `ffi_stop()` and before any replacement worker starts.
 fn notify_stopped() -> Unit {
   parsed_left.v = Option::None
+  typed_prune_sensitive()
   bus_off()
   drag_reset()
   match on_stopped.v {
@@ -194,7 +198,7 @@ pub fn stop() -> Unit {
 }
 
 ///|
-/// What is asked of the core is awaited until answered or first read (see Client::track): an mbui app gives its
+/// What is asked of the core is awaited until answered or first read (see Client::track): an Invar app gives its
 /// runtime's `outside_start` and `outside_end`, so its screens are settled only once what they asked of the core is in.
 pub fn track(start : (String) -> Int, end : (Int) -> Unit) -> Unit {
   client.track(start, end)
@@ -266,6 +270,24 @@ pub fn stream(name : String, params? : codec::Json, bytes? : Option[Bytes], on_v
 /// calls `screen.ack`).
 pub fn screen_ack(call : Int, ts : Double) -> Bool {
   ffi_screen_ack(call.to_double(), ts) != 0
+}
+
+///|
+/// Rounds and clamps `wait_us` (µs) to `0..=4294967295` (`u32::MAX`) using JS-compatible half-up rounding,
+/// matching `pion/client-core/packages/sync/src/screen_frames.pion` `screen_ack_frame`.
+pub fn clamp_screen_ack_wait_us(wait_us : Double) -> Int64 {
+  if wait_us > 0.0 {
+    let r = (wait_us + 0.5).floor()
+    if r >= 4294967295.0 { 4294967295L } else { r.to_int64() }
+  } else {
+    0L
+  }
+}
+
+///|
+/// Same as `screen_ack`, forwarding `wait_us` (µs held in the client jitter buffer) to `sf_shell_screen_ack_wait`.
+pub fn screen_ack_wait(call : Int, ts : Double, wait_us : Double) -> Bool {
+  ffi_screen_ack_wait(call.to_double(), ts, clamp_screen_ack_wait_us(wait_us)) != 0
 }
 
 ///|
@@ -374,8 +396,8 @@ pub fn fatal() -> Option[String] {
 }
 
 ///|
-/// What the core said, one message (its JSON, the bytes beside it): the app's handler for mbui's channel "core"
-/// (`@ui.on_message("core", @core.receive)`), which mbui calls as a frame begins with everything posted since the last,
+/// What the core said, one message (its JSON, the bytes beside it): the app's handler for Invar's channel "core"
+/// (`@ui.on_message("core", @core.receive)`), which Invar calls as a frame begins with everything posted since the last,
 /// in the order it came; so what came is seen whole at a frame's boundary, never part-way through one, and how much a
 /// frame sees depends on frames, not on when the core's thread answered. A kept conversation given again (replay.mbt)
 /// comes this way too.
@@ -438,7 +460,7 @@ pub fn note_names_to(tell : Option[(Array[String]) -> Unit]) -> Unit {
 
 ///|
 /// The names said whatever came: each step's of a message with no id (`?`), of the core's failure, and the fallback of
-/// each kind (`note_kind`).
+/// each kind (`note_kind`), plus replay and effects when a drag ends.
 fn note_names_fixed() -> Array[String] {
   let out : Array[String] = []
   for step in ["decode", "apply"] {
@@ -446,6 +468,8 @@ fn note_names_fixed() -> Array[String] {
       out.push("core \{step} \{what}")
     }
   }
+  out.push("core drag flush replay")
+  out.push("core drag flush effects")
   out
 }
 
@@ -646,6 +670,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
 fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
+  drag_delta_base(msg)
   take(msg, bytes)
   let ms = work_long(began)
   if ms >= 0.0 {
@@ -874,10 +899,10 @@ pub fn set_decode_foreground(check : () -> Bool) -> Unit {
 
 ///|
 /// Whether what goes between the app and the core is counted: while the device's performance record is kept, or with
-/// MBUI_PROBE=1 (mbui's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
+/// INVAR_PROBE=1 (Invar's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
-    { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    { let r = probe_env; r.v = (if hostapi::env("INVAR_PROBE") == "1" { 1 } else { 0 }) }
   }
   probe_env.v == 1 || hostapi::perf_recording()
 }
@@ -961,8 +986,16 @@ pub fn perf_said(span : Double) -> String {
 /// answer nobody reads), before the frame decides what it does: what read the topic is built again, nothing else
 /// (@ui.on_message_said, "core"). Whether it was; else it is left for `receive`, as the frame is built.
 pub fn receive_said(text : String, bytes : Option[Bytes]) -> Bool {
-  receive_said_now(text, bytes)
+  let prev = engine.in_receive_said
+  engine.in_receive_said = true
+  let taken = receive_said_now(text, bytes)
+  engine.in_receive_said = prev
+  taken
 }
+
+///|
+/// Whether what runs now runs as `receive_said` takes a message (before the frame), not in `receive` (the frame's).
+pub fn receiving_said() -> Bool { engine.in_receive_said }
 
 ///|
 /// Pure supersession planner for `ui::on_messages_supersede("core", core::receive_supersede)`.
@@ -1046,9 +1079,10 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
 fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int) -> Bool {
   let len = size.unwrap_or(wire_byte_len(text))
   match msg {
-    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
+    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "app_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
+      drag_delta_base(msg)
       take(msg, bytes)
       let ms = work_long(began)
       if ms >= 0.0 {
@@ -1068,15 +1102,19 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
 }
 
 ///|
+pub fn set_restart_auth_scheduler(f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
+  client.set_restart_auth_scheduler(f)
+}
+
 fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
   match msg {
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "mbui_auth") => web_auth_done(m)
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "app_auth") => web_auth_done(m)
     codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "clocked") => clocked(m)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted()
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted(rejoin_id=auth_string_field(m, "rejoinId"))
     _ => {
       match receive_hook.v {
         Some(f) => f()
@@ -1233,9 +1271,9 @@ fn error_json(code : String, message : String) -> codec::Json {
 }
 
 ///|
-/// The browser session's end (core_native.c queues it as `{mbui_auth, url}` or `{mbui_auth, error}`).
+/// The browser session's end (core_native.c queues it as `{app_auth, url}` or `{app_auth, error}`).
 fn web_auth_done(m : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let token = match collections::ordered_map_get_mapkey(m, "mbui_auth") {
+  let token = match collections::ordered_map_get_mapkey(m, "app_auth") {
     Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return
   }

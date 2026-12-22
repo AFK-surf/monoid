@@ -168,11 +168,12 @@ fn csh_audit(core : ClientCore, step : String) -> (Int, Int) {
       marks += 1
     }
   }
-  match rd.shared_tag_gone {
-    Some((id, gen, losses)) if id == db.id && gen == db.table_generation("sync_tag") && losses == db.soon_rollback_count() =>
-    csh_must(mt_rows(db, "SELECT 1 FROM sync_tag WHERE station = '" + TS_ST + "' AND kind = 'shared'").length() == 0, step + ": the shared tag held gone is gone")
-    _ => ()
-  }
+  let tag_row = mt_rows(db, "SELECT etag, scope FROM sync_tag WHERE station = '" + TS_ST + "' AND kind = 'shared'")
+  let expected_tag = if tag_row.length() == 1 {
+    let etag = sql::col_text(tag_row[0], 0)
+    if etag.length() > 0 { Some((etag, sql::col_text(tag_row[0], 1))) } else { None }
+  } else { None }
+  csh_must(store::read_sync_tag(db, TS_ST, "shared") == expected_tag, step + ": shared tag matches sync_tag table")
   (rows, marks)
 }
 
@@ -194,6 +195,7 @@ struct CshPair {
 /// One step run on both: what each says of it, what each told and keeps, the same; what `hot` holds, as kept.
 fn CshPair::step(self : CshPair, name : String, f : (ClientCore) -> String) -> Unit {
   self.cold.events.rd.clear_hot()
+  self.cold.db.invalidate_caches()
   let cold_from = self.cold_ran.length()
   let hot_from = self.hot_ran.length()
   let ran_cold = self.sh.ran.length()
@@ -411,8 +413,8 @@ test "sse apply chat shared hot: what is held across bursts reads as SQLite, and
   // those held)
   // (kept keys were held, made again as their records were written, and read again where `chat_row` was written
   // elsewhere)
-  let kept_reads = csh_count_from(p.hot_ran, 0, fn(s : String) -> Bool { s.starts_with("SELECT key FROM chat_row") })
-  let kept_made = csh_count_from(p.hot_ran, 0, fn(s : String) -> Bool { s.starts_with("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES") })
+  let kept_reads = csh_count_from(p.hot_ran, 0, csb_kept_read)
+  let kept_made = csh_count_from(p.hot_ran, 0, csb_kept_made)
   csh_must(kept_reads > 0 && kept_made > 3, "kept keys read again " + kept_reads.to_string() + ", made again " + kept_made.to_string())
   csh_must(hot_reads < cold_reads, "chat reads " + hot_reads.to_string() + " held, " + cold_reads.to_string() + " not")
   csh_must(csh_count_from(p.hot_ran, 0, marks_reads) * 2 < csh_count_from(p.cold_ran, 0, marks_reads), "marks reads")

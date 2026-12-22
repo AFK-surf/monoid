@@ -166,7 +166,7 @@ test "each status lead and its words align with the title's mark and words" {
                   let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
                   let rings = fn() {
                     collections::arr_filter(t.drawn_instances(), fn(a) {
-                      (a[6] - chat_mark_ring).abs() < 0.05 && a[11] == 0.0 && ((ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14])) == yellow_rgb
+                      (a[6] - (if platform == 2 { 1.75 } else { 1.5 })).abs() < 0.05 && a[11] == 0.0 && ((ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14])) == yellow_rgb
                     })
                   }
                   let ring = rings()
@@ -337,42 +337,47 @@ test "mixed people and agent rows end in the same column, including creators and
     for at in [sf::ListAt::Side, .Whole] {
       let people : Array[sfbase::Person] = [sfbase::Person::{ id: "a", email: "", name: "Ada", display: "Ada", picture: "", mine: false }, sfbase::Person::{ id: "b", email: "", name: "Bo", display: "Bo", picture: "", mine: false }, sfbase::Person::{ id: "c", email: "", name: "Chen", display: "Chen", picture: "", mine: false }, sfbase::Person::{ id: "d", email: "", name: "Dan", display: "Dan", picture: "", mine: false }]
       let agents : Array[sfbase::RowAgent] = [sfbase::RowAgent::{ key: "a", maker: "openai", runtime: "codex", text: "OpenAI" }, sfbase::RowAgent::{ key: "b", maker: "anthropic", runtime: "claude", text: "Anthropic" }, sfbase::RowAgent::{ key: "c", maker: "google", runtime: "gemini", text: "Google" }, sfbase::RowAgent::{ key: "d", maker: "deepseek", runtime: "dsh", text: "DeepSeek" }]
-      for pair in [
-        ("people", 1, 1, "", "agent"),
-        ("people", 2, 4, "b", "more"),
-        ("agents", 2, 1, "b", "face"),
-        ("agents", 4, 1, "c", "more"),
-      ] { let (lead, np, na, creator, last) = pair;
-        sfbase::reset()
-        reset()
-        sf::set_words(sfbase::fill)
-        let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Mixed row", station_name: "Station", station_emoji: "🌿", people_text: "People", people: collections::array_slice_clamp(people, 0, np), agents: collections::array_slice_clamp(agents, 0, na), creator: creator }
-        let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=platform, loc="src/sfpages/chat_row_alignment_wbtest.mbt:323:17-323:95@stillfail")
-        ui::set_view_app(fn(root) {
-          ui::set_tree_theme(sf::ui_theme_now)
-          let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest.mbt:326:40-326:56@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest.mbt:326:23-326:69@stillfail")
-          let tips = sf::TipLayer::new(fn() { Some(popup) })
-          chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, at, fn() { 0 }) |> ignore
-        })
-        t.draw()
-        let column = alignment_center(t.get(.Image, label="Station").rect)
-        let center = if last == "more" {
-          match t.rect_of("+1") {
-            Some(r) => {
+      for compact in [false, true] {
+        for pair in [
+          ("people", 1, 1, "", "agent"),
+          ("people", 2, 4, "b", "more"),
+          ("agents", 2, 1, "b", "agent"),
+          ("agents", 4, 1, "c", "agent"),
+          ("agents", 2, 4, "b", "more"),
+        ] { let (lead, np, na, creator, last) = pair;
+          sfbase::reset()
+          reset()
+          sf::set_words(sfbase::fill)
+          let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Mixed row", station_name: "Station", station_emoji: "🌿", people_text: "People", people: collections::array_slice_clamp(people, 0, np), agents: collections::array_slice_clamp(agents, 0, na), creator: creator }
+          let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=platform, loc="src/sfpages/chat_row_alignment_wbtest.mbt:323:17-323:95@stillfail")
+          ui::set_view_app(fn(root) {
+            ui::set_tree_theme(sf::ui_theme_now)
+            let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest.mbt:326:40-326:56@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest.mbt:326:23-326:69@stillfail")
+            let tips = sf::TipLayer::new(fn() { Some(popup) })
+            chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, at, fn() { 0 }, compact=fn() { compact }) |> ignore
+          })
+          t.draw()
+          let (fx, _, fw, _) = t.get(.Image, label="People").rect
+          let label = collections::arr_map(item.agents, fn(a) { a.text }).join(sf::t("web-main.list.separator"))
+          let (ax, _, _, _) = t.get(.Image, label=label).rect
+          if fx + fw > ax { panic("people must precede agents") }
+          if compact { continue }
+          let column = alignment_center(t.get(.Image, label="Station").rect)
+          let center = if last == "more" {
+            match t.rect_of("+1") {
+              Some(r) => {
 
-              alignment_center(r)
+                alignment_center(r)
+              }
+              _ => { { panic("abort: fail at chat_row_alignment_wbtest.mbt:333: the overflow count is missing") } }
             }
-            _ => { { panic("abort: fail at chat_row_alignment_wbtest.mbt:333: the overflow count is missing") } }
+          } else {
+            let (x, _, w, _) = t.get(.Image, label="OpenAI").rect
+            x + w - aside_agent_w / 2.0
           }
-        } else if last == "face" {
-          let (x, _, w, _) = t.get(.Image, label="People").rect
-          x + w - sf::theme().chat_list.face_d / 2.0 - face_gap_w
-        } else {
-          let (x, _, w, _) = t.get(.Image, label="OpenAI").rect
-          x + w - aside_agent_w / 2.0
+          if !((center - column).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:342: \{lead}, \{last}: \{dmath::format_double_shortest(center)}, column \{dmath::format_double_shortest(column)}") }
+          if !(t.audit() == []) { panic("assert_eq failed at chat_row_alignment_wbtest.mbt:343") }
         }
-        if !((center - column).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:342: \{lead}, \{last}: \{dmath::format_double_shortest(center)}, column \{dmath::format_double_shortest(column)}") }
-        if !(t.audit() == []) { panic("assert_eq failed at chat_row_alignment_wbtest.mbt:343") }
       }
     }
   }
@@ -563,16 +568,14 @@ test "who is in a chat stands in the middle of its second line, beside its proje
           sfbase::reset()
           reset()
           sf::set_words(sfbase::fill)
-          let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Project row", project: project_said, people_text: "People", creator: "b", people: [sfbase::Person::{ id: "a", email: "", name: "Ada", display: "Ada", picture: "", mine: false }, sfbase::Person::{ id: "b", email: "", name: "Bo", display: "Bo", picture: "", mine: false }], agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }] }
+          let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Project row", pin_folder: project_said, people_text: "People", creator: "b", people: [sfbase::Person::{ id: "a", email: "", name: "Ada", display: "Ada", picture: "", mine: false }, sfbase::Person::{ id: "b", email: "", name: "Bo", display: "Bo", picture: "", mine: false }], agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }] }
           let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=platform, loc="src/sfpages/chat_row_alignment_wbtest.mbt:541:19-541:92@stillfail")
           t.set_font_scale(scale)
           ui::set_view_app(fn(root) {
             ui::set_tree_theme(sf::ui_theme_now)
             let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest.mbt:545:42-545:58@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest.mbt:545:25-545:71@stillfail")
             let tips = sf::TipLayer::new(fn() { Some(popup) })
-            chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, .Side, fn() { 0 }, show_project=fn() {
-              true
-            })
+            chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, .Side, fn() { 0 })
             |> ignore
           })
           t.run_for(ui::move_most_ms)
@@ -586,9 +589,6 @@ test "who is in a chat stands in the middle of its second line, beside its proje
               if !((mid(agents) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:558: \{said}: agents \{dmath::format_double_shortest(mid(agents))}, last \{dmath::format_double_shortest(mid(last))}") }
               if !((mid(faces) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:559: \{said}: faces \{dmath::format_double_shortest(mid(faces))}, last \{dmath::format_double_shortest(mid(last))}") }
               let project = t.rect_of("monoid")
-              if w == 320.0 && platform == 0 && scale == 1.0 && project_said is Some(_) {
-                if !(project is Some(_)) { panic("assertion failed at chat_row_alignment_wbtest.mbt:562: \{said}: the project's name has the room") }
-              }
               let line_end = match project {
                 Some(p) => {
                   if !((mid(p) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:566: \{said}: project \{dmath::format_double_shortest(mid(p))}, last \{dmath::format_double_shortest(mid(last))}") }
@@ -621,20 +621,86 @@ test "status rows keep room for their text before the project name" {
       let rest = "A long status that uses all the space left in the second line"
       let prefix = if lead == "decision" { "Review " } else { "" }
       let item = sfbase::ChatItem::{
-        ..sample_chat(0), title: "Project row", project: Some("monoid"),
+        ..sample_chat(0), title: "Project row", pin_folder: Some("monoid"),
         state_lead: lead, state_text: Some(prefix + rest), state_lead_text: prefix, state_rest: rest,
       }
       let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=2, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:1@stillfail")
       ui::set_view_app(fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         let tips = sf::TipLayer::new(fn() { Some(root) })
-        chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }, show_project=fn() { true }) |> ignore
+        chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
       })
       t.run_for(ui::move_most_ms)
       let project = t.rect_of("monoid")
       if t.rect_of(rest) is None { panic("missing status words for \{lead}") }
-      if (project is Some(_)) != (w == 320.0) { panic("project visibility for \{lead} at \{w}") }
+      if project is Some(_) { panic("project visibility for \{lead} at \{w}") }
       t.dispose()
     }
+  }
+}
+
+///|
+test "compact rows show one station update mark before the title until the station returns" {
+  for platform in [0, 2] {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    let base = sfbase::ChatItem::{ ..sample_chat(0), title: "Board", offline: None, updating: false }
+    let updating = signals::signal(true)
+    let away = sfbase::ChatItem::{ ..base, offline: Some("Updating"), updating: true }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=platform)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { if updating.get() { away } else { base } }, "agents", fn() { false }, if platform == 2 { .Whole } else { .Side }, fn() { 0 }, compact=fn() { true }) |> ignore
+    })
+    t.draw()
+    let marks = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is .Image && s.label == "Updating" })
+    if marks.length() != 1 { panic("expected one update mark") }
+    let (x, _, w, h) = marks[0].rect
+    let side = if platform == 2 { 15.0 } else { 12.0 }
+    let title = collections::opt_unwrap(t.rect_of("Board"))
+    if x + w > title.0 || h != side || w != side { panic("mark size or position") }
+    updating.set(false)
+    t.draw()
+    if t.query(.Image, label="Updating") is Some(_) { panic("stale update mark") }
+  }
+}
+
+///|
+test "folders: archiving takes the last model slot without moving a long title or its participants" {
+  for w in [236.0, 340.0] {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    let title = "设计评审 Design review for a long project name with three people and two models"
+    let people = collections::arr_map(["Lin", "Mo", "Kai"], fn(name) { sfbase::Person::{ id: name, email: "", name, display: name, picture: "", mine: false } })
+    let item = sfbase::ChatItem::{
+      ..sample_chat(0), title, people, people_text: "People", creator: "Mo",
+      agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }, sfbase::RowAgent::{ key: "b", maker: "openai", runtime: "codex", text: "OpenAI" }],
+    }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=0, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:340@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest_test.pion:343@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:343@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }, compact=fn() { true }, row_width=fn() { w }, top_pin=fn() { false }) |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let (x, y, _, h) = t.get(.Link, label=title).rect
+    let words = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(v) { v.5 > 0.5 && v.2 >= y - 0.5 && v.2 + v.4 <= y + h + 0.5 }), fn(v) { (v.0, v.1, v.3) }) }
+    let describe = fn() { collections::arr_map(words(), fn(v) { "\{v.0} @\{v.1} w\{v.2}" }).join("|") }
+    let initial = describe()
+    let before = words()
+    if !collections::arr_iter(before).any(fn(v) { v.0.starts_with("设计") }) || before.length() < 2 { panic("missing title or participants") }
+    t.move_to(x + 50.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=sf::t("web-main.chat.archiveNamed", args=[("title", title)])) is None { panic("missing archive") }
+    if words() != before { panic("hover changed the title or participants at \{w}: \{initial} -> \{describe()}") }
+    t.move_to(x + 50.0, y + h + 32.0)
+    t.run_for(ui::move_most_ms)
+    if words() != before { panic("leaving changed the title or participants") }
+    t.dispose()
   }
 }

@@ -413,6 +413,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
+  if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
   if topic.name == "profilePace" {
     self.profile_pace_shown(topic)
   } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
@@ -526,6 +527,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "usage" || topic.name == "fleet" {
     self.usage_topic_shown(topic)
+  } else if topic.name == "adbShare" {
+    // (the phone sharing page shown: the grants a stream opening left unread read now, `cc_adb_open.pion`)
+    self.adb_read_deferred(shown=true)
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
   }
@@ -543,6 +547,8 @@ fn ClientCore::station_stream_opened(
   restored : Bool = false,
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
+  // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
+  if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
   if resumed { self.archive_tune(st) } else { self.archive_changed(st) }
   self.fill_station_back(st)
@@ -553,6 +559,11 @@ fn ClientCore::station_stream_opened(
     self.read_chat_moves(st)
     self.read_station_marks(st)
     self.read_ws_records(st)
+  } else {
+    match store::list_moved_from_stations(self.db, [st]) {
+      sql::SqlResult::Ok(xs) if xs.length() > 0 => self.read_chat_moves(st)
+      _ => ()
+    }
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
@@ -576,6 +587,7 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)
@@ -590,16 +602,17 @@ fn ClientCore::station_stream_opened(
     self.history_stream_opened(st)
   }
   // (background reconnect fan-out held to `RECONNECT_BG_BUDGET` bytes across stations, three cold at once)
-  self.start_reconnect_bg(st, resumed)
+  self.start_reconnect_bg(st, resumed, restored=restored)
 }
 
-fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool) -> Unit {
+fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
+  // (what one queued still owes goes with whichever takes the place, one in front of the person too)
+  let (resumed, restored) = match self.reconnect_bg_queued.get(st) {
+    Some(prev) => (prev.0 && resumed, prev.1 || restored)
+    None => (resumed, restored)
+  }
   if !self.reconnect_bg_slots.take(st, front=self.focus_shows_station(st)) {
-    let next_resumed = match self.reconnect_bg_queued.get(st) {
-      Some(prev) => prev && resumed
-      None => resumed
-    }
-    self.reconnect_bg_queued.set(st, next_resumed)
+    self.reconnect_bg_queued.set(st, (resumed, restored))
     return
   }
   self.reconnect_bg_queued.remove(st)
@@ -608,7 +621,7 @@ fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool
   self.reconnect_bg_scopes.set(st, bg)
   let prev_active = self.active_reconnect_bg
   self.active_reconnect_bg = Some(bg)
-  self.run_reconnect_bg_block(st, resumed)
+  self.run_reconnect_bg_block(st, resumed, restored=restored)
   self.active_reconnect_bg = prev_active
   self.reconnect_bg_step_done(bg)
 }
@@ -636,10 +649,10 @@ fn ClientCore::reconnect_bg_pump(self : ClientCore) -> Unit {
   let mut turn = self.reconnect_bg_slots.turns()
   while turn.length() > 0 {
     for st in turn {
-      let resumed = self.reconnect_bg_queued.get(st).unwrap_or(false)
+      let (resumed, restored) = self.reconnect_bg_queued.get(st).unwrap_or((false, false))
       self.reconnect_bg_queued.remove(st)
       if self.station_read_open(st) && self.station_transport_of(st).is_some() {
-        self.start_reconnect_bg(st, resumed)
+        self.start_reconnect_bg(st, resumed, restored=restored)
       }
       self.reconnect_bg_slots.settle(st)
     }
@@ -656,6 +669,11 @@ fn ClientCore::slots_heard(self : ClientCore, st : String, path : String, bytes 
   if path.starts_with("/usage/workload?") {
     match self.workload_out.get(st + "\n" + path) {
       Some(k) => self.workload_places.heard(k, bytes)
+      None => ()
+    }
+  } else if path.starts_with("/usage/recap?") {
+    match self.recap_out.get(st + "\n" + path) {
+      Some(k) => self.recap_places.heard(k, bytes)
       None => ()
     }
   } else if path.starts_with("/usage?") {
@@ -719,17 +737,21 @@ fn ClientCore::reconnect_bg_clear(self : ClientCore) -> Unit {
   self.reconnect_bg_slots.clear()
 }
 
-fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool) -> Unit {
+fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
   if !resumed { self.drive_transfers_stream_opened(st) }
   self.projects_info_station_back(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
+  self.sidebar_opened(st, resumed && !restored)
+  if self.folder_scopes.contains(choose_scope_of(st)) { self.folders_opened(st) }
   // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
   }
-  if !resumed || self.inbox_owed_to(st) {
+  // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
+  // passed as heard before it was taken)
+  if !resumed || restored || self.inbox_owed_to(st) {
     self.inbox_carry(st)
   }
   if !resumed || self.board_owed_to(st) {
@@ -808,10 +830,17 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     }
   }
   self.memberships_station_back(st)
-  // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
-  if self.adb_owner_at(st).is_some() {
-    self.adb_read_grants_k(st, fn() -> Unit { () })
-  }
+  // (this person's chats' grants of their phone, read whole as the station is reached where something wants them:
+  // `adb.ts` `readGrants`, `cc_adb_open.pion`)
+  self.adb_station_opened(st)
+}
+
+/// A station's stream that missed what changed (`missed`): its history read again as a stream opening reads it, and its
+/// person's inbox (`inboxState`), whose event it may have missed too.
+fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
+  self.sidebar_carry(station)
+  self.history_stream_opened(station)
+  self.inbox_carry(station)
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
@@ -825,6 +854,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "usage" {
     self.read_profile_pace_if_shown(st, force=false)
     self.usage_event_told(st, data)
+    self.refresh_station_recaps_shown(st)
   } else if name == "chat-moved" {
     self.chat_move_told(st, data)
   } else if name == "session-came" {
@@ -864,6 +894,14 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.station_presets_again(st)
   } else if name == "projects" || name == "projectsInfo" {
     self.projects_info_told(st, data)
+  } else if name == "ask-settled" {
+    let key = j_str(data, "key")
+    // Thread edits reach all viewers. Only the viewer who had the ask should keep the chat.
+    let waiting = if j_bool(data, "answered") { self.workspace_marks.ask_wait_thread(st, key) } else { None }
+    match waiting {
+      Some(th) => self.ask_answered(st, key, thread=Some(th))
+      None => self.ask_mark_settled(key)
+    }
   } else if name == "password-request" {
     // (an agent's request for a password manager's item, waiting or decided: `passwords.ts` `heardEvent`)
     self.passwords_heard(st, data)
@@ -919,8 +957,14 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "wsRecords" {
     // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
-      self.read_ws_records(st)
+      // (read on till the rev it told is reached: a page it cut short read on even with no word of more)
+      let told = match base_codec::json_get(data, "rev") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+      self.read_ws_records(st, want=told)
     }
+  } else if name == "folders" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) { self.folders_carry(st) }
+  } else if name == "sidebarOrder" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) { self.sidebar_carry(st) }
   } else if name == "boardDrafts" {
     // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
@@ -944,8 +988,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
-  if topic.name == "profiles" && !self.topic_held_now(key) { self.profile_rows_memo.remove(self.profiles_scope(topic)) }
+  if topic.name == "profiles" { self.profile_rows_hidden(topic) }
   if topic.name == "usage" || topic.name == "fleet" { self.usage_topic_hidden(topic) }
+  if topic.name == "usageRecap" { self.recap_topic_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   self.rates_topic_moved(topic)

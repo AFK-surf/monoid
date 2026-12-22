@@ -70,11 +70,14 @@ struct FailoverState {
   // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
   mut sched_signals : Option[host_plugins::SignalStore]
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
+  in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
+  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
+  overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
@@ -89,6 +92,36 @@ struct FailoverState {
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
   mut afresh_next_id : Option[String]
+  // Cross-station session handoff state (cross_station_handoff.pion):
+  // Fence 1 single-flight in-flight sessions, Fence 4 strictly silent `prepared` sessions,
+  // skip-once pre-turn marker on fallback, and non-blocking pool/plane handles.
+  pending_model_handoff : Map[String,PendingModelHandoff]
+  model_probe : Map[String,(String,String)]
+  handoff_in_flight : Map[String, Int64]
+  handoff_active_jobs : Map[String, Bool]
+  handoff_prepared : Map[String, Bool]
+  handoff_verify_in_flight : Map[String, Bool]
+  handoff_skip_preturn : Map[String, String]
+  handoff_failed_at : Map[String, Int64]
+  // session_key -> the rate-limited turn held while another station is asked for a subscription
+  // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
+  handoff_rate_limit_runs : Map[String, HandoffParkedRun]
+  // session_key -> the handoff whose held turn a person stopped: its end settles the turn as stopped, nothing more
+  handoff_stopped_tokens : Map[String, Int64]
+  handoff_batch_queue : Array[BatchHandoffItem]
+  handoff_batch_active : Map[String, Int64]
+  mut handoff_batch_retry_next_mono : Int64
+  mut handoff_batch_retry_count : Int
+  mut handoff_next_token : Int64
+  mut handoff_pool : Option[WaitPool]
+  mut handoff_plane : Option[host_mesh::PlaneInbox]
+  mut handoff_plugins : Option[host_plugins::PluginTools]
+  mut handoff_here : String
+  mut handoff_recover_running : Bool
+  mut handoff_recover_next_mono : Int64
+  mut handoff_recover_backoff_ms : Int64
+  mut handoff_sweep_next_mono : Int64
+  mut handoff_sweep_backoff_ms : Int64
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
   deferred_runner_launches : Map[String, DeferredRunnerLaunch]
   // session_key -> turn start waiting for its local Claude login to be read, its run held opening (claude_handed.pion).
@@ -104,8 +137,11 @@ struct FailoverState {
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
   opened_on : Map[String, String]
-  // session_key -> its silent stalls reopened in a row and in all since a turn last ended otherwise (stall_reopen.pion)
-  stalls : Map[String, (Int, Int)]
+  auth_reopens : Map[String, Int]
+  // External subscription account leases served on `<data>/run/account-lease.sock` (account_lease.pion).
+  account_leases : AccountLeases
+  // session_key -> active in-flight relay claim tokens (blocks concurrent zero-file handoff).
+  relay_session_claims : Map[String, Array[String]]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -127,9 +163,11 @@ fn FailoverState::new() -> FailoverState {
     auth_recheck_waiters: Map::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
+    in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     refill_failures: Map::new(),
+    overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
     waits: None,
     stopped_tasks: Map::new(),
@@ -143,7 +181,65 @@ fn FailoverState::new() -> FailoverState {
     kimi_renewing: Map::new(),
     kimi_asked: Map::new(),
     opened_on: Map::new(),
-    stalls: Map::new(),
+    auth_reopens: Map::new(),
+    pending_model_handoff: Map::new(),
+    model_probe: Map::new(),
+    handoff_in_flight: Map::new(),
+    handoff_active_jobs: Map::new(),
+    handoff_prepared: Map::new(),
+    handoff_verify_in_flight: Map::new(),
+    handoff_skip_preturn: Map::new(),
+    handoff_failed_at: Map::new(),
+    handoff_rate_limit_runs: Map::new(),
+    handoff_stopped_tokens: Map::new(),
+    handoff_batch_queue: [],
+    handoff_batch_active: Map::new(),
+    handoff_batch_retry_next_mono: 0L,
+    handoff_batch_retry_count: 0,
+    handoff_next_token: 0L,
+    handoff_pool: None,
+    handoff_plane: None,
+    handoff_plugins: None,
+    handoff_here: "",
+    handoff_recover_running: false,
+    handoff_recover_next_mono: 0L,
+    handoff_recover_backoff_ms: 0L,
+    handoff_sweep_next_mono: 0L,
+    handoff_sweep_backoff_ms: 0L,
+    account_leases: AccountLeases::new(),
+    relay_session_claims: Map::new(),
+  }
+}
+
+fn relay_session_claim_add(owner : TurnOwner, session : String, token : String) -> Unit {
+  if session == "" || token == "" { return }
+  match owner.failover.relay_session_claims.get(session) {
+    Some(xs) => { if !xs.contains(token) { xs.push(token) } }
+    None => owner.failover.relay_session_claims.set(session, [token])
+  }
+}
+
+fn relay_session_claim_remove(owner : TurnOwner, session : String, token : String) -> Unit {
+  if session == "" || token == "" { return }
+  match owner.failover.relay_session_claims.get(session) {
+    Some(xs) => {
+      let rest : Array[String] = []
+      for t in xs { if t != token { rest.push(t) } }
+      if rest.length() == 0 {
+        let _ = owner.failover.relay_session_claims.remove(session)
+      } else {
+        owner.failover.relay_session_claims.set(session, rest)
+      }
+    }
+    None => ()
+  }
+}
+
+fn relay_session_has_claim(owner : TurnOwner, session : String) -> Bool {
+  if session == "" { return false }
+  match owner.failover.relay_session_claims.get(session) {
+    Some(xs) => xs.length() > 0
+    None => false
   }
 }
 
@@ -241,8 +337,13 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
 // rest read by their end, newest first, a thousand at most. A whole account's still cooling opens its circuit.
 fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int64) -> Unit {
   let mut rows : Array[Map[String, base_codec::Json]] = []
+  let cutoff = now_ms - station_drivers::SPENT_STRIKE_DECAY_MS
   self.on_spent_table(Some(db), fn(d : sql_db::Db) -> Bool {
-    let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(now_ms - station_drivers::SPENT_STRIKE_DECAY_MS)])
+    // Fast-path read: skip DELETE write lock when no decayed rows exist (avoids 5 s stall under hot-handover write lock).
+    match d.first("SELECT 1 FROM profile_spent WHERE until_at < ?1 LIMIT 1", [sql_db::int64_to_json(cutoff)]) {
+      Ok(Some(_)) => { let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(cutoff)]) }
+      _ => ()
+    }
     match d.all("SELECT account, scope, spent_at, until_at, strikes, is_api FROM profile_spent ORDER BY until_at DESC LIMIT 1000", []) {
       Ok(rs) => { rows = rs; true }
       Err(_) => false
@@ -283,7 +384,10 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String,
     }
     None => ()
   }
-  if key != "" { let _ = self.refill_failures.remove(key) }
+  if key != "" {
+    let _ = self.refill_failures.remove(key)
+    let _ = self.overloaded_retries.remove(key)
+  }
   if now_ms <= 0L { return }
   let keys : Array[String] = []
   for k in circuit_keys(profile_id, account_key) {

@@ -17,9 +17,16 @@ import "utf16"
 // search's on 大屏.
 
 ///|
-/// Where the line holding `words` is drawn, its top and foot.
+/// Where the line holding `words` is drawn in the list, its top and foot (the lowest such line: a search's words are
+/// typed in ⌘F's bar over it too).
 fn place_within_line(t : ui::Tester, words : String) -> Option[(Double, Double)] {
-  collections::opt_map(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.contains(words) }), fn(r) { (r.top, r.bottom) })
+  let mut at : Option[(Double, Double)] = Option::None
+  for r in t.text_runs() {
+    if r.text.contains(words) && (match at { Some((top, _)) => r.top > top, None => true }) {
+      at = Some((r.top, r.bottom))
+    }
+  }
+  at
 }
 
 ///|

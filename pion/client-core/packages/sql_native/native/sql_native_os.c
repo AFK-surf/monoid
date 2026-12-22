@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -14,7 +15,6 @@
 #include <io.h>
 #include <windows.h>
 #else
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -33,6 +33,22 @@ static wchar_t *wide_of(const char *path) {
     return w;
 }
 #endif
+
+// A failed sample must not look like a file that shrank to zero.
+int64_t sqn_file_size(const char *path) {
+    if (path == NULL) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    wchar_t *w = wide_of(path);
+    if (w == NULL) return -1;
+    int rc = _wstat64(w, &st);
+    free(w);
+#else
+    struct stat st;
+    int rc = stat(path, &st);
+#endif
+    return rc == 0 ? (int64_t)st.st_size : -1;
+}
 
 static int make_one(const char *path) {
 #ifdef _WIN32
@@ -152,14 +168,14 @@ int32_t sqn_unlink_if_exists(const char *path) {
 #endif
 }
 
-// How long (ms) an account's database is waited for as it opens: none in a window of the app's own (`MBUI_WINDOW`
+// How long (ms) an account's database is waited for as it opens: none in a window of the app's own (`INVAR_WINDOW`
 // set), which holds them all as long as it runs; else as long as a statement waits.
 int32_t sqn_open_wait_ms(void) {
 #ifdef _WIN32
     wchar_t w[2];
-    return GetEnvironmentVariableW(L"MBUI_WINDOW", w, 2) > 0 ? 0 : 5000;
+    return GetEnvironmentVariableW(L"INVAR_WINDOW", w, 2) > 0 ? 0 : 5000;
 #else
-    const char *w = getenv("MBUI_WINDOW");
+    const char *w = getenv("INVAR_WINDOW");
     return w != NULL && w[0] != '\0' ? 0 : 5000;
 #endif
 }

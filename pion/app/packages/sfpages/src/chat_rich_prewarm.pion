@@ -11,7 +11,7 @@ import "view"
 // sight (ListPlace::on_sight), the slices just over it (the history it is scrolled into, a long answer's own slices over
 // the one in sight first) and just under it not given yet, each slice's paragraphs as its row will draw them
 // (sf::md_piece_prewarm_specs of its piece: the column's width of an agent's words, a list's and a quote's narrower, a
-// table's cells on one line as its columns are measured by them; a person's words on one line: chat_slice_prewarm_specs),
+// table's cells on one line as its columns are measured by them; a person's words at their row or bubble width: chat_slice_prewarm_specs),
 // so a row coming into view finds them laid out and shapes nothing. Each slice given once a layout (the list's width, the
 // size of words, the typography, the theme, the input); another layout drops what waits (cancel_pending) and gives them
 // anew. Nothing is given while the page shows not, nor where the host shapes nothing off its frames' thread (wasm32):
@@ -42,7 +42,8 @@ struct ChatPrewarm {
   told : Bool
   owner : view::View
   mut p : Option[ui::RichPrewarmer]
-  mut layout : String
+  mut shape_layout : String
+  mut phase_x : Option[Double]
   given : collections::OrderedMap[String, Bool]
 }
 
@@ -55,7 +56,8 @@ fn ChatPrewarm::new(v : view::View, make : Option[() -> ui::RichPrewarmer]) -> C
     told: make is Some(_),
     owner: v,
     p: Option::None,
-    layout: "",
+    shape_layout: "",
+    phase_x: None,
     given: collections::ordered_map_new(),
   }
   v.owns(fn() { me.close() }) |> ignore
@@ -113,11 +115,10 @@ fn chat_agent_words_w(w : Double) -> Double {
 }
 
 ///|
-/// What tells one layout of a list `w` wide from another: its window x, its width, the size of words, the typography, the theme and
+/// What tells one layout of a list `w` wide from another: its width, the size of words, the typography, the theme and
 /// the input its blocks of code are set for.
-fn chat_prewarm_layout(w : Double, scale : Double, list_x : Option[Double]) -> String {
-  let x = match list_x { Some(lx) => "\{lx}", None => "" }
-  "\{w}|\{scale}|\{x}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::native_input() is .Mouse}"
+fn chat_prewarm_layout(w : Double, scale : Double) -> String {
+  "\{w}|\{scale}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::comma_look()}|\{sf::native_side()}|\{sf::native_input() is .Mouse}"
 }
 
 ///|
@@ -135,6 +136,9 @@ fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sf
     typography=sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() },
     scale~,
     paths=m.by.agent != "",
+    chat_title=chat_title_of(m),
+    chat_agents=linked_agents_of(m),
+    station_mark=fn(st) { sfbase::station_mark_for(src, st) },
     from=collections::opt_map_or(piece, 0, fn(p) { p.from }),
     upto=collections::opt_map_or(piece, 1 << 30, fn(p) { p.upto }),
     rows=collections::opt_bind(piece, fn(p) { p.rows }),
@@ -144,17 +148,28 @@ fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sf
 
 ///|
 /// A person's message `m` (the viewer's own or another's) as person_words_node sets its words: their pieces
-/// (sfbase's person_runs), its look (the theme's words, at the prose's size and line) and how its pieces are set, on one
-/// line: what the host shapes of them the same at whatever width its bubble lays them out in. None where it has no words.
-fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, scale : Double) -> Array[ui::RichPrewarmSpec] {
-  guard (m.mine || m.author_kind == "person") && !m.system && m.text != "" else { return [] }
-  let runs = sfbase::person_runs(m.text, m.words, sf::theme().p.accent, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), service_inline=fn(to) { sfbase::service_inline_of(src, to) })
+/// (sfbase's person_runs), look and available width. A right-aligned bubble's left edge depends on its measured width.
+fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, w : Double, scale : Double, list_x : Option[Double]) -> Array[ui::RichPrewarmSpec] {
+  guard (m.mine || m.author_kind == "person") && !m.system else { return [] }
+  let m = if m.mine { comma_lifted_message(m) } else { m }
+  guard m.text != "" else { return [] }
+  let on_primary = m.mine && sf::comma_look()
+  let ref_ink = if on_primary { sf::theme().p.on_primary } else { sf::theme().p.accent }
+  let column = chat_agent_words_w(w)
+  let max_w = if m.mine {
+    // The row can be narrower than the composer limit on a phone.
+    let bubble = sf::dmin(column, mine_most_of(w))
+    if on_primary { sf::dmin(500.0, bubble) - 26.0 } else { bubble - 2.0 * bubble_side }
+  } else { column }
+  guard max_w > 0.0 else { return [] }
+  let origin_x = if m.mine { Option::None } else { collections::opt_map(list_x, fn(lx) { lx + row_side(w) }) }
+  let runs = sfbase::person_runs(m.text, m.words, ref_ink, on_primary~, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), station_mark=fn(st) { sfbase::station_mark_for(src, st) }, service_inline=fn(to) { sfbase::service_inline_of(src, to) })
   guard !runs.is_empty() else { return [] }
   let base = ui::style_words(sf::theme().t.words)
   let ps = sfbase::prose_text_scale()
   let ls = sfbase::prose_line_scale()
   let look = if ps == 1.0 && ls == 1.0 { base } else { view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls } }
-  [ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=view::RunsLook::{ ..view::runs_plain, words: true }, scale~)]
+  [ui::RichPrewarmSpec::of_words(runs, max_w~, origin_x?=origin_x, look~, set=view::RunsLook::{ ..view::runs_plain, words: true }, scale~)]
 }
 
 ///|
@@ -163,7 +178,7 @@ fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, scale : 
 /// pieces; a person's words (chat_person_prewarm_specs).
 fn chat_slice_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, r : ChatBodyRow, slice : Int, w : Double, scale : Double, list_x : Option[Double]) -> Array[ui::RichPrewarmSpec] {
   match r.entry {
-    sfbase::Entry::Said(m) if m.mine || m.author_kind == "person" => chat_person_prewarm_specs(src, m, scale)
+    sfbase::Entry::Said(m) if m.mine || m.author_kind == "person" => chat_person_prewarm_specs(src, m, w, scale, list_x)
     sfbase::Entry::Said(m) => chat_agent_prewarm_specs(src, here, m, w, scale, piece=r.piece(slice), origin_x?=collections::opt_map(list_x, fn(lx) { lx + row_side(w) }))
     _ => []
   }
@@ -181,11 +196,14 @@ fn chat_slice_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, r : Ch
 fn ChatPrewarm::sight(self : ChatPrewarm, src : sfbase::Source, here : MessageNodeHere, list : ChatBodyList, first : String, first_slice : Int, last : String, last_slice : Int, shows : Bool, w : Double, scale : Double, list_x? : Double) -> Unit {
   guard shows && w > 0.0 && (self.told || hostapi::shape_detached_able()) else { return }
   signals::untracked(fn() {
-    let layout = chat_prewarm_layout(w, scale, list_x)
-    if layout != self.layout {
+    let layout = chat_prewarm_layout(w, scale)
+    if layout != self.shape_layout {
       self.forget()
-      self.layout = layout
+      self.shape_layout = layout
+    } else if list_x != self.phase_x {
+      self.given.clear()
     }
+    self.phase_x = list_x
     let ks = (list.keys)()
     let (index, _) = (list.keys_index)(ks)
     guard collections::ordered_map_get_mapkey(index, first) is Some(a) && collections::ordered_map_get_mapkey(index, last) is Some(b) else { return }

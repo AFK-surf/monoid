@@ -5,11 +5,11 @@ import { sfb1Seal, sfb1Open } from "./crypto.ts";
 import { BATCH, type FileMeta, type Head, genMade } from "./format.ts";
 import { importLegacyFile, liveExists, liveInventory, MissingLocalFile, sendLiveFile, verifyLegacyReuse } from "./live-files.ts";
 import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from "./live-roots.ts";
-import { CHUNK_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
+import { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
 import { withCatalogWriteLock } from "./catalog-access.ts";
 
-export { CHUNK_SOURCE_BATCH };
+export { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH };
 
 // The remaining heads keep their logs. Only this generation can repair a missing batch.
 async function publishLogs(view: LiveView, own: Own, current: LiveHead | undefined,
@@ -126,7 +126,10 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     signal?: AbortSignal): Promise<Levelled> {
   const receipt = known && known.gen === own.head.gen ? receipts.get(known) : undefined;
   if (known) receipts.delete(known);
-  const { head } = own;
+  // All attachment records stay in the immutable log. Keep their index for
+  // restore and preserve previously stored originals when uploads are disabled.
+  const head = own.head.lightFiles ? { ...own.head, files: { ...own.head.files, ...own.head.lightFiles } } : own.head;
+  const originals = client.target.includeAttachments !== false;
   const { workspace: ws, origin, gen } = head;
   if (new Set(head.batches).size !== head.batches.length || head.batches.some(b => !BATCH.test(b))) {
     throw new Error("Invalid S3 copy batches");
@@ -174,8 +177,17 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
         Object.keys(current.files).some((hash) => head.files[hash] !== current.files[hash]))) throw new Error("Conflicting S3 copy head");
     const chunks = Object.keys(tf).filter((h) => !Object.hasOwn(head.files, h));
     const wanted = new Set(chunks);
-    for (const hash of files) wanted.add(current?.fileMeta?.[hash]?.storedSha256 ?? hash);
-    const held = base ? collectLiveRefs(view, [base]).stored : new Set<string>();
+    // A deletion can roll the generation. Keep stored originals still named by
+    // the new log even when this target no longer uploads them.
+    const previousMeta = originals ? current?.fileMeta ?? {} : { ...current?.fileMeta };
+    if (!originals) for (const prior of heads.values()) {
+      if (prior.legacy || prior.head.gen === gen) continue;
+      for (const hash in prior.head.fileMeta) {
+        if (Object.hasOwn(head.files, hash)) previousMeta[hash] ??= prior.head.fileMeta[hash]!;
+      }
+    }
+    for (const hash of files) wanted.add(previousMeta[hash]?.storedSha256 ?? hash);
+    const held = base && originals ? collectLiveRefs(view, [base]).stored : new Set<string>();
     for (const hash of held) wanted.delete(hash);
     const legacy = base ? [] : [...heads.values()].filter(h => h.legacy);
     const inventory = await liveInventory(view, wanted);
@@ -183,6 +195,11 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     for (const hash of held) inventory.present.add(hash);
     const meta: Record<string, FileMeta> = {};
     const need = files.filter((hash) => {
+      if (!originals && !Object.hasOwn(head.lightFiles ?? {},hash) && !Object.hasOwn(tf,hash)) {
+        const stored = previousMeta[hash];
+        if (stored && stored.origSize === head.files[hash] && inventory.present.has(stored.storedSha256)) meta[hash] = stored;
+        return false;
+      }
       const m = current?.fileMeta?.[hash];
       if (!m || m.origSize !== head.files[hash] || !inventory.present.has(m.storedSha256)) return true;
       meta[hash] = m;
@@ -193,15 +210,20 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
     const shared = need.filter((hash) => Object.hasOwn(tf, hash));
     const local = need.filter((hash) => !Object.hasOwn(tf, hash));
-    const paths = local.length ? await own.sources(local) : new Map<string, string>();
+    const paths = new Map<string, string>();
     const remake = (hash: string) => async () => (await own.sources([hash])).get(hash);
     if (base && need.length) cat.trackUnpublished();
     let missing = 0;
+    let localAt = 0;
     let sharedAt = 0;
     for (const hash of need) {
       const chunk = Object.hasOwn(tf, hash);
-      if (chunk && sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
-        for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+      if (chunk) {
+        if (sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
+          for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+        }
+      } else if (localAt++ % LOCAL_SOURCE_BATCH === 0) {
+        for (const [h, p] of await own.sources(local.slice(localAt - 1, localAt - 1 + LOCAL_SOURCE_BATCH))) paths.set(h, p);
       }
       const path = paths.get(hash);
       const size = head.files[hash]!;

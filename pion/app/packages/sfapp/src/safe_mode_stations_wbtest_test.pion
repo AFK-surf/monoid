@@ -125,6 +125,10 @@ test "station add: joined_foot_kind (0/1/2), joined_safe_node, and tooOld bare j
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("android-settings.station.ways"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let name_inputs = collections::arr_filter(t.semantics(), fn(n) { n.role == .TextField })
   if name_inputs.length() > 0 {
     t.tap(name_inputs[0].rect.0 + name_inputs[0].rect.2 / 2.0, name_inputs[0].rect.1 + name_inputs[0].rect.3 / 2.0)

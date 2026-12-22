@@ -36,12 +36,6 @@ fn slots_focus_workspace(dev : RuntimeSession) -> String {
   }
 }
 
-/// Station address `st`'s workspace (`workspace.ts` `ofAddress`).
-fn address_workspace(st : String) -> String {
-  let at = st.index_of("/")
-  if at >= 0 { st.slice(0, at) } else { st }
-}
-
 /// The owner of workspace `ws` among the accounts signed in here, as `recomputeOwners` decides it.
 fn slots_owner_of(dev : RuntimeSession, ws : String) -> Option[String] {
   // (as last decided, every account's `/v1/me` read once a change, not again for each page: `slots_changed`)
@@ -104,7 +98,7 @@ fn route_workspace(dev : RuntimeSession, ws : String, owned : Bool = false, refu
     None => if slots_settled(dev) {
       if refused { SlotRoute::NoAccess } else { SlotRoute::To(dev) }
     } else {
-      open_deferred_slots(dev)
+      open_deferred_slots(dev, prefer=dev.core.kept_workspace_owner(ws))
       SlotRoute::Wait
     }
   }
@@ -131,7 +125,7 @@ fn route_call_workspace(dev : RuntimeSession, ws : String) -> SlotRoute {
     None => if slots_mounted(dev) {
       SlotRoute::NoAccess
     } else {
-      open_deferred_slots(dev)
+      open_deferred_slots(dev, prefer=dev.core.kept_workspace_owner(ws))
       if slots_mounted(dev) {
         match slots_owner_of(dev, ws) {
           Some(sub) => match slot_of(dev, sub) { Some(s) => SlotRoute::To(s); None => SlotRoute::NoAccess }
@@ -149,7 +143,7 @@ fn route_call_workspace(dev : RuntimeSession, ws : String) -> SlotRoute {
 fn route_account(dev : RuntimeSession, sub : String) -> SlotRoute {
   match slot_of(dev, sub) {
     Some(s) => SlotRoute::To(s)
-    None => if slots_multi(dev) && account_info_of(dev, sub).is_some() && !dev.slots.failed.contains(sub) {
+    None => if (dev.core.push_only || slots_multi(dev)) && account_info_of(dev, sub).is_some() && !dev.slots.failed.contains(sub) {
       open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit { slots_changed(dev) })
       if slot_of(dev, sub) is Some(s) { SlotRoute::To(s) } else if dev.slots.failed.contains(sub) { SlotRoute::To(dev) } else { SlotRoute::Wait }
     } else {
@@ -206,10 +200,88 @@ fn route_topic(dev : RuntimeSession, topic : protocol::Topic, owned : Bool = fal
 /// deferred slot is still opening locally, returns `Wait` so the call queues until local mount completes; once every
 /// local slot has mounted (or failed), unknown workspaces return `NoAccess` and fall back to the primary immediately
 /// without waiting on the network. The device's own calls always go to the primary.
+fn is_classic_only_prefs_params(params : base_codec::Json) -> Bool {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let mut has_classic = false
+      for i in 0..<fs.length() {
+        let (k, _) = fs[i]
+        if k == "classic" {
+          has_classic = true
+        } else if k != "account" && k != "fill" {
+          return false
+        }
+      }
+      has_classic
+    }
+    _ => false
+  }
+}
+
+fn validate_prefs_set_ingress(params : base_codec::Json) -> Option[String] {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let mut has_classic = false
+      let mut classic_val : Option[base_codec::Json] = None
+      let mut has_non_classic_key = false
+      let mut has_account = false
+      let mut account_nonempty = false
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if k == "classic" {
+          has_classic = true
+          classic_val = Some(v)
+        } else if k == "account" {
+          has_account = true
+          match v {
+            base_codec::Json::Str(s) => if s.length() > 0 { account_nonempty = true }
+            _ => return Some("invalid:account")
+          }
+        } else if k != "fill" {
+          has_non_classic_key = true
+        }
+      }
+      if has_account && account_nonempty && (has_non_classic_key || !has_classic) {
+        return Some("invalid:account")
+      }
+      match classic_val {
+        Some(raw) =>
+        match store::validate_classic_patch(raw) {
+          Err(msg) => return Some(msg)
+          Ok(_) => ()
+        }
+        None => ()
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) -> SlotRoute {
+  // A push, its wake and its read go to the same account. Never mount the other
+  // accounts to discover a missing owner while backgrounded.
+  if dev.core.push_only && (name == "notice.pushed" || name == "client.wake" || name == "notice.bring") {
+    let st = opt_str_param(params, "station").unwrap_or("")
+    let slash = st.index_of("/")
+    let ws = if slash > 0 { st.slice(0, slash) } else { opt_str_param(params, "workspace").unwrap_or("") }
+    if ws == "" || dev.accounts.length() < 2 { return SlotRoute::To(dev) }
+    let sub = match slots_owner_of(dev, ws) {
+      Some(s) => s
+      None => dev.core.kept_workspace_owner(ws).unwrap_or("")
+    }
+    if sub == "" { return SlotRoute::To(dev) }
+    return route_account(dev, sub)
+  }
+  if name == "prefs.set" {
+    match opt_str_param(params, "account") {
+      Some(a) if a.length() > 0 && is_classic_only_prefs_params(params) => return route_account(dev, a)
+      _ => ()
+    }
+  }
   // (the device's own calls, whatever workspace they name (`prefs.set`'s `workspace`), by the primary and told to the
   // others: `tell_other_slots`)
-  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
+  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "client.memoryWarning" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
     return SlotRoute::To(dev)
   }
   // (an account signed out or deleted with no slot open: the primary signs it out, never a slot opened for it first)
@@ -258,6 +330,7 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 fn is_account_param_call(name : String) -> Bool {
   name.starts_with("auth.") ||
   name.starts_with("account.") ||
+  name.starts_with("org.") ||
   name.starts_with("workspace.") ||
   name.starts_with("invitation.") ||
   name.starts_with("loginSession.") ||
@@ -280,6 +353,7 @@ fn is_device_call(name : String) -> Bool {
 fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest) -> Unit {
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
+      promote_from_push_only(dev)
       // (what `id` held before let go of first, wherever it was: `store.ts` `subscribe`'s `unsubscribe(client, id)`)
       slots_let_go(dev, id)
       match route_topic(dev, topic) {
@@ -295,7 +369,8 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: if gen_ok { have } else { None }, from_id: if gen_ok { from_id } else { None }, refused: false })
           emit_sub(dev.core, topic, protocol::CoreEvent::Waiting(id))
-          let _ = drain_and_emit(dev)
+          // (its `Waiting` said now; the slot it waits for opens in the wake after this message, never in it)
+          drain_frame_alone(dev)
         }
         SlotRoute::NoAccess => {
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: None, from_id: None, refused: true })
@@ -352,7 +427,8 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::To(s) => dispatch_routed_call(dev, s, id, name, params, raw, req)
         SlotRoute::Wait => {
           dev.slots.waiting_calls.push(WaitingCall::{ id, name, params, raw, req })
-          let _ = drain_and_emit(dev)
+          // (the slot it waits for opens in the wake after this message, never in it)
+          drain_frame_alone(dev)
         }
         SlotRoute::NoAccess => dispatch_routed_call(dev, dev, id, name, params, raw, req)
       }
@@ -374,12 +450,29 @@ fn dispatch_routed_call(
   if !admit_call(s, raw, id, name, params) {
     return
   }
+  if name == "prefs.set" {
+    match validate_prefs_set_ingress(params) {
+      Some(msg) => {
+        emit_call_err(s, id, "invalid_params", msg)
+        return
+      }
+      None => ()
+    }
+  }
+  if dev.core.push_only {
+    if name == "client.focus" && base_codec::json_get(params, "visible") is Some(base_codec::Json::Bool(true)) {
+      promote_from_push_only(dev)
+    } else if name == "client.wake" || name == "notice.bring" {
+      ensure_push_station_attached(s, opt_str_param(params, "station").unwrap_or(""))
+    }
+  }
   if !physical_equal(s, dev) {
     note_call(dev, id, slot_sub(s))
   }
   // (a device call told to the other slots first: what the primary answers, and the topics it says again, made of
   // every slot as it stands after it)
-  let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name)
+  let is_classic_only = name == "prefs.set" && is_classic_only_prefs_params(params)
+  let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name) && !is_classic_only
   if told_first {
     shadow_hold()
     tell_other_slots(dev, name, params, req)
@@ -392,7 +485,7 @@ fn dispatch_routed_call(
     // (said again to a slot opened after it: `replay_device_calls`)
     record_told_call(dev, name, params)
   }
-  if physical_equal(s, dev) && slots_multi(dev) && !told_first {
+  if physical_equal(s, dev) && slots_multi(dev) && !told_first && !is_classic_only {
     tell_other_slots(dev, name, params, req)
   }
 }
@@ -535,6 +628,7 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     }
   }
   if name == "client.wake" {
+    if dev.core.push_only { return }
     let wake = wake_of(dev.sh.rt.now(), params)
     for s in others {
       runtime_wake(s, wake, device=false)
@@ -572,14 +666,13 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     match req {
       protocol::CoreRequest::Call(_, n, p, b) => {
         if n == "prefs.set" {
-          match opt_str_param(p, "workspace") {
-            Some(ws) if ws.length() > 0 && !slot_owns_workspace(s.db, ws) => {
-              match strip_workspace_param(p) {
-                Some(stripped) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, stripped, b), quiet=true)
-                None => ()
-              }
-            }
-            _ => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
+          let drop_ws = match opt_str_param(p, "workspace") {
+            Some(ws) => ws.length() > 0 && !slot_owns_workspace(s.db, ws)
+            None => false
+          }
+          match strip_prefs_params(p, drop_ws=drop_ws) {
+            Some(stripped) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, stripped, b), quiet=true)
+            None => ()
           }
         } else {
           dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
@@ -603,14 +696,14 @@ fn slot_owns_workspace(db : sql::Sql, ws : String) -> Bool {
   }
 }
 
-fn strip_workspace_param(params : base_codec::Json) -> Option[base_codec::Json] {
+fn strip_prefs_params(params : base_codec::Json, drop_ws~ : Bool = false) -> Option[base_codec::Json] {
   match params {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       let mut has_non_fill = false
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if k == "workspace" { continue }
+        if k == "classic" || k == "account" || (drop_ws && k == "workspace") { continue }
         if k != "fill" { has_non_fill = true }
         out.push((k, v))
       }
@@ -882,7 +975,7 @@ let UNREACHED_NOT_FOUND : Array[String] = [
   "agentRates", "archive", "chatRow", "chatSearch", "chats", "connect", "connectCandidates", "connects", "fleet",
   "longJobs", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "profiles", "profilesOverview",
   "project", "projects", "resources", "search", "settings", "station", "stationPart", "stationUpdates", "stations",
-  "tags", "usage", "usageWorkload", "workspace",
+  "tags", "usage", "usageRecap", "usageWorkload", "workspace",
 ]
 
 fn refuses_unreached(name : String) -> Bool {

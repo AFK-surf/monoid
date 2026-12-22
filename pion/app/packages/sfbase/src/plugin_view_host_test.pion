@@ -78,9 +78,9 @@ test "plugin view: let go of as the app goes behind, its memory 0; the next pres
   pvt_must(plugin_view_memory(v) > 0L, "memory while live")
   // (shown: kept as the system is short of memory with the app in front; every one as the app goes behind)
   v.mounts = 1
-  viz_mbui_release_idle(false)
+  viz_widget_release_idle(false)
   pvt_must(plugin_view_memory(v) > 0L, "shown, kept")
-  viz_mbui_release_idle(true)
+  viz_widget_release_idle(true)
   pvt_must(plugin_view_memory(v) == 0L && v.released, "let go of: " + plugin_view_memory(v).to_string())
   pvt_must(pvt_count(v) == 2, "the count shown stays")
   plugin_view_press(v, "inc")
@@ -510,4 +510,41 @@ test "plugin view: two stations' views of one plugin are apart" {
   let a = plugin_view_of("ws-s", "st1", "monoid.example.view-counter", "counter")
   let b = plugin_view_of("ws-s", "st2", "monoid.example.view-counter", "counter")
   pvt_must(a.key != b.key && plugin_view_of("ws-s", "st1", "monoid.example.view-counter", "counter").key == a.key, "by station")
+}
+
+test "plugin view: its state keeps 64 KiB and more than 128 keys, read back with the next press" {
+  plugin_views_clear()
+  let init = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_tree\",\"tree\":{\"type\":\"text\",\"text\":\"first\"}},{\"kind\":\"ui_patch\",\"patch\":{\"count\":1,\"a\":\"" + pvt_many("x", 14000) + "\"}}],\"state\":\"\"}"
+  let keys : Array[String] = []
+  for i in 0..<129 {
+    keys.push("\"k" + i.to_string() + "\":1")
+  }
+  let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{\"b\":\"" + pvt_many("y", 14000) + "\"," + keys.join(",") + "}}],\"state\":\"\"}"
+  let (v, r) = pvt_made_view("ws-big", init, event, "{\"status\":\"done\"}", 0, 1)
+  pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+  plugin_view_press(v, "go")
+  pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+  let snap = viz_state_snapshot(v.store).stringify()
+  // (past a chat widget's 16 KiB and 128 keys: a field of a second 14 KB and the 129th key kept)
+  pvt_must(snap.contains(pvt_many("y", 100)) && snap.contains("\"k128\""), "kept whole: \{snap.length()} bytes")
+  pvt_must(snap.to_bytes().length() > 28000 && v.store.signals.length() >= 132, "every key: \{v.store.signals.length()}")
+}
+
+test "plugin view: a press that lets go of a key and adds another is taken whole, whichever comes first" {
+  for adds_first in [true, false] {
+    plugin_views_clear()
+    let add = "\"neu\":\"" + pvt_many("n", 8000) + "\""
+    let drop = "\"old\":\"\""
+    let patch = if adds_first { add + "," + drop } else { drop + "," + add }
+    let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{" + patch + "}}],\"state\":\"\"}"
+    let (v, r) = pvt_made_view(if adds_first { "ws-order-a" } else { "ws-order-b" }, pvt_opened, event, "{\"status\":\"done\"}", 0, 1)
+    pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+    // (near its most already: 60 KiB, 10 KB of it the key let go of)
+    viz_state_sig(v.store, "old", codec::Json::Null).set(codec::Json::String(pvt_many("o", 10000)))
+    viz_state_sig(v.store, "pad", codec::Json::Null).set(codec::Json::String(pvt_many("p", 51000)))
+    plugin_view_press(v, "go")
+    pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+    let snap = viz_state_snapshot(v.store).stringify()
+    pvt_must(snap.contains(pvt_many("n", 100)) && !snap.contains(pvt_many("o", 100)), "the new key kept, the old let go, \{if adds_first { "adding" } else { "letting go" }} first")
+  }
 }

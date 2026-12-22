@@ -70,8 +70,13 @@ pub fn lock(path: &Path) -> Result<Option<File>> {
 
 /// Writes `text` to `path` whole (a reader never sees half of it). Cleans up the temporary file on error.
 pub fn write_whole(path: &Path, text: &str) -> Result<()> {
+    write_whole_bytes(path, text.as_bytes())
+}
+
+/// `write_whole` of bytes.
+pub fn write_whole_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    if let Err(err) = std::fs::write(&tmp, text) {
+    if let Err(err) = std::fs::write(&tmp, bytes) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
@@ -247,7 +252,7 @@ impl PionIdentity {
 pub enum PionStatus {
     /// Configured engine is `"pion"` and the binary was probed successfully.
     Pion(PionIdentity),
-    /// Configured engine is explicitly non-`"pion"` (`"node"`, a retired one, or `"engine"` omitted).
+    /// Configured engine is non-`"pion"` (`"node"` or a retired engine).
     ConfiguredNonPion,
     /// Config could not be read cleanly or the Pion binary could not be probed right now; never clears breaker.
     Unavailable,
@@ -388,9 +393,14 @@ pub fn clear_engine_circuit_breaker(run: &Path) -> bool {
 
 /// Where the last Pion that served `Times::stable` is kept (`<run>/pion-last-good/`): what G6 falls back to before Node,
 /// so a station does not need Node to come back from a release whose Pion crash-loops. The Pion station is one binary
-/// that needs nothing of the release but what it is told (`--app`), so the file alone runs it.
+/// that needs nothing of the release but what it is told (`--app`), so the file alone runs it; but its `--version`
+/// reads the BUILD two directories above itself (station-host version.pion), so it is kept as a release holds it
+/// (`station/<binary>`, the release's BUILD beside `station/`): kept alone it said `0.1.0`, never what it was kept as.
 pub const PION_LAST_GOOD_DIR: &str = "pion-last-good";
+pub const PION_LAST_GOOD_PREV_DIR: &str = "pion-last-good-prev";
 const PION_LAST_GOOD_META: &str = "meta.json";
+const PION_LAST_GOOD_BUILD: &str = "BUILD";
+const PION_LAST_GOOD_STATION: &str = "station";
 #[cfg(not(windows))]
 pub const PION_LAST_GOOD_BINARY: &str = "stillfail-station-pion";
 #[cfg(windows)]
@@ -413,17 +423,41 @@ impl PionLastGoodRecord {
 
 /// The kept binary's path (whether there or not).
 pub fn pion_last_good_binary(run: &Path) -> PathBuf {
-    run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_BINARY)
+    kept_binary(&run.join(PION_LAST_GOOD_DIR))
+}
+
+pub fn kept_binary(dir: &Path) -> PathBuf {
+    dir.join(PION_LAST_GOOD_STATION).join(PION_LAST_GOOD_BINARY)
+}
+
+/// The BUILD of the release holding `program` (`<app>/station/<binary>`), where there is one.
+/// None where `program` names no such directory (`station/<binary>` alone), as `release_of` in the Pion launcher.
+fn release_build(program: &Path) -> Option<Vec<u8>> {
+    let release = program.parent()?.parent().filter(|p| !p.as_os_str().is_empty())?;
+    std::fs::read(release.join(PION_LAST_GOOD_BUILD)).ok()
+}
+
+/// The version of the release holding `program` (`<app>/BUILD` -> `"0.1.<n>"`), where BUILD holds ASCII digits.
+pub fn release_version(program: &Path) -> Option<String> {
+    let raw = release_build(program)?;
+    let text = std::str::from_utf8(&raw).ok()?.trim();
+    if text.is_empty() || text.len() > 9 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("0.1.{text}"))
 }
 
 /// The kept Pion: none where its meta.json does not read or its binary is not a file.
 pub fn read_pion_last_good(run: &Path) -> Option<PionLastGoodRecord> {
-    let dir = run.join(PION_LAST_GOOD_DIR);
+    read_kept(&run.join(PION_LAST_GOOD_DIR))
+}
+
+pub fn read_kept(dir: &Path) -> Option<PionLastGoodRecord> {
     let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(PION_LAST_GOOD_META)).ok()?).ok()?;
     let version = value.get("version")?.as_str().filter(|v| !v.is_empty())?.to_string();
     let stamp = value.get("stamp").and_then(Value::as_str).map(str::to_string);
     let saved_at_ms = value.get("savedAtMs").and_then(Value::as_u64).unwrap_or(0);
-    std::fs::metadata(dir.join(PION_LAST_GOOD_BINARY)).ok().filter(|m| m.is_file())?;
+    std::fs::metadata(kept_binary(dir)).ok().filter(|m| m.is_file())?;
     Some(PionLastGoodRecord { version, stamp, saved_at_ms })
 }
 
@@ -443,23 +477,57 @@ pub enum PionLastGoodSaved {
     Copied,
 }
 
-/// Keeps `src` (the release's `stillfail-station-pion`, of identity `id`) as the last known good Pion. The binary goes
-/// in under a temporary name and is renamed into place, meta.json written after it (and removed before): a launcher
-/// ended half way leaves no meta.json, so nothing half kept is ever run. Errors are the caller's to log; nothing here
-/// touches a running station.
+/// Keeps `src` (the release's `stillfail-station-pion`, of identity `id`) as the last known good Pion, with its
+/// release's BUILD. The binary goes in under a temporary name and is renamed into place, then BUILD, meta.json written
+/// after both (and removed before): a launcher ended half way leaves no meta.json, so nothing half kept is ever run.
+/// The flat file an older launcher kept goes once this is kept. Errors are the caller's to log; nothing here touches a
+/// running station.
 pub fn save_pion_last_good(run: &Path, src: &Path, id: &PionIdentity) -> Result<PionLastGoodSaved> {
     let dir = run.join(PION_LAST_GOOD_DIR);
-    let target = dir.join(PION_LAST_GOOD_BINARY);
-    if read_pion_last_good(run).is_some_and(|kept| kept.version == id.version && kept.stamp == id.stamp) {
-        return Ok(PionLastGoodSaved::Unchanged);
+    let prev = run.join(PION_LAST_GOOD_PREV_DIR);
+    let source = std::fs::canonicalize(src)?;
+    for slot in [&dir, &prev] {
+        if std::fs::canonicalize(slot).is_ok_and(|path| source.starts_with(path)) {
+            return Ok(PionLastGoodSaved::Unchanged);
+        }
     }
-    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(&dir))
-        && a.starts_with(&b)
+    let build = release_build(src);
+    let old = read_pion_last_good(run);
+    if old.as_ref().is_some_and(|kept| kept.version == id.version && kept.stamp == id.stamp)
+        && std::fs::read(dir.join(PION_LAST_GOOD_BUILD)).ok() == build
     {
         return Ok(PionLastGoodSaved::Unchanged);
     }
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{PION_LAST_GOOD_BINARY}.tmp-{}", std::process::id()));
+
+    // Stage first so a missing source leaves both slots intact. Keep the current slot until rotation succeeds.
+    let (tmp, how) = stage_binary(&dir, src)?;
+    if let Some(old) = old
+        && let (Some(a), Some(b)) = (&old.stamp, &id.stamp)
+        && !a.is_empty() && !b.is_empty() && a != b
+    {
+        let target = pion_last_good_binary(run);
+        let prior_build = match std::fs::read(dir.join(PION_LAST_GOOD_BUILD)) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        if let Err(error) = stage_binary(&prev, &target)
+            .and_then(|(prior, _)| commit_slot(&prev, prior, prior_build, &old.identity(), old.saved_at_ms))
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    }
+    commit_slot(&dir, tmp, build, id, now_ms())?;
+    Ok(how)
+}
+
+fn stage_binary(dir: &Path, src: &Path) -> Result<(PathBuf, PionLastGoodSaved)> {
+    std::fs::create_dir_all(dir.join(PION_LAST_GOOD_STATION))?;
+    let tmp = dir.join(PION_LAST_GOOD_STATION).join(format!("{PION_LAST_GOOD_BINARY}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let how = match std::fs::hard_link(src, &tmp) {
         Ok(()) => PionLastGoodSaved::Linked,
@@ -479,6 +547,12 @@ pub fn save_pion_last_good(run: &Path, src: &Path, id: &PionIdentity) -> Result<
             PionLastGoodSaved::Copied
         }
     };
+    Ok((tmp, how))
+}
+
+fn commit_slot(dir: &Path, tmp: PathBuf, build: Option<Vec<u8>>, id: &PionIdentity, saved_at_ms: u64) -> Result<()> {
+    let target = kept_binary(dir);
+    let build_path = dir.join(PION_LAST_GOOD_BUILD);
     let meta = dir.join(PION_LAST_GOOD_META);
     match std::fs::remove_file(&meta) {
         Ok(()) => {}
@@ -500,12 +574,23 @@ pub fn save_pion_last_good(run: &Path, src: &Path, id: &PionIdentity) -> Result<
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    let mut record = serde_json::json!({ "version": id.version, "savedAtMs": now_ms() });
+    // rename can leave the temporary link when both names refer to the same inode.
+    let _ = std::fs::remove_file(&tmp);
+    match &build {
+        Some(build) => write_whole_bytes(&build_path, build)?,
+        None => match std::fs::remove_file(&build_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        },
+    }
+    let mut record = serde_json::json!({ "version": id.version, "savedAtMs": saved_at_ms });
     if let (Some(map), Some(stamp)) = (record.as_object_mut(), &id.stamp) {
         map.insert("stamp".to_string(), Value::String(stamp.clone()));
     }
     write_whole(&meta, &format!("{record}\n"))?;
-    Ok(how)
+    let _ = std::fs::remove_file(dir.join(PION_LAST_GOOD_BINARY));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -626,7 +711,7 @@ mod tests {
         let dir = temp("engine-breaker");
         let record = EngineCircuitBreakerRecord {
             tripped_at_ms: 1_795_977_600_000,
-            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
             crashes: vec![
                 BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
                 BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
@@ -742,8 +827,10 @@ mod tests {
         save_pion_last_good(&run, &src, &v2).unwrap();
         assert_eq!(read_pion_last_good(&run).unwrap().identity(), v2);
         assert_eq!(std::fs::read(pion_last_good_binary(&run)).unwrap(), b"v2");
-        let leftovers: Vec<_> = std::fs::read_dir(run.join(PION_LAST_GOOD_DIR)).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(leftovers.len(), 2, "only the binary and meta.json: {leftovers:?}");
+        let mut leftovers: Vec<_> = std::fs::read_dir(run.join(PION_LAST_GOOD_DIR)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        leftovers.sort();
+        assert_eq!(leftovers, ["meta.json", "station"], "only station/ and meta.json");
+        assert_eq!(std::fs::read_dir(run.join(PION_LAST_GOOD_DIR).join("station")).unwrap().count(), 1, "only the binary");
 
         // A missing source fails and leaves what is kept.
         assert!(save_pion_last_good(&run, &dir.join("gone"), &v1).is_err());
@@ -762,6 +849,133 @@ mod tests {
         assert!(v1.same_as(&PionIdentity { version: "0.1.0".into(), stamp: None }));
         assert!(!v1.same_as(&PionIdentity { version: "0.1.0".into(), stamp: Some("s2".into()) }));
         assert!(!v1.same_as(&v2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pion_last_good_survives_a_blocked_previous_slot() {
+        check_failed_rotation("blocked-slot", |prev| std::fs::write(prev, b"blocked").unwrap());
+    }
+
+    #[test]
+    fn pion_last_good_survives_blocked_previous_metadata() {
+        check_failed_rotation("blocked-meta", |prev| std::fs::create_dir_all(prev.join(PION_LAST_GOOD_META)).unwrap());
+    }
+
+    fn check_failed_rotation(name: &str, block: impl FnOnce(&Path)) {
+        let dir = temp(name);
+        let run = dir.join("run");
+        let main = run.join(PION_LAST_GOOD_DIR);
+        let prev = run.join(PION_LAST_GOOD_PREV_DIR);
+        let src = dir.join("station").join(PION_LAST_GOOD_BINARY);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(dir.join("BUILD"), b"16351\n").unwrap();
+        std::fs::write(&src, b"v1").unwrap();
+        let v1 = PionIdentity { version: "0.1.16351".into(), stamp: Some("s1".into()) };
+        save_pion_last_good(&run, &src, &v1).unwrap();
+        let original = read_pion_last_good(&run).unwrap();
+        assert_eq!(original.identity(), v1);
+
+        block(&prev);
+        std::fs::remove_file(&src).unwrap();
+        std::fs::write(dir.join("BUILD"), b"16354\n").unwrap();
+        std::fs::write(&src, b"v2").unwrap();
+        let v2 = PionIdentity { version: "0.1.16354".into(), stamp: Some("s2".into()) };
+        assert!(save_pion_last_good(&run, &src, &v2).is_err());
+        assert_eq!(read_pion_last_good(&run), Some(original));
+        assert_eq!(std::fs::read(main.join(PION_LAST_GOOD_BUILD)).unwrap(), b"16351\n");
+        assert_eq!(std::fs::read(kept_binary(&main)).unwrap(), b"v1");
+        for slot in [main, prev].iter().filter(|slot| slot.is_dir()) {
+            for entry in std::fs::read_dir(slot.join(PION_LAST_GOOD_STATION)).unwrap() {
+                assert!(!entry.unwrap().file_name().to_string_lossy().contains(".tmp-"));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pion_last_good_rotates_only_on_a_new_stamp_after_staging() {
+        let dir = temp("pion-rotation");
+        let run = dir.join("run");
+        let prev = run.join(PION_LAST_GOOD_PREV_DIR);
+        let src = dir.join("station").join(PION_LAST_GOOD_BINARY);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let install = |build: &str| {
+            std::fs::write(dir.join("BUILD"), build).unwrap();
+            std::fs::write(dir.join("new"), build).unwrap();
+            std::fs::rename(dir.join("new"), &src).unwrap();
+            let id = PionIdentity { version: format!("0.1.{build}"), stamp: Some(format!("s{build}")) };
+            save_pion_last_good(&run, &src, &id).unwrap();
+            let record = read_pion_last_good(&run).unwrap();
+            assert_eq!(record.identity(), id);
+            assert_eq!(save_pion_last_good(&run, &src, &id).unwrap(), PionLastGoodSaved::Unchanged);
+            record
+        };
+        let v1 = install("16351");
+        assert!(!prev.exists());
+        let v2 = install("16354");
+        let check = |slot: &Path, record: &PionLastGoodRecord, build: &str| {
+            assert_eq!(read_kept(slot).as_ref(), Some(record));
+            assert_eq!(std::fs::read_to_string(kept_binary(slot)).unwrap(), build);
+            assert_eq!(std::fs::read_to_string(slot.join("BUILD")).unwrap(), build);
+        };
+        check(&prev, &v1, "16351");
+        assert_eq!(save_pion_last_good(&run, &kept_binary(&prev), &v1.identity()).unwrap(), PionLastGoodSaved::Unchanged);
+        assert!(save_pion_last_good(&run, &dir.join("missing"), &v1.identity()).is_err());
+        check(&run.join(PION_LAST_GOOD_DIR), &v2, "16354");
+        check(&prev, &v1, "16351");
+        std::fs::remove_file(run.join(PION_LAST_GOOD_DIR).join("BUILD")).unwrap();
+        save_pion_last_good(&run, &src, &v2.identity()).unwrap();
+        check(&prev, &v1, "16351");
+        let repaired = read_pion_last_good(&run).unwrap();
+        let v3 = install("16399");
+        check(&run.join(PION_LAST_GOOD_DIR), &v3, "16399");
+        forget_pion_last_good(&run);
+        check(&prev, &repaired, "16354");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_good_pion_is_kept_with_its_releases_build_as_a_release_holds_it() {
+        let dir = temp("pion-last-good-build");
+        let run = dir.join("run");
+        let app = dir.join("app");
+        std::fs::create_dir_all(app.join("station")).unwrap();
+        let src = app.join("station").join(PION_LAST_GOOD_BINARY);
+        std::fs::write(&src, b"v1").unwrap();
+        std::fs::write(app.join("BUILD"), "16351\n").unwrap();
+        // What an older launcher kept: the flat file beside meta.json.
+        let kept_dir = run.join(PION_LAST_GOOD_DIR);
+        std::fs::create_dir_all(&kept_dir).unwrap();
+        std::fs::write(kept_dir.join(PION_LAST_GOOD_BINARY), b"old").unwrap();
+        std::fs::write(kept_dir.join(PION_LAST_GOOD_META), r#"{"version":"0.1.16351","stamp":"s1"}"#).unwrap();
+        assert_eq!(read_pion_last_good(&run), None, "the flat file is not run");
+        // A program named without its release (relative, under two directories) reads no BUILD where it is run.
+        assert_eq!(release_build(Path::new(PION_LAST_GOOD_BINARY)), None);
+        assert_eq!(release_build(&Path::new("station").join(PION_LAST_GOOD_BINARY)), None);
+
+        let v1 = PionIdentity { version: "0.1.16351".into(), stamp: Some("s1".into()) };
+        assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Linked);
+        assert_eq!(pion_last_good_binary(&run), kept_dir.join("station").join(PION_LAST_GOOD_BINARY));
+        assert_eq!(std::fs::read(pion_last_good_binary(&run)).unwrap(), b"v1");
+        assert_eq!(std::fs::read_to_string(kept_dir.join("BUILD")).unwrap(), "16351\n");
+        assert!(!kept_dir.join(PION_LAST_GOOD_BINARY).exists(), "the flat file goes");
+        assert_eq!(read_pion_last_good(&run).unwrap().identity(), v1);
+        assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Unchanged);
+
+        // Its BUILD lost or changed: kept again.
+        std::fs::remove_file(kept_dir.join("BUILD")).unwrap();
+        assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Linked);
+        assert_eq!(std::fs::read_to_string(kept_dir.join("BUILD")).unwrap(), "16351\n");
+        // A release without BUILD: none is left from before.
+        std::fs::remove_file(app.join("BUILD")).unwrap();
+        let v2 = PionIdentity { version: "0.1.0".into(), stamp: Some("s2".into()) };
+        assert_eq!(save_pion_last_good(&run, &src, &v2).unwrap(), PionLastGoodSaved::Linked);
+        assert!(!kept_dir.join("BUILD").exists());
+        assert_eq!(read_pion_last_good(&run).unwrap().identity(), v2);
+        let mut left: Vec<_> = std::fs::read_dir(&kept_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["meta.json", "station"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

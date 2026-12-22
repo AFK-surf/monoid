@@ -420,35 +420,36 @@ struct SlackAnswered {
 fn SlackAnswered::new() -> SlackAnswered { SlackAnswered::{ seen: Mutex::new(Map::new()), order: Mutex::new([]) } }
 
 fn SlackAnswered::has(self : SlackAnswered, ts : String) -> Bool {
-  let m = self.seen.lock()
-  let found = m.contains(ts)
-  self.seen.unlock()
+  let found = self.seen.with_lock(fn(m) {
+    let found = m.contains(ts)
+    found
+  })
   found
 }
 
 fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
-  let m = self.seen.lock()
-  m.set(ts, true)
-  self.seen.unlock()
-  let o = self.order.lock()
-  o.push(ts)
-  if o.length() > 500 {
-    let old = o[0]
-    let m2 = self.seen.lock()
-    let _ = m2.remove(old)
-    self.seen.unlock()
-    let rest : Array[String] = []
-    for i in 1..<o.length() { rest.push(o[i]) }
-    o.clear()
-    for x in rest { o.push(x) }
-  }
-  self.order.unlock()
+  self.seen.with_lock(fn(m) {
+    m.set(ts, true)
+  })
+  self.order.with_lock(fn(o) {
+    o.push(ts)
+    if o.length() > 500 {
+      let old = o[0]
+      self.seen.with_lock(fn(m2) {
+        let _ = m2.remove(old)
+      })
+      let rest : Array[String] = []
+      for i in 1..<o.length() { rest.push(o[i]) }
+      o.clear()
+      for x in rest { o.push(x) }
+    }
+  })
 }
 
 fn SlackAnswered::drop(self : SlackAnswered, ts : String) -> Unit {
-  let m = self.seen.lock()
-  let _ = m.remove(ts)
-  self.seen.unlock()
+  self.seen.with_lock(fn(m) {
+    let _ = m.remove(ts)
+  })
 }
 
 // What a press asks of Slack, off the sessions actor: a word to the person alone (`chat.postEphemeral`), or the card
@@ -626,22 +627,12 @@ fn slack_pressed(
         ("turn", sj(tid)),
       ]))
       let cap_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "cap-action", channel, thread_ts: thread, message_ts: asked, author: user, text: cap_payload, is_mention: false, files_json: "" }
-      let on_status = fn(_fw : World, status : String) -> Unit {
-        if status == "ok" {
-          answered.add(asked)
-          let _ = pool.submit(SlackPress(ok_job))
-        } else if status == "stale" {
-          answered.add(asked)
-          let _ = pool.submit(SlackPress(stale_job))
-        } else {
-          let _ = pool.submit(SlackPress(err_job))
-        }
-      }
+      let on_status = ForwardDone::Cap(pool, ok_job, stale_job, err_job, answered, asked)
       if maybe_forward_cap_action(w, db, data, remoting, connects, plane, pool, waits, stop, cap_ev, on_status) {
         return false
       }
       let status = handle_cap_action(w, s, engine, db, owner, ev.connect_id, ev.surface, channel, thread, act, session, tid, workspace=ev.workspace, home_ws=home)
-      on_status(w, status)
+      on_status.status(status)
       return false
     }
     None => ()
@@ -672,9 +663,7 @@ fn slack_pressed(
         let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.feishu.sent", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
         let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
         let slc = SlackLoginCodeLocal::{ ev: login_ev, home: home, channel: channel, thread: thread, asked: asked, user: user, code: code, ok_job: ok_job, err_job: err_job }
-        let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-          let _ = pool.submit(SlackPress(if ok { ok_job } else { err_job }))
-        })
+        let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, None))
         match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, login_ev, on_done=on_done, owner_box=owner_box, groups=groups, local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
           Handled => return false
           ForwardFailed => { tell_job(words.tr("station.slack.answerUnconfirmed", [])); return false }
@@ -715,14 +704,7 @@ fn slack_pressed(
     answered.add(asked)
     let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: said, words: words, ended: "", card_type: "", text: "" }
     let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
-    let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-      if ok {
-        let _ = pool.submit(SlackPress(ok_job))
-      } else {
-        answered.drop(asked)
-        let _ = pool.submit(SlackPress(err_job))
-      }
-    })
+    let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, Some((answered, asked))))
     match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, message, on_done=on_done, owner_box=owner_box, groups=groups) {
       Handled => return false
       ForwardFailed => {
@@ -737,7 +719,7 @@ fn slack_pressed(
   if answered.has(asked) || !slack_card_open(db, channel, thread, asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
   answered.add(asked)
   // (said whether or not a chat takes it, as surface.ts's handler: the card changed either way)
-  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, on_rows=remoting.events.on_rows) {
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, cfg_json=config_json_from_snapshot(data), on_rows=events_rows_sink(remoting.events)) {
     Ok(taken) => { job("", said); taken }
     Err(e) => {
       io_eprintln(w, "slack card answer not taken: " + e)
@@ -820,9 +802,7 @@ fn dispatch_slack_login_code_local(
   stop : host_runtime::CancelToken,
   slc : SlackLoginCodeLocal,
 ) -> Unit {
-  let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-    let _ = pool.submit(SlackPress(if ok { slc.ok_job } else { slc.err_job }))
-  })
+  let on_done = Some(ForwardDone::Press(pool, slc.ok_job, slc.err_job, None))
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, slc.ev, on_done=on_done, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
     Handled => ()
     ForwardFailed => { let _ = pool.submit(SlackPress(slc.err_job)) }
@@ -848,7 +828,10 @@ fn slack_card_open(db : sql_db::Db, channel : String, thread : String, asked : S
 // its buttons gone, and taken as answered so a later press of them is refused. Each card posted in a Slack thread is
 // followed from the entry that holds it (`after`, the entries' rowid looked at so far), so one replaced before a look
 // is still found; those waiting as the station starts are followed too.
+// SQL error retry backoff (200 ms) vs external-process `PRAGMA main.data_version` recheck window (15 s).
 let SLACK_DV_POLL_MS : Int64 = 200L
+let CARDS_EXT_DV_POLL_MS : Int64 = 15000L
+let SLACK_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'slack:%'"
 
 struct SlackCardsShown {
   mut after : Int64
@@ -856,8 +839,11 @@ struct SlackCardsShown {
   mut seen_total_changes : Int64
   mut seen_transport_seq : Int64
   mut seen_data_version : Int64
+  mut seen_cards_gen : Int
   mut last_dv_check_ms : Int64
   mut dv_deferred : Bool
+  mut retry_pending : Bool
+  mut dv_throttled : Bool
   mut has_more : Bool
   // The cards followed: their entry's rowid, thread and number.
   open : Map[Int64, (Int64, Int64)]
@@ -870,8 +856,11 @@ fn SlackCardsShown::new() -> SlackCardsShown {
     seen_total_changes: 0L,
     seen_transport_seq: -1L,
     seen_data_version: -1L,
+    seen_cards_gen: -1,
     last_dv_check_ms: -1L,
     dv_deferred: false,
+    retry_pending: false,
+    dv_throttled: false,
     has_more: false,
     open: Map::new(),
   }
@@ -879,10 +868,15 @@ fn SlackCardsShown::new() -> SlackCardsShown {
 
 fn SlackCardsShown::delay(self : SlackCardsShown, now_ms : Int64) -> Int64 {
   if self.has_more { return 0L }
+  if self.retry_pending {
+    if self.last_dv_check_ms < 0L || now_ms < 0L { return 0L }
+    let elapsed = now_ms - self.last_dv_check_ms
+    return if elapsed < 0L || elapsed >= SLACK_DV_POLL_MS { 0L } else { SLACK_DV_POLL_MS - elapsed }
+  }
   if !self.dv_deferred { return -1L }
   if self.last_dv_check_ms < 0L || now_ms < 0L { return 0L }
   let elapsed = now_ms - self.last_dv_check_ms
-  if elapsed < 0L || elapsed >= SLACK_DV_POLL_MS { 0L } else { SLACK_DV_POLL_MS - elapsed }
+  if elapsed < 0L || elapsed >= CARDS_EXT_DV_POLL_MS { 0L } else { CARDS_EXT_DV_POLL_MS - elapsed }
 }
 
 fn slack_int(row : Map[String, base_codec::Json], k : String) -> Int64 {
@@ -906,8 +900,9 @@ fn SlackCardsShown::look(
   answered : SlackAnswered,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
 ) -> Unit {
-  self.look_with_limit(Some(w), db, data, pool, answered, transport_seq=transport_seq, now_ms=now_ms, limit=500)
+  self.look_with_limit(Some(w), db, data, pool, answered, transport_seq=transport_seq, now_ms=now_ms, tick=tick, limit=500)
 }
 
 fn SlackCardsShown::look_with_limit(
@@ -919,29 +914,38 @@ fn SlackCardsShown::look_with_limit(
   answered : SlackAnswered,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
 ) -> Unit {
+  self.dv_throttled = false
   if !self.looked {
+    let committing0 = sql_db::pending_cards_committing()
+    let gen0 = sql_db::pending_cards_write_gen()
     let tc = db.total_changes()
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
-    let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-      Ok(Some(r)) => slack_int(r, "m")
-      Ok(None) => 0L
+    let tip = match tick_entries_tip(db, tick) {
+      Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
-    let rows = match db.all("SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p JOIN threads t ON t.id=p.thread JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'slack:%'", []) {
+    let rows = match db.all(SLACK_PENDING_INIT_SQL, []) {
       Ok(rows) => rows
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
@@ -951,49 +955,74 @@ fn SlackCardsShown::look_with_limit(
     self.seen_total_changes = tc
     self.seen_transport_seq = transport_seq
     self.seen_data_version = dv
+    self.seen_cards_gen = if !committing0 && !sql_db::pending_cards_committing() && sql_db::pending_cards_write_gen() == gen0 { gen0 } else { -1 }
     self.last_dv_check_ms = now_ms
     self.dv_deferred = false
+    self.retry_pending = false
     self.has_more = false
     return
   }
   let tc = db.total_changes()
+  let committing = sql_db::pending_cards_committing()
+  let cur_gen = sql_db::pending_cards_write_gen()
+  let transport_changed = transport_seq >= 0L && transport_seq != self.seen_transport_seq
+  let need_scan_local = self.has_more || self.retry_pending || committing || self.seen_cards_gen < 0 || cur_gen != self.seen_cards_gen || transport_changed || transport_seq < 0L
   let mut dv_opt : Option[Int64] = None
-  if !self.has_more && transport_seq >= 0L && tc == self.seen_total_changes && transport_seq == self.seen_transport_seq {
-    if now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < SLACK_DV_POLL_MS {
-      self.dv_deferred = true
+  if !need_scan_local {
+    let within_ext = now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < CARDS_EXT_DV_POLL_MS
+    if within_ext && !tick_has_version(tick) {
+      self.dv_throttled = true
+      self.dv_deferred = self.open.length() > 0
+      self.seen_total_changes = tc
       return
     }
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
     self.last_dv_check_ms = now_ms
     self.dv_deferred = false
+    self.retry_pending = false
     if dv == self.seen_data_version {
+      self.seen_total_changes = tc
+      self.seen_transport_seq = transport_seq
       return
     }
     dv_opt = Some(dv)
   }
-  // Snapshot `PRAGMA main.data_version` BEFORE scanning `entries` so any concurrent cross-connection
-  // commit with `rowid > tip` is guaranteed to advance `data_version` past `dv_before` and trigger a rescan.
-  let dv_before = match dv_opt {
-    Some(v) => v
-    None => match slack_data_version(db) {
-      Ok(v) => v
-      Err(_) => {
-        self.dv_deferred = true
-        return
+  let ext_due = now_ms < 0L || self.last_dv_check_ms < 0L || now_ms < self.last_dv_check_ms || now_ms - self.last_dv_check_ms >= CARDS_EXT_DV_POLL_MS
+  let need_dv = dv_opt is Some(_) || transport_changed || self.retry_pending || ext_due || tick_has_version(tick)
+  // Snapshot `PRAGMA main.data_version` BEFORE scanning `entries` when checking external writers, so any
+  // concurrent cross-process commit with `rowid > tip` advances `data_version` past `dv_before`.
+  let dv_before : Option[Int64] = if need_dv {
+    match dv_opt {
+      Some(v) => Some(v)
+      None => match tick_data_version(db, tick) {
+        Ok(v) => Some(v)
+        Err(_) => {
+          self.seen_cards_gen = -1
+          self.last_dv_check_ms = now_ms
+          self.dv_deferred = true
+          self.retry_pending = true
+          return
+        }
       }
     }
+  } else {
+    None
   }
-  let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-    Ok(Some(r)) => slack_int(r, "m")
-    Ok(None) => 0L
+  let tip = match tick_entries_tip(db, tick) {
+    Ok(v) => v
     Err(_) => {
+      self.seen_cards_gen = -1
+      self.last_dv_check_ms = now_ms
       self.dv_deferred = true
+      self.retry_pending = true
       return
     }
   }
@@ -1015,7 +1044,10 @@ fn SlackCardsShown::look_with_limit(
         }
       }
       Err(_) => {
+        self.seen_cards_gen = -1
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
@@ -1054,12 +1086,24 @@ fn SlackCardsShown::look_with_limit(
   if all_ok {
     self.seen_total_changes = tc
     self.seen_transport_seq = transport_seq
-    self.seen_data_version = dv_before
-    self.last_dv_check_ms = now_ms
-    self.dv_deferred = false
+    self.seen_cards_gen = if !committing && !sql_db::pending_cards_committing() && sql_db::pending_cards_write_gen() == cur_gen { cur_gen } else { -1 }
+    self.retry_pending = false
+    match dv_before {
+      Some(v) => {
+        self.seen_data_version = v
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = false
+      }
+      None => {
+        self.dv_deferred = self.open.length() > 0
+      }
+    }
   } else {
+    self.seen_cards_gen = -1
     self.seen_transport_seq = -1L
+    self.last_dv_check_ms = now_ms
     self.dv_deferred = true
+    self.retry_pending = true
   }
 }
 
@@ -1159,7 +1203,15 @@ fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {
 }
 
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.
-fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String) -> base_codec::Json {
-  let changed = db.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)])
-  match changed { Ok(n) if n > 0 => { bridge.nudge_rows([comma_thread_row(sql_db::row_val(thread, "id"))]); text_result("Card withdrawn.", false) }; Ok(_) => text_result("no open card at that message", true); Err(e) => text_result(e.message, true) }
+// (`on_rows` is where the closed card is told: members' streams and the index; none, the index alone)
+fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
+  let changed = db.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)], sql_db::row_val(thread, "id"))
+  match changed {
+    Ok(n) if n > 0 => {
+      rows_or_index(on_rows, bridge, [comma_thread_row(sql_db::row_val(thread, "id"))])
+      text_result("Card withdrawn.", false)
+    }
+    Ok(_) => text_result("no open card at that message", true)
+    Err(e) => text_result(e.message, true)
+  }
 }

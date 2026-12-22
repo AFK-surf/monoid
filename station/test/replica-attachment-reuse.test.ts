@@ -14,6 +14,7 @@ import { LiveView } from "../src/replica/live-roots.ts";
 import type { FencePin } from "../src/replica/s3-fence.ts";
 import { Store } from "../src/store/store.ts";
 import { Bucket, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 async function fixture(t: TestContext, budget?: number) {
   const root = await mkdtemp(join(tmpdir(), "attachment-reuse-"));
@@ -44,7 +45,7 @@ function sample(fill: number) {
   return bytes;
 }
 
-test("Archive and Live keep the same small attachment bytes with either budget", { skip: !pionBinary() }, async t => {
+test("Archive and Live keep the same small attachment bytes with either budget", { skip: readerSkip(pionBinary(), "the reader (stillfail-pion)")}, async t => {
   for (const budget of [undefined, 1]) {
     const { cat, root, open, stage } = await fixture(t, budget);
     const originals = [sample(0), sample(1)];
@@ -67,7 +68,7 @@ test("Archive and Live keep the same small attachment bytes with either budget",
   }
 });
 
-test("A changed attachment cannot publish a bundle or a root", { skip: !pionBinary() }, async t => {
+test("A changed attachment cannot publish a bundle or a root", { skip: readerSkip(pionBinary(), "the reader (stillfail-pion)")}, async t => {
   for (const mode of ["archive", "live"] as const) {
     for (const fault of ["changed", "grown", "missing", "damaged copy"] as const) {
       const { cat, root, bucket, stage } = await fixture(t);

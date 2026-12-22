@@ -3,6 +3,7 @@ name = "vault_contract"
 version = "0.1.0"
 
 [dependencies]
+host_shim = { path = "../../../station/packages/host_shim" }
 host_vault = { path = ".." }
 host_native = { path = "../../host_native" }
 host_runtime = { path = "../../host_runtime" }
@@ -13,5 +14,5 @@ station_vault = { path = "../../../station-main/packages/station_vault" }
 base_codec = { path = "../../../base/packages/base_codec" }
 form = { path = "../../../rules/packages/form" }
 vault = { path = "../../../rules/packages/vault" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "10198fd8af58b5c213764b79924a781911f2e7b9", subdir = "std/net" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158bce031ab671d1fab803cde", subdir = "std/net" }

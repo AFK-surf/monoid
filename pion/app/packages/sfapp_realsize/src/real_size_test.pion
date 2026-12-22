@@ -6,7 +6,7 @@ import "ui"
 import "utf16"
 
 // Every screen opened on a workspace of real size (src/sfrealsize: what the core sends each topic on the owner's
-// workspace as their phone reported it, 2026-11-10), and the most one frame of its opening did (mbui's journal, a
+// workspace as their phone reported it, 2026-11-10), and the most one frame of its opening did (Invar's journal, a
 // frame's FrameDone): nodes of the window's tree made, nodes laid out, words measured. The screens' own fixture is a
 // few rows of each thing; a page that makes everything it holds in one frame looks light there and stalls a phone (the
 // changelog's 200 changes, a day of them made whole in a frame: the user's 「为啥没检查出来」, 2026-11-11). Each screen's
@@ -45,7 +45,7 @@ import "utf16"
 // runs them side by side: one window's screens in one test took 100 s, as long as the other 64 tests of the package
 // on four CPUs together (2026-12-14).
 //
-// And the window's tree's bindings that frame ran (a device's hang report's tree bindings: mbui's Work `bindings_run`),
+// And the window's tree's bindings that frame ran (a device's hang report's tree bindings: Invar's Work `bindings_run`),
 // held to real_size_bindings_known_wbtest.mbt the same way, but a row there only where it runs any: a change the screen
 // does not show is stopped before any binding of what shows it runs (a computed read the same), so a row not there is
 // held to none, and one that comes to run the floor or more fails, its sizes the same or not (a binding left

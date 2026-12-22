@@ -13,8 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { childProcesses } from "../../../../station/test/child-processes.ts";
+import { freePort } from "../../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 const mbHarnessBinary = (): string | null => null;
 import { Store, newMessage } from "../../../../station/src/store/store.ts";
@@ -63,7 +64,7 @@ function toolsPath(): string {
 // (each job's stillfail-job: the station's stillfail-cli, `scripts/native.ts run cli` tells it this process alone)
 const noNode = (more: Record<string, string> = {}) => ({
   PATH: toolsPath(),
-  HOME: process.env.HOME ?? tmpdir(),
+  HOME: more.HOME ?? fresh("home"),
   TMPDIR: tmpdir(),
   ...(process.env.STILLFAIL_CLI ? { STILLFAIL_CLI: process.env.STILLFAIL_CLI } : {}),
   ...more,
@@ -79,9 +80,11 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   });
   const [mcp, loop] = [await listener(), await listener()];
   const fd = (s: Server) => (s as any)._handle.fd as number;
+  const home = join(app, "test-home");
+  mkdirSync(home, { recursive: true });
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", ...env }),
+    env: noNode({ HOME: home, STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env }),
   });
   children.push(child);
   mcp.close();
@@ -172,17 +175,9 @@ const alive = (pid: number, group = false) => {
   }
 };
 
-const freePort = () => new Promise<number>((resolve) => {
-  const s = createServer();
-  s.listen(0, "127.0.0.1", () => {
-    const port = (s.address() as AddressInfo).port;
-    s.close(() => resolve(port));
-  });
-});
-
 const python = ["/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"].find((p) => existsSync(p) && spawnSync(p, ["-c", "import http.server"]).status === 0) ?? null;
 
-test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a web service through the agents' door, under a PATH with no Node", { skip }, async () => {
+async function jobs() {
   const data = fresh("p53");
   const app = fresh("app");
   const work = fresh("work");
@@ -257,7 +252,10 @@ test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a w
       });
       assert.equal(up.state, "running");
       const page = await http(door, `/preview/${port}/index.html`);
-      assert.equal(page.status, 200);
+      if (page.status !== 200) {
+        const log = (await tool(door, "t1", "job_log", { id: svc.id, lines: 40 })).text;
+        assert.fail(`preview of port ${port} answered ${page.status}: ${page.body}\njob ${svc.id} (${JSON.stringify(up)}) log:\n${log}`);
+      }
       assert.equal(page.body, "<h1>served here</h1>\n");
       const taken = await tool(door, "t1", "job_start", { command: "true", port });
       assert.equal(taken.text, `port ${port} is Service "site" (${svc.id}, port ${port})'s already`);
@@ -272,9 +270,9 @@ test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a w
   a.tell({ op: "stop" });
   assert.equal(await a.ended, 0);
   assert.equal(alive(a.child.pid!), false);
-});
+}
 
-test("a job running through a restart is followed again, its group the same, never started twice; the times kept are the wall's", { skip }, async () => {
+async function restart() {
   const data = fresh("p53r");
   const app = fresh("app");
   const work = fresh("work");
@@ -328,7 +326,7 @@ test("a job running through a restart is followed again, its group the same, nev
     store.close();
     for (const g of [pgid, now]) if (g !== null && g > 0 && alive(g, true)) process.kill(-g, "SIGKILL");
   }
-});
+}
 
 /// What the parts said to the station (StationParts, LiveBus), asked through the place a station run alone opens for a
 /// program of this machine (`STILLFAIL_PARTS_DOOR`): a route of the admin API, `jobs_ask`, an overview's field, a
@@ -338,7 +336,7 @@ async function parts(door: number, method: string, path: string, body?: unknown)
   return { status: r.status, body: r.body === "" ? null : JSON.parse(r.body) };
 }
 
-test("resources, accounts, search, the memory and the shares: on StationParts and the LiveBus of `stillfail-reader run`, under a PATH with no Node", { skip }, async () => {
+async function resources() {
   const data = fresh("p53b");
   const app = fresh("app");
   const work = fresh("work");
@@ -627,7 +625,7 @@ test("resources, accounts, search, the memory and the shares: on StationParts an
   }
   a.tell({ op: "stop" });
   assert.equal(await a.ended, 0);
-});
+}
 
 /// A stand-in `ssh` in `dir` (side/sandbox.test.ts `fakeSsh`, as sh): to the front door (`_…`) it answers as l4es does
 /// a `create`, writing the command to `<dir>/made`; to a sandbox it runs the remote command as sshd would, on this
@@ -663,7 +661,7 @@ function stationId(data: string): string {
   return r.stdout.trim();
 }
 
-test("a task another station refuses: its words told the agent as that station said them, over the mesh", { skip }, async () => {
+async function refusedTask() {
   const [dataA, dataB] = [fresh("p53ra"), fresh("p53rb")];
   const app = fresh("app");
   const work = fresh("work");
@@ -702,9 +700,9 @@ test("a task another station refuses: its words told the agent as that station s
   for (const s of [a, b]) s.tell({ op: "stop" });
   assert.equal(await a.ended, 0, a.err());
   assert.equal(await b.ended, 0, b.err());
-});
+}
 
-test("multi-station remote task lifecycle over live QUIC mesh: station_list, chunked file upload/download, failed re-prepare fence, git dir sync + dirty-tree resync + back bring-back, mirror release/clean, and task.stop", { skip }, async () => {
+async function remoteTasks() {
   const [dataA, dataB] = [fresh("p53ma"), fresh("p53mb")];
   const app = fresh("app");
   const work = fresh("work");
@@ -857,9 +855,9 @@ test("multi-station remote task lifecycle over live QUIC mesh: station_list, chu
   for (const s of [a, b]) s.tell({ op: "stop" });
   assert.equal(await a.ended, 0, a.err());
   assert.equal(await b.ended, 0, b.err());
-});
+}
 
-test("a sandbox's task through the program's own bridge, skill_read and skill.read, workspace_limit, and jobs_ask as the other slices ask it: under a PATH with no Node", { skip }, async () => {
+async function sandboxTask() {
   const data = fresh("p53c");
   const app = fresh("app");
   const work = fresh("work");
@@ -976,9 +974,9 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
   }
   a.tell({ op: "stop" });
   assert.equal(await a.ended, 0);
-});
+}
 
-test("a directory followed as the shared skills' logins are (Watching.dir, fs.watch's): an entry made, changed and removed told by its name, what was there at first not; once let go its fiber ends and nothing more is told; one not there told as failed", { skip: skip || (mbHarnessBinary() === null ? "the tests' MoonBit program (stillfail-reader-harness) is not built here" : false) }, async () => {
+async function directoryWatch() {
   const child = spawn(mbHarnessBinary()!, ["--builder", "harness-station-main", "--shell-dir", fresh("shell")], { stdio: ["pipe", "pipe", "pipe"], env: noNode() });
   children.push(child);
   let seq = 0;
@@ -1023,9 +1021,9 @@ test("a directory followed as the shared skills' logins are (Watching.dir, fs.wa
   assert.deepEqual(await ok({ op: "watchDirClose", handle: missing }), ["!failed"]);
   child.stdin!.end();
   assert.equal(await new Promise((r) => child.on("exit", r)), 0);
-});
+}
 
-test("search: GET /search & search.query keep options/asker isolation, prepare search-scope completes, only_files skips DB, Spotlight and again=1 cache work", { skip }, async () => {
+async function search() {
   const data = fresh("p53-search");
   const app = fresh("app");
   const work = fresh("work");
@@ -1205,9 +1203,9 @@ test("search: GET /search & search.query keep options/asker isolation, prepare s
     s.tell({ op: "stop" });
     assert.equal(await s.ended, 0);
   }
-});
+}
 
-test("hub config includes models found by profile checks (kept on start and discovered later without config.json changes)", { skip }, async () => {
+async function profileModels() {
   const data = fresh("p53-found-models");
   const app = fresh("app");
   writeFileSync(join(app, "BUILD"), "9501\n");
@@ -1336,9 +1334,9 @@ test("hub config includes models found by profile checks (kept on start and disc
   } finally {
     api.close();
   }
-});
+}
 
-test("borrowed google-vertex api-provider profile checks locally, writes vertex-credentials.json, and opens a session without contacting host", { skip }, async () => {
+async function borrowedProfile() {
   const data = fresh("p53-borrowed-vertex");
   const app = fresh("app");
   const fakeBin = fresh("fake-agy");
@@ -1446,4 +1444,18 @@ test("borrowed google-vertex api-provider profile checks locally, writes vertex-
 
   a.tell({ op: "stop" });
   assert.equal(await a.ended, 0);
+}
+
+// Each case owns its stations, temporary directories and listening sockets.
+describe("live station operations", { concurrency: 3 }, () => {
+  test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a web service through the agents' door, under a PATH with no Node", { skip }, jobs);
+  test("a job running through a restart is followed again, its group the same, never started twice; the times kept are the wall's", { skip }, restart);
+  test("resources, accounts, search, the memory and the shares: on StationParts and the LiveBus of `stillfail-reader run`, under a PATH with no Node", { skip }, resources);
+  test("a task another station refuses: its words told the agent as that station said them, over the mesh", { skip }, refusedTask);
+  test("multi-station remote task lifecycle over live QUIC mesh: station_list, chunked file upload/download, failed re-prepare fence, git dir sync + dirty-tree resync + back bring-back, mirror release/clean, and task.stop", { skip }, remoteTasks);
+  test("a sandbox's task through the program's own bridge, skill_read and skill.read, workspace_limit, and jobs_ask as the other slices ask it: under a PATH with no Node", { skip }, sandboxTask);
+  test("a directory followed as the shared skills' logins are (Watching.dir, fs.watch's): an entry made, changed and removed told by its name, what was there at first not; once let go its fiber ends and nothing more is told; one not there told as failed", { skip: skip || (mbHarnessBinary() === null ? "the tests' MoonBit program (stillfail-reader-harness) is not built here" : false) }, directoryWatch);
+  test("search: GET /search & search.query keep options/asker isolation, prepare search-scope completes, only_files skips DB, Spotlight and again=1 cache work", { skip }, search);
+  test("hub config includes models found by profile checks (kept on start and discovered later without config.json changes)", { skip }, profileModels);
+  test("borrowed google-vertex api-provider profile checks locally, writes vertex-credentials.json, and opens a session without contacting host", { skip }, borrowedProfile);
 });

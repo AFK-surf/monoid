@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_connects"
 import "host_shim"
@@ -6,7 +7,8 @@ import "station_store"
 // The store's changes the sessions program says reach the Comma index keeper once, through the events' `on_rows` as
 // the actor hooks it (`actor.pion`), never again beside it (`Remoting::store_told`).
 
-test "comma-keyed: one batch of rows the sessions program tells is kept once by the Task index keeper" {
+test "comma-keyed: one batch of rows the sessions program tells is kept once by the Task index keeper" (w : World) {
+  station_sys::set_world(w)
   while host_shim::wait(0L).is_some() {}
   let root = ds_tmp("comma-once")
   let clock : Array[Int64] = [host_shim::wall_ms()]
@@ -39,8 +41,7 @@ test "comma-keyed: unrelated store writes move no chat and a counted batch wakes
     let _ = watch.drain(None, counter, bridge)
     sched_must(watch.seen == db.total_changes() && bridge.take_moved().length() == 0 && bridge.index_fast.load() == 0, sql)
   }
-  counter.usage_ready.lock().push("a")
-  counter.usage_ready.unlock()
+  counter.usage_ready.with_lock(fn(items) { items.push("a") })
   sched_must(watch.drain(None, counter, bridge) == ["a"] && bridge.index_usage.load() == 1 && bridge.take_moved().length() == 0, "usage only")
   db.close()
 }
@@ -62,7 +63,8 @@ test "comma-keyed: withdrawing a card and closing a login move only their own th
   db.close()
 }
 
-test "comma-keyed: autoarchive moves only the thread it hides" {
+test "comma-keyed: autoarchive moves only the thread it hides" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("comma-autoarchive")
   let owner = wt_test_owner(dir)

@@ -28,6 +28,7 @@ let test_hash_4 : String = "ff00000000000000000000000000000000000000000000000000
 
 fn make_head(gen : String, to : Int64, made : Int64, batches : Array[String], files : Map[String, Int64], tf : Option[Map[String, Int64]], partial : Bool) -> Head {
   Head::{
+    light_files: None,
     v: 1,
     origin: test_station_a,
     workspace: "ws_main",
@@ -324,11 +325,15 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
   assert(rfc3986_encode("a b/c!d") == "a%20b%2Fc%21d")
 
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: "my-bucket",
+    broker_domain: "",
+    broker_token: "",
     prefix: "stillfail-backup",
     force_path_style: true,
     access_key_id: "AKIA1234567890",
@@ -861,11 +866,15 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
 
   // S3 get_object rejects Content-Length > max_bytes.
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: "b",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "AKIA",
@@ -1648,11 +1657,15 @@ pub fn carry_presets_for_asker(
 
 test "s3 multipart upload succeeds above threshold and aborts on part or complete failure" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "mp",
     name: "mp",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9000",
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -1798,19 +1811,23 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
     }),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline when transport cancelled mid-multipart")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when transport cancelled mid-multipart")
   }
   debug_assert(cancel_aborted.length() == 1 && cancel_aborted[0] == "up-cancel", "cancelled multipart still issues AbortMultipartUpload via abort_send")
 }
 
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "pc",
     name: "pc",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9000",
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -1888,7 +1905,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   debug_assert(high_rate < low_rate, "LEDBAT high RTT queuing delay reduces effective rate below low RTT")
   debug_assert(high_wait > low_wait * 1.25, "LEDBAT high RTT queuing delay produces materially longer total wait")
 
-  // 3. Cancellation during pacing aborts immediately with Offline and sends 0 HTTP requests.
+  // 3. Cancellation during pacing aborts immediately with Cancelled and sends 0 HTTP requests.
   let mut http_calls = 0
   let cancel_pace = Pace::new()
   let c3 = S3Client::new(
@@ -1907,28 +1924,29 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
     }),
   )
   match c3.object_request("PUT", "k3", Map::new(), payload) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline on cancelled pace sleep")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on cancelled pace sleep")
   }
   debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
 }
 
-test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
+test "evictArchivedAfterDays: 7 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
   let none = read_backup_config(base_codec::json_obj([]))
-  assert(none.evict_archived_after_days == 15)
+  assert(none.evict_archived_after_days == 7)
   let at = fn(v : base_codec::Json) -> Int {
     read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("evictArchivedAfterDays", v)]))])).evict_archived_after_days
   }
   assert(at(base_codec::json_num(0.0)) == 0)
+  assert(at(base_codec::json_num(15.0)) == 15)
   assert(at(base_codec::json_num(30.0)) == 30)
   assert(at(base_codec::json_num(3650.0)) == 3650)
   // (a persisted value out of range or not whole is read as the default, never crashing reads)
-  assert(at(base_codec::json_num(3651.0)) == 15)
-  assert(at(base_codec::json_num(1.5)) == 15)
-  assert(at(base_codec::json_num(-1.0)) == 15)
-  assert(at(base_codec::json_str("7")) == 15)
+  assert(at(base_codec::json_num(3651.0)) == 7)
+  assert(at(base_codec::json_num(1.5)) == 7)
+  assert(at(base_codec::json_num(-1.0)) == 7)
+  assert(at(base_codec::json_str("15")) == 7)
   let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } })
-  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":15"))
+  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":7"))
   match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }) {
     Ok(r) => assert(r.backup.evict_archived_after_days == 0)
     Err(_) => assert(false)
@@ -1955,4 +1973,15 @@ test "pace adaptive rate limiting leaves the next send unchanged after refusing 
   debug_assert(actual.try_take(4096,rate,10000.0,initial), "the shared burst admits an immediate upload")
   let _ = ordinary.take_wait_ms(4096,rate,10000.0,initial)
   debug_assert(actual.take_wait_ms(200000,rate,10001.0,initial) == ordinary.take_wait_ms(200000,rate,10001.0,initial), "success consumes the same shared capacity")
+}
+
+test "light file sizes are safe integers and survive both head codecs" {
+  let key = test_station_a
+  let files : Map[String,Int64] = Map::new()
+  files.set(key,17L)
+  let h = make_head("lz0abc12-deadbeef",10L,1000L,[],Map::new(),None,false)
+  let head = Head::{..h,light_files:Some(files)}
+  match as_head(head_to_json(head)) { Some(v) => assert(v.light().get(key) == Some(17L)); None => panic("light head") }
+  files.set(key,9007199254740992L)
+  assert(as_head(head_to_json(head)).is_none())
 }

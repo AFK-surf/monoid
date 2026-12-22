@@ -36,7 +36,8 @@ fn LocalOutbox::tell_send_rollback(self : LocalOutbox, msg : OutboxMessage, code
     self.set_awaiting(msg.station, slot, outbox_active(slot.value))
   }
   (self.on_thread_outbox)(msg.station, msg.thread)
-  self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+  // (told with its thread, so what reads that thread's chat alone is read again: `tally_station_event`)
+  self.tell_target(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason), Some(msg.thread))
 }
 
 /// A send its station answered with a refusal (`views/calls.ts` `deliver`'s `outboxState`): the entry stays in the

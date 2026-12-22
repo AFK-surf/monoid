@@ -142,7 +142,7 @@ describe("the Pi driver", { concurrency: true }, () => {
       provider: {
         name: "OpenCode Go", baseUrl: "https://opencode.ai/zen/go/v1", api: "openai-completions", apiKey: "$STILLFAIL_PI_KEY",
         models: [{ id: "m1", name: "m1", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
-        headers: { "x-opencode-session": `stillfail-${o.route}` }, compat: { supportsDeveloperRole: false },
+        headers: { "x-opencode-session": `stillfail-${o.route}` }, compat: { supportsDeveloperRole: false, supportsStore: false },
       },
     });
     assert.ok(!env.STILLFAIL_PI_SETUP.includes("k1") && !run.argv.join(" ").includes(o.mcpToken));
@@ -516,5 +516,15 @@ describe("what a profile runs Pi on", () => {
     }
     assert.deepEqual(setup.provider.models, [{ id: "pi-test-model", name: "pi-test-model", reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400_000, maxTokens: 64_000 }]);
     assert.equal(setup.provider.compat, undefined, "Anthropic's protocol has its system prompt apart");
+    assert.deepEqual(
+      piSetup(piRoute(profile({ kind: "api-provider", provider: "google", key: "k" })), "gemini-3-flash", options({ effort: undefined }), "/f.jsonl", null).setup.provider.compat,
+      { supportsDeveloperRole: false, supportsStore: false },
+      "Google Gemini's OpenAI-compatible endpoint rejects developer role and store",
+    );
+    assert.equal(
+      piSetup(piRoute(profile({ kind: "api-provider", provider: "openai", key: "k" })), "gpt-5", options({ effort: undefined }), "/f.jsonl", null).setup.provider.compat,
+      undefined,
+      "OpenAI's own API keeps default compat",
+    );
   });
 });

@@ -68,45 +68,129 @@ pub fn get_sync_tag(db : sql::Sql, station : String, kind : String) -> sql::SqlR
   if !db.verified_tables.contains("sync_tag") {
     return sql::SqlResult::Ok(None)
   }
-  match row_typed(db, "SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+  match tag_of(db, station, kind) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some((etag, tag_scope))) if etag.length() > 0 && tag_scope.length() > 0 => sql::SqlResult::Ok(Some((etag, tag_scope)))
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
   }
 }
 
-/// A station's validator as kept, read as `col_text` reads each (none where no row is).
+/// Read a conditional validator `(etag, scope)` from `sync_tag`, requiring non-empty `etag` (allowing empty `scope`).
+pub fn read_sync_tag(db : sql::Sql, station : String, kind : String) -> Option[(String, String)] {
+  if !db.verified_tables.contains("sync_tag") {
+    return None
+  }
+  match tag_of(db, station, kind) {
+    sql::SqlResult::Ok(Some((etag, tag_scope))) if etag.length() > 0 => Some((etag, tag_scope))
+    _ => None
+  }
+}
+
+/// A station's validator as kept, read as `col_text` reads each (none where no row is), cached per `(station, kind)`
+/// in `CACHE_SYNC_TAG`.
 fn tag_of(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Option[(String, String)]] {
-  row_typed(db, "SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> (String, String) {
+  let has_table = db.verified_tables.contains("sync_tag")
+  // `sync_tag_usage_{put,set,drop}` triggers delete `sync_tag(kind='usage')` inside SQLite without bumping
+  // `db.table_generation("sync_tag")`, so never cache `usage` rows in `CACHE_SYNC_TAG`.
+  let use_cache = has_table && kind != "usage"
+  let key = row_cache_sync_tag_key(address, kind)
+  let (read_gen, hit) = if use_cache {
+    row_cache_lookup_opt_str(db, CACHE_SYNC_TAG, "sync_tag", key)
+  } else {
+    (-1L, None)
+  }
+  match hit {
+    Some((_, Some(raw))) =>
+    match row_cache_decode_sync_tag(raw) {
+      Some(decoded) => return sql::SqlResult::Ok(decoded)
+      None => ()
+    }
+    _ => ()
+  }
+  match row_typed(db, "SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> (String, String) {
     (r.col_text(0), r.col_text(1))
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(tag_val) => {
+      if use_cache {
+        row_cache_put_opt_str_read(db, CACHE_SYNC_TAG, "sync_tag", read_gen, key, Some(row_cache_encode_sync_tag(tag_val)))
+      }
+      sql::SqlResult::Ok(tag_val)
+    }
+  }
+}
+
+fn write_sync_tag_core(
+  db : sql::Sql,
+  station : String,
+  kind : String,
+  tag_opt : Option[(String, String)],
+  in_open_burst : Bool,
+  exec : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int],
+) -> sql::SqlResult[Unit] {
+  if !db.verified_tables.contains("sync_tag") {
+    return sql::SqlResult::Ok(())
+  }
+  let is_usage = kind == "usage"
+  let key = row_cache_sync_tag_key(station, kind)
+  let target = row_cache_encode_sync_tag(tag_opt)
+  let (before_gen, hit) = row_cache_lookup_opt_str(db, CACHE_SYNC_TAG, "sync_tag", key)
+  if !is_usage {
+    match hit {
+      Some((batch_tag, Some(cached))) if cached == target && (in_open_burst || row_cache_skips_same(db, batch_tag)) =>
+      return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
+  let res = match tag_opt {
+    None => exec("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(kind),
+    ])
+    Some((etag, tag_scope)) => exec(sql_sync_tag_put(), [
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(kind),
+      sql::SqlParam::Text(etag),
+      sql::SqlParam::Text(tag_scope),
+    ])
+  }
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if is_usage {
+        // Never cache `usage` rows (`sync_tag_usage_*` triggers bypass `table_generation`); evict `key` and
+        // advance `CACHE_SYNC_TAG` on exact `before_gen + 1` so other stations and kinds stay warm.
+        row_cache_on_write(db, CACHE_SYNC_TAG, "sync_tag", before_gen, key, None)
+      } else {
+        row_cache_on_opt_str_write(db, CACHE_SYNC_TAG, "sync_tag", before_gen, key, Some(target))
+      }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Write or clear a conditional validator in `sync_tag` inside a `sql::Burst`, maintaining `CACHE_SYNC_TAG` per
+/// `(station, kind)` so writes or deletes on one station never evict other stations' cached entries.
+/// Set `keep_soon=true` only when `b` runs inside `in_soon_tx` (whose commit never flushes the open deferred batch),
+/// so a no-op write at the start of a burst still skips before `b.is_open()` turns true.
+pub fn write_sync_tag_in_burst(b : sql::Burst, station : String, kind : String, tag_opt : Option[(String, String)], keep_soon : Bool = false) -> sql::SqlResult[Unit] {
+  write_sync_tag_core(b.db, station, kind, tag_opt, b.is_open() || keep_soon, fn(stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+    b.run_typed(stmt, params=params)
   })
 }
 
 /// Write a conditional validator `(etag, scope)` to `sync_tag`.
 pub fn set_sync_tag(db : sql::Sql, station : String, kind : String, etag : String, tag_scope : String) -> sql::SqlResult[Unit] {
-  if !db.verified_tables.contains("sync_tag") {
-    return sql::SqlResult::Ok(())
-  }
-  match db.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
-    sql::SqlParam::Text(station),
-    sql::SqlParam::Text(kind),
-    sql::SqlParam::Text(etag),
-    sql::SqlParam::Text(tag_scope),
-  ]) {
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  write_sync_tag_core(db, station, kind, Some((etag, tag_scope)), false, fn(stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+    db.run_typed(stmt, params=params)
+  })
 }
 
 /// Remove a conditional validator from `sync_tag` (`docs.ts` `clearSyncTag`).
 pub fn clear_sync_tag(db : sql::Sql, station : String, kind : String) -> sql::SqlResult[Unit] {
-  if !db.verified_tables.contains("sync_tag") {
-    return sql::SqlResult::Ok(())
-  }
-  match db.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(kind)]) {
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  write_sync_tag_core(db, station, kind, None, false, fn(stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+    db.run_typed(stmt, params=params)
+  })
 }
 
 /// Three-state result of conditional `304 Not Modified` `sync_tag` CAS.
@@ -171,6 +255,8 @@ pub fn touch_station_confirmed_if_tag_matches(
           if kind != "overview" {
             station_brief_cache_preserved(db, before_gen)
             station_overview_row_preserved(db, before_gen)
+          } else {
+            keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
           }
           if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
           station_usage_cache_preserved(db, before_gen)
@@ -200,18 +286,13 @@ pub fn touch_station_confirmed(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-    if db.verified_tables.contains("sync_tag") {
-      match tag {
-        Some((etag, tag_scope)) => b.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
-          sql::SqlParam::Text(address),
-          sql::SqlParam::Text(kind),
-          sql::SqlParam::Text(etag),
-          sql::SqlParam::Text(tag_scope),
-        ])
-        None => sql::SqlResult::Ok(0)
+    match tag {
+      Some(_) =>
+      match write_sync_tag_in_burst(b, address, kind, tag) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
       }
-    } else {
-      sql::SqlResult::Ok(0)
+      None => sql::SqlResult::Ok(0)
     }
   })
   match res {
@@ -220,6 +301,8 @@ pub fn touch_station_confirmed(
       if kind != "overview" {
         station_brief_cache_preserved(db, before_gen)
         station_overview_row_preserved(db, before_gen)
+      } else {
+        keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
       }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       station_usage_cache_preserved(db, before_gen)

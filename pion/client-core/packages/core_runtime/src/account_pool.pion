@@ -358,7 +358,7 @@ fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
 /// first; woken by the deadline it is in a timer's turn already and begins at once. Either way one account opens a
 /// turn (its database, then its slot), each next one `STARTUP_YIELD_MS` later, so no turn holds them all.
 fn pool_defer_startup(sess : RuntimeSession) -> Unit {
-  if sess.accounts.length() < 2 || sess.pool.first_chats.is_some() { return }
+  if sess.core.push_only || sess.accounts.length() < 2 || sess.pool.first_chats.is_some() { return }
   let first : effect::Deferred[Unit] = effect::Deferred::new()
   sess.pool.first_chats = Some(first)
   let fiber = sess.core.rt.fork_quiet_named("startup account databases", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {

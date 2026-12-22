@@ -157,7 +157,7 @@ fn ClientCore::moved_plan_works(self : ClientCore, ws : String, meant : Array[Mo
   }
   let root_out = self.root_out_served(ws, force.state.stations.keys())
   let now = (self.rt.now() / 1000L).to_double()
-  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto()).is_ok()
+  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto()).is_ok()
 }
 
 /// What this device noted as `account` added `sub` (or the email they were added by, `pending:`) to `ws` (`notedRole`).

@@ -2,6 +2,24 @@ import "base_codec"
 import "sql"
 import "store"
 
+test "fonts_shown lists Geist Mono and resolves it for code" {
+  let choices = base_codec::json_obj([("code", base_codec::json_str("geist-mono"))])
+  let shown = fonts_shown(choices, "https://app.still.fail", "en")
+  let code = base_codec::json_get(shown, "code").unwrap_or(base_codec::json_null())
+  if j_str(code, "id") != "geist-mono" || j_str(code, "family") != "SF Geist Mono" {
+    panic("selected code face should be Geist Mono")
+  }
+  for face in j_arr(shown, "list") {
+    if j_str(face, "id") == "geist-mono" {
+      if !j_bool(face, "mono") || j_opt_bool(face, "hasCjk") != Some(false) {
+        panic("Geist Mono should appear only as a Latin code face")
+      }
+      return
+    }
+  }
+  panic("Geist Mono missing from the catalog")
+}
+
 test "font preferences expose only resolved file paths for the renderer" {
   let ui = match store::font_entry("inter") { Some(e) => e; None => panic("Inter missing") }
   let cjk = match store::font_entry("lxgw-wenkai") { Some(e) => e; None => panic("WenKai missing") }

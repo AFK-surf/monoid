@@ -72,10 +72,10 @@ fn AoRng::next(self : AoRng, n : Int) -> Int {
 }
 
 /// The page as `project_archive` makes it, and the statements it ran.
-fn ao_page(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])]) -> (String, Array[String]) {
+fn ao_page(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])], include_subchats : Bool = false) -> (String, Array[String]) {
   let seen : Array[String] = []
   let page = db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> String {
-    match views::project_archive(db, "ws-a", briefs, 9000000L, limit=limit, restoring_of=fn(st : String) -> (Array[Int], Array[String]) {
+    match views::project_archive(db, "ws-a", briefs, 9000000L, limit=limit, include_subchats=include_subchats, restoring_of=fn(st : String) -> (Array[Int], Array[String]) {
       match restoring.get(st) {
         Some(k) => k
         None => ([], [])
@@ -96,17 +96,20 @@ fn ao_count(seen : Array[String], part : String) -> Int {
   n
 }
 
-let AO_AT_ONCE : String = "INDEXED BY chat_archive WHERE"
-let AO_ONE : String = "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
+let AO_AT_ONCE : String = "INDEXED BY chat_archive_top WHERE"
+let AO_AT_ONCE_LEGACY : String = "INDEXED BY chat_archive WHERE"
+let AO_ONE : String = "WHERE station = ? AND archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
 let AO_TIED : String = "AND coalesce(archived_at, 0) = ?2"
 
-/// The page read at once, then a station at a time (`chat_archive` left to later: the windows read one by one).
+/// The page read at once, then a station at a time (`chat_archive_top` + `chat_archive` left to later: the windows read one by one).
 fn ao_both(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])]) -> (String, String, Array[String]) {
   let (fast, seen) = ao_page(db, briefs, limit, restoring)
+  db.indexes_later.set("chat_archive_top", true)
   db.indexes_later.set("chat_archive", true)
   let (slow, seen_slow) = ao_page(db, briefs, limit, restoring)
+  let _ = db.indexes_later.remove("chat_archive_top")
   let _ = db.indexes_later.remove("chat_archive")
-  ao_must(ao_count(seen_slow, AO_AT_ONCE) == 0, "one by one reads nothing at once")
+  ao_must(ao_count(seen_slow, AO_AT_ONCE) == 0 && ao_count(seen_slow, AO_AT_ONCE_LEGACY) == 0, "one by one reads nothing at once")
   ao_must(ao_count(seen_slow, AO_ONE) == briefs.length(), "one by one reads a statement a station")
   (fast, slow, seen)
 }
@@ -201,7 +204,7 @@ test "archive at once: one statement for 12 stations, walking chat_archive with 
     }
     sql::SqlResult::Err(e) => panic("plan: " + e.message)
   }
-  ao_must(plan.contains("USING INDEX chat_archive") || plan.contains("USING COVERING INDEX chat_archive"), "walks chat_archive: " + plan)
+  ao_must(plan.contains("USING INDEX chat_archive_top") || plan.contains("USING COVERING INDEX chat_archive_top"), "walks chat_archive_top: " + plan)
   ao_must(!plan.contains("TEMP B-TREE") && !plan.contains("SCAN chat"), "no sort, no table scan: " + plan)
 }
 
@@ -223,21 +226,35 @@ test "archive at once: read a station at a time where it cannot say the same" {
   let (_, unverified) = ao_page(db, ao_briefs(3), 50, Map::new())
   ao_must(ao_count(unverified, AO_AT_ONCE) == 0, "unverified: a station at a time")
   db.verified_tables.set("station_fit", true)
-  // (`chat_station_archive`, what a tie at the edge reads, left to later: a station at a time, the same page)
+  // (legacy DB cold-open: only `chat_archive_top` in `indexes_later`, `chat_archive` already present -> stays at-once via `chat_archive`)
+  let (now_page, now_seen) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(now_seen, AO_AT_ONCE) == 1 && ao_count(now_seen, AO_ONE) == 0, "top ready: walks chat_archive_top")
+  db.indexes_later.set("chat_archive_top", true)
+  let (legacy_page, legacy_seen) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(legacy_seen, AO_AT_ONCE_LEGACY) == 1 && ao_count(legacy_seen, AO_ONE) == 0, "legacy cold-open: walks chat_archive at once")
+  ao_must(legacy_page == now_page, "legacy cold-open matches top-ready page")
+  let _ = db.indexes_later.remove("chat_archive_top")
+  // (subchats=true: walks `chat_archive` at once across stations)
+  let (_, all_seen) = ao_page(db, ao_briefs(3), 50, Map::new(), include_subchats=true)
+  ao_must(ao_count(all_seen, AO_AT_ONCE_LEGACY) == 1, "subchats=true: walks chat_archive at once")
+  // (`chat_station_archive_top` AND `chat_station_archive` left to later: a station at a time, the same page)
+  db.indexes_later.set("chat_station_archive_top", true)
   db.indexes_later.set("chat_station_archive", true)
   let (later_page, later) = ao_page(db, ao_briefs(3), 50, Map::new())
-  ao_must(ao_count(later, AO_AT_ONCE) == 0 && ao_count(later, AO_ONE) == 3, "chat_station_archive left to later: a station at a time")
+  ao_must(ao_count(later, AO_AT_ONCE) == 0 && ao_count(later, AO_AT_ONCE_LEGACY) == 0 && ao_count(later, AO_ONE) == 3, "both station archive indexes left to later: a station at a time")
+  let _ = db.indexes_later.remove("chat_station_archive_top")
   let _ = db.indexes_later.remove("chat_station_archive")
-  let (now_page, _) = ao_page(db, ao_briefs(3), 50, Map::new())
   ao_must(later_page == now_page, "the same page either way")
   // (an empty archive: one statement, nothing shown)
   let _ = db.run("DELETE FROM chat")
   let (empty, none) = ao_page(db, ao_briefs(3), 50, Map::new())
   ao_must(ao_count(none, AO_AT_ONCE) == 1 && ao_count(none, AO_ONE) == 0, "empty: one statement")
+  db.indexes_later.set("chat_archive_top", true)
   db.indexes_later.set("chat_archive", true)
   let (empty_slow, _) = ao_page(db, ao_briefs(3), 50, Map::new())
   ao_must(empty == empty_slow, "empty pages alike")
   // (held read-only: a station at a time, as ever)
+  let _ = db.indexes_later.remove("chat_archive_top")
   let _ = db.indexes_later.remove("chat_archive")
   db.set_read_only(true)
   let (_, ro) = ao_page(db, ao_briefs(3), 50, Map::new())

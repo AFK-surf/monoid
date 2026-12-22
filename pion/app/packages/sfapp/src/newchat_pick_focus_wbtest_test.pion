@@ -9,8 +9,8 @@ import "view"
 // A new chat's three choices over its composer (its preset, where it runs, what it runs on), each picked in the panel
 // its control opens: where the focus is as that closes (sfpages new_chat_node's commit_of, sf::focus_after_pick). With
 // keys and a mouse, picked by a click: the cursor back in the composer, what is typed going into its draft, however the
-// panel stood and whatever the pick made again of the composer (another station: a composer of its own); closed with
-// nothing picked, or a pick that opens a dialog, none of that. Pressed by the keyboard, or with a screen reader on: the
+// panel stood (another station: the same composer, its field kept); closed with nothing picked, or a pick that opens a
+// dialog, none of that. Pressed by the keyboard, or with a screen reader on: the
 // focus back on the control. A phone's finger with no keyboard: no input method raised.
 
 ///|
@@ -114,6 +114,10 @@ fn npf_pick(t : ui::Tester, control : String, pick : String, control_start? : Bo
   guard sf::presenting() else { return Err("\{control} opened nothing: \{npf_buttons(t)}") }
   npf_tap(t, pick, start=pick_start.unwrap_or(false))?
   npf_rest(t)
+  if control == "Opus" {
+    npf_tap(t, "确认")?
+    npf_rest(t)
+  }
   guard !sf::presenting() else { return Err("\{pick} in \{control}'s left it open: \{npf_buttons(t)}") }
   Ok(())
 }
@@ -193,6 +197,9 @@ test "a desk's new chat: a model's configuration and one searched and taken by E
   t2.draw()
   t2.key(ui::key_code_enter)
   npf_rest(t2)
+  if !sf::presenting() { panic("search result must stay in draft") }
+  t2.key(ui::key_code_enter)
+  npf_rest(t2)
   if sf::presenting() { panic("assertion failed: search's Enter left it open: \{npf_buttons(t2)}") }
   if !(npf_in_composer(t2)) { panic("assertion failed: searched: \{npf_focus(t2)}") }
 }
@@ -227,7 +234,7 @@ test "a desk's new chat: picked one after another (preset, station, model), the 
 }
 
 ///|
-test "a desk's new chat: another station picked, its composer made again for it, answered at once or late: the cursor in the new composer, typing on" {
+test "a desk's new chat: another station picked, its composer kept for it, answered at once or late: the cursor in the same composer, typing on" {
   for late in [0.0, 100.0] {
     let calls : Array[String] = []
     let t = npf_desk(late_ms=late, calls=calls)
@@ -240,13 +247,13 @@ test "a desk's new chat: another station picked, its composer made again for it,
     if !(before == "先写") { panic("assertion failed: late \{late}: typed before the pick: \{before}") }
     let was = collections::opt_map(t.focused(), fn(f) { f.id }).unwrap_or(0)
     (match npf_pick(t, "Willow", "Maple") { Ok(_) => (), Err(e) => panic("assertion failed: late \{late}: " + e) })
-    // (the late answer come, its composer made again)
+    // (the late answer come, its composer the same)
     t.run_for(late + ui::move_most_ms)
     if !(calls.contains("newChat.pick")) { panic("assertion failed: late \{late}: nothing picked") }
     if !(t.find("它会在 Maple 上") is Some(_) || t.find("Maple") is Some(_)) { panic("assertion failed: late \{late}: Maple not shown") }
     if !(npf_in_composer(t)) { panic("assertion failed: late \{late}: \{npf_focus(t)}, input method \{t.ime().0}") }
-    // (a composer of its own for the station picked: another field than the one typed in before)
-    if !(collections::opt_map(t.focused(), fn(f) { f.id }).unwrap_or(0) != was) { panic("assertion failed: late \{late}: the composer was not made again") }
+    // (the same composer for the station picked: the field typed in before, never made again under the cursor)
+    if !(collections::opt_map(t.focused(), fn(f) { f.id }).unwrap_or(0) == was) { panic("assertion failed: late \{late}: the composer was made again") }
     t.type_text("后写")
     t.draw()
     if !(npf_typed(t).contains("先写后写")) { panic("assertion failed: late \{late}: the draft typed on: \{npf_typed(t)} (before the pick: \{before})") }
@@ -360,6 +367,9 @@ test "a desk's new chat by the keyboard: each control pressed by Enter and a row
     t.key(ui::key_code_enter)
     npf_rest(t)
     t.run_for(late + ui::move_most_ms)
+    if at == 2 {
+      match npf_keys_to(t, "确认") { Ok(_) => (), Err(e) => { failed.push(e); continue } }
+    }
     if sf::presenting() {
       failed.push("\{name}: \{row} by Enter left it open")
       continue
@@ -416,6 +426,10 @@ test "a desk's new chat with a screen reader: each choice activated and picked g
     }
     npf_rest(t)
     t.run_for(late + ui::move_most_ms)
+    if at == 2 {
+      t.act_on(t.get(.Button, label="确认"), .Activate)
+      npf_rest(t)
+    }
     if sf::presenting() {
       failed.push("\{name}: \{pick} left it open")
     } else if npf_focus_at(t) != at {
@@ -448,7 +462,7 @@ test "a phone's new chat by a finger with no keyboard: each choice picked raises
 }
 
 ///|
-test "a phone's new chat by a finger with a keyboard connected: each choice picked gives the composer the cursor; another station, its composer made again, answered at once or late, keeps it" {
+test "a phone's new chat by a finger with a keyboard connected: each choice picked gives the composer the cursor; another station, its composer kept, answered at once or late, keeps it" {
   let failed : Array[String] = []
   let ways : Array[(String, String, Bool)] = [("预设", "still.fail 开发", false), ("Willow", "Maple", false), ("Opus", "GPT-6", true)]
   for way in ways {
@@ -480,9 +494,9 @@ test "a phone's new chat by a finger with a keyboard connected: each choice pick
     if !npf_in_composer(t) {
       failed.push("late \{late}: \{npf_focus(t)}, input method \{t.ime().0}")
     }
-    // (a composer of its own for the station picked)
-    if field_of() == was {
-      failed.push("late \{late}: the composer was not made again")
+    // (the same composer for the station picked)
+    if field_of() != was {
+      failed.push("late \{late}: the composer was made again")
     }
     t.type_text("接着")
     t.draw()

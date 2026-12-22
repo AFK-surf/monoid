@@ -268,10 +268,10 @@ fn run_phone_share_body(
         host_runtime::Ready::Source(ShareWatch::StateMail, _) => {
           while state_wake.receive() != None {}
           let pending : Array[String] = []
-          let q = state_queue.lock()
-          for item in q { pending.push(item) }
-          while q.length() > 0 { let _ = q.pop() }
-          state_queue.unlock()
+          state_queue.with_lock(fn(q) {
+            for item in q { pending.push(item) }
+            while q.length() > 0 { let _ = q.pop() }
+          })
           for ev_json in pending {
             let line = ev_json + "\n"
             if write_all_nosig(w, conn_fd, line, token, 5000).is_err() {

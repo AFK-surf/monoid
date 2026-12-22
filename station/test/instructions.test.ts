@@ -99,7 +99,7 @@ test("openOptions passes an approved model explicitly for an allowlist", async (
 });
 
 test("the fixed prompts", () => {
-  for (const name of ["NUDGE", "RESUME_AFTER_RESTART", "GO_ON_AFTER_AUTH", "GO_ON_AFTER_SPENT", "GO_ON_AFTER_STALL"] as const) assert.ok(ts[name].length > 20, name);
+  for (const name of ["NUDGE", "RESUME_AFTER_RESTART", "GO_ON_AFTER_AUTH", "GO_ON_AFTER_SPENT"] as const) assert.ok(ts[name].length > 20, name);
   assert.ok(ts.waitOver(90).includes("(90 seconds)"));
   for (const strength of ["require", "remind"] as const) {
     assert.ok(ts.silentProgress(12, strength).includes("12 minutes") && ts.silentProgress(12, strength).includes("chat_post"));
@@ -511,9 +511,9 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const { createHash } = await import("node:crypto");
   const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
-    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8088, "4d7f3e00eadecac7b948413d8a318c144b18350826af4aa6384e27815f651e58"],
-    ["comma-empty", { mode: "comma", content: "" }, 8038, "0945b9b293d648435a0e018f171c5b1f4e7e7f986f6a4b421eedc2f5e89b2b51"],
-    ["normal", null, 10043, "3fc523c012a29c5b18cd04db607ace33f3331ddc7bfe362198e1c7e1ee70e9ed"],
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8323, "b3779a008ec39ddb768dc2d4bf77ef6ba4b197ba5d78bf8c293639c981a28eb3"],
+    ["comma-empty", { mode: "comma", content: "" }, 8273, "d555e1a5ce8d4b611f71ad6d662d72143cd491f03ea01e670bc3e221860eeada"],
+    ["normal", null, 9650, "9405b46695fa623d806ba0226288534887ea914ebbba595786b9e08e3e6c8faa"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
@@ -549,4 +549,15 @@ test("formatInbound and formatHistory emit bot attribute for external fromBot me
   assert.ok(inbound.includes('from="OtherBot (U_EXT_BOT)" bot'), inbound);
   const hist = ts.formatHistory([extBotMsg], "slack:T1", "C1/1700000001.000000", "self", new Map([["U_EXT_BOT", "OtherBot"]]));
   assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
+});
+
+test("agent instructions only offer tags when enabled", () => {
+  for (const enabled of [true, false]) {
+    for (const auto of [true, false]) {
+      const text = ts.sessionInstructions("/w", null, "/repos", "/memory", "", "", "", true, enabled, "", null, auto);
+      assert.equal(text.includes(ts.TAGS_BLOCK), enabled && auto);
+      assert.equal(text.includes(ts.TAGS_MANUAL_BLOCK), enabled && !auto);
+      assert.doesNotMatch(text, /project_manage|stillfail-projects|silently classify/);
+    }
+  }
 });

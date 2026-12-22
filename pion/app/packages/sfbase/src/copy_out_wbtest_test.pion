@@ -248,7 +248,7 @@ test "the library's copy keys: a refused copy said in the app's toast (sf::set_c
   }, platform=2, loc="src/sfbase/copy_out_wbtest_test.pion:178")
   t.clipboard_refuses(true)
   let n = toast_n()
-  t.click(view::Role::Button, label="复制")
+  t.click(view::Role::Button, label="common.copy")
   t.frame(ms=16.0)
   if toast_n() != n + 1 || toast_words() != "common.copyFailed" { panic("the code block's refused copy said in the toast: " + toast_words()) }
   t.dispose()

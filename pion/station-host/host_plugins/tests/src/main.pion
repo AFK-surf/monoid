@@ -13,6 +13,7 @@ import "plugin_proto" as proto
 import "plugin_registry" as reg
 import "station_sys"
 import "station_vault"
+import "host_shim"
 
 let WS : String = "ws_tools_tls"
 let TOKEN : String = "lin_api_tls_5e4d3c2b1a"
@@ -36,8 +37,7 @@ fn serve(listener : Int64, cert_pem : String, key_pem : String, n : Int, seen : 
         _ => break
       }
     }
-    seen.lock().push(sb.to_string())
-    seen.unlock()
+    seen.with_lock(fn(items) { items.push(sb.to_string()) })
     let body = "{\"title\":\"Fix login\",\"state\":\"In Progress\"}"
     let _ = host_native::sock_write(c, ("HTTP/1.1 200 OK\r\ncontent-length: " + body.length().to_string() + "\r\n\r\n" + body).to_bytes(), -1, 5000)
     host_native::sock_end(c)
@@ -62,8 +62,7 @@ fn stall(listener : Int64, cert_pem : String, key_pem : String, heard : Mutex[Ar
       _ => break
     }
   }
-  heard.lock().push(sb.to_string())
-  heard.unlock()
+  heard.with_lock(fn(items) { items.push(sb.to_string()) })
   let _ = host_native::sock_read(c, -1, 20000)
   host_native::sock_close(c)
 }
@@ -154,13 +153,9 @@ fn run(world : World) -> Result[String, String] {
   let (quiet, quiet_port) = host_native::sock_listen_local()?
   let plain = stop_in_read(world, tools, get, secret, quiet_port, "", false, now)
   host_native::sock_listen_close(quiet)
-  let tracker = heard.lock()
-  let stalled = if tracker.length() == 1 { tracker[0] } else { "" }
-  heard.unlock()
+  let stalled = heard.with_lock(fn(tracker) { if tracker.length() == 1 { tracker[0] } else { "" } })
   host_native::sock_listen_close(listener)
-  let heard = seen.lock()
-  let req = if heard.length() == 1 { heard[0] } else { "" }
-  seen.unlock()
+  let req = seen.with_lock(fn(heard) { if heard.length() == 1 { heard[0] } else { "" } })
   if ok.is_error || !ok.text.contains("Fix login") || ok.text.contains(TOKEN) {
     Err("the call over TLS: " + ok.text)
   } else if !req.starts_with("GET /v1/issues/ENG-7 ") || !req.contains("Authorization: Bearer " + TOKEN) {
@@ -179,6 +174,7 @@ fn run(world : World) -> Result[String, String] {
 }
 
 pub fn main(world : World) -> Int {
+  host_shim::set_world(world)
   // (the claims and the connect run on experimental points: on for this run, as `STILLFAIL_PLUGIN_ALPHA=1` turns them on)
   host_plugins::set_station_alpha_for_test(Some(true))
   let (ok, said) = match run(world) {

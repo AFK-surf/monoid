@@ -1,6 +1,5 @@
 import "collections"
 import "hostapi"
-import "pixels"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -37,7 +36,7 @@ pub struct ContextMenu {
   mut share_link : String
   mut share_words : String
   mut share_key : String
-  mut share_excerpt : Option[(Array[String], Option[(() -> Unit, () -> Unit)])]
+  mut share_excerpt : Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]
 }
 
 ///|
@@ -236,7 +235,7 @@ pub fn context_node(v : view::View) -> Unit {
 /// to it as it is offered. 复制图片's image read, its pixels put on the clipboard as a picture (Electron's copyImage:
 /// the picture decoded, as PNG).
 pub fn context_menu_node(v : view::View) -> Unit {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (a field of this window right clicked, tree or old view: its editing menu at once, in every shell and modal)
   ui::on_field_menu(v, fn(id, x, y, can) { context_field_at(id, x, y, can) })
   // (told as it is offered, another at another place too, the one before not let go)
@@ -307,6 +306,7 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
   // (复制图片: the image's pixels read, then onto the clipboard as a picture)
   v.show(at_once=true, fn() { context_copying.v.get() != "" && context.window == wid }, fn(p) {
     let image = context_copying.v.untracked()
+    ui::log("copy-image: start source=context-menu key=\{image}")
     let pixels = ui::tree_image_pixels(p, image, sfpages::image_copy_px)
     let state = fn() {
       match pixels() {
@@ -319,11 +319,9 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
       if s == 0 {
         return
       }
-      match signals::untracked(pixels) {
-        Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => ui::clipboard_set_png(pixels::png(w, h, sfpages::unpremultiplied(rgba)))
-        _ => ()
-      }
+      let res = signals::untracked(pixels)
       context_copying.v.set("")
+      sfpages::finish_copy_image_pixels("context-menu", image, res)
     })
   }, loc="src/sfdesk/context_menu.pion@stillfail")
 }
@@ -399,7 +397,11 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
       Some((_, Some((go_quote, go_excerpt)))) => {
         item("web-main.chat.quote", "quote", go_quote, false)
         item("desktop.contextMenu.copy", "copy", fn() { sfbase::copy_out(words) }, false)
-        item("web-main.chat.shareExcerpt", "share", go_excerpt, false)
+        // (none where the chat's workspace's org hid sharing from the person)
+        match go_excerpt {
+          Some(go) => item("web-main.chat.shareExcerpt", "share", go, false)
+          Option::None => ()
+        }
       }
       _ => item("desktop.contextMenu.copy", "copy", fn() { sfbase::copy_out(words) }, false)
     }
@@ -415,7 +417,10 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
         if link != "" {
           item("web-main.chat.copyMessageLink", "link", fn() { sfbase::copy_out(link, said=sf::t("common.link.copied")) }, false)
         }
-        item("web-main.chat.selectMessages", "check-circle", go, false)
+        // (多选 none where its turn is offered no picture: sfbase's message_pick_none)
+        if !physical_equal(go, sfbase::message_pick_none) {
+          item("web-main.chat.selectMessages", "check-circle", go, false)
+        }
       }
       Option::None => ()
     }

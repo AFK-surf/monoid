@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+struct sqlite3; // (a connection as SQLite hands it to a hook: `stq_wal_hook_set`)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,7 +17,13 @@ extern "C" {
 // only. Each SQLite connection handle and its prepared statement handles must be used
 // serially by a single owner thread (matching SQLITE_OPEN_NO_MUTEX).
 
+int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
+int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
+int32_t stq_disable_memstatus(void);
+int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
+void stq_set_no_ckpt_on_close_all(int32_t enable);
+int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable);
 int32_t stq_close(int64_t db);
 int64_t stq_table_use(int32_t what);
 void *stq_errmsg(int64_t db, int64_t *out_len);
@@ -35,6 +43,13 @@ int32_t stq_wal_checkpoint_hard(
     int32_t temp_busy_ms,
     int32_t *out_log,
     int32_t *out_ckpt);
+// The SQLite linked (`sqlite3_libversion_number`), and whether it has VFS `name` (`sqlite3_vfs_find`).
+int32_t stq_libversion_number(void);
+int32_t stq_has_vfs(const char *name);
+// `cb` called on the connection's own thread after each commit to its WAL (`sqlite3_wal_hook`: its db's name and the
+// frames in the WAL), in place of SQLite's own checkpoint after commits (NULL: none). Set it after the connection's
+// last `PRAGMA wal_autocheckpoint`, which replaces it. 0, or STQ_SQLITE_MISUSE for a handle closed or never opened.
+int32_t stq_wal_hook_set(int64_t db, int (*cb)(void *, struct sqlite3 *, const char *, int), void *arg);
 
 int64_t stq_prepare(int64_t db, const char *sql, int32_t sql_len, int32_t *out_rc);
 int32_t stq_finalize(int64_t stmt);
@@ -70,6 +85,8 @@ int64_t stq_strict(void);
 // The meter off (a benchmark's baseline alone).
 void stq_set_meter_off(int32_t off);
 int32_t stq_meter_off(void);
+// Pages written by this connection, negative on error or counter overflow.
+int64_t stq_cache_writes(int64_t db);
 // The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
 int64_t stq_cache_misses(int64_t db);
 // The bytes SQLite's allocator holds now and the most it has held (`reset` != 0 sets the most to now), the whole

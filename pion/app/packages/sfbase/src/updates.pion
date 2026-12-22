@@ -26,7 +26,7 @@ import "view"
 //
 // Where a build comes from is the source's: `cloud_updates(feed)` is still.fail cloud's (the core's `app.update`, at
 // most hourly unless asked now: /releases/<feed>/latest.json, an AppRelease; its `file` under /releases/). No source
-// is given by default: src/stillfail gives the cloud's for MBUI_UPDATE_FEED=<feed> (the local cloud's in e2e). A
+// is given by default: src/stillfail gives the cloud's for STILLFAIL_UPDATE_FEED=<feed> (the local cloud's in e2e). A
 // source of a release elsewhere answers the same AppRelease (versionCode, versionName, file: a path under the source's
 // releases or a whole https URL, sha256, size, news) and may say a delta from this build (`delta`, the core's pick of the
 // feed's): handed to the host beside the build, which makes the build of it and downloads it whole if that fails, and
@@ -117,10 +117,10 @@ pub fn stale_build_now() -> Bool {
 
 ///|
 /// Updates `stale_build` from the core's `prefs` topic.
-/// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
+/// Never in the App Store's build (STILLFAIL_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
 pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
+  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("STILLFAIL_STORE") != "appstore")
 }
 
 ///|
@@ -754,6 +754,56 @@ fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNo
   }
   let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) => true, _ => false })
   settings::VersionNow::{ newer: newer, label: label, note: note, going: going, part: part, ready: update_ready_version(), asks: update_asks() }
+}
+
+///|
+/// What a card of the update (sfdesk's rail_update_card_node) reads of it, each once, in its own place: this build's
+/// version (`from`, "" where it has none), the newer build's (`to`, "" where none is known), how many builds newer
+/// (`ahead`, 0 where its number is not known), what it downloads (`size`, 0 not known), what it brings (`news`), and
+/// whether its download is waiting for the network to come back (`retrying`).
+pub struct UpdateFacts {
+  pub from : String
+  pub to : String
+  pub ahead : Int
+  pub size : Double
+  pub news : Array[String]
+  pub retrying : Bool
+}
+
+///|
+/// How the update stands as facts (UpdateFacts), of the newer build known (update_now's).
+pub fn update_facts() -> UpdateFacts {
+  let here = this_version()
+  let from = if here > 0 { "0.1.\{here}" } else { "" }
+  match update.available.get() {
+    Some(v) => {
+      let to = settings::text(Some(v), "versionName")
+      let code = settings::number(Some(v), "versionCode").to_int()
+      let build = if code > 0 { code } else { update_build_of(to) }
+      let news : Array[String] = []
+      for n in settings::items(Some(v), "news") {
+        if n is codec::Json::String(line) && line.trim() != "" {
+          news.push(line)
+        }
+      }
+      UpdateFacts::{ from: from, to: to, ahead: if here > 0 && build > here { build - here } else { 0 }, size: update_size(v), news: news, retrying: update_how.get().phase == "retrying" }
+    }
+    Option::None => UpdateFacts::{ from: from, to: "", ahead: 0, size: 0.0, news: [], retrying: false }
+  }
+}
+
+///|
+/// The build number a version name ends in (0.1.16279: 16279), 0 where it ends in none.
+fn update_build_of(name : String) -> Int {
+  let parts = name.split(".")
+  if parts.length() == 0 {
+    return 0
+  }
+  let last = parts[parts.length() - 1]
+  match utf16::parse_int(utf16::slice(last, 0, utf16::len(last))) {
+    Ok(n) if n > 0 => n
+    _ => 0
+  }
 }
 
 ///|

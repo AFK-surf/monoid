@@ -66,9 +66,15 @@ fn empty_item() -> Item {
 /// What the included manifest of a release says (override.ts `ReleaseIncluded`): the PRs, fixes and commits in it.
 struct Included { prs : ImmArray[Int64]; fixes : ImmArray[Int64]; commits : ImmArray[String] }
 
+enum StationFeed {
+  Unjoined
+  Failed
+  Text(String)
+}
+
 /// What a worker read of the station's release: what runs, why it is not updated from here, the channel and the feed
 /// as it came (verified by the actor), the included manifest where wait conditions need it.
-struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : Option[String]; included : Option[Included] }
+struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : StationFeed; included : Option[Included] }
 
 /// What a worker read of a runtime (updates.ts `readRuntime`'s item).
 struct Seen {
@@ -110,10 +116,11 @@ enum Work {
   Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
   Started(Int64, Result[StartedUpdate, host_upkeep::Said])
-  // A runtime's install or removal says where it is.
-  Progress(String, host_upkeep::Said, Option[Int])
-  // A runtime's install or removal ended: why it failed, what is read of it after, whether it was a removal.
-  RuntimeEnded(String, Option[host_upkeep::Said], Option[Seen], Bool)
+  // A runtime's install or removal says where it is (kind, task generation, words, percent).
+  Progress(String, Int, host_upkeep::Said, Option[Int])
+  // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
+  // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
+  RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
@@ -122,25 +129,27 @@ struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
 struct Works { done : Mutex[Array[Work]] }
 
 fn Works::put(self : Works, door : host_upkeep::UpdatesDoor, work : Work) -> Unit {
-  let d = self.done.lock()
-  d.push(work)
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    d.push(work)
+  })
   door.wake()
 }
 
 fn Works::take(self : Works) -> Array[Work] {
-  let d = self.done.lock()
   let out : Array[Work] = []
-  for x in d { out.push(x) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for x in d { out.push(x) }
+    d.clear()
+  })
   out
 }
 
 /// The actor's state.
 struct Updates {
+  logins : host_upkeep::MachineLogins
   data : String
   app : String
+  station_only : Bool
   door : host_upkeep::UpdatesDoor
   stop : host_runtime::CancelToken
   works : Works
@@ -187,13 +196,21 @@ struct Updates {
   mut running : Int
   // Serializes station-owned Node downloads/unpacks when two runtimes install concurrently.
   node_install_lock : Mutex[Int]
-  // Monotonic per-runtime generation bumped on install/uninstall/repair start and end so a
-  // `RuntimeRead` started before an operation finishes cannot overwrite its fresher result.
+  // Monotonic per-runtime generation bumped on install/uninstall/repair start, end, and cancel so a
+  // `RuntimeRead`, `Progress`, or `RuntimeEnded` from an older task cannot overwrite fresher state.
   runtime_gen : Map[String, Int]
+  // Per-runtime child cancel token (under `self.stop`) for the active install/update/repair/uninstall task.
+  runtime_cancels : Map[String, host_runtime::CancelToken]
+  // Expected post-cancel generation per runtime while a cancelled worker finishes its read_runtime refresh.
+  runtime_cancel_gen : Map[String, Int]
+  // Per-runtime exit barrier signalled only after the worker's child tree has exited and cleanup finished.
+  runtime_done : Map[String, host_runtime::CancelToken]
 }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }
+  if kind == "qoder" { return "Qoder" }
+  if kind == "qodercn" { return "Qoder CN" }
   match station_drivers::runtime_kind_from_str(kind) { Some(k) => station_drivers::runtime_label(k); None => kind }
 }
 

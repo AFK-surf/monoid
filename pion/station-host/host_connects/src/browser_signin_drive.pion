@@ -232,8 +232,8 @@ let SIGNIN_ATOMIC_TYPE : String =
 #|  return "done";
 #|})
 
-// non-ui: matches the submit labels a web page may use.
 let SIGNIN_MARK_BUTTON : String =
+// non-ui: the submit-button labels a web page may use, matched on input
 #|((selector, attr, expectedOrigin) => {
 #|  if (location.origin !== expectedOrigin) return false;
 #|  const a = document.querySelector(selector) || document.activeElement;

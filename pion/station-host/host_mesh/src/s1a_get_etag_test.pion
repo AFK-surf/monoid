@@ -7,7 +7,7 @@ import "base_codec"
 import "crypto"
 
 fn s1a_test_viewer(sub : String, email : String, role : String = "member", home : Bool = false) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: sub,
     email: email,
     name: "Alice",

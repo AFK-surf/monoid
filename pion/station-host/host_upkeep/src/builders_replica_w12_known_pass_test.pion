@@ -12,7 +12,7 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "sqlite_ffi"
-import "station_sys"
+import "host_shim"
 
 /// Statements the later passes asked a row (or a thread, a session) at a time before.
 let RW12_PER_ROW : Array[String] = [
@@ -35,14 +35,25 @@ fn rw12_exporter(client : builders_core::ShellClient, db_path : String, replica 
 }
 
 /// `turns` ended turns of `key`, each ended later than the one before.
+fn rw12_turns_in(db : sql_db::Db, key : String, turns : Int, at : Int) -> Unit {
+  if turns <= 0 { return }
+  rw10_run(
+    db,
+    "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+    "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) " +
+    "SELECT ?2 || '-t' || i, ?2, 'prompt', ?3 + i * 2, ?3 + i * 2 + 1, 'completed' FROM seq",
+    [base_codec::json_int(turns), base_codec::json_str(key), base_codec::json_int(at)],
+  )
+}
+
 fn rw12_turns(db : sql_db::Db, key : String, turns : Int, at : Int) -> Unit {
-  for i in 0..<turns {
-    rw10_run(
-      db,
-      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES(?1,?2,'prompt',?3,?4,'completed')",
-      [base_codec::json_str(key + "-t" + i.to_string()), base_codec::json_str(key), base_codec::json_int(at + i * 2), base_codec::json_int(at + i * 2 + 1)],
-    )
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      rw12_turns_in(t, key, turns, at)
+      Ok(())
+    }).is_ok(),
+    "rw12_turns tx",
+  )
 }
 
 /// Passes after the first until none is left, with the statements they ran, and how many there were.
@@ -73,17 +84,24 @@ fn rw12_no_per_row(by : Map[String, Int], label : String, digests : Int = 0) -> 
   }
 }
 
-test "w12 builders-replica: passes after the first ask a page's threads, sessions and digests a chunk a statement and restore every row" {
+test "w12 builders-replica: passes after the first ask a page's threads, sessions and digests a chunk a statement and restore every row" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w12-known")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
   let chats = 300
-  for i in 0..<chats {
-    let key = "chat:" + i.to_string()
-    let _ = rw3_insert_chat(db, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 4)
-    rw12_turns(db, key, 4, 10 + i)
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<chats {
+        let key = "chat:" + i.to_string()
+        let _ = rw3_insert_chat_in(t, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 4)
+        rw12_turns_in(t, key, 4, 10 + i)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed w12-known",
+  )
 
   let client = builders_core::ShellClient::new()
   let replica = data + "/replica"
@@ -135,16 +153,23 @@ test "w12 builders-replica: passes after the first ask a page's threads, session
   host_native::release_shell()
 }
 
-test "w12 builders-replica: a thread begun while a cut export is under way is entered in a later pass, its rows and log whole" {
+test "w12 builders-replica: a thread begun while a cut export is under way is entered in a later pass, its rows and log whole" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w12-new")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  for i in 0..<200 {
-    let key = "chat:" + i.to_string()
-    let _ = rw3_insert_chat(db, data, key, None, 4)
-    rw12_turns(db, key, 2, 10 + i)
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<200 {
+        let key = "chat:" + i.to_string()
+        let _ = rw3_insert_chat_in(t, data, key, None, 4)
+        rw12_turns_in(t, key, 2, 10 + i)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed w12-new",
+  )
 
   let client = builders_core::ShellClient::new()
   let replica = data + "/replica"

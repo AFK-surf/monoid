@@ -1,5 +1,5 @@
 // Full end-to-end parity for `station/test/cloud-archive.test.ts` and `station/test/cloud-archive-move.test.ts`:
-// sealing, 15-day eviction, upload/HEAD failures, stale receipts on new messages, shared transcripts,
+// sealing, 7-day eviction, upload/HEAD failures, stale receipts on new messages, shared transcripts,
 // byte-for-byte restore & direct attachment reads, Antigravity derived cache cleanup, restored-station
 // receipt recovery without 64-starvation + 10-min cooldown, missing chunk & scoped object cache,
 // default_hidden / pending_cards preservation, external repo uploads untouched, bounded upkeep cursor,
@@ -12,8 +12,10 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 struct CaBucket {
+  mut on_request : (String) -> Unit
   objects : Map[String, Bytes]
   other_objects : Map[String, Map[String, Bytes]]
   missing : Map[String, Bool]
@@ -41,6 +43,7 @@ let CA_THIRD : String = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c
 
 fn CaBucket::new() -> CaBucket {
   CaBucket::{
+    on_request: fn(_ : String) -> Unit {},
     objects: Map::new(), other_objects: Map::new(), missing: Map::new(), multiparts: Map::new(),
     fail_puts: false, fail_gets: false, head_mode: "ok", puts: 0, heads: 0, page_size: 2, lists: 0,
     fail_list_page: -1, ranges: 0, conditional_ranges: 0, conditional_puts: 0,
@@ -100,6 +103,7 @@ fn ca_query_param(url : String, name : String) -> Option[String] {
 fn CaBucket::send(self : CaBucket, bucket_name : String) -> (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String] {
   let objects = self.objects_in(bucket_name)
   fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    (self.on_request)(method)
     let base = "http://127.0.0.1:9000/" + bucket_name + "/"
     let without_q = url.split("?")[0]
     let key = if without_q.starts_with(base) { ca_unquote(without_q.slice(base.length(), without_q.length())) } else { "" }
@@ -325,9 +329,10 @@ fn ca_test_locate(home_dir : String) -> (Array[locate::Source], Array[String]) -
 
 fn CaRig::cloud(
   self : CaRig,
+  include_attachments : Bool = true,
   s3_on : Bool = true,
   include_transcripts : Bool = true,
-  days : Int = 15,
+  days : Int = station_replica::default_evict_archived_after_days,
   origin : String = CA_ORIGIN,
   formerly : Array[String] = [],
   bucket_name : String = "kept",
@@ -336,6 +341,10 @@ fn CaRig::cloud(
   seal_most : Int = CLOUD_SEAL_MOST,
   evict_most : Int = CLOUD_EVICT_MOST,
   evict_every_ms : Int64 = CLOUD_EVICT_EVERY_MS,
+  disk_low : () -> Bool = fn() -> Bool { false },
+  disk_low_evict_most : Int = CLOUD_DISK_LOW_EVICT_MOST,
+  disk_low_evict_every_ms : Int64 = CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  abort_send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   is_stopping : () -> Bool = fn() -> Bool { false },
   yield_asks : () -> Unit = fn() -> Unit {},
   on_evicted : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
@@ -353,10 +362,15 @@ fn CaRig::cloud(
     home: fn() -> Option[String] { Some("ws") },
     formerly: fn() -> Array[String] { formerly },
     backup: fn() -> station_replica::NormalizedBackupConfig {
-      ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=if prefix_now.length() > 0 { prefix_now[0] } else { prefix })
+      let cfg = ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=if prefix_now.length() > 0 { prefix_now[0] } else { prefix })
+      if !include_attachments && cfg.s3.length() > 0 {
+        cfg.s3[0] = station_replica::NormalizedS3Target::{..cfg.s3[0],include_attachments:false}
+      }
+      cfg
     },
     now: fn() -> Int64 { self.now_ref[0] },
     send: self.bucket.send(bucket_name),
+    abort_send: abort_send,
     pace: pace,
     config_held: config_held,
     restoring: restoring,
@@ -374,6 +388,9 @@ fn CaRig::cloud(
     seal_most: seal_most,
     evict_most: evict_most,
     evict_every_ms: evict_every_ms,
+    disk_low: disk_low,
+    disk_low_evict_most: disk_low_evict_most,
+    disk_low_evict_every_ms: disk_low_evict_every_ms,
   })
 }
 
@@ -381,20 +398,26 @@ fn CaRig::add_archived(self : CaRig, key : String, tid : Int64, archived_at : In
   let ws_dir = self.root + "/sessions/thread/" + key + "/workspace"
   if !station_sys::mkdir_p(ws_dir + "/uploads") { panic("mkdir uploads") }
   let upload = ws_dir + "/uploads/shot.png"
-  if !station_sys::write_file_atomic(upload, "a picture".to_bytes()) { panic("write upload") }
+  if !station_sys::write_file_mode(upload, "a picture".to_bytes()) { panic("write upload") }
   let tr_path = self.home_dir + "/projects/x/" + rt_id + ".jsonl"
-  if !station_sys::write_file_atomic(tr_path, "{\"type\":\"user\",\"text\":\"history\"}\n".to_bytes()) { panic("write transcript") }
-  cb_run(
-    self.db,
-    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, archived_at) VALUES ('" +
-    key + "', 'cl', 'thread', 'claude', 'cc', '" + ws_dir + "', 'tok-" + key + "', '" + rt_id + "', 1, 1, " + archived_at.to_string() + ")",
+  if !station_sys::write_file_mode(tr_path, "{\"type\":\"user\",\"text\":\"history\"}\n".to_bytes()) { panic("write transcript") }
+  debug_assert(
+    self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, archived_at) VALUES ('" +
+        key + "', 'cl', 'thread', 'claude', 'cc', '" + ws_dir + "', 'tok-" + key + "', '" + rt_id + "', 1, 1, " + archived_at.to_string() + ")",
+        [],
+      )?
+      let _ = t.run("INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (" + tid.to_string() + ", 'slack', 'C1', 't-" + key + "', 1)", [])?
+      let _ = t.run("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (" + tid.to_string() + ", '" + key + "', 'cl', 1)", [])?
+      let _ = t.run("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 1, 'message', 'm1-" + key + "', 'person', 'lin@example.com', 'hello', 1)", [])?
+      let _ = t.run("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 2, 'message', 'm2-" + key + "', 'agent', '" + key + "', 'an answer', 2)", [])?
+      let _ = t.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn1-" + key + "', '" + key + "', 'prompt', 1, 2, 'completed')", [])?
+      let _ = t.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn2-" + key + "', '" + key + "', 'prompt', 3, 4, 'completed')", [])?
+      Ok(())
+    }).is_ok(),
+    "add_archived tx",
   )
-  cb_run(self.db, "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (" + tid.to_string() + ", 'slack', 'C1', 't-" + key + "', 1)")
-  cb_run(self.db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (" + tid.to_string() + ", '" + key + "', 'cl', 1)")
-  cb_run(self.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 1, 'message', 'm1-" + key + "', 'person', 'lin@example.com', 'hello', 1)")
-  cb_run(self.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 2, 'message', 'm2-" + key + "', 'agent', '" + key + "', 'an answer', 2)")
-  cb_run(self.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn1-" + key + "', '" + key + "', 'prompt', 1, 2, 'completed')")
-  cb_run(self.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn2-" + key + "', '" + key + "', 'prompt', 3, 4, 'completed')")
   (tr_path, upload, ws_dir)
 }
 
@@ -405,7 +428,8 @@ fn ca_cleanup(root : String) -> Unit {
   }
 }
 
-test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict / upload & HEAD failures / restore & attachment & re-evict" {
+test "parity(cloud-archive): no target / no transcripts / 6d seal / 7d evict / upload & HEAD failures / restore & attachment & re-evict" (w : World) {
+  host_shim::set_world(w)
   // 1. No S3 target or includeTranscripts=false -> nothing sealed or evicted.
   for tc in [(false, true), (true, false)] {
     let rig = CaRig::new()
@@ -419,16 +443,16 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
     ca_cleanup(rig.root)
   }
 
-  // 2. Seal at 14 days and let go at 15 days.
+  // 2. Seal at 6 days and let go at 7 days.
   let rig = CaRig::new()
   let (tr, up, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let cloud = rig.cloud()
   rig.now_ref[0] = 1000L + CLOUD_DAY_MS / 2L
   let r0 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(r0.sealed == 0 && r0.evicted == 0, "not sealed within 1 day")
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
-  let r14 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r14.sealed == 1 && r14.evicted == 0, "sealed at 14d, not evicted")
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let r6 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r6.sealed == 1 && r6.evicted == 0, "sealed at 6d, not evicted")
   let receipt = ca_receipt(rig, "s1")
   let (catalog, text) = ca_published(cloud, receipt)
   let manifest = match catalog.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
@@ -436,19 +460,19 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
   debug_assert(rig.bucket.objects.contains(ca_archived_object(catalog, manifest.chat_key)), "the published chat bundle exists")
   debug_assert(rig.bucket.conditional_puts >= 2, "created and updated the fence with conditions")
   let puts_after_seal = rig.bucket.puts
-  let r14b = match cloud.upkeep(rig.db, 1000L + 14L * CLOUD_DAY_MS + 3600000L) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r14b.sealed == 0 && rig.bucket.puts == puts_after_seal, "sealed already: 0 puts")
+  let r6b = match cloud.upkeep(rig.db, 1000L + 6L * CLOUD_DAY_MS + 3600000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r6b.sealed == 0 && rig.bucket.puts == puts_after_seal, "sealed already: 0 puts")
 
   // 3. A missing or unreadable object blocks eviction.
-  rig.now_ref[0] = 1000L + 15L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 7L * CLOUD_DAY_MS
   for mode in ["refused", "offline", "missing"] {
     rig.bucket.head_mode = mode
     match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(!v, mode); Err(e) => panic(e) }
     debug_assert(station_sys::lstat_raw(tr).is_some(), mode + " keeps the transcript")
   }
   rig.bucket.head_mode = "ok"
-  let r15 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r15.evicted == 1, "evicted at 15d")
+  let r7 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r7.evicted == 1, "evicted at 7d")
   debug_assert(station_sys::lstat_raw(tr).is_none() && station_sys::lstat_raw(up).is_none(), "transcript & upload evicted")
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "last entry kept")
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "latest turn kept")
@@ -491,7 +515,8 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
   ca_cleanup(rig2.root)
 }
 
-test "parity(cloud-archive): shared transcript, continuing thread, derived caches, missing chunk & scoped cache, external uploads, restored recovery & cursor bounds" {
+test "parity(cloud-archive): shared transcript, continuing thread, derived caches, missing chunk & scoped cache, external uploads, restored recovery & cursor bounds" (w : World) {
+  host_shim::set_world(w)
   // 1. Shared transcript stays on disk while rest evicts; external repo uploads untouched; default_hidden preserved.
   let rig = CaRig::new()
   let shared_id = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -610,7 +635,8 @@ test "parity(cloud-archive): shared transcript, continuing thread, derived cache
   ca_cleanup(rig5.root)
 }
 
-test "parity(cloud-archive-move): sealed & evicted chat brought back whole before handover when reachable, refused cleanly when unreachable" {
+test "parity(cloud-archive-move): sealed & evicted chat brought back whole before handover when reachable, refused cleanly when unreachable" (w : World) {
+  host_shim::set_world(w)
   for reachable in [true, false] {
     let rig = CaRig::new()
     let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-mv")
@@ -652,7 +678,8 @@ fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
   Ok(())
 }
 
-test "cloud archive checks each direct object and keeps local files if one is missing" {
+test "cloud archive checks each direct object and keeps local files if one is missing" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let (tr, _, dir) = rig.add_archived("s1", 1L, 1000L, "rt-many")
   for i in 0..<20 {
@@ -676,7 +703,8 @@ test "cloud archive checks each direct object and keeps local files if one is mi
   ca_cleanup(rig.root)
 }
 
-test "the cloud archive finds a Claude transcript in another project without a hint" {
+test "the cloud archive finds a Claude transcript in another project without a hint" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let config = "{\"profiles\":[{\"id\":\"cc\",\"home\":\"homes/cc\"}]}"
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", config.to_bytes()), "write profiles")
@@ -711,7 +739,8 @@ test "the cloud archive finds a Claude transcript in another project without a h
   ca_cleanup(rig.root)
 }
 
-test "archive reads respect the local pin without acknowledging new deletions" {
+test "archive reads respect the local pin without acknowledging new deletions" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let _ = rig.add_archived("a",1L,1000L,"rt-a")

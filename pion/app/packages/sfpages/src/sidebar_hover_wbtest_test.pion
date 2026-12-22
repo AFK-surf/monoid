@@ -9,7 +9,7 @@ fn hover_group(key : String, n : Int) -> sfbase::ChatDay {
     ("station", codec::Json::String("s")), ("id", codec::Json::String(key)),
   ])))
   sfbase::ChatDay::{
-    key, label: key, group_kind: "project", group_project: Some(key), chat_count: n,
+    key, label: key, group_kind: "folder", group_folder: Some(key), chat_count: n,
     running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
     collapsed: false, day_breaks: [], group_icon: "", items: [item],
   }
@@ -87,10 +87,10 @@ fn check_quiet_page(count : Int, remove_last~ : Bool = false) -> Unit {
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     let rows = collections::ordered_map_from_array([("s/a", a.items[0])])
     if remove_last { rows.set("s/last", last.items[0]) }
-    motion.said(root, day_keys(before), rows, true, true, 0, rows.length(), true, false)
+    motion.said(root, day_keys(before), rows, true, true, 0, rows.length(), true, false, collections::ordered_set_from_array([]))
     let more = collections::ordered_map_from_array([("s/a", a.items[0]), ("s/b", b)])
     if remove_last { more.set("s/c", c) }
-    motion.said(root, day_keys([page]), more, true, true, 0, more.length(), true, false)
+    motion.said(root, day_keys([page]), more, true, true, 0, more.length(), true, false, collections::ordered_set_from_array([]))
   }, w=320.0, h=200.0, platform=0, loc="src/sfpages/sidebar_hover_wbtest_test.pion:87@stillfail")
   t.draw()
   if !motion.watched || motion.comes("r/s/b") || (remove_last && motion.comes("r/s/c")) { panic("the next page animated in after a more link") }
@@ -120,7 +120,7 @@ test "grouped sidebar hover: undo joins its current group when the anchor belong
 ///|
 fn empty_hover_group(key : String, n : Int) -> sfbase::ChatDay {
   sfbase::ChatDay::{
-    key, label: key, group_kind: "project", group_project: Some(key), chat_count: n,
+    key, label: key, group_kind: "folder", group_folder: Some(key), chat_count: n,
     running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
     collapsed: false, day_breaks: [], group_icon: "", items: [],
   }

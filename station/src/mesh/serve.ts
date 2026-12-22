@@ -474,8 +474,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
   // chain that did not move is pinned (`Cloud.cloudLevel`), a `moved` this station does not keep already, on the chain
   // or aside, is refused before anything is read of it, whoever signed it. Taken, it would make the chain the
   // stations' own to keep level again and part this station from the cloud, which refuses that entry.
-  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` is scripts/e2e-local.sh's stations' alone, for the moved rounds.
-  if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+  if (cloud.cloudLevel?.(ws, false) === true) {
     const had = new Set(cloud.lockKept(ws).map(hashOf));
     if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
   }
@@ -497,7 +496,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
         // is that very `moved` (a chain that moved stays at it for good, so a station new to a moved workspace is
         // still pinned). One the plane never said (it has no lock there, another chain, or said nothing yet) is a
         // chain handed over round the cloud, which takes none (`handover_disabled`): refused, nothing pinned.
-        if (cloud.provider() === "stillfail" && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+        if (cloud.provider() === "stillfail") {
           const said = cloud.planeLockHashes?.get(ws ?? "");
           const movedAt = (entries as Entry[]).filter((e) => e.kind === "moved").map(hashOf);
           if (said === undefined || !movedAt.includes(said)) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
@@ -893,6 +892,8 @@ function onPersonalLock(cloud: Cloud, admitted: Admitted, named: string, endpoin
 }
 
 export type Members = {
+  darkWake?: () => boolean;
+  onDarkWake?: (cb: (paused: boolean) => void) => () => void;
   leaves?: import("./leaf.ts").LeafAttachments;
   cloud: Cloud;
   admin: Admin;
@@ -921,7 +922,12 @@ export type Members = {
 /// One member's connection: the credential first, nothing served before it checks out; then a request a stream. The
 /// streams are the door's (door.ts); who is let in and what is answered, `admission`'s.
 export function serve(m: Members, conn: Connection): Promise<void> {
-  if (m.cloud.removed()) {
+  if (m.darkWake?.()) {
+    log.info("mesh", "member connection refused during macOS dark wake", { device: conn.remoteId().slice(0, 12) });
+    conn.close(0, "station_sleeping");
+    return Promise.reject(new Error("station_sleeping"));
+  }
+  if (m.cloud.removed() || m.cloud.isRigOnly()) {
     conn.close(2, "station_removed");
     return Promise.reject(new Error("station removed"));
   }
@@ -933,6 +939,11 @@ export function serve(m: Members, conn: Connection): Promise<void> {
 /// what its later lines (renewals) and its requests are answered, and what ends the connection meanwhile.
 function admission(m: Members, device: string): Admit {
   return (hello, conn) => {
+    if (m.darkWake?.()) {
+      conn.close(0, "station_sleeping");
+      throw new Error("station_sleeping");
+    }
+    let offPower: (() => void) | undefined;
     const state = () => m.cloud.state!;
     // Which device this is in the workspace's lock: its base key's proof for this endpoint, said once (cloud/lock.ts).
     const proof = lockProof(hello?.lock);
@@ -1031,6 +1042,8 @@ function admission(m: Members, device: string): Admit {
     return {
       line,
       opened: () => {
+        offPower = m.onDarkWake?.((paused) => { if (paused) conn.close(0, "station_sleeping"); });
+        if (m.darkWake?.()) conn.close(0, "station_sleeping");
         // The dial's trace (the device's `mesh.connect`), said on both lines of the connection so the device's record of it
         // and the station's are found together; and the way it came, then the ways it had when it ended (2026-10-30: a
         // phone's handshake with dev-prod went through and nothing came after, and nothing here said what the station saw).
@@ -1075,6 +1088,7 @@ function admission(m: Members, device: string): Admit {
         return (asked) => answerAsked(m, asked, viewer, conn);
       },
       ended: () => {
+        offPower?.();
         expiry?.();
         unlisten();
         told(true);
@@ -1223,13 +1237,19 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   if (Buffer.isBuffer(sent.body) && sent.body.length >= SLOW_REPLY_BYTES) slowly(stream, conn, () => `${method} ${route(rest.split("?")[0] ?? rest)}`, sent.body.length, ready - asked, ready);
 }
 
+/// Transport-only header negotiating streaming zstd on `/preview/` responses without colliding with upstream headers.
+export const WIRE_ENCODING = "x-stillfail-wire-encoding";
+
 /// A request's answer as it goes on its stream once its body is in: compressed for a client that asks so (compress.ts),
 /// the locks' and the ways' too (a workspace's devices seen, its people's logs: the largest answers a device reads as it
 /// connects, read at every reconnect); `plain`, the station's own word that it is not started, as it is.
 export async function sentOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ sent: Answer; rest: string; plain?: true }> {
   const { handled, headers, rest, plain } = await handledOf(m, method, path, head, body, viewer, signal);
   if (plain) return { sent: handled, rest, plain };
-  return { sent: await compressed(handled, headers, rest, ["application/vnd.stillfail.batch-lines+json"]), rest };
+  // `handledOf` strips `x-stillfail-*` so upstream preview services never see them; read the wire header from `head`.
+  const wireAsked = Object.entries(head?.headers ?? {}).find(([k, v]) => k.toLowerCase() === WIRE_ENCODING && typeof v === "string")?.[1] as string | undefined;
+  const compressHeaders = wireAsked !== undefined ? { ...headers, [WIRE_ENCODING]: wireAsked } : headers;
+  return { sent: await compressed(handled, compressHeaders, rest, ["application/vnd.stillfail.batch-lines+json"], WIRE_ENCODING, method), rest };
 }
 
 /// A read whose answer is often what the device was answered last (GET /lock/person: a person's chains change seldom,

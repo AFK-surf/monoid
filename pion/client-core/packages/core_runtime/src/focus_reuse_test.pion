@@ -65,6 +65,7 @@ test "focus reuse: a newly focused page receives the next live session and chat-
     let initial = if mode == "thread" { "idle" } else { mode }
     let base = Harness::new()
     let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+    sqlite.seed_empty_account("account-u-a")
     let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
     let db = match open_checked_account_db(h.sh, "account-u-a") {
       Ok((db, false)) => db

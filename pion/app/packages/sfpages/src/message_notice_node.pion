@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "comma_ui"
 import "motion"
 import "settings"
 import "sf"
@@ -252,11 +253,20 @@ enum NoticeEnd {
 }
 
 ///|
+/// A notice pill's words' and links' ink in Comma's look (comma_ui::notice_pill_ink: the error's while it `failed`,
+/// else tertiary); none in still.fail's, where the theme's say it.
+fn notice_comma_ink(failed : Bool) -> Option[Int64] {
+  if sf::comma_look() { Some(comma_ui::notice_pill_ink(failed)) } else { Option::None }
+}
+
+///|
 /// A notice's pill (system_notice's `pill`) in `v`: round on the neutral ground (a failure's, the danger's), rounded less
 /// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
 fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
+  let row = chat_row_view(v, here)
   let failed = fn() { m().notice_failed }
-  let ink = fn() -> ui::Color { if failed() { .Danger } else if sf::comma_look() { .Muted } else { .Fg } }
+  // (Comma's pill's words tertiary, as comma_ui::notice_pill_ink says them)
+  let ink = fn() -> ui::Color { if failed() { .Danger } else if notice_comma_ink(false) is Some(_) { .Subtle } else { .Fg } }
   let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
     let now = m()
     match now.install {
@@ -312,7 +322,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           Software => {
             let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
-            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (here.view)().offline, here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (here.view)().offline, here.station, signals::untracked(sw)) })
+            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), here.station, signals::untracked(sw)) })
           }
           Act(action, thread, seq, layout) => {
             let session = action.session
@@ -320,7 +330,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             let key = "notice/" + here.station + "/" + session
             let calls = if has_second { [action.call, action.second_call] } else { [action.call] }
             let busy = fn() {
-              src.read_only || (here.view)().offline || here_moving(here) || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
+              src.read_only || (row.offline)() || (row.moving)() || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
             }
             let button = fn(label : String, call : String, sess : String, dot : Bool) {
               sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=has_second, fn() {
@@ -446,7 +456,8 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         .words_runs(.By(runs), loc="src/sfpages/message_notice_node.pion@stillfail")
         .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .runs_look(.By(fn() {
-          view::RunsLook::{ ..view::runs_plain, link: if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { sf::theme().p.text } }
+          let failed = m().notice_failed
+          view::RunsLook::{ ..view::runs_plain, link: notice_comma_ink(failed).unwrap_or(if failed { sf::theme().p.red } else { sf::theme().p.text }) }
         }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -464,7 +475,10 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       // agent's words have theirs: a chat's its row and where it is)
       let th = ui::tree_theme()
       let meta = th.text_size(notice_size).0
-      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() {
+        let failed = m().notice_failed
+        notice_comma_ink(failed).unwrap_or(if failed { sf::theme().p.red } else { 0L })
+      }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
     }
   }
@@ -481,8 +495,9 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, cuts~ : Bool) -> Unit {
   let size = ui::tree_theme().text_size(notice_size).0
   v.pick(mark, fn(b, now) {
+    // (the tree is made again as the look changes: the look it is made in is the one it shows)
     if sf::comma_look_now() {
-      b.alpha(.By(fn() { if sf::comma_look() { 0.65 } else { 1.0 } }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+      b.alpha(.Is(0.65), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
     }
     sf::maker_mark_node(b, now.0, now.1, size, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -514,6 +529,7 @@ fn notice_action_node(v : view::View, action : () -> String, ink : () -> ui::Col
 /// A failure sent to the still.fail team (report_action's) in `v`: · 上报, asked first, saying what goes; what it was
 /// filed as said once sent; not offered while it goes.
 fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, strut? : () -> Double) -> Unit {
+  let row = chat_row_view(v, here)
   let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
 
   let action = fn() { sf::t("common.report.action") }
@@ -521,7 +537,7 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let now = m()
     [("station", here.station), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
   }
-  notice_action_node(v, action, ink, fn() { here_moving(here) || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
+  notice_action_node(v, action, ink, fn() { (row.moving)() || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
     guard !here_moving_refused(here) else { return }
     let now = signals::untracked(m)
     let said = signals::untracked(action)

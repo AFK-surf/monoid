@@ -11,7 +11,7 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
 /// The runtimes in the order they are offered (`format.ts` `RUNTIMES`).
 pub fn runtime_kinds() -> Array[String] {
@@ -434,6 +434,9 @@ pub fn runtime_short(runtime : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
     "mar" => "MAR"
     _ => "CC"
@@ -518,7 +521,7 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
 
 /// `reasoning.ts` `reported`: the levels a model's runtime reported (`catalog`: a check's `modelEfforts`), `None`
 /// where it reported none.
-fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json) -> Option[Array[String]] {
+fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
   let models = match cj_get(catalog, runtime) {
     Some(x) => if cj_is_obj(x) { x } else { return None }
     None => return None
@@ -541,18 +544,24 @@ fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec
     id
   }
   let found = match cj_get(models, id) {
+    None if runtime == "acp" => None
     Some(base_codec::Json::Null) | None =>
     match cj_get(models, base) {
       Some(base_codec::Json::Null) | None => {
-        let fs = cj_fields(models)
-        let mut hit : Option[base_codec::Json] = None
-        for i in 0..<fs.length() {
-          if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
-            hit = Some(fs[i].1)
-            break
+        match index {
+          Some(ix) => ix.lookup(runtime, models, id, base)
+          None => {
+            let fs = cj_fields(models)
+            let mut hit : Option[base_codec::Json] = None
+            for i in 0..<fs.length() {
+              if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
+                hit = Some(fs[i].1)
+                break
+              }
+            }
+            hit
           }
         }
-        hit
       }
       Some(x) => Some(x)
     }
@@ -651,12 +660,12 @@ fn model_same(a : String, b : String) -> Bool {
   a == b || model_key(a) == model_key(b)
 }
 
-let AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let REASONING_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 /// `model-key.ts` `splitAgyTier`: an Antigravity tiered id as its model and thinking level.
 pub fn split_agy_tier(id : String) -> Option[(String, String)] {
   let trimmed = id.trim()
-  match mn_trailing_level(trimmed, AGY_LEVELS) {
+  match mn_trailing_level(trimmed, REASONING_LEVELS) {
     Some(e) => Some((trimmed.slice(0, trimmed.length() - e.length() - 1), e))
     None => None
   }
@@ -735,7 +744,7 @@ fn mn_words_from(parts : Array[String], from : Int) -> String {
 }
 
 /// `model.ts` `shortName`: a model's name shortened for tight spaces (Neon, Opus, V4.1 Flash).
-fn model_short_name(id : String, lang : String) -> String {
+fn model_short_name(id : String, lang : String, known_name : Option[String] = None) -> String {
   let k = model_key(id)
   let at = k.index_of("[")
   let base = if at >= 0 { k.slice(0, at) } else { k }
@@ -753,7 +762,7 @@ fn model_short_name(id : String, lang : String) -> String {
   }
   let words = mn_words(base)
   if words.length() == 0 {
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   let first = words[0]
   if first == "claude" || mn_has(CLAUDE_FAMILIES, first) {
@@ -783,7 +792,7 @@ fn model_short_name(id : String, lang : String) -> String {
         return mn_words_from(parts, 1)
       }
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "gpt" {
     for j in 2..<parts.length() {
@@ -805,7 +814,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() >= 3 {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "deepseek" {
     let rest : Array[String] = []
@@ -818,7 +827,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if rest.length() > 0 {
       return mn_words_from(rest, 0)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "kimi" {
     if parts.length() > 1 && parts[1].length() >= 2 && parts[1].starts_with("k") && parts[1].code_unit_at(1) >= 48 && parts[1].code_unit_at(1) <= 57 {
@@ -827,7 +836,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && parts[1] == "for" {
       return "Kimi"
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first.starts_with("qwen") {
     let mut any = false
@@ -839,12 +848,12 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && any {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "minimax" && parts.length() >= 2 {
     return mn_words_from(parts, 1)
   }
-  model_name(id, lang)
+  match known_name { Some(n) => n; None => model_name(id, lang) }
 }
 
 /// `model.ts` `shortIfShorter`: the short name where it is not the name.
@@ -1179,6 +1188,9 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"

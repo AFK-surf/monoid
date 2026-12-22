@@ -181,7 +181,7 @@ fn imin(a : Int, b : Int) -> Int {
 }
 
 // ── motion ─────────────────────────────────────────────────────────────
-// Motion as data (mbui's motion_data.mbt): each number is said once, as it sets out (where to, by what, from when),
+// Motion as data (Invar's ui/motion_data.pion): each number is said once, as it sets out (where to, by what, from when),
 // and where it is at a moment is a function of that moment alone: the bar's nodes read each where it is at the moment
 // each frame is drawn while it goes, where it went once it is there (bar_node.mbt), so the frames come until it is at
 // rest and none after.
@@ -1113,9 +1113,9 @@ fn bar_place_add(src : sfbase::Source, ws : sfbase::Workspace, active : Option[S
         Option::None => Option::None
       }
     }
-    // (远程: none, each station's heading has its own ＋, sfpages' remote_station_head_node)
-    // (远程: none, each station's heading has its own ＋, sfpages' remote_station_head_node)
-    Some("remote") => Option::None
+    // (远程's ＋ where 实验性功能's remoteWorkspace is on: 连接远程's page over it, as the chats' 令 opens a new chat's;
+    // off, or 远程 hidden by the workspace's org, none, each station's heading its own ＋: sfpages' remote_station_head_node)
+    Some("remote") => if sfbase::remote_workspace_on(src) && sfbase::workspace_feature_allowed(ws.id, "remote") { Some(fn(_) { sfbase::open_page(.RemoteConnect) }) } else { Option::None }
     Some(a) => {
       let core = sfbase::settings_core(src, ws)
       let here = settings::here_of(core, ws.id, ws.name)
@@ -2176,7 +2176,7 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
 ///|
 /// A finger resting on the last slot at (`x`, `y`) at `t`: the menu opens once it has held still there
 /// `menu_dwell_ms`; stirring further than `dwell_slop` starts the wait again (ShellTabBar.kt armDwell; the rest itself
-/// mbui's: @view.Dwell).
+/// Invar's: @view.Dwell).
 fn bar_arm_dwell(x : Double, y : Double, t : Double) -> Unit {
   let node = match bar_timer_node.v {
     Some(n) => n

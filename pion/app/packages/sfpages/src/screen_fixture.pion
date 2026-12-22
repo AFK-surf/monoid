@@ -7,7 +7,7 @@ import "signals"
 import "ui"
 import "utf16"
 
-// A station's screen over the fixture (APP=sffix MBUI_FIXTURE=screen-…; still.fail apps/android ScreenViewerTest's shots,
+// A station's screen over the fixture (APP=sffix STILLFAIL_FIXTURE=screen-…; still.fail apps/android ScreenViewerTest's shots,
 // the same states said the same way): the screen's view opened over the chats, its states and frames (a JPEG of a
 // browser's tab: screen_fixture_frame.mbt) as the core would say them, each mode one of the Android test's pictures.
 //
@@ -27,6 +27,7 @@ import "utf16"
 //   screen-ended, -dark                 ended by the station, after a frame
 //   screen-outdated, -gone, -denied     over, said in the screen's place (denied: the grant it lacks too)
 //   screen-gone-said-once, -gone-dark   gone, the core saying the headline's words
+//   screen-away (-dark)                 an Android device disconnected, after a frame: its call kept open
 //   screen-failed                       the call itself failed
 //   screen-clipboard-driving            driving a station that carries the clipboard both ways and takes files
 //   screen-clipboard-old-station        driving a station from before the clipboard and files
@@ -126,8 +127,9 @@ pub fn screen_fixture_input(params : codec::Json) -> Unit {
 // moved to 00_init_order.pion: screen_fix_at
 
 ///|
-/// MBUI_FIXTURE=screen-…: the screen's viewer over the chats.
+/// STILLFAIL_FIXTURE=screen-…: the screen's viewer over the chats.
 pub fn open_screen_fixture(mode : String) -> Unit {
+  register_screen_fixture()
   screen_fix_by_screen.v = mode.starts_with("place-remote")
   // (a chat's side panel showing it, as fixture_tabs_shown keeps it)
   if mode == "chat-screen-tab" {
@@ -157,7 +159,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "browser:u_mail", title: "收件箱 - Proton Mail" }
   } else if m == "screen-pages" {
     sfbase::ScreenAt::{ ..screen_fix_at, title: "Sign in · Anthropic" }
-  } else if m == "screen-android" {
+  } else if m == "screen-android" || m == "screen-away" {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "android:emulator-5554", title: "Pixel 9 · Android 16" }
   } else {
     screen_fix_at
@@ -203,6 +205,14 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     }
     _ => ()
   }
+}
+
+///|
+/// Wires the fixture screen stream and input handlers into `sfbase` for tests and fixture tools (kept out of
+/// production package init so `screen_fixture_stream` is dead-code-eliminated from shipped builds).
+pub fn register_screen_fixture() -> Unit {
+  sfbase::screen_made_stream.v = screen_fixture_stream
+  sfbase::screen_made_input.v = screen_fixture_input
 }
 
 ///|
@@ -299,6 +309,17 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
     "screen-denied" =>
     over("denied", "station 现在录不了屏", Some(codec::Json::Object(collections::ordered_map_from_array([("capture", codec::Json::False), ("control", codec::Json::False), ("message", codec::Json::String("在 系统设置 › 隐私与安全性 › 屏幕录制 里打开 stillfail-station")), ("app", codec::Json::String("stillfail-station"))]))))
     "screen-gone-said-once" => over("gone", "此屏幕已不存在", Option::None)
+    // the call stays open: the core opens it as the device is back
+    "screen-away" => {
+      live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
+      let st = match screen_fix_state("away", true, true, [], "请在 station 上启动模拟器或重新连接手机。设备恢复后会自动打开此屏幕。", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
+        codec::Json::Object(m) => m.copy()
+        _ => collections::ordered_map_new()
+      }
+      st.set("title", codec::Json::String("Pixel 9 · Android 16"))
+      st.set("kind", codec::Json::String("simulator"))
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
+    }
     "screen-failed" => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("station 不在线"))]))))
     "screen-clipboard-driving" =>
     live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))

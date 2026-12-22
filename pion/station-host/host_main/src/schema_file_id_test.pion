@@ -1,4 +1,4 @@
-// `schema_file_id_of` (main.pion), what tells files apart for `sql_db`'s schema shared between connections: a file
+// `sqlite_ffi::file_id`, what tells files apart for `sql_db`'s schema shared between connections: a file
 // is told by its device and inode, the same file the same however asked, another file (one put at the path by a
 // rename too) otherwise, a directory or nothing not at all; with it registered, a second connection on a store
 // scans no `sqlite_master`.
@@ -6,6 +6,7 @@
 import "base_codec"
 import "host_shim"
 import "sql_db"
+import "sqlite_ffi"
 import "station_sys"
 
 let sfi_counter : AtomicInt = AtomicInt::new(0)
@@ -17,33 +18,35 @@ fn sfi_dir(name : String) -> String {
   dir
 }
 
-test "schema_file_id_of tells files apart by device and inode, and nothing else" {
+test "sqlite_ffi::file_id tells files apart by device and inode, and nothing else" (w : World) {
+  station_sys::set_world(w)
   let dir = sfi_dir("ids")
   let a = dir + "/a.db"
   let b = dir + "/b.db"
   debug_assert(station_sys::write_file_atomic(a, "a".to_bytes()), "write a")
   debug_assert(station_sys::write_file_atomic(b, "b".to_bytes()), "write b")
-  let id_a = schema_file_id_of(a)
-  let id_b = schema_file_id_of(b)
+  let id_a = sqlite_ffi::file_id(a)
+  let id_b = sqlite_ffi::file_id(b)
   debug_assert(id_a is Some(_) && id_b is Some(_), "files have an id")
   let text_a = id_a.unwrap_or("")
   debug_assert(text_a.starts_with("file:") && text_a.split(":").length() == 3, "file:<dev>:<ino>: " + text_a)
   debug_assert(id_a != id_b, "two files, two ids")
-  debug_assert(schema_file_id_of(a) == id_a, "the same file, the same id")
-  debug_assert(schema_file_id_of(dir + "/./a.db") == id_a, "the same file by another spelling")
+  debug_assert(sqlite_ffi::file_id(a) == id_a, "the same file, the same id")
+  debug_assert(sqlite_ffi::file_id(dir + "/./a.db") == id_a, "the same file by another spelling")
   // put at its path by a rename while the first still is: another inode
   debug_assert(station_sys::write_file_atomic(a, "a2".to_bytes()), "replace a")
-  debug_assert(schema_file_id_of(a) != id_a, "a file renamed over the path is another")
-  debug_assert(schema_file_id_of(dir) == None, "a directory has none")
-  debug_assert(schema_file_id_of(dir + "/missing.db") == None, "nothing there has none")
-  debug_assert(schema_file_id_of("") == None, "no path has none")
+  debug_assert(sqlite_ffi::file_id(a) != id_a, "a file renamed over the path is another")
+  debug_assert(sqlite_ffi::file_id(dir) == None, "a directory has none")
+  debug_assert(sqlite_ffi::file_id(dir + "/missing.db") == None, "nothing there has none")
+  debug_assert(sqlite_ffi::file_id("") == None, "no path has none")
   let _ = station_sys::unlink(a)
   let _ = station_sys::unlink(b)
   let _ = station_sys::rmdir(dir)
 }
 
-test "with schema_file_id_of registered a second connection on a store scans no sqlite_master" {
-  sql_db::set_schema_file_id(Some(schema_file_id_of))
+test "with sqlite_ffi::file_id registered a second connection on a store scans no sqlite_master" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
   let dir = sfi_dir("shared")
   let path = dir + "/s.db"
   let db1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
@@ -61,7 +64,7 @@ test "with schema_file_id_of registered a second connection on a store scans no 
   debug_assert(scans[0] == 0, "db2 scanned " + scans[0].to_string())
   db1.close()
   db2.close()
-  sql_db::set_schema_file_id(None)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
   sql_db::clear_shared_schema_cache()
   for tail in ["", "-wal", "-shm", "-journal"] {
     let _ = station_sys::unlink(path + tail)

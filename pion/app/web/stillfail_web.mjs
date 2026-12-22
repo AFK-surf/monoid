@@ -1,9 +1,10 @@
 // Boots the pure-Pion still.fail app (`pion/app/packages/stillfail_web`) in a page that has Invar's browser host
-// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/mbui/core.ts`), the core
+// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/app/core.ts`), the core
 // (`globalThis.__mbcore`) and its carried files (`globalThis.__mbassets`).
 import { createPionRuntime } from "./pion_wasm_rt_web.mjs";
 import { attachHostBridge } from "./pion_host_bridge.mjs";
 import { attachMbcoreBridge, carryAssets } from "./pion_mbcore_bridge.mjs";
+import { attachGpuBridge } from "./pion_gpu_webgl2.mjs";
 import { createPdfProvider } from "./pdf_provider.mjs";
 
 const RETRY_DELAYS = [0, 1000, 2500, 5000];
@@ -173,6 +174,9 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
   const rt = createPionRuntime({ print, println: print, eprintln: eprint });
   const hostBridge = attachHostBridge(rt, perfHooks);
   attachMbcoreBridge(rt);
+  // (ThreeP's device for the Christmas recap: its `pion_gpu_*` imports there as the module is instantiated, one offscreen
+  // WebGL2 context of its own made only as a scene is first drawn, never the host canvas's)
+  const gpuBridge = attachGpuBridge(rt);
   if (typeof globalThis.Worker === "function" && globalThis.__mbhost && !globalThis.__mbhost.pdfProvider) {
     const search = wasmUrl ? new URL(wasmUrl, import.meta.url).search : "";
     globalThis.__mbhost.pdfProvider = createPdfProvider({
@@ -195,8 +199,11 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
   // once, stopping its frames and telling the page `invar:fatal`, and still fails this boot for the page to show)
   hostBridge.enter(run, 0, 0n);
   const failed = hostBridge.dead();
-  if (failed !== null) throw failed;
+  if (failed !== null) {
+    gpuBridge.dispose?.();
+    throw failed;
+  }
   // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   carryAssets();
-  return { rt, instance, hostBridge };
+  return { rt, instance, hostBridge, gpuBridge };
 }

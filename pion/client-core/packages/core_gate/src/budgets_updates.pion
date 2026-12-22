@@ -124,11 +124,11 @@ fn budget_row_markers(g : Budgets, world : World) -> Result[Unit, String] {
     let key = ba_get(r,"id")
     let first = ba_marker(d,r,a,[jobj([("key", key), ("process", js("running")), ("watch", jobj([("names", jarr([js("CI")]))]))])])?
     let id = first[0]
-    ba_eq(jarr(first),jarr([id,ji(7),js("run"),ji(1),ji(0)]),"watch")?
-    ba_eq(jarr(ba_marker(d,r,a,[])?),jarr([id,ji(-7),base_codec::Json::Null,ji(0),ji(0)]),"idle")?
+    ba_eq(jarr(first),jarr([id,ji(8),js("run"),ji(1),ji(0)]),"watch")?
+    ba_eq(jarr(ba_marker(d,r,a,[])?),jarr([id,ji(-8),base_codec::Json::Null,ji(0),ji(0)]),"idle")?
     let waiting = jobj([("key", key), ("process", js("cold")), ("lastTurn", jobj([("endedAt", ji64(BA_NOW)), ("outcome", js("ok")), ("ending", js("waiting")), ("waitFor", js("CI"))]))])
-    ba_eq(jarr(ba_marker(d,r,a,[waiting])?),jarr([id,ji(7),js("run"),ji(0),ji(1)]),"waiting")?
-    ba_eq(jarr(ba_marker(d,r,a,[jobj([("key", key), ("process", js("running"))])])?),jarr([id,ji(-7),js("run"),ji(0),ji(0)]),"running")?
+    ba_eq(jarr(ba_marker(d,r,a,[waiting])?),jarr([id,ji(8),js("run"),ji(0),ji(1)]),"waiting")?
+    ba_eq(jarr(ba_marker(d,r,a,[jobj([("key", key), ("process", js("running"))])])?),jarr([id,ji(-8),js("run"),ji(0),ji(0)]),"running")?
   }
   Ok(())
 }
@@ -162,7 +162,7 @@ fn ba_counts(item : base_codec::Json) -> Result[Unit,String] {
   let alert = match j_get(item,"alertCount") { base_codec::Json::Null => ji(0); v => v }
   ba_eq(jarr([ba_get(item,"runningCount"),alert,ba_get(item,"unreadCount")]),ba_json("[1,0,1]"),"project counts")
 }
-/// a failed chat by a colleague counts in no project or tag group, nor through a pending pin
+/// a failed chat by a colleague counts in no project, nor through a pending pin
 fn budget_failed_colleague(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,30)?
   let rows : Array[base_codec::Json] = []
@@ -176,14 +176,8 @@ fn budget_failed_colleague(g : Budgets, world : World) -> Result[Unit, String] {
     rows.push(patch(r,fields(x)))
   }
   ensure(d.snapshot(rows)? == 3,"group snapshot")?
-  let group = jobj([("topic", js("chats")), ("scope", js("ws")), ("filter", js("all")), ("groupBy", js("project"))])
-  for i,sub in [group,patch(group,[("tag",js("ops"))])] {
-    ba_counts(ba_named(ba_arr(d.value(910+i,sub)?,"groups"),"key","project:monoid")?)?
-  }
   ba_counts(ba_named(ba_arr(d.value(912,jobj([("scope", js("ws")), ("topic", js("projects"))]))?,"items"),"name","monoid")?)?
   let _ = d.wire(jobj([("id", ji(913)), ("call", js("chat.pin")), ("params", jobj([("station", js(BA_ST)), ("session", ba_get(rows[0],"session")), ("pinned", jb(true))]))]))?
-  let overlay = ba_named(ba_arr(d.value(914,group)?,"groups"),"key","project:monoid")?
-  ensure(j_b(ba_named(ba_arr(overlay,"items"),"id",j_s(rows[0],"id"))?,"pinned"),"pending pin")?
-  ba_counts(overlay)?
+  ba_counts(ba_named(ba_arr(d.value(914,jobj([("scope", js("ws")), ("topic", js("projects"))]))?,"items"),"name","monoid")?)?
   Ok(())
 }

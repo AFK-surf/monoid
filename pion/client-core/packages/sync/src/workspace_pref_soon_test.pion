@@ -7,6 +7,7 @@ import "store"
 test "workspace preferences: pick.save and later choices are visible immediately and commit once at the deadline" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-pick")
   let db = css_real_db(sh, "pref-pick")
   let core = ch_core_db(rt, ChStation::new(), db)
   let _ = ch_pick(core, 1, ch_st("st1"), "new")
@@ -43,6 +44,7 @@ test "workspace preferences: pick.save and later choices are visible immediately
 test "workspace preferences: station marks and both feedback deletions share a batch until stop" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-pairs")
   let db = css_real_db(sh, "pref-pairs")
   let core = ch_core_db(rt, ChStation::new(), db)
   core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, _sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
@@ -72,6 +74,7 @@ test "workspace preferences: station marks and both feedback deletions share a b
 test "workspace preferences: ordinary writes, lock and vault writes still commit immediately" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-immediate")
   let core = ch_core_db(rt, ChStation::new(), css_real_db(sh, "pref-immediate"))
   let db = core.db
   fst_ok(db.flush_soon(), "setup")

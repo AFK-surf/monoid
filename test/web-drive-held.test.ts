@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DriveHeld, prepareCoreMessage } from "../web/src/mbui/drive-held.ts";
+import { DriveHeld, prepareCoreMessage } from "../web/src/app/drive-held.ts";
 
 const part = (id: number) => ({ call: "drive.upload.part", params: { offset: 0, length: 1, blob: { hostFile: id, size: 3, type: "" } } });
 const release = (id: number) => ({ call: "drive.upload.release", params: { blob: { hostFile: id, size: 3, type: "" } } });

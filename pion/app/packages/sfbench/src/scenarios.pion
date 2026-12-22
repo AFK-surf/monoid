@@ -1,4 +1,4 @@
-// Canonical `monoid-bench` scenarios (S1–S5, S1 also grouped by project, S2 also in the dark), supporting deterministic `fake` mode,
+// Canonical `monoid-bench` scenarios (S1–S5, S1 also grouped by folder, S2 also in the dark), supporting deterministic `fake` mode,
 // real platform text-shaping `native` mode, and optional `MBFB1` frame-buffer recording.
 // Every scenario's frames are drawn by Tester::bench, as a device draws them: each timed from its start to its end,
 // before the Tester's own checks of it (who drew each instance, the lines of words drawn), which a device makes none
@@ -332,13 +332,13 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
   run_s1_home(opts, "S1_mobile_home_scroll", 351.0, 805.0, false, false)
 }
 
-/// S1_mobile_home_scroll_grouped: S1 with Home grouped by project (each project's chats under its days, a project's
+/// S1_mobile_home_scroll_grouped: S1 with Home grouped by folder (each project's chats under its days, a project's
 /// 还有 N 个对话 under them, the floating group pill over the list): its headings, days and rows each their own height.
 pub fn run_s1_mobile_home_scroll_grouped(opts : RunOptions) -> ScenarioResult {
   run_s1_home(opts, "S1_mobile_home_scroll_grouped", 351.0, 805.0, true, false)
 }
 
-/// S1's Home `w`x`h`: grouped by project where `grouped`, its `project:board` collapsed where `collapsed`.
+/// S1's Home `w`x`h`: grouped by folder where `grouped`, its `folder:board` collapsed where `collapsed`.
 fn run_s1_home(opts : RunOptions, name : String, w : Double, h : Double, grouped : Bool, collapsed : Bool) -> ScenarioResult {
   let scale = 3.25
   let platform = 1
@@ -349,13 +349,13 @@ fn run_s1_home(opts : RunOptions, name : String, w : Double, h : Double, grouped
 
   sfapp::new_run()
   let base = sffixture::fixture("long")
-  // (grouped: the fixture's projects on, its Home grouped by project, set again as the fixture is opened over it)
+  // (grouped: the fixture's projects on, its Home grouped by folder, set again as the fixture is opened over it)
   let set_grouped = fn() {
     if grouped {
       sffixture::fx_projects_on.v = true
-      sffixture::fx_set_list_group("ws1", "project")
+      sffixture::fx_folders_mode("projects-arc")
       if collapsed {
-        sffixture::fx_set_group_collapsed("ws1", "{\"d\":false,\"x\":[\"project:board\"]}")
+        sffixture::fx_set_group_collapsed("ws1", "{\"d\":false,\"x\":[\"folder:board\"]}")
       }
     }
   }

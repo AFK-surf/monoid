@@ -23,7 +23,8 @@ export function stationFeature(id: FeatureId, raw: unknown, app: string, registr
 /// - `terminal`, `projects`: on every channel since 2026-12-04 (removable along with client `stationHasCapability` /
 ///   `station_capability` checks once `OLDEST_STATION` passes this graduation release)
 /// - `stationMove`: on every channel since 2026-11-21
-export const GRADUATED_SAID = ["terminal", "projects", "stationMove"] as const;
+/// - `memberMentions`: on every channel since 2026-12-17
+export const GRADUATED_SAID = ["terminal", "projects", "folders", "stationMove", "memberMentions"] as const;
 
 /// Those on here, as the overview's `features` says them.
 export function stationFeatures(raw: unknown, app: string, registry: Record<string, FeatureSpec> = FEATURES): string[] {

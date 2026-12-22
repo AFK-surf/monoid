@@ -130,57 +130,66 @@ pub fn sql_chat_window_tag_unread() -> String {
 
 /// `windowGroups`: first `limit` rows of each project group in `json_each(?1)` in one statement.
 pub fn sql_chat_window_groups() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat AS k INDEXED BY chat_project\n" +
   "        WHERE k.archived = 0 AND k.project IS g.value AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
   "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8))\n" +
+  "      FROM json_each(?1) AS g"
 }
 
 /// `windowGroupsUnread`.
 pub fn sql_chat_window_groups_unread() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_unread\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat AS k INDEXED BY chat_unread\n" +
   "        WHERE k.archived = 0 AND k.unread = 1 AND k.project IS g.value AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
   "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8))\n" +
+  "      FROM json_each(?1) AS g"
 }
 
 /// `windowGroupsTag`.
 pub fn sql_chat_window_groups_tag() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_window CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat_tag AS k INDEXED BY chat_tag_window\n" +
   "        WHERE k.archived = 0 AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
   "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9))\n" +
+  "      FROM json_each(?2) AS g"
 }
 
 /// `windowGroupsTagUnread`.
 pub fn sql_chat_window_groups_tag_unread() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_unread CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat_tag AS k INDEXED BY chat_tag_unread\n" +
   "        WHERE k.archived = 0 AND k.unread = 1 AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
   "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9))\n" +
+  "      FROM json_each(?2) AS g"
 }
 
 /// `windowGroupsActive`.
 pub fn sql_chat_window_groups_active() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(g.value, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
@@ -188,11 +197,13 @@ pub fn sql_chat_window_groups_active() -> String {
   "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9))\n" +
+  "      FROM json_each(?1) AS g\n" +
   "      UNION ALL\n" +
-  "      SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, -1\n" +
-  "      FROM (SELECT 1 WHERE ?11 > 0) JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
+  "      SELECT -1, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(?10, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
@@ -200,14 +211,16 @@ pub fn sql_chat_window_groups_active() -> String {
   "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?11)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?11))\n" +
+  "      WHERE ?11 > 0"
 }
 
 /// `windowGroupsTagActive`.
 pub fn sql_chat_window_groups_tag_active() -> String {
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
-  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_active CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat_tag AS k INDEXED BY chat_tag_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND k.tag = ?1 AND coalesce(k.project, '') = coalesce(g.value, '') AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
@@ -215,11 +228,13 @@ pub fn sql_chat_window_groups_tag_active() -> String {
   "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?10)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?10))\n" +
+  "      FROM json_each(?2) AS g\n" +
   "      UNION ALL\n" +
-  "      SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, -1\n" +
-  "      FROM (SELECT 1 WHERE ?12 > 0) JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_active CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "      SELECT -1, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
+  "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
+  "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
+  "        FROM chat_tag AS k INDEXED BY chat_tag_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND k.tag = ?1 AND coalesce(k.project, '') = coalesce(?11, '') AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
@@ -227,12 +242,14 @@ pub fn sql_chat_window_groups_tag_active() -> String {
   "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
   "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
   "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
-  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?12)"
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?12))\n" +
+  "      WHERE ?12 > 0"
 }
 
 /// `overlaid` (`archived` 0), with the rows' columns the list is ordered by, and of those the window would show by
 /// their columns alone (`mine`, `hidden`, `led`, `watched`: what `views.ts` `#chatsMade`'s `make` decides of a row
 /// read apart, none of which a change from here moves).
+/// Unsorted: `query_chat_overlaid` puts them in order (`sort_overlaid`).
 pub fn sql_chat_overlaid() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c\n" +
   "      WHERE c.rowid IN (\n" +
@@ -241,8 +258,7 @@ pub fn sql_chat_overlaid() -> String {
   "          UNION ALL SELECT k.rowid FROM json_each(?2) AS t JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
   "            AND k.session = substr(t.value, instr(t.value, char(1)) + 1) AND +k.archived = 0)\n" +
   "        AND c.station IN (SELECT value FROM json_each(?3))\n" +
-  "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)\n" +
-  "      ORDER BY (SELECT s.key FROM json_each(?3) AS s WHERE s.value = c.station), c.ord, c.id"
+  "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)"
 }
 
 let counts_head : String = "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_listed\n"
@@ -402,13 +418,21 @@ pub fn window_before(a : ChatWindowRow, b : ChatWindowRow, place : Map[String, I
 }
 
 /// The two common visible lists (chat-reads.ts visiblePlan). LIMIT precedes even the station test, so another
-/// workspace's newest rows cost at most a prefix. No row outside the selection crosses the SQL boundary.
-fn visible_prefix(mine : Bool) -> String {
+/// workspace's newest rows cost at most a prefix. No row outside the selection crosses the SQL boundary. With `apart`,
+/// the rows kept apart (`?3` threads, `?4` sessions, as `visible_station` reads them) are left out of it too, of the
+/// thread and session both indexes cover.
+fn visible_prefix(mine : Bool, apart : Bool) -> String {
   "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
-  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led FROM chat INDEXED BY " +
+  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led" + (if apart { ", thread, session" } else { "" }) +
+  " FROM chat INDEXED BY " +
   (if mine { "chat_mine WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0" } else { "chat_recent WHERE archived = 0" }) +
   " ORDER BY pinned_at DESC, last_active DESC LIMIT ?2) " +
-  "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0"
+  "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0" +
+  (if apart { " AND " + visible_apart } else { "" })
+}
+
+fn visible_prefix_capped(mine : Bool, apart : Bool) -> String {
+  visible_prefix(mine, apart) + " LIMIT " + (if apart { "?5" } else { "?3" })
 }
 
 /// mine is NOT NULL, so even non-boolean values belong to exactly one of the two ordered streams.
@@ -418,6 +442,8 @@ let visible_station : String = visible_at +
 "AND (?2 = '' OR thread IS NULL OR instr(?2, char(1) || station || char(2) || thread || char(1)) = 0) " +
 "AND (?3 = '' OR session IS NULL OR instr(?3, char(1) || station || char(2) || session || char(1)) = 0) " +
 "AND (mine = 1) = "
+let visible_apart : String = "(?3 = '' OR thread IS NULL OR instr(?3, char(1) || station || char(2) || thread || char(1)) = 0) " +
+"AND (?4 = '' OR session IS NULL OR instr(?4, char(1) || station || char(2) || session || char(1)) = 0)"
 
 struct WindowPage {
   rows : Array[ChatWindowRow]
@@ -445,57 +471,12 @@ fn window_down(heap : Array[WindowPage], place : Map[String, Int], start : Int, 
   }
 }
 
-// A full raw prefix can cut through only its oldest time group. Keep all earlier rows and seek
-// just that group in station order, merging the two mine values by ord and id inside SQLite.
-fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last : ChatWindowRow, out : Array[ChatWindowRow]) -> sql::SqlResult[Unit] {
-  let at = visible_at + "AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
-  let stmt = (if q.mine { "" } else { at + "0 UNION ALL " }) + at + "1 ORDER BY ord, id LIMIT ?4"
-  let pin = match last.pinned_at { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null }
-  let mut selected = stations
-  let mut pos = 0
-  let mut probed = false
-  while pos < selected.length() {
-    let station = selected[pos]
-    pos += 1
-    let before = out.length()
-    match read_window(db, stmt, [sql::SqlParam::Text(station), pin, sql::SqlParam::Int64(last.last_active), sql::SqlParam::Int(q.limit-out.length())], out) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    if out.length() == q.limit { break }
-    // Only after a miss, skip the remaining stations without this key in one round trip.
-    // Each hit supplies at least one row. Never fetch more station names than open slots.
-    if !probed && out.length() == before && selected.length() - pos > 1 {
-      let rest : Array[String] = []
-      for i in pos..<selected.length() { rest.push(selected[i]) }
-      let hit = "EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0 " +
-      "AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
-      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "" } else { hit + "0) OR " }) + hit + "1) ORDER BY k.key"
-      let args = [json_array_param(rest), pin, sql::SqlParam::Int64(last.last_active)]
-      let slots = q.limit - out.length()
-      if rest.length() > slots {
-        hits += " LIMIT ?4"
-        args.push(sql::SqlParam::Int(slots))
-      }
-      match rows_typed(db, hits, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(kept) => {
-          selected = kept
-          pos = 0
-          probed = true
-        }
-      }
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 // Both mine streams use the same cursor. After the last pin the index can seek to the boundary time.
 // The last two comparisons break ties in the station's own order.
 let visible_after : String = visible_at +
 "AND pinned_at IS NULL AND last_active <= ?2 AND (last_active < ?2 OR ord > ?3 OR (ord = ?3 AND id > ?4)) AND (mine = 1) = "
 
-fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], prefix : Option[Array[ChatWindowRow]]) -> sql::SqlResult[Array[ChatWindowRow]] {
+fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], prefix : Option[Array[ChatWindowRow]], density : Option[WindowDensity]) -> sql::SqlResult[Array[ChatWindowRow]] {
   let place : Map[String, Int] = Map::new()
   let stations : Array[String] = []
   let mut total = 0
@@ -515,9 +496,23 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   }
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
   let n = q.limit
-  let plain = stations.length() > 1 && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0
+  let apart = q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
+  let index = if q.mine { "chat_mine" } else { "chat_recent" }
+  // Many stations' rows after the prefix are read on by key in one statement, where the list is not known to be sparse;
+  // a few stations merge theirs below, a seek each.
   match prefix {
-    Some(rows) if complete && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0 &&
+    Some(rows) if rows.length() > 0 && rows.length() < n && stations.length() > 1 && !window_sparse(density) &&
+    !db.indexes_later.contains(index) &&
+    (stations.length() >= 4 || !(complete && !apart && rows.length() < total && stations.length() <= n - rows.length())) =>
+    match visible_after_prefix(db, q, place, stations, rows, if complete && !apart { total } else { -1 }, apart, density) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(out)) => return sql::SqlResult::Ok(out)
+      sql::SqlResult::Ok(None) => ()
+    }
+    _ => ()
+  }
+  match prefix {
+    Some(rows) if complete && !apart &&
     rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
       match merge_visible(db, q, counts, stations, place, rows) {
         sql::SqlResult::Ok(out) if out.length() == (if total < n { total } else { n }) => return sql::SqlResult::Ok(out)
@@ -526,61 +521,22 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     }
     _ => ()
   }
-  // With exact counts, the input to this sort is already bounded by the window.
-  if plain && complete && total <= n {
+  // With exact counts, the input to this sort is already bounded by the window (the rows kept apart among them).
+  if stations.length() > 1 && complete && total <= n {
     let stmt = "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible " +
     "WHERE c.station=k.value AND archived=0 AND coalesce(led,0)=0 AND coalesce(hidden,0)=0" +
-    (if q.mine { " AND (mine=1)=1" } else { "" }) +
+    (if q.mine { " AND (mine=1)=1" } else { "" }) + (if apart { " AND " + visible_apart } else { "" }) +
     " ORDER BY c.pinned_at DESC,c.last_active DESC,k.key,c.ord,c.id LIMIT ?2"
     let found : Array[ChatWindowRow] = []
-    match read_window(db, stmt, [json_array_param(stations), sql::SqlParam::Int(n)], found) {
+    let args = [json_array_param(stations), sql::SqlParam::Int(n)]
+    if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+    match read_window(db, stmt, args, found) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => return sql::SqlResult::Ok(found)
     }
   }
-  if plain && !db.indexes_later.contains(if q.mine { "chat_mine" } else { "chat_recent" }) {
-    let rows : Array[ChatWindowRow] = []
-    match read_window(db, visible_prefix(q.mine), [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(n.to_int64()+1L)], rows) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    let all = complete && rows.length() == total
-    if all && rows.length() == 0 { return sql::SqlResult::Ok(rows) }
-    if all || rows.length() > n {
-      // The outer SELECT promises no order. Find the oldest key and count its occurrences.
-      let mut last = rows[0]
-      let mut ties = 1
-      let mut ordered = true
-      for i in 1..<rows.length() {
-        let r = rows[i]
-        let time = window_time(r, last)
-        if time > 0 {
-          last = r
-          ties = 1
-        } else if time == 0 {
-          ties += 1
-        }
-        if ordered && (time < 0 || (time == 0 && window_before(r, rows[i-1], place))) {
-          ordered = false
-        }
-      }
-      if all || ties == 1 {
-        if !ordered { window_heap_sort(place, rows) }
-        if rows.length() <= n { return sql::SqlResult::Ok(rows) }
-        let cut : Array[ChatWindowRow] = []
-        for i in 0..<n { cut.push(rows[i]) }
-        return sql::SqlResult::Ok(cut)
-      }
-      let prior : Array[ChatWindowRow] = []
-      for r in rows {
-        if window_time(r, last) < 0 { prior.push(r) }
-      }
-      if !ordered { window_heap_sort(place, prior) }
-      match resume_tie(db, q, stations, last, prior) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
-      }
-    }
+  if stations.length() > 1 && !db.indexes_later.contains(index) && !sparse_merges(density, stations.length()) {
+    return read_visible_prefix(db, q, counts, stations, place, density, apart, complete, total)
   }
   merge_visible(db, q, counts, stations, place, [])
 }
@@ -691,14 +647,14 @@ pub fn query_chat_window_tail(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlRes
 
 /// The first `q.limit` rows of the list `f` filters, in its order (`views.ts` `#window`'s `found`, sorted and cut):
 /// read by the one declaration its filter names, the unclassified of both their columns (no project, and `""`).
-pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None, prefix~ : Option[Array[ChatWindowRow]] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
+pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None, prefix~ : Option[Array[ChatWindowRow]] = None, density~ : Option[WindowDensity] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
   let found : Array[ChatWindowRow] = []
   if q.stations.length() == 0 || q.limit <= 0 {
     return sql::SqlResult::Ok(found)
   }
   if q.hidden == 0 && !q.watching && !f.unread && f.tag.is_none() && f.project_mode == 0 &&
   db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_visible") {
-    return visible_window(db, q, counts, prefix)
+    return visible_window(db, q, counts, prefix, density)
   }
   let st = sql::SqlParam::Text(in_order(q.stations))
   let mine = b01(q.mine)
@@ -795,6 +751,16 @@ pub fn query_chat_window_groups(
   f : ChatListFilter,
   groups : Array[Option[String]],
 ) -> sql::SqlResult[Array[(ChatWindowRow, Int)]] {
+  query_groups(db, q, f, groups, false)
+}
+
+fn query_groups(
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  groups : Array[Option[String]],
+  folder : Bool,
+) -> sql::SqlResult[Array[(ChatWindowRow, Int)]] {
   let found : Array[(ChatWindowRow, Int)] = []
   if q.stations.length() == 0 || q.limit <= 0 || groups.length() == 0 {
     return sql::SqlResult::Ok(found)
@@ -809,18 +775,21 @@ pub fn query_chat_window_groups(
   let limit = sql::SqlParam::Int(q.limit)
   let (stmt, params) = match f.tag {
     Some(tag) => (
-      if f.unread { sql_chat_window_groups_tag_unread() } else { sql_chat_window_groups_tag() },
+      if folder { folder_groups_sql(true, f.unread) } else if f.unread { sql_chat_window_groups_tag_unread() } else { sql_chat_window_groups_tag() },
       [sql::SqlParam::Text(tag), g_json, st, mine, hidden, watching, kt, ks, limit],
     )
     None => (
-      if f.unread { sql_chat_window_groups_unread() } else { sql_chat_window_groups() },
+      if folder { folder_groups_sql(false, f.unread) } else if f.unread { sql_chat_window_groups_unread() } else { sql_chat_window_groups() },
       [g_json, st, mine, hidden, watching, kt, ks, limit],
     )
   }
-  match read_window_grouped(db, stmt, params, found) {
+  // (a tagged folder reads each chat's record for its creation time, so its rows come as they stand)
+  let read = if folder && f.tag.is_some() { read_window_grouped(db, stmt, params, found) } else { read_window_groups_json(db, stmt, params, found) }
+  match read {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  if folder { return sql::SqlResult::Ok(found) }
   let place : Map[String, Int] = Map::new()
   for i in 0..<q.stations.length() {
     if place.get(q.stations[i]).is_none() {
@@ -875,7 +844,7 @@ pub fn query_chat_window_groups_active(
       [g_json, st, mine, hidden, watching, kt, ks, unread, limit, tg, tl],
     )
   }
-  match read_window_grouped(db, stmt, params, found) {
+  match read_window_groups_json(db, stmt, params, found) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -902,6 +871,10 @@ pub fn query_chat_window_groups_active(
 /// the same text.
 pub fn sql_chat_manual_row() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2 AND c.project = ?10" +
+  manual_filters()
+}
+
+fn manual_filters() -> String {
   " AND coalesce(c.led, 0) = 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND (?5 = 0 OR c.watched = 1) AND (?6 = 0 OR c.unread = 1)" +
   " AND (?7 = '' OR EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.tag = ?7 AND t.archived = 0 AND t.station = c.station AND t.id = c.id))" +
   " AND (?8 = '' OR c.thread IS NULL OR instr(?8, char(1) || c.station || char(2) || c.thread || char(1)) = 0)" +
@@ -924,28 +897,6 @@ pub fn query_chat_in_folder(db : sql::Sql, station : String, id : String) -> sql
       let project = match r[3] { base_codec::Json::Str(p) => Some(p); _ => None }
       let thread = match sql::col_opt_int64(r, 4) { Some(t) => Some(t.to_int()); None => None }
       sql::SqlResult::Ok(Some((project, thread)))
-    }
-  }
-}
-
-/// A folder's chats as it shows those put in no order (`CHAT_READS.folderFill`, `project.reorder` placing one beside
-/// such a row): its listed, unled chats on `stations`, walking `chat_project`, the latest first, at most `limit`.
-pub fn sql_chat_folder_fill() -> String {
-  "SELECT c.station, c.archived, c.id, c.thread FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = ?1 AND coalesce(c.led, 0) = 0" +
-  " AND instr(?2, char(1) || c.station || char(1)) > 0 ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?3"
-}
-
-/// `sql_chat_folder_fill`'s rows: each one's station, id and thread (none: None).
-pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int) -> sql::SqlResult[Array[(String, String, Option[Int])]] {
-  match db.all(sql_chat_folder_fill(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String, Option[Int])] = []
-      for r in rows {
-        let thread = match sql::col_opt_int64(r, 3) { Some(t) => Some(t.to_int()); None => None }
-        out.push((sql::col_text(r, 0), sql::col_text(r, 2), thread))
-      }
-      sql::SqlResult::Ok(out)
     }
   }
 }
@@ -1022,7 +973,7 @@ pub fn query_chat_overlaid(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult
   ]
   match read_window(db, sql_chat_overlaid(), params, out) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Ok(_) => { sort_overlaid(out, q.stations); sql::SqlResult::Ok(out) }
   }
 }
 
@@ -1113,7 +1064,9 @@ fn has_apart(q : ChatWindowQuery) -> Bool {
 // The rows are private to this answer. Publish them only after all point reads have succeeded. Each bucket's counts
 // are taken down in place by the rows read apart, each such row once.
 /// Each station's count of the rows `f` filters (`CHAT_COUNTS_LIST`), without those read apart.
-fn chat_count_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[ChatBucketCount]] {
+/// The rows `pre` holds are taken down of what is held of them, not read again (`arc_split`).
+fn chat_count_buckets(db : sql::Sql, q0 : ChatWindowQuery, f : ChatListFilter, pre : Array[ArcApartRow]) -> sql::SqlResult[Array[ChatBucketCount]] {
+  let (q, covered) = arc_split(q0, pre)
   let args = bucket_params(q, f)
   let rows = match rows_typed(db, CHAT_COUNTS_LIST, args, fn(r : sql::SqlRow) -> ChatBucketCount {
     ChatBucketCount::{ station: r.col_text(0), n: r.col_int(1), run: r.col_int(2) }
@@ -1121,12 +1074,14 @@ fn chat_count_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  if rows.length() == 0 || !has_apart(q) {
+  if rows.length() == 0 || (!has_apart(q) && covered.length() == 0) {
     return sql::SqlResult::Ok(rows)
   }
   let by_key : Map[String, ChatBucketCount] = Map::new()
   for row in rows { by_key.set(row.station, row) }
   let seen : Map[String, Bool] = Map::new()
+  arc_counts_taken(covered, q, f, by_key, seen)
+  if !has_apart(q) { return sql::SqlResult::Ok(rows) }
   match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
     if seen.contains(id) { return true }
@@ -1161,6 +1116,7 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
   let by_key : Map[String, ChatBucketGroup] = Map::new()
   for row in rows { by_key.set(group_bucket_key(row.station, row.project), row) }
   let seen : Map[String, Bool] = Map::new()
+  let seek_need : Map[String, Bool] = Map::new()
   let seek : Map[String, Array[String]] = Map::new()
   match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
@@ -1175,6 +1131,7 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
         row.done = row.done - c.col_int(6)
         row.alert = row.alert - c.col_int(7)
         row.active = row.active - c.col_int(9)
+        if c.col_int64(8) >= row.latest { seek_need.set(key, true) }
         match seek.get(key) {
           Some(ids) => ids.push(id)
           None => seek.set(key, [id])
@@ -1190,7 +1147,9 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
   let kept : Array[ChatBucketGroup] = []
   for row in rows {
     if row.cn == 0 { continue }
-    match seek.get(group_bucket_key(row.station, row.project)) {
+    let key = group_bucket_key(row.station, row.project)
+    if !seek_need.contains(key) { kept.push(row); continue }
+    match seek.get(key) {
       Some(ids) => {
         let project = match row.project { Some(p) => sql::SqlParam::Text(p); None => sql::SqlParam::Null }
         let ps = [sql::SqlParam::Text(row.station), args[1], args[2], args[3], project, json_array_param(ids), args[6]]
@@ -1209,10 +1168,10 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
 
 /// The count of the rows `f` filters across the list's stations, without those read separately (`#window`'s
 /// `counts`: `countsTagUnread`, `countsUnread`, `countsTag`, `countsProject` or `counts`).
-pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
+pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)], pre~ : Array[ArcApartRow] = []) -> sql::SqlResult[Unit] {
   if q.stations.length() == 0 { return sql::SqlResult::Ok(()) }
   if f.tag.is_none() && db.verified_tables.contains("chat_counts") {
-    match chat_count_buckets(db, q, f) {
+    match chat_count_buckets(db, q, f, pre) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for st in q.stations { counts.set(st, (0, 0)) }

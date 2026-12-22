@@ -141,7 +141,10 @@ test "waiting tile: upload confirmation keeps turning until success, including a
     t.frame_at(t.time() + 300.0)
     let (m, b) = upload_ring(t)
     if t.get(.ProgressBar).range != None { panic("expected indeterminate progress") }
-    if n == 0 || n >= partial.0 || n != m || a == b { panic("expected a turning quarter while waiting") }
+    let arcs = t.drawn_arcs()
+    if n != 2 || n != m || a == b || arcs.length() != 2 || (arcs[1].4 - spin_pi * 0.25).abs() > 0.001 {
+      panic("expected a turning quarter while waiting")
+    }
   }
   part.set(Some(1.0))
   check_turn()

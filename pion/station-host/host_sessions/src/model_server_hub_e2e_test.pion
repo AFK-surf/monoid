@@ -17,107 +17,59 @@ import "station_sys"
 //    `profile_check_work_from_body` + `check_profile_with_quota_person_with` (`byPerson`),
 //    and `ModelServerError::message(lang)` / `ms_snap_view_json` rendering in `"en"` vs `"zh"`.
 
-test "parity(model-servers): supervise_with reconnects on lost connection, retries failed reconnect, and wakes on detach" {
-  // Case 1: Lost connection (wait_event returns false) while alive()==Yes does NOT exit or kill,
-  // reconnects via connect(), and exits only when the reconnected link reports exit (true).
-  let connects1 = [0]
-  let kills1 = [0]
-  let exited1 = [0]
-  let waited1 : Array[Int64] = []
-  let watch1 : Array[Option[() -> Unit]] = [None]
-  let proc1 = supervise_with(fn(f : () -> Unit) -> Unit { watch1[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      let n = connects1[0]
-      connects1[0] = n + 1
-      if n == 0 {
-        RunnerLinkHandle::{
-          opened: fn() -> Bool { true },
-          wait_event: fn() -> Bool { false },
-          signal: fn(_sig : String) -> Unit { () },
-          done: fn() -> Unit { () },
-          detach: fn() -> Unit { () },
-        }
-      } else {
-        RunnerLinkHandle::{
-          opened: fn() -> Bool { true },
-          wait_event: fn() -> Bool {
-            // While reconnected and before reporting exit, neither on_exit nor kill has fired!
-            debug_assert(exited1[0] == 0 && kills1[0] == 0, "dropped link never exits or kills before real exit")
-            true
-          },
-          signal: fn(_sig : String) -> Unit { () },
-          done: fn() -> Unit { () },
-          detach: fn() -> Unit { () },
-        }
-      }
-    },
-    alive: fn() -> ProcessAlive { ProcessAlive::Yes },
-    kill: fn(_sig : String) -> Unit { kills1[0] = kills1[0] + 1 },
-    wait_or_exit: fn(ms : Int64, _wake : host_runtime::CancelToken) -> Unit { waited1.push(ms) },
-    errors: fn() -> String { "" },
-  })
-  (proc1.on_exit)(fn() -> Unit { exited1[0] = exited1[0] + 1 })
-  match watch1[0] { Some(f) => f(); None => panic("watch_loop not spawned") }
-  debug_assert(connects1[0] == 2 && waited1 == [200L], "reconnected once after 200ms backoff")
-  debug_assert(exited1[0] == 1 && (proc1.is_exited)() && kills1[0] == 0, "exited only on reconnected link's Closed")
-
-  // Case 2: Reconnect fails (opened() == false) while alive() == Yes -> keeps retrying with backoff;
-  // once alive() becomes No, marks exited cleanly.
-  let connects2 = [0]
-  let alive2 = [true]
-  let exited2 = [0]
-  let waited2 : Array[Int64] = []
-  let watch2 : Array[Option[() -> Unit]] = [None]
-  let proc2 = supervise_with(fn(f : () -> Unit) -> Unit { watch2[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      let n = connects2[0]
-      connects2[0] = n + 1
-      if n >= 2 { alive2[0] = false }
-      RunnerLinkHandle::{
-        opened: fn() -> Bool { n == 0 },
-        wait_event: fn() -> Bool { false },
-        signal: fn(_sig : String) -> Unit { () },
-        done: fn() -> Unit { () },
-        detach: fn() -> Unit { () },
-      }
-    },
-    alive: fn() -> ProcessAlive { if alive2[0] { ProcessAlive::Yes } else { ProcessAlive::No } },
-    kill: fn(_sig : String) -> Unit { () },
-    wait_or_exit: fn(ms : Int64, _wake : host_runtime::CancelToken) -> Unit { waited2.push(ms) },
-    errors: fn() -> String { "" },
-  })
-  (proc2.on_exit)(fn() -> Unit { exited2[0] = exited2[0] + 1 })
-  match watch2[0] { Some(f) => f(); None => panic("watch_loop 2 not spawned") }
-  debug_assert(connects2[0] == 3 && waited2 == [200L, 1000L], "retried failed reconnects with 200ms, 1000ms backoff")
-  debug_assert(exited2[0] == 1 && (proc2.is_exited)(), "marked exited once alive() became No")
-
-  // Case 3: detach() cancels stop_tok and detaches link without marking exited.
-  let detached3 = [0]
-  let exited3 = [0]
-  let wake_cancelled3 = [false]
-  let watch3 : Array[Option[() -> Unit]] = [None]
-  let proc3 = supervise_with(fn(f : () -> Unit) -> Unit { watch3[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      RunnerLinkHandle::{
-        opened: fn() -> Bool { true },
-        wait_event: fn() -> Bool { false },
-        signal: fn(_sig : String) -> Unit { () },
-        done: fn() -> Unit { () },
-        detach: fn() -> Unit { detached3[0] = detached3[0] + 1 },
-      }
-    },
-    alive: fn() -> ProcessAlive { ProcessAlive::Yes },
-    kill: fn(_sig : String) -> Unit { () },
-    wait_or_exit: fn(_ms : Int64, wake : host_runtime::CancelToken) -> Unit { wake_cancelled3[0] = host_runtime::cancelled(wake) },
-    errors: fn() -> String { "" },
-  })
-  (proc3.on_exit)(fn() -> Unit { exited3[0] = exited3[0] + 1 })
-  (proc3.detach)()
-  match watch3[0] { Some(f) => f(); None => panic("watch_loop 3 not spawned") }
-  debug_assert(detached3[0] == 1 && exited3[0] == 0 && !(proc3.is_exited)(), "detach exits watch loop without marking gone")
+// The `ProcessExited` told to `box` so far, for `recipe`.
+fn ms_exits_told(box : host_runtime::Mailbox[ModelServerCmd], recipe : String) -> Int {
+  let mut n = 0
+  while true {
+    match box.receive() {
+      Some(ProcessExited(id, _, _)) => if id == recipe { n = n + 1 }
+      Some(_) => ()
+      None => break
+    }
+  }
+  n
 }
 
-test "parity(model-servers): scan_model_server_runners_with listeningSoon filter and missing startedAt" {
+test "parity(model-servers): supervise_with reconnects on lost connection, retries failed reconnect, and wakes on detach" {
+  let made : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  // Case 1: Lost connection (its link closes without exit) while alive()==Yes does NOT exit or kill,
+  // reconnects, and exits only when the reconnected link reports exit.
+  let sc1 = SupScript::new([(true, false), (true, true)])
+  let sup1 = SupHandle::new(SupDeps::Script(sc1))
+  sup1.tell_exit(box, "r1")
+  sup1.watch(None)
+  let kills1 = sc1.kills.with_lock(fn(k) { let n = k.length(); n })
+  let waited1 = sc1.waits.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  let seen1 = sc1.seen.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  debug_assert(sc1.connects.load() == 2 && waited1 == [200L], "reconnected once after 200ms backoff")
+  debug_assert(seen1.length() == 2 && seen1[1] == (0, 0), "dropped link never exits or kills before real exit")
+  debug_assert(ms_exits_told(box, "r1") == 1 && sup1.gone() && kills1 == 0, "exited only on reconnected link's Closed, told once")
+
+  // Case 2: Reconnect fails (not opened) while alive() == Yes -> keeps retrying with backoff;
+  // once alive() becomes No (from the third connect on), marks exited cleanly.
+  let sc2 = SupScript::new([(true, false)], gone_from=3)
+  let sup2 = SupHandle::new(SupDeps::Script(sc2))
+  sup2.tell_exit(box, "r2")
+  sup2.watch(None)
+  let waited2 = sc2.waits.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  debug_assert(sc2.connects.load() == 3 && waited2 == [200L, 1000L], "retried failed reconnects with 200ms, 1000ms backoff")
+  debug_assert(ms_exits_told(box, "r2") == 1 && sup2.gone(), "marked exited once alive() became No")
+
+  // Case 3: detach() while the watch waits on its link: the link let go, the watch ends without marking it exited,
+  // and no exit is told.
+  let sc3 = SupScript::new([(true, true)], detach_on=0)
+  let sup3 = SupHandle::new(SupDeps::Script(sc3))
+  let proc3 = sup3.process(None)
+  sup3.tell_exit(box, "r3")
+  sup3.watch(None)
+  debug_assert(sc3.detached.load() == 1 && sc3.connects.load() == 1 && !(proc3.is_exited)(), "detach exits watch loop without marking gone")
+  debug_assert(ms_exits_told(box, "r3") == 0, "no exit told for a runner let go")
+  box.stop()
+}
+
+test "parity(model-servers): scan_model_server_runners_with listeningSoon filter and missing startedAt" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-runner-scan")
   let live_pid = station_sys::proc_ppid()
   let sock_live = dir + "/run/model-runners/live.sock"
@@ -161,7 +113,8 @@ test "parity(model-servers): scan_model_server_runners_with listeningSoon filter
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardcoded language rendering" {
+test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardcoded language rendering" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-hub-e2e")
   let db = sched_db()
   let owner = wt_test_owner(dir)
@@ -282,9 +235,7 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   debug_assert(model_server_users_of(owner, "portato") == 1, "P1-1: adopted left runner counted as active user before settled()")
   debug_assert(model_server_endpoint_for_session(owner, "chat:adopted") == Some("http://127.0.0.1:41234"), "P1-2: adopt_left_turns resolves real at address")
   let adopted_count = {
-    let b = ms_snap.lock()
-    let c = b.user_counts.get("portato").unwrap_or(0)
-    ms_snap.unlock()
+    let c = ms_snap.with_lock(fn(b) { b.user_counts.get("portato").unwrap_or(0) })
     c
   }
   debug_assert(adopted_count == 1, "P1-1: user_counts synced to ModelServersHandle before settled()")
@@ -312,8 +263,8 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   owner.model_servers.served_sessions.set("chat:w2", "ollama-local")
   owner.model_servers.served_addresses.set("chat:w1", "http://127.0.0.1:41000")
   owner.model_servers.served_addresses.set("chat:w2", "http://127.0.0.1:11434")
-  owner.warm.set("chat:w1", WarmRunner::{ id: "r1", stamp: "s1", signature: "sig", box: wbox1, stop: stop_portato, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, no_local_tools: false , lease: None })
-  owner.warm.set("chat:w2", WarmRunner::{ id: "r2", stamp: "s2", signature: "sig", box: wbox2, stop: stop_other, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, no_local_tools: false , lease: None })
+  owner.warm.set("chat:w1", WarmRunner::{ id: "r1", stamp: "s1", signature: "sig", box: wbox1, stop: stop_portato, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false , lease: None })
+  owner.warm.set("chat:w2", WarmRunner::{ id: "r2", stamp: "s2", signature: "sig", box: wbox2, stop: stop_other, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false , lease: None })
   handle_model_server_moved(owner, "portato")
   debug_assert(host_runtime::cancelled(stop_portato) && !host_runtime::cancelled(stop_other), "handle_model_server_moved cancels only moved server's idle warm runners")
   debug_assert(owner.model_servers.served_addresses.get("chat:w1").is_none(), "P2-2: moved clears stale served_addresses on moved server")
@@ -333,8 +284,8 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   let p_json = match prop(cfg, "profiles") { Arr(xs) => xs[0]; _ => panic("profile") }
   let w_person = profile_check_work_from_body("p1", p_json, base_codec::json_obj([("byPerson", base_codec::json_bool(true))]), 7L)
   let w_auto = profile_check_work_from_body("p1", p_json, base_codec::json_obj([]), 8L)
-  debug_assert(w_person is ProfileWork::CheckAnyByPerson(_, _, _, _, _, _), "byPerson:true builds CheckAnyByPerson")
-  debug_assert(w_auto is ProfileWork::CheckAny(_, _, _, _, _, _), "byPerson omitted builds CheckAny")
+  debug_assert(w_person is ProfileWork::CheckAnyByPerson(_, _, _, _, _, _, _), "byPerson:true builds CheckAnyByPerson")
+  debug_assert(w_auto is ProfileWork::CheckAny(_, _, _, _, _, _, _), "byPerson omitted builds CheckAny")
   let used_sids : Array[String] = []
   let check_calls = [0]
   let _ = check_profile_with_quota_person_with(
@@ -370,7 +321,8 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): async QueryUsers/UsersReply derives live active and warm users without sync (Node 1393)" {
+test "parity(model-servers): async QueryUsers/UsersReply derives live active and warm users without sync (Node 1393)" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-query-users")
   let owner = wt_test_owner(dir)
   let ms_box_res : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(32)
@@ -446,7 +398,7 @@ test "parity(model-servers): async QueryUsers/UsersReply derives live active and
   let _ = owner.active.remove("chat:live")
   let wb_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let wbox = match wb_res { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("chat:live", WarmRunner::{ id: "r-live", stamp: "s-live", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, no_local_tools: false , lease: None })
+  owner.warm.set("chat:live", WarmRunner::{ id: "r-live", stamp: "s-live", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false , lease: None })
   let _ = ms.evict_idle()
   debug_assert(queries.length() == 2 && !proc.ended, "evict_idle defers to async QueryUsers")
   handle_model_server_query_users(owner, queries[1].0, queries[1].1)
@@ -467,7 +419,8 @@ test "parity(model-servers): async QueryUsers/UsersReply derives live active and
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): handover TakeUpGate queues concurrent EnsureAsync and UseBegin onto adopted server with zero duplicate spawns" {
+test "parity(model-servers): handover TakeUpGate queues concurrent EnsureAsync and UseBegin onto adopted server with zero duplicate spawns" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-handover-gate")
   let now : Array[Int64] = [1000L]
   let spawns : Array[Int] = [0]
@@ -575,7 +528,8 @@ test "parity(model-servers): Close/cancel during TakeUp aborts gated and unread 
   sbox.stop()
 }
 
-test "parity(model-servers): close() settles starting_waiters already past TakeUpGate exactly once and detaches starting process" {
+test "parity(model-servers): close() settles starting_waiters already past TakeUpGate exactly once and detaches starting process" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-close-starting-waiters")
   let fake = FakeMsProc::new()
   let recipe = ModelServerRecipe::{
@@ -629,4 +583,30 @@ test "parity(model-servers): close() settles starting_waiters already past TakeU
   debug_assert(ensure_calls.length() == 1 && ensure_calls[0] == "err:the station is stopping", "ensure_begin waiter settled once on close: " + ensure_calls.length().to_string())
   debug_assert(fake.detached && !fake.ended, "in-flight pending_ready process detached for handover, not killed")
   lrm_rm_dir(dir)
+}
+
+test "handover shutdown cancels the model server with a full command queue" (w : World) {
+  let made : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(64)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let snap : Mutex[ModelServersSnapBook] = Mutex::new(ModelServersSnapBook::{ by_id: Map::new(), user_counts: Map::new() })
+  let stop = host_runtime::CancelToken::new()
+  let handle = ModelServersHandle::{ box: box, snap: snap, stop: stop }
+  for _ in 0..<64 { debug_assert(box.try_send(ModelServerCmd::Settled), "fill queue") }
+  debug_assert(!box.try_send(ModelServerCmd::Settled), "full")
+  handle.close()
+  debug_assert(host_runtime::cancelled(stop), "cancelled without waiting for a reader")
+  box.release(w)
+}
+
+test "handover shutdown aborts pending ensures with a full sessions queue" (w : World) {
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::ConnectsFenced), "fill queue")
+  debug_assert(!box.try_send(Request::ConnectsFenced), "full")
+  let gate = ModelServerTakeUpGate::new()
+  gate.in_flight = true
+  gate.pending.push(ModelServerCmd::EnsureAsync("portato", None, "en", box))
+  gate.abort_all()
+  debug_assert(gate.pending.length() == 0, "cleared without waiting for sessions")
+  box.release(w)
 }

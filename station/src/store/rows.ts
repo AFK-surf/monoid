@@ -111,7 +111,7 @@ export type SessionRow = {
 
 /// A session as it is first recorded (what NewSession::default leaves out may be left out).
 export type NewSession = {
-  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null;
+  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null; initialFolder?: string;
   runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null;
   fast?: boolean | null; speed?: ModelSpeed | null; tui?: boolean; context?: number | null; workspace: string; cwd?: string | null; runtimeSessionId?: string | null; token: string;
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
@@ -414,6 +414,7 @@ export type NewMessage = {
   quotes?: Quote[]; declared?: string | null; client?: string | null; profile?: string | null; runtime?: string | null; card?: Json | null;
   options?: Json | null; at?: number | null; letter?: Letter;
   agentIdentity?: Json; change?: RunChange; notice?: NoticeCode; proposal?: ProjectProposal; fromBot?: boolean;
+  recordMentions?: boolean;
 };
 
 export const newMessage = (thread: number, ts: string, authorKind: AuthorKind, author: string, text: string): NewMessage => ({
@@ -435,6 +436,10 @@ export type JobRow = {
   small?: boolean;
   /// It runs in a sandbox, the chat's there (agents/sandbox.ts): a task asked of one of the station's sandboxes.
   sandbox?: SandboxPlace;
+  /// Said only of a job on its own schedule (`schedule`: store/job-schedule.ts), which has no process between its runs.
+  kind?: "schedule";
+  /// Unique lease bound to the move that adopted this schedule on this station (null/absent for local or returned).
+  moveLease?: string | null;
 };
 
 export type JobNotice = { at: number; text: string };
@@ -482,25 +487,24 @@ export type StoreChange =
   | { type: "hidden"; viewer: string; thread: number; hidden: boolean }
   /// A viewer changed whether a chat sends them notifications.
   | { type: "muted"; viewer: string; thread: number; muted: boolean }
+  | { type: "mentioned"; viewer: string; thread: number; n: number }
   /// The Slack users a viewer said are them changed.
   | { type: "identities"; viewer: string }
   /// The chats a viewer pinned changed.
-  | { type: "pins"; viewer: string; session?: string; at?: number | null }
+  | { type: "pins"; viewer: string; folder?: string | null; session?: string; at?: number | null }
   /// The decisions a viewer dismissed changed.
   /// `card`: the card dismissed (its thread and entry); `kept`: a chat kept from archiving, or let go again.
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }
   /// The recorded runtime processes changed.
   | { type: "processes" }
-  | { type: "decisionChecks" }
   /// A background job started, started again, ended or said something (its session changes as well).
   | { type: "job"; id: string }
   /// A job that was over was taken off its session's record.
   | { type: "jobRemoved"; id: string; session: string }
   /// What was written of a chat beside what is said in it, as written: a device that makes its sidebar itself puts it
-  /// in place (api/events.ts `chat-mark`). `archive`: the review's suggestion (the version it looked at; null: none
-  /// now) or what it found (`verdict`); `share`: who the chat is shared with now (none: no one); `opened`: a chat an
+  /// in place (api/events.ts `chat-mark`). `share`: who the chat is shared with now (none: no one); `opened`: a chat an
   /// agent opened from it.
-  | { type: "chatMark"; thread: number | null; session: string; archive?: { suggested?: number | null; verdict?: Json }; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
+  | { type: "chatMark"; thread: number | null; session: string; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
   /// Model calls were recorded (store/usage.ts), of these sessions; `from`, when the earliest of them was made (ms):
   /// what a page holding the usage reads again of it, from that day on.
   | { type: "usage"; sessions: string[]; from?: number; statisticsOnly?: boolean }
@@ -931,6 +935,8 @@ export function toJob(r: Json): JobRow {
     ...(r.small === 1 ? { small: true } : {}),
     // (`size` held a sandbox's size before sandboxes were station_task's targets; such a job runs nowhere now)
     ...(typeof r.size === "string" && r.size.startsWith("{") ? { sandbox: JSON.parse(r.size) as SandboxPlace } : {}),
+    ...(r.kind === "schedule" ? { kind: "schedule" as const } : {}),
+    ...(typeof r.move_lease === "string" && r.move_lease !== "" ? { moveLease: r.move_lease } : {}),
   };
 }
 

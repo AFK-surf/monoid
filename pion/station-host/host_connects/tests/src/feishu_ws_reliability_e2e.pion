@@ -74,11 +74,7 @@ fn fwr_seen_now(data : String) -> Int64 {
 }
 
 fn fwr_snapshot(m : Mutex[Array[String]]) -> Array[String] {
-  let g = m.lock()
-  let out : Array[String] = []
-  for x in g { out.push(x) }
-  m.unlock()
-  out
+  m.with_lock(fn(g) { g.to_imm() }).to_array()
 }
 
 fn fwr_until(w : World, max_ms : Int, pred : () -> Bool) -> Bool {
@@ -134,8 +130,9 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
               if colon > 0 && (line.slice(0, colon).trim() == "Sec-WebSocket-Key" || line.slice(0, colon).trim() == "sec-websocket-key") { key = line.slice(colon + 1, line.length()).trim() }
             }
             let sha = match base_codec::hex_decode(crypto::sha1_hex((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())) { Some(b) => b; None => { tcp_close(w, cfd); return } }
-            let _ = tcp_write(w, cfd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base_codec::base64_encode(sha) + "\r\n\r\n")
+            // The worker can ask for history as soon as it reads the upgrade.
             let n = conns.fetch_add(1) + 1
+            let _ = tcp_write(w, cfd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base_codec::base64_encode(sha) + "\r\n\r\n")
             let conn = E2eWsBuf::new(cfd)
             let opened = clock_monotonic_us() / 1000L
             if n == 1 {
@@ -169,9 +166,9 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
                 Some((9, _)) => fwr_pong(w, cfd)
                 Some((2, b)) => match host_connects::feishu_frame_decode(b) {
                   Ok(f) if f.method == 1 => {
-                    let g = acks.lock()
-                    g.push(f.payload.to_string() + "|" + host_connects::feishu_frame_header(f, "message_id").unwrap_or(""))
-                    acks.unlock()
+                    acks.with_lock(fn(g) {
+                      g.push(f.payload.to_string() + "|" + host_connects::feishu_frame_header(f, "message_id").unwrap_or(""))
+                    })
                     got_ack_at = clock_monotonic_us() / 1000L
                   }
                   _ => ()
@@ -197,10 +194,14 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
             let q = target.slice(target.index_of("?") + 1, target.length())
             let mut start = ""
             for kv in q.split("&") { if kv.starts_with("start_time=") { start = kv.slice(11, kv.length()) } }
-            let g = starts.lock()
-            g.push(start)
-            starts.unlock()
-            let items = [fwr_item("om_old", FWR_T0 - 10000L, "old"), fwr_item("om_parts", FWR_T0, "hi"), fwr_item("om_missed1", FWR_T0 + 1000L, "one"), fwr_item("om_missed2", FWR_T0 + 2000L, "two")]
+            starts.with_lock(fn(g) { g.push(start) })
+            let items = [fwr_item("om_old", FWR_T0 - 10000L, "old"), fwr_item("om_parts", FWR_T0, "hi")]
+            // These messages arrive between connections two and three. The second connection can
+            // already ask for history while the worker takes om_parts.
+            if conns.load() >= 3 {
+              items.push(fwr_item("om_missed1", FWR_T0 + 1000L, "one"))
+              items.push(fwr_item("om_missed2", FWR_T0 + 2000L, "two"))
+            }
             w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"has_more\":false,\"items\":[" + items.join(",") + "]}}")
           } else if target.starts_with("/open-apis/contact/v3/users/") {
             w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"user\":{\"name\":\"Ada\"}}}")
@@ -233,9 +234,7 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
                       seen_after_refusal.store((fwr_seen_now(data) - FWR_T0 + 1L).to_int())
                     })
                   }
-                  let g = heard.lock()
-                  g.push(ev.message_ts + (if take { "" } else { "!" }))
-                  heard.unlock()
+                  heard.with_lock(fn(g) { g.push(ev.message_ts + (if take { "" } else { "!" })) })
                   match ev.ack { Some(ch) => { let _ = ch.send(take) }; None => () }
                 }
                 Ok(None) => break
@@ -243,10 +242,10 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
               }
             }
           })
-          let c = cfgs[0]
           let hh = h.clone()
           spawn(s2, fn() -> Unit {
-            host_connects::run_feishu_worker(w, data, move c, move hh, inbound, on_change, stop, ping_ms=FWR_PING_MS, stale_ms=FWR_STALE_MS)
+            let c = host_connects::read_connects_config_path(data)[0]
+            host_connects::run_feishu_worker(w, data, c, move hh, inbound, on_change, stop, ping_ms=FWR_PING_MS, stale_ms=FWR_STALE_MS)
           })
           spawn(s2, fn() -> Unit { while !host_runtime::cancelled(stop) { let _ = on_change.recv_timeout(50L) } })
           let reached = fwr_until(w, 15000, fn() -> Bool { conns.load() >= 4 && fwr_seen_now(data) == FWR_T0 + 2000L })
@@ -265,7 +264,8 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
             let st = fwr_snapshot(starts)
             // (read from the position kept: om_parts' own, or just before it for a run begun while it was held)
             let ok_start = fn(x : String) -> Bool { x == (FWR_T0 / 1000L).to_string() || x == ((FWR_T0 - 1L) / 1000L).to_string() }
-            let mut starts_ok = st.length() >= 2
+            // The fourth connection must read the same page that the third could not finish.
+            let mut starts_ok = st.length() >= 2 && st[st.length() - 1] == st[st.length() - 2]
             for x in st { if !ok_start(x) { starts_ok = false } }
             if !starts_ok { return Err("read again from the position kept, got start_time " + st.join(",")) }
             // after the refusal: below the refused message, never past it

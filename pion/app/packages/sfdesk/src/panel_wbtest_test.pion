@@ -150,7 +150,7 @@ test "jobs tab and popover state (picked, output, open) is isolated per chat win
 }
 
 ///|
-test "Comma look side_panel_node paints its full-height 1px left divider above an opaque side-chat body in light and dark themes" {
+test "Comma look side_panel_node paints its full-height hairline left divider above an opaque side-chat body in light and dark themes" {
   for dark in [false, true] {
     sfbase::reset()
     reset()
@@ -181,13 +181,13 @@ test "Comma look side_panel_node paints its full-height 1px left divider above a
       let mut divider_x = 0.0
       for i, rect in rects {
         let (rx, ry, rw, rh, color) = rect
-        if rx > 600.0 && ry <= 0.5 && (rw - 1.0).abs() < 0.01 && rh >= 799.0 && color == line_ink {
+        if rx > 600.0 && ry <= 0.5 && (rw - sf::comma_surface_edge_w).abs() < 0.01 && rh >= 799.0 && color == line_ink {
           divider_idx = i
           divider_x = rx
         }
       }
       if divider_idx < 0 {
-        fail = "dark=\{dark}: missing full-height 1px Comma divider in side_panel_node"
+        fail = "dark=\{dark}: missing full-height hairline Comma divider in side_panel_node"
       } else {
         for i in (divider_idx + 1)..<rects.length() {
           let (rx, ry, rw, rh, color) = rects[i]

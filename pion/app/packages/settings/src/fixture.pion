@@ -17,6 +17,8 @@ struct SettingsFixture {
   names : collections::OrderedMap[String, String]
   restored : collections::OrderedMap[String, Bool]
   mut version : Int
+  /// Whether the active `fx_archive` fixture offers project/tag filter candidates (read by `archive.filters`).
+  mut archive_offers : Bool
   marks : collections::OrderedMap[String, String]
   mut auto : Bool
   mut congestion : String
@@ -106,6 +108,9 @@ struct SettingsFixture {
   mut lock_doing_ws : String
   mut pair_ended : String
   mut pair_flow : String
+  mut station_pair : String
+  mut station_pair_case : String
+  mut station_pair_first : String
   mut pair_typed : Int
   mut key_ask : Bool
   mut key_ask_ended : String
@@ -230,13 +235,22 @@ fn fx_workspace_vault_row() -> codec::Json {
 struct FixtureOpen {
   mut sheet : String
   mut desk : String
+  mut on_sheet : (Core, Here) -> Unit
+  mut on_reset : () -> Unit
+  mut git_identities_ready : Bool
+}
+
+///|
+/// Wires `fixture_reset` into `settings::reset` for tests and fixture tools so production builds can DCE it.
+pub fn register_fixture_reset() -> Unit {
+  fixture_open.on_reset = fixture_reset
 }
 
 ///|
 // moved to 00_init_order.pion: fixture_open
 
 ///|
-/// The new connect's step its fixture shows (MBUI_FIXTURE=settings-new-connect: team; -platform, -scan: Feishu's).
+/// The new connect's step its fixture shows (STILLFAIL_FIXTURE=settings-new-connect: team; -platform, -scan: Feishu's).
 // moved to 00_init_order.pion: fx_connect_step
 
 ///|
@@ -314,7 +328,7 @@ fn fx_colab_first_machine() -> codec::Json {
 // moved to 00_init_order.pion: fx_long_name
 
 ///|
-/// 连接 (MBUI_FIXTURE=settings-connects): a Slack app made and not connected yet over the connects, one connect with its
+/// 连接 (STILLFAIL_FIXTURE=settings-connects): a Slack app made and not connected yet over the connects, one connect with its
 /// own picture and one with its platform's mark.
 // moved to 00_init_order.pion: fx_connects_waiting
 
@@ -364,6 +378,11 @@ fn fx_colab_first_machine() -> codec::Json {
 ///|
 /// The model the Comma connect's Workers run on of their own, "" while they follow the connect's (its `connect-worker:`
 /// pick, sffixture's).
+pub fn fixture_pick_draft(of : String) -> Option[codec::Json] { fx_pick_drafts.get(of) }
+pub fn fixture_tier_model(of : String, fallback : String) -> String {
+  match field(fx_tier_picks.get(of), "model") { Some(codec::Json::String(id)) => id; _ => fallback }
+}
+
 pub fn fixture_worker_model() -> String {
   fx_worker_model.v
 }
@@ -399,7 +418,16 @@ pub fn fixture_runs_none(model : String) -> Unit {
 // moved to 00_init_order.pion: fx_agy_file_input
 
 ///|
+fn ensure_fx_git_identities() -> Unit {
+  if !fixture_open.git_identities_ready {
+    fixture_open.git_identities_ready = true
+    fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
+    fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  }
+}
+
 fn fx_git_identity_json(ws : String) -> codec::Json {
+  ensure_fx_git_identities()
   let pair = collections::ordered_map_get_mapkey(fx_git_identities, ws).unwrap_or(("", ""))
   obj([("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))])
 }
@@ -414,16 +442,20 @@ fn fixture_reset() -> Unit {
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
   fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  fixture_open.git_identities_ready = true
   fx_git_outdated.v = []
   fx_git_error.v = ""
   fx_agy_file_input.clear()
   fx.names.clear()
+  fx.archive_offers = true
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   fx_hub_bind.v = None
   fx_hub_revision.v = 3.0
   fx_hub_new.v = ""
   fx_worker_model.v = ""
+  fx_pick_drafts.clear()
+  fx_tier_picks.clear()
   fx_auto_run.v = ""
   fx_visibility.v = ""
   fx_runs_none.v = false
@@ -439,6 +471,8 @@ fn fixture_reset() -> Unit {
   fx_memory_made.clear()
   fx_memory_gone.clear()
   fx_station_many_profiles.v = false
+  fx_station_console_only.v = false
+  fx_station_console_tiers.v = false
   fx_station_update_failed.v = false
   fx_station_updated.v = false
   fx_maple_updating.v = false
@@ -541,6 +575,9 @@ fn fixture_reset() -> Unit {
   fx.lock_doing_ws = ""
   fx.pair_ended = ""
   fx.pair_flow = ""
+  fx.station_pair = ""
+  fx.station_pair_case = ""
+  fx.station_pair_first = ""
   fx.pair_typed = 0
   fx.key_ask = false
   fx.key_ask_ended = ""
@@ -594,12 +631,13 @@ fn fixture_reset() -> Unit {
   fx_pool_roles.v = false
   fx_key_order.v = ["ds", "vertex", "or"]
   fx_google_direct.v = false
-  fx_google_fast_reset.v = false
   fx_google_ultra.v = false
   fx_api_credits.v = false
   fx_claude_max.v = false
   fx_colab_profiles.v = false
   fx_acp_profile.v = false
+  fx_mistral_profiles.v = false
+  fx_mistral_login.v = false
   fx_colab_login.v = false
   fx_colab_chat.v = false
   fx_long_name.v = false
@@ -666,7 +704,7 @@ fn fx_mine_request(r : codec::Json) -> codec::Json {
 }
 
 ///|
-/// The Telegram pairing step's code used (MBUI_FIXTURE=settings-new-connect-telegram-pair-paired): the station lets it
+/// The Telegram pairing step's code used (STILLFAIL_FIXTURE=settings-new-connect-telegram-pair-paired): the station lets it
 /// go and tells of the account that paired, told to what follows its topics.
 pub fn fixture_telegram_paired() -> Unit {
   fx_telegram_paired.v = true
@@ -777,6 +815,47 @@ fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
     _ => ()
   }
   v
+}
+
+///|
+/// `joinable`'s fields with the code a station is being added by (`station.pair`), as fixture_station_pair has it.
+fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
+  if fx.station_pair != "" {
+    let stage = fx.station_pair
+    let out = [("stage", str(stage)), ("tasks", codec::Json::False)]
+    if stage == "waiting" || stage == "arrived" {
+      out.push(("code", str("K7M-4X2")))
+      out.push(("install", str("curl https://still.fail/i | sh -s K7M-4X2")))
+      out.push(("installWindows", str("$c='K7M-4X2'; irm https://still.fail/ps | iex")))
+      out.push(("installDocker", str("docker run -d --restart unless-stopped -h docker -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://app.still.fail ghcr.io/afk-surf/stillfail-station K7M-4X2")))
+    }
+    if stage != "waiting" && stage != "over" && stage != "making" {
+      out.push(("host", str("studio")))
+      out.push(("os", str(if fx.station_pair_case == "windows" { "Windows 11 Pro" } else if fx.station_pair_case == "linux" { "Debian GNU/Linux 13 (trixie)" } else if stage == "arrived" { "macOS" } else { "macOS 26.1" })))
+      if stage != "arrived" {
+        out.push(("about", str(if fx.station_pair_case == "linux" { "Intel(R) Xeon(R) Platinum 8581C CPU @ 2.30GHz, 256 GB" } else { "Apple M4 Pro, 48 GB" })))
+        out.push(("user", str("lin")))
+      }
+      out.push(("name", str("studio")))
+    }
+    if stage == "joined" { out.push(("station", str("st3"))) }
+    if stage == "failed" { out.push(("error", str("「studio」没能加入。原因显示在那台机器的终端里；处理后换一个新的配对码再试"))) }
+    if fx.station_pair_case == "wrong" { out.push(("wrong", codec::Json::True)) }
+    if fx.station_pair_case == "unsigned" { out.push(("unsigned", codec::Json::True)) }
+    fields.push(("pairing", obj(out)))
+  }
+  obj(fields)
+}
+
+///|
+/// The code a station is being added by gone on to `stage` (waiting, arrived, asking, joining, joined, over, failed; ""
+/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows). Joined,
+/// the machine is the workspace's third station.
+pub fn fixture_station_pair(stage : String, case? : String) -> Unit {
+  fx.station_pair = stage
+  fx.station_pair_case = case.unwrap_or("")
+  if stage == "joined" { fx.motion = 1 }
+  fx_changed()
 }
 
 ///|
@@ -982,7 +1061,7 @@ pub fn fixture_pair_answer() -> Result[codec::Json, codec::Json] {
 // moved to 00_init_order.pion: fixture_pair_retry
 
 ///|
-/// The bot being made by scanning (MBUI_FIXTURE=settings-new-connect-scan) made: the wizard done on its own, the
+/// The bot being made by scanning (STILLFAIL_FIXTURE=settings-new-connect-scan) made: the wizard done on its own, the
 /// connect added (`k1`), told to what follows its topics.
 pub fn fixture_scanned() -> Unit {
   fx_connect_step.v = "feishuScanned"
@@ -1056,7 +1135,7 @@ fn fx_remote_tabs(station : String) -> Array[codec::Json] {
 }
 
 ///|
-/// The workspace's stations as MCP 服务 is shown them (MBUI_FIXTURE=settings-mcp[-<case>]): eight, Willow and Oak up and
+/// The workspace's stations as MCP 服务 is shown them (STILLFAIL_FIXTURE=settings-mcp[-<case>]): eight, Willow and Oak up and
 /// hosting servers of every state (running, failing, stopped, connecting; shared and not), five up hosting none, Ash
 /// away. `-shared`: every server shared; `-empty`: none hosted anywhere (Ash away still); `-away`: every station away,
 /// none of their servers known; `-reading`: Pine up and not read yet beside Willow's and Oak's; `-willowaway`: Willow
@@ -1126,8 +1205,9 @@ fn fx_mcp_stations(mode : String) -> Array[codec::Json] {
 }
 
 ///|
-/// The page a fixture's mode opens (MBUI_FIXTURE=settings-<page>[-dark]), by the name route_of takes.
+/// The page a fixture's mode opens (STILLFAIL_FIXTURE=settings-<page>[-dark]), by the name route_of takes.
 pub fn fixture_page(mode : String) -> String {
+  fixture_open.on_reset = fixture_reset
   let m = if mode.ends_with("-dark") {
     utf16::substr(mode, start=0, end=utf16::len(mode) - 5)
   } else {
@@ -1140,6 +1220,7 @@ pub fn fixture_page(mode : String) -> String {
   // a sheet up over the page (fixture_open)
   let up = fn(sheet : String, _list : String, _block : Int) {
     fixture_open.sheet = sheet
+    fixture_open.on_sheet = fixture_sheet
   }
   // 共享调试 as it stands with the phone (fx_adb_share), its host's word on the phone said already (settings-adb-desk: a
   // computer's host, no adb of its own)
@@ -1158,6 +1239,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-chats-long" => up("", "settings/adb/", 4)
     "settings-station-mark" => up("mark", "", 0)
     "settings-station-many-profiles" => fx_station_many_profiles.v = true
+    "settings-station-console-only" | "settings-profiles-station-console-only" => fx_station_console_only.v = true
+    "settings-stations-console-only" | "place-stations-console-only" | "place-stations-overview-console-only" | "settings-station-console-machine" => {
+      fx_station_console_tiers.v = true
+      fx.retire_others = 2
+    }
     "settings-station-gpu" => fx.gpus = true
     "settings-stations-low" => fx.low_meters = true
     // (Willow on Linux, its GPUs', Maple a Mac, Cedar on Windows: their systems apart)
@@ -1228,11 +1314,21 @@ pub fn fixture_page(mode : String) -> String {
       fx.copies = Some(fixture_copies_config())
       fx.mba_online = true
     }
-    "settings-backup-station" | "settings-backup-s3-form" => {
+    "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" => {
       fx.copies = Some(fixture_copies_config())
-      if m == "settings-backup-s3-form" {
+      if m == "settings-backup-s3-form-partial" {
+        fixture_open.desk = "copies-s3-form-partial"
+      } else if m == "settings-backup-s3-form" {
         fixture_open.desk = "copies-s3-form"
       }
+    }
+    "settings-backup-station-light" => {
+      let copies = fixture_copies_maple()
+      let elm = obj([("station", str("st5")), ("name", str("Elm")), ("online", codec::Json::True), ("acceptOthers", codec::Json::True)])
+      let backup = set_field(field(Some(copies), "backup").unwrap_or(obj([])), "peers", codec::Json::Array([elm]))
+      let keeper = obj([("station", str("st5")), ("name", str("Elm")), ("path", str("relay")), ("tier", str("chat")), ("level", str("ok")), ("line", str("中继保底轻量聊天备份，5 分钟前已备份到最新"))])
+      let light = set_field(set_field(copies, "line", str("聊天已轻量备份到 Elm（5 分钟前）")), "lightOnly", codec::Json::True)
+      fx.copies = Some(set_field(set_field(light, "keepers", codec::Json::Array([keeper])), "backup", backup))
     }
     "settings-backup-compact" => {
       let copies = fixture_copies_config()
@@ -1328,6 +1424,12 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/station/ws1/st1", 0)
     }
     "settings-stations-add" => up("add", "", 0)
+    "settings-stations-add-ways" => up("add-ways", "", 0)
+    // (添加 station as the code goes on: a machine installing, asking, joined; the code over, or another typed)
+    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" => {
+      fx.station_pair_first = m.slice(22, m.length())
+      up("add", "", 0)
+    }
     // a station its workspace's safe mode does not name, which the viewer could protect: 保护 on its page and its card
     // a station its workspace's safe mode does not name, which the viewer could protect: 保护 on its page and its card
     "settings-station-unprotected" | "settings-stations-unprotected" => fx_unprotected.v = true
@@ -1371,7 +1473,8 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-stations-existing" => up("add-existing", "", 0)
     "settings-stations-command" => up("add-command", "", 0)
-    "settings-first-station" => fx.none = true
+    // (-hub: none yet but the workspace's Monoid Hub: the places' own ways to the first station, no page across them)
+    "settings-first-station" | "settings-first-station-hub" | "place-first-station-home" | "place-first-station-profiles" | "place-first-station-connects" | "place-first-station-hub-profiles" => fx.none = true
     "settings-profile-lower" => up("", "settings/profile/ws1/st1/cc", 2)
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
@@ -1491,10 +1594,6 @@ pub fn fixture_page(mode : String) -> String {
       fx_google_profiles.v = true
       fx_google_direct.v = true
     }
-    "settings-profile-google-fast-reset" => {
-      fx_google_profiles.v = true
-      fx_google_fast_reset.v = true
-    }
     // (the person's Google account on Ultra 20x: its page's Gemini API credits, $100 a month)
     "settings-profile-ultra" => {
       fx_google_profiles.v = true
@@ -1509,6 +1608,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-codex-pro" => fx_api_credits.v = true
     "settings-profiles-colab" | "settings-profile-colab" | "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" | "chat-colab-gpu-crowded" => fx_colab_profiles.v = true
     "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
+    "settings-profiles-mistral" | "settings-profile-mistral-unshareable" => fx_mistral_profiles.v = true
+    "settings-new-profile-mistral-login" => fx_mistral_login.v = true
     "settings-profile-colab-chat" => {
       fx_colab_profiles.v = true
       fx_colab_chat.v = true
@@ -1754,7 +1855,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-add-people" => up("add-people", "", 0)
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
-    "settings-provision-keys" => fixture_open.desk = "provision-keys"
+    // Monoid Garden's panel: unbound, pending verification code, and connected (sfpages workspace_garden.pion)
+    "settings-garden" | "settings-garden-bound" => fixture_open.desk = "garden"
+    "settings-garden-pending" => fixture_open.desk = "garden-pending"
+    // (and a workspace the console made letting platform operators make its keys)
+    "settings-provision-keys" | "settings-provision-keys-operator" => fixture_open.desk = "provision-keys"
     "settings-serverless-new" => fixture_open.desk = "serverless-new"
     "settings-serverless-remove-only" => fixture_open.desk = "serverless-remove-only"
     "settings-workspace-mark" => up("workspace-mark", "", 0)
@@ -1764,12 +1869,7 @@ pub fn fixture_page(mode : String) -> String {
     // 外观 › 字体 with 光学微调与阅读排版 expanded (src/sfpages font_setting.mbt fx_advanced_up)
     // 外观 › 字体 with 光学微调与阅读排版 expanded (src/sfpages font_setting.mbt fx_advanced_up)
     "settings-fonts-advanced" => fixture_open.desk = "fonts-advanced"
-    // the archive policy with a dialog up (src/sfpages automatic_decisions.mbt): its words, an option of the
-    // station's; its 安全 with one (security.mbt): Maple to take in, turning it off
-    // the archive policy with a dialog up (src/sfpages automatic_decisions.mbt): its words, an option of the
-    // station's; its 安全 with one (security.mbt): Maple to take in, turning it off
-    "settings-policy-text" => fixture_open.desk = "policy-text"
-    "settings-policy-option" => fixture_open.desk = "policy-option"
+    // 安全 with a dialog up (security.mbt): Maple to take in, turning it off
     "settings-security-join" => fixture_open.desk = "lock-join"
     "settings-security-off" => fixture_open.desk = "lock-off"
     "settings-security-protecting" => fx.protecting = true
@@ -1856,7 +1956,10 @@ pub fn fixture_page(mode : String) -> String {
     // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
     "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
-    "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
+    "settings-workspace-git-unset" => {
+      ensure_fx_git_identities()
+      fx_git_identities.set("ws1", ("", ""))
+    }
     _ => fx_connect_step.v = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -1874,10 +1977,10 @@ pub fn fixture_page(mode : String) -> String {
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
+    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -1888,7 +1991,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-mistral-login" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -1903,16 +2006,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-grants" => "vault-grants"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
-    "settings-decisions" => "decisions-settings"
-    "settings-completion" => "completion"
-    "settings-policy" | "settings-policy-text" | "settings-policy-option" => "policy:ws1/st1"
     "settings-bars" => "bars"
     "settings-kept" | "settings-kept-many" | "settings-kept-fill" => "kept"
     "settings-changelog" => "changelog"
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -1921,7 +2021,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-first" | "settings-security-trusted" | "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-pending-approval" | "settings-security-pending-approval-partial" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
-    "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
+    "settings-stations-folders" | "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     m if m.starts_with("settings-scheduling") => {
       fx_sched.v = if utf16::len(m) > 20 { utf16::substr(m, start=20, end=utf16::len(m)) } else { "" }
       fx_sched_on.v = fx_sched.v != "old"
@@ -1930,13 +2030,15 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks-trusted" | "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
+    "settings-station-tasks-org" => "station:ws1/cc33"
     "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-pending-approval" | "settings-pending-approval-other" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     "settings-notify" | "settings-notify-denied" | "settings-notify-rest" => "notifications"
-    "settings-station" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
-    "settings-stations-unprotected" => "stations"
+    "settings-station" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-console-only" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
+    "settings-stations-unprotected" | "settings-stations-console-only" => "stations"
+    "settings-station-console-machine" => "station:ws1/st2"
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" | "settings-memory-doc-copies" => "memory-doc:ws1/st1#发布流程"
@@ -1950,16 +2052,17 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
-    "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-google-fast-reset" | "settings-profile-ultra" => "profile:ws1/st1#gp"
+    "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-ultra" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
     "settings-profile-move-shared" => "profile:ws1/st1#cc"
     "settings-profile-copy" | "settings-profile-copy-workspaces" => "profile:ws1/st1#bx"
     "settings-profile-quota" | "settings-profile-quota-login" | "settings-profile-quota-expiry" | "settings-profile-unshareable" => "profile:ws1/st1#cx"
+    "settings-profile-mistral-unshareable" => "profile:ws1/st1#vibe-sub"
     "settings-profile-quota-kinds" => "profile:ws1/st1#cc"
     // (an account on several stations by its key, and one station's profiles from its page)
     // (an account on several stations by its key, and one station's profiles from its page)
     "settings-profile-account" => "profile-account:ws1/st1/cc"
-    "settings-profiles-station" => "profiles:ws1/st1"
+    "settings-profiles-station" | "settings-profiles-station-console-only" => "profiles:ws1/st1"
     "settings-me-reading" => "me"
     // (the account's referrals: one of three counted, at the standard plan already, on the test channel's plan, and a
     // cloud from before that refuses them, as 账号 is everywhere else)
@@ -1972,17 +2075,17 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
     "settings-profiles-states" => "profiles"
-    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
+    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-mistral" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-stations-overview-fleet" => "stations-overview"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
-    "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
+    "settings-connect-hub-hosted" | "settings-connect-hub-codex" | "settings-connect-hub-auto" | "settings-connect-hub-auto-on" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     _ if m.starts_with("settings-new-hub-connect") => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
-    "settings-jobs-queued" => "jobs"
+    "settings-jobs-unified" | "settings-jobs-queued" | "settings-jobs-dense" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
     _ if m.starts_with("settings-mcp") => "mcp"
     _ =>
@@ -2220,6 +2323,27 @@ fn fx_cc_name() -> String {
 
 ///|
 fn fx_profiles() -> Array[codec::Json] {
+  if fx_station_console_only.v {
+    let pool_share = fn(sh_id : String) {
+      obj([
+        ("id", str(sh_id)),
+        ("role", str("user")),
+        ("origin", str("pool")),
+        ("host", str("remote")),
+        ("poolName", str("Monoid Pool")),
+        ("allow", codec::Json::Null),
+        ("reachable", codec::Json::True),
+        ("pausable", codec::Json::True),
+        ("poolSettings", codec::Json::True),
+        ("poolContextMax", codec::Json::Number(250500.0, Option::None)),
+        ("poolSessionMax", codec::Json::Number(3.0, Option::None)),
+      ])
+    }
+    return [
+      fx_profile("cc", "lin@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", fx_cc_with([("email", str("lin@example.com")), ("enabled", codec::Json::True), ("serves", codec::Json::True), ("share", pool_share("sh-pool-1")), ("contextDefault", codec::Json::Number(250500.0, Option::None)), ("maxConcurrentSessions", codec::Json::Number(3.0, Option::None))])),
+      fx_profile("cx", "lin@example.com", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", collections::arr_concat(fx_cx_more(), [("email", str("lin@example.com")), ("enabled", codec::Json::True), ("serves", codec::Json::True), ("share", pool_share("sh-pool-2"))])),
+    ]
+  }
   let profiles = ({ let at = []; at.push(fx_profile("cc", fx_cc_name(), "subscription", if fx.cc_enabled { fx_cc_tone() } else { "neutral" }, if fx.cc_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", fx_cc_with([("enabled", (if fx.cc_enabled { codec::Json::True } else { codec::Json::False })), ("share", obj(({ let out : Array[(String, codec::Json)] = []; out.push(("id", str("sh1"))); out.push(("role", str("host"))); out.push(("host", str("st1"))); out.push(("users", codec::Json::Array([codec::Json::String("st2")]))); let src : Array[(String, codec::Json)] = fx_cc_follows(); for x in src { out.push(x) }; out }))), ("fast", codec::Json::False), ("backgroundOnMessage", codec::Json::True), ("claudeArtifacts", (if fx.cc_claude_artifacts { codec::Json::True } else { codec::Json::False })), ("maxConcurrentSessions", fx.cc_max_sessions), ("contextDefault", codec::Json::Number(0.0, Option::None)), ("newAccountProtection", (if fx.cc_protection { codec::Json::True } else { codec::Json::False })), ("workspaces", codec::Json::Array([codec::Json::String("ws2")])), ("loginCommand", str("claude setup-token")), ("login", match fx.login {
     "" => codec::Json::Null
     "failed" =>
@@ -2252,7 +2376,7 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("agyFastReset", (if (g.0 == "gp" && fx_google_fast_reset.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
     }
   }
   if fx_colab_profiles.v {
@@ -2261,6 +2385,10 @@ fn fx_profiles() -> Array[codec::Json] {
   }
   if fx_acp_profile.v {
     profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
+  }
+  if fx_mistral_profiles.v {
+    // (its Vibe Code budget as the station reads it: vibe-quota.ts)
+    profiles.push(fx_profile("vibe-sub", "lin@mistral.example", "subscription", "green", "可用", "mistral", "Mistral 订阅", [("runtime", str("vibe")), ("runtimes", codec::Json::Array([str("vibe")])), ("email", str("lin@mistral.example")), ("planText", str("Pro")), ("signInProvider", str("Mistral")), ("signInKind", str("mistral")), ("usesText", str("Mistral Vibe")), ("models", codec::Json::Array([str("mistral-large-4-0")])), ("available", codec::Json::Array([str("mistral-large-4-0")])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("mistral-large-4-0")), ("share", codec::Json::Null), ("shareable", codec::Json::True), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@mistral.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([obj([("label", str("每月")), ("kind", str("monthly")), ("usedPercent", codec::Json::Number(0.0, Option::None)), ("mark", str("M")), ("left", codec::Json::Number(100.0, Option::None)), ("level", str("ok")), ("refills", str("1 月 18 日恢复"))])])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("$299.79 / $300"))])), ("plan", str("Pro")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("1 分钟前"))]))]))]))
   }
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
@@ -2754,7 +2882,7 @@ fn fx_connect(id : String, name : String, presence : String, status : String, mo
 }
 
 ///|
-/// Connect k1 as one of another kind (MBUI_FIXTURE=settings-connect-comma, -feishu, -group): Comma's, reached in Comma
+/// Connect k1 as one of another kind (STILLFAIL_FIXTURE=settings-connect-comma, -feishu, -group): Comma's, reached in Comma
 /// and running a session a Task; Feishu's, its app on 飞书; Group's, a member of an IM server. No Slack workspace
 /// either, so no team.
 fn fx_connect_as(kind : String) -> codec::Json {
@@ -2803,13 +2931,13 @@ fn fx_connect_as(kind : String) -> codec::Json {
 }
 
 ///|
-/// A new connect on Comma's path at its model (MBUI_FIXTURE=settings-new-connect-comma): step 2 of 3, a model picked.
+/// A new connect on Comma's path at its model (STILLFAIL_FIXTURE=settings-new-connect-comma): step 2 of 3, a model picked.
 fn fx_comma_flow() -> codec::Json {
   obj([("step", str("commaBind")), ("title", str("绑定模型")), ("back", str("platform")), ("number", codec::Json::Number(2.0, Option::None)), ("total", codec::Json::Number(3.0, Option::None)), ("mobile", codec::Json::True), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("comma")])), ("platform", str("comma")), ("comma", obj([("line", str("")), ("ready", codec::Json::False), ("error", codec::Json::Null)])), ("mode", str("multi-session")), ("requireMention", codec::Json::True), ("threads", codec::Json::False), ("modeWords", fx_mode_words(false)), ("noProfile", codec::Json::False), ("canCreate", codec::Json::True), ("pick", fx_session_pick())])
 }
 
 ///|
-/// A new group connect (MBUI_FIXTURE=settings-new-connect-platform-group, settings-new-connect-group): Group picked
+/// A new group connect (STILLFAIL_FIXTURE=settings-new-connect-platform-group, settings-new-connect-group): Group picked
 /// among the platforms; its model and way; its server, step 3 of 3, as typed (settings-new-connect-group: filled in as
 /// someone pasted it); added.
 fn fx_group_flow(step : String, mode : String) -> codec::Json {
@@ -2825,7 +2953,7 @@ fn fx_group_flow(step : String, mode : String) -> codec::Json {
 }
 
 ///|
-/// A new Telegram connect (MBUI_FIXTURE=settings-new-connect-platform-telegram, -telegram, -telegram-pair): Telegram
+/// A new Telegram connect (STILLFAIL_FIXTURE=settings-new-connect-platform-telegram, -telegram, -telegram-pair): Telegram
 /// offered among the platforms; its bot's token checked; the pairing code under way with one account paired
 /// (-telegram-pair-expired: its time already gone; -telegram-pair-paired: its code used at 0.5 s).
 fn fx_telegram_flow(step : String) -> codec::Json {
@@ -2985,6 +3113,8 @@ fn fx_station(address : String) -> codec::Json {
     })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("counts", obj([("running", codec::Json::Number(2.0, Option::None))]))); joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
+      } else if fx_mistral_login.v {
+        codec::Json::Array([obj([("id", str("login-new")), ("runtime", str("vibe")), ("job", obj([("profile", str("login-new")), ("runtime", str("vibe")), ("state", str("needs_approval")), ("url", str("https://console.mistral.ai/device?user_code=VIBE-4829")), ("userCode", str("VIBE-4829")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))])])
       } else if fx_google_login.v != "" {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", str("agy")), ("job", fx_google_job(fx_google_login.v)), ("created", if fx_google_login.v == "done" { str("gw") } else { codec::Json::Null })])])
       } else if fx.new_login && fx_new_login_done.v {
@@ -3014,8 +3144,8 @@ fn fx_station(address : String) -> codec::Json {
     } else {
       collections::arr_concat([("earlier", codec::Json::Array([str("0.1.1280"), str("0.1.1276"), str("0.1.1262")]))], (if fx_station_back.v == "settings-station-back-held" { [("autoAfter", str("0.1.1300"))] } else { [] }))
 
-    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", codec::Json::True), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("uninstallable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", codec::Json::False), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("未安装")), ("tipText", str(""))])]))); joined.push(("permissions", obj([("grants", codec::Json::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", codec::Json::True), ("asking", codec::Json::False)]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", codec::Json::False), ("asking", codec::Json::False)]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", codec::Json::False), ("asking", codec::Json::True)])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", codec::Json::True)]))); joined.push(("agentEnv", codec::Json::Array([obj([("key", str("HTTPS_PROXY")), ("secret", codec::Json::False), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", codec::Json::False), ("value", str("localhost,.internal"))])]))); joined.push(("mcpServers", codec::Json::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", str("npx")), ("args", codec::Json::Array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", codec::Json::Number(12.0, Option::None)), ("tools", codec::Json::Array([str("create_issue"), str("search_code")])), ("error", codec::Json::Null)]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", codec::Json::False), ("shared", codec::Json::False), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::Null)])]))); joined.push(("search", obj([("files", str("spotlight")), ("personal", codec::Json::False)]))); joined.push(("context", obj([("afreshWhenCold", (if fx.afresh { codec::Json::True } else { codec::Json::False })), ("afreshAbove", codec::Json::Number(fx.afresh_above, Option::None)), ("agyColdAfterHour", (if fx.agy_hour { codec::Json::True } else { codec::Json::False })), ("afreshAfterCompactions", codec::Json::Number(fx.afresh_after_compactions.to_double(), Option::None))]))); joined.push(("diagnostics", obj([("logs", (if fx.logs { codec::Json::True } else { codec::Json::False }))]))); joined.push(("autoChats", obj([("enabled", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]))); joined.push(("network", obj([("congestion", str(fx.congestion))]))); joined.push(("elevation", fx.elevation.unwrap_or(codec::Json::Null))); joined.push(("screenService", fx.screen_service.unwrap_or(codec::Json::Null))); joined.push(("copies", fx.copies.unwrap_or(codec::Json::Null))); joined.push(("move", fx_move_offer())); joined.push(("features", fx_station_features())); joined.push(("sharing", codec::Json::True)); joined.push(("shareAllowAuto", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx.profile_disabled_models { [("profileDisabledModels", codec::Json::True)] } else { [] }; for x in src { joined.push(x) }; let given : Array[(String, codec::Json)] = if fx.profile_withheld { [("profileWithheld", codec::Json::True)] } else { [] }; for item in given { joined.push(item) }; let src2 : Array[(String, codec::Json)] = if fx.claude_token { [("claudeTokenSignIn", codec::Json::True)] } else { [] }; for x2 in src2 { joined.push(x2) }; joined.push(("machineLogins", codec::Json::Array(fx_machine_logins()))); joined.push(("archiving", // (the core's words and choices)
-      obj([("days", codec::Json::Number(1.0, Option::None)), ("slackDays", codec::Json::Number(3.0, Option::None)), ("reviewed", codec::Json::False), ("canEdit", codec::Json::True), ("mode", str("idle")), ("summaryText", str("空闲就归档 · 1 天 · Slack：3 天")), ("daysOffered", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("slackDaysOffered", codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("daysOfferedText", codec::Json::Array([str("1 天"), str("3 天"), str("7 天"), str("30 天")])), ("slackDaysOfferedText", codec::Json::Array([str("不归档"), str("3 天"), str("7 天"), str("30 天")])), ("reviewOn", codec::Json::True), ("reviewText", str("已开启 · GPT-6 mini")), ("stalled", codec::Json::False), ("lineText", str("空闲就归档 · 1 天 · Slack：3 天")), ("modes", codec::Json::Array([obj([("mode", str("off")), ("label", str("不自动归档")), ("days", codec::Json::Number(0.0, Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)]), obj([("mode", str("idle")), ("label", str("空闲就归档")), ("days", codec::Json::Number(1.0, Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)]), obj([("mode", str("reviewed")), ("label", str("按模型判断")), ("days", codec::Json::Number(1.0, Option::None)), ("reviewed", codec::Json::True), ("allowed", codec::Json::True)])])), ("modeNote", str("空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。"))]))); joined.push(("automaticDecisions", obj([("canEdit", codec::Json::True), ("canReview", codec::Json::True), ("settings", obj([("completion", obj([("enabled", codec::Json::True)]))])), ("models", codec::Json::Array([obj([("id", str("gpt-6-mini")), ("name", str("GPT-6 mini")), ("profiles", codec::Json::Array([codec::Json::String("cx")]))])])), ("recent", codec::Json::Array([])), ("policy", obj([("text", str("做完、没有待办的对话归档；还在等人回复或有后续计划的留下。")), ("options", codec::Json::Array([obj([("id", str("o1")), ("name", str("已完成")), ("rubric", str("任务做完，没有后续")), ("archive", codec::Json::True), ("count", codec::Json::Number(12.0, Option::None)), ("chats", codec::Json::Array([obj([("session", str("s-c3")), ("title", str("夜里的构建又失败了"))])]))]), obj([("id", str("o2")), ("name", str("被放弃")), ("rubric", str("明确不再继续")), ("archive", codec::Json::True), ("count", codec::Json::Number(3.0, Option::None)), ("chats", codec::Json::Array([]))]), obj([("id", str("o3")), ("name", str("等回复")), ("rubric", str("在等某人的答复")), ("archive", codec::Json::False), ("count", codec::Json::Number(5.0, Option::None)), ("chats", codec::Json::Array([]))])])), ("days", codec::Json::Number(7.0, Option::None)), ("checked", codec::Json::Number(20.0, Option::None)), ("failed", codec::Json::Number(0.0, Option::None)), ("edited", codec::Json::False), ("summaryText", str("近 7 天检查了 20 个对话")), ("changeText", str("上次修改 3 天前"))]))]))); joined })))); out.push(("betaOffered", codec::Json::True)); let src3 : Array[(String, codec::Json)] = if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] }; for x3 in src3 { out.push(x3) }; out }))
+    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", codec::Json::True), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("uninstallable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", codec::Json::False), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("未安装")), ("tipText", str(""))])]))); joined.push(("permissions", obj([("grants", codec::Json::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", codec::Json::True), ("asking", codec::Json::False)]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", codec::Json::False), ("asking", codec::Json::False)]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", codec::Json::False), ("asking", codec::Json::True)])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", codec::Json::True)]))); joined.push(("agentEnv", codec::Json::Array([obj([("key", str("HTTPS_PROXY")), ("secret", codec::Json::False), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", codec::Json::False), ("value", str("localhost,.internal"))])]))); joined.push(("mcpServers", codec::Json::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", str("npx")), ("args", codec::Json::Array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", codec::Json::Number(12.0, Option::None)), ("tools", codec::Json::Array([str("create_issue"), str("search_code")])), ("error", codec::Json::Null)]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", codec::Json::False), ("shared", codec::Json::False), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::Null)])]))); joined.push(("search", obj([("files", str("spotlight")), ("personal", codec::Json::False)]))); joined.push(("context", obj([("afreshWhenCold", (if fx.afresh { codec::Json::True } else { codec::Json::False })), ("afreshAbove", codec::Json::Number(fx.afresh_above, Option::None)), ("agyColdAfterHour", (if fx.agy_hour { codec::Json::True } else { codec::Json::False })), ("afreshAfterCompactions", codec::Json::Number(fx.afresh_after_compactions.to_double(), Option::None))]))); joined.push(("diagnostics", obj([("logs", (if fx.logs { codec::Json::True } else { codec::Json::False }))]))); joined.push(("autoChats", obj([("enabled", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]))); joined.push(("network", obj([("congestion", str(fx.congestion))]))); joined.push(("elevation", fx.elevation.unwrap_or(codec::Json::Null))); joined.push(("screenService", fx.screen_service.unwrap_or(codec::Json::Null))); joined.push(("copies", fx.copies.unwrap_or(codec::Json::Null))); joined.push(("move", fx_move_offer())); joined.push(("features", fx_station_features())); joined.push(("sharing", codec::Json::True)); joined.push(("shareAllowAuto", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx.profile_disabled_models { [("profileDisabledModels", codec::Json::True)] } else { [] }; for x in src { joined.push(x) }; let given : Array[(String, codec::Json)] = if fx.profile_withheld { [("profileWithheld", codec::Json::True)] } else { [] }; for item in given { joined.push(item) }; let src2 : Array[(String, codec::Json)] = if fx.claude_token { [("claudeTokenSignIn", codec::Json::True)] } else { [] }; for x2 in src2 { joined.push(x2) }; if fx_station_console_only.v { joined.push(("profileMode", str("console_only"))); joined.push(("consoleManaged", codec::Json::True)) }; joined.push(("machineLogins", codec::Json::Array(if fx_station_console_only.v { [] } else { fx_machine_logins() }))); joined.push(("archiving", // (the core's words and choices)
+      obj([("days", codec::Json::Number(1.0, Option::None)), ("slackDays", codec::Json::Number(3.0, Option::None)), ("canEdit", codec::Json::True), ("mode", str("idle")), ("summaryText", str("空闲就归档 · 1 天 · Slack：3 天")), ("daysOffered", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("slackDaysOffered", codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("daysOfferedText", codec::Json::Array([str("1 天"), str("3 天"), str("7 天"), str("30 天")])), ("slackDaysOfferedText", codec::Json::Array([str("不归档"), str("3 天"), str("7 天"), str("30 天")])), ("lineText", str("空闲就归档 · 1 天 · Slack：3 天")), ("modes", codec::Json::Array([obj([("mode", str("off")), ("label", str("不自动归档")), ("days", codec::Json::Number(0.0, Option::None))]), obj([("mode", str("idle")), ("label", str("空闲就归档")), ("days", codec::Json::Number(1.0, Option::None))])])), ("modeNote", str("空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。"))]))); joined })))); out.push(("betaOffered", codec::Json::True)); let src3 : Array[(String, codec::Json)] = if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] }; for x3 in src3 { out.push(x3) }; if fx_station_console_only.v { out.push(("profileMode", str("console_only"))); out.push(("consoleManaged", codec::Json::True)) }; out }))
 
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
@@ -3030,19 +3160,25 @@ fn fx_station(address : String) -> codec::Json {
       obj(({ let o : Array[(String, codec::Json)] = [("connects", codec::Json::Array([])), ("profiles", codec::Json::Array(profile_move_fixture_maple())), ("logins", codec::Json::Array([])), ("sharing", codec::Json::True), ("shareAllowAuto", codec::Json::True), ("machineLogins", codec::Json::Array([]))]; if fx.copies is Some(_) { o.push(("copies", fixture_copies_maple())) }; o }))
     } else if up && fx.copies is Some(_) {
       obj([("copies", fixture_copies_maple())])
+    } else if fx_station_console_tiers.v && (id == "st2" || id == "st3") {
+      let o : Array[(String, codec::Json)] = [("consoleManaged", codec::Json::True)]
+      if id == "st3" { o.push(("profileMode", str("console_only"))) }
+      obj(o)
     } else {
       codec::Json::Null
-    })); out }))
+    })); if fx_station_console_tiers.v && id == "st2" { out.push(("consoleManaged", codec::Json::True)) } else if fx_station_console_tiers.v && id == "st3" { out.push(("consoleManaged", codec::Json::True)); out.push(("profileMode", str("console_only"))) }; out }))
   }
 }
 
 ///|
-fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], offers? : Bool, many? : Bool) -> codec::Json {
+fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], offers? : Bool, many? : Bool, subchats? : Bool) -> codec::Json {
   // (`offers`: what its filter offers said, as the core says it (`projects`, `unclassified`, `tags`, `moreFilters`):
   // archived-filter's; `many`, more than its 4 quick chips show, archived-filter-many's: 更多… loads the rest via
-  // `archive.filters`)
+  // `archive.filters`; `subchats`: include led sub-chats)
   let offers = offers.unwrap_or(false)
+  fx.archive_offers = offers
   let many = many.unwrap_or(false)
+  let include_subchats = subchats.unwrap_or(false)
   let offered_projects = if many { ["monoid", "farview", "invar", "pion"] } else { ["monoid"] }
   let offered_tags = if many { ["ui-review", "ios", "perf", "bug"] } else { ["ui-review", "ios"] }
   let q = match q { Some(v) => v, None => "" }
@@ -3050,10 +3186,12 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], off
   let tag = match tag { Some(v) => v, None => Option::None }
 
   let all = [
-    ("a1", "整理上个月的发票", "已经把 23 张发票按月份归好", "14:05", "今天", true),
-    ("a2", "试一下新的图标尺寸", "三种尺寸的对比图放在共享文件夹里", "11:30", "今天", true),
-    ("a3", "周会纪要", "下周一前补上第三项的负责人", "18:20", "昨天", false),
-    ("a4", "清理旧的构建缓存", "删掉了 41 GB 的旧缓存", "09:12", "星期三", true),
+    ("a1", "整理上个月的发票", "已经把 23 张发票按月份归好", "14:05", "今天", true, false),
+    ("a2", "试一下新的图标尺寸", "三种尺寸的对比图放在共享文件夹里", "11:30", "今天", true, false),
+    ("a3", "周会纪要", "下周一前补上第三项的负责人", "18:20", "昨天", false, false),
+    ("a4", "清理旧的构建缓存", "删掉了 41 GB 的旧缓存", "09:12", "星期三", true, false),
+    ("a5", "子任务：排查构建缓存体积", "缓存目录中旧产物占比 68%", "15:40", "今天", true, true),
+    ("a6", "子任务：核对多语言词条", "五套词表键值已对齐", "10:15", "昨天", true, true),
   ]
   // (each one's project and tags, as its record says them: what the page's filter is of, the core's `ArchiveOf`)
   let of = fn(id : String) -> (String, Array[String]) {
@@ -3061,20 +3199,27 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], off
       "a2" => ("monoid", ["ui-review"])
       "a4" => ("monoid", [])
       "a3" => ("", ["ios"])
+      "a5" => ("monoid", ["perf"])
+      "a6" => ("", ["ui-review"])
       _ => ("", [])
     }
   }
   let days : Array[(String, Array[codec::Json])] = []
+  let mut hidden_subchats = 0
   for a in all {
     if fx.restored.contains("s-" + a.0) {
       continue
     }
-    // (looked for: those whose title or last line has the words, as the core's archive search has them)
-    if q != "" && !a.1.contains(q) && !a.2.contains(q) {
-      continue
-    }
     let (its_project, its_tags) = of(a.0)
     if (project is Some(p) && p != its_project) || (tag is Some(t) && !its_tags.contains(t)) {
+      continue
+    }
+    if a.6 && !include_subchats {
+      hidden_subchats += 1
+      continue
+    }
+    // (looked for: those whose title or last line has the words, as the core's archive search has them)
+    if q != "" && !a.1.contains(q) && !a.2.contains(q) {
       continue
     }
     let fields : Array[(String, codec::Json)] = [("station", str("ws1/st1")), ("id", str(a.0)), ("session", str("s-" + a.0)), ("thread", codec::Json::Number(utf16::len(a.0).to_double(), Option::None)), ("title", str(a.1)), ("last", str(a.2)), ("at", codec::Json::Number(0.0, Option::None)), ("clock", str(a.3)), ("how", str("手动归档")), ("deletable", (if a.5 { codec::Json::True } else { codec::Json::False }))]
@@ -3095,11 +3240,29 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], off
       Option::None => days.push((a.4, [row]))
     }
   }
-  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null }), ("projects", if offers { codec::Json::Array(collections::arr_map(offered_projects, fn(p) { str(p) })) } else { codec::Json::Null }), ("unclassified", if offers { codec::Json::True } else { codec::Json::Null }), ("tags", if offers { codec::Json::Array(collections::arr_map(offered_tags, fn(t) { str(t) })) } else { codec::Json::Null }), ("moreFilters", if offers && many { codec::Json::True } else { codec::Json::Null })])
+  let note_val = if days.length() == 0 && !include_subchats && hidden_subchats > 0 {
+    if q != "" {
+      str("没有匹配的归档对话（已隐藏子会话，可在筛选中开启显示）")
+    } else if project is Some(_) || tag is Some(_) {
+      str("这个筛选下没有归档对话（已隐藏子会话，可在筛选中开启显示）")
+    } else {
+      str("没有已归档的主对话，已隐藏 " + hidden_subchats.to_string() + " 个子会话，可在筛选中开启显示")
+    }
+  } else if days.length() == 0 && (project is Some(_) || tag is Some(_)) {
+    str("这个筛选下没有归档对话")
+  } else {
+    codec::Json::Null
+  }
+  let out_fields : Array[(String, codec::Json)] = [("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", note_val), ("projects", if offers { codec::Json::Array(collections::arr_map(offered_projects, fn(p) { str(p) })) } else { codec::Json::Null }), ("unclassified", if offers { codec::Json::True } else { codec::Json::Null }), ("tags", if offers { codec::Json::Array(collections::arr_map(offered_tags, fn(t) { str(t) })) } else { codec::Json::Null }), ("moreFilters", if offers && many { codec::Json::True } else { codec::Json::Null })]
+  if days.length() == 0 && !include_subchats && hidden_subchats > 0 {
+    out_fields.push(("subchatsHidden", codec::Json::Number(hidden_subchats.to_double(), Option::None)))
+  }
+  obj(out_fields)
 }
 
 ///|
-fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool) -> codec::Json {
+fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool, subchats? : Bool) -> codec::Json {
+  let include_subchats = subchats.unwrap_or(false)
   let all : Array[(String, String, Int)] = []
   let ps = if many { [("monoid", 12), ("farview", 9), ("invar", 7), ("pion", 6), ("board", 5), ("tern", 4), ("winnow", 3), ("shelf", 2)] } else { [("monoid", 2)] }
   let ts = if many { [("ui-review", 8), ("ios", 6), ("perf", 5), ("bug", 4), ("release", 3), ("docs", 2), ("infra", 2), ("design", 1)] } else { [("ui-review", 1), ("ios", 1)] }
@@ -3130,7 +3293,7 @@ fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool) -> cod
     items.push(obj([("kind", str(it.0)), ("name", str(it.1)), ("count", codec::Json::Number(it.2.to_double(), Option::None))]))
     i += 1
   }
-  obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(matched.length().to_double(), Option::None)), ("more", if off + items.length() < matched.length() { codec::Json::True } else { codec::Json::False }), ("version", str("fx@1"))])
+  obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(matched.length().to_double(), Option::None)), ("more", if off + items.length() < matched.length() { codec::Json::True } else { codec::Json::False }), ("version", str(if include_subchats { "fx@1:all" } else { "fx@1" }))])
 }
 
 ///|
@@ -3226,10 +3389,28 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
 
   // (the one alone: a part of everything)
   let part = if only == "" { 1.0 } else { 0.42 }
+  let is_lin_only = only == "lin@example.com"
+  let lin_daily_costs : Array[Double] = [
+    1.10, 1.40, 1.80, 0.90, 1.50, 2.20, 1.60, 1.20, 2.40, 1.70,
+    1.30, 1.90, 0.80, 1.40, 2.10, 1.50, 1.10, 2.60, 1.80, 1.40,
+    1.20, 2.00, 1.70, 0.90, 1.50, 2.30, 1.90, 1.60, 4.20, 1.00,
+  ]
   let daily : Array[codec::Json] = []
   for i in 0..<days {
-    let cost = (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    let cost = if is_lin_only {
+      lin_daily_costs[i % lin_daily_costs.length()]
+    } else {
+      (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    }
     let cost_i = cost.to_int()
+    let cost_text = if is_lin_only {
+      let cents = dmath::round_half_up(cost * 100.0).to_int()
+      let whole = cents / 100
+      let rem = cents % 100
+      "$" + whole.to_string() + "." + (if rem < 10 { "0" } else { "" }) + rem.to_string()
+    } else {
+      "$" + cost_i.to_string()
+    }
     let parts_text : Array[codec::Json] = if split == "profiles" {
       let p0 = dmath::round_half_up((cost * 0.7)).to_int()
       let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
@@ -3240,11 +3421,11 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
       let p2 = if cost_i > p0 + p1 { cost_i - p0 - p1 } else { 0 }
       [str("$" + p0.to_string()), str("$" + p1.to_string()), str("$" + p2.to_string())]
     }
-    daily.push(obj([("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())), ("label", str("10/" + (i + 1).to_string())), ("cost", codec::Json::Number(cost, Option::None)), ("costText", str("$" + cost_i.to_string())), // (what the core says of it: views/usage.ts)
+    daily.push(obj([("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())), ("label", str("10/" + (i + 1).to_string())), ("cost", codec::Json::Number(cost, Option::None)), ("costText", str(cost_text)), // (what the core says of it: views/usage.ts)
       ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })), ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })), ("shares", codec::Json::Array([codec::Json::Number(0.6, Option::None), codec::Json::Number(0.3, Option::None), codec::Json::Number(0.1, Option::None)])), ("partsText", codec::Json::Array(parts_text))]))
   }
-  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String, billing : String) {
-    let fields : Array[(String, codec::Json)] = [("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(""))]
+  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String, billing : String, tokensText : String) {
+    let fields : Array[(String, codec::Json)] = [("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(tokensText))]
     if billing != "" {
       fields.push(("billing", str(billing)))
     }
@@ -3267,48 +3448,86 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
     }
   }
   let series = if has_only { collections::arr_filter(series, fn(s) { s.0 == only }) } else { series }
-  let lists = [
-    (
-      "people",
-      "按人",
-      [
-        ("lin@example.com", "林", "18 个对话 · 812 次调用 · 最多 Opus 5.5", "$80", 0.68),
-        ("ana@example.com", "Ana", "9 个对话 · 410 次调用 · 最多 GPT-6", "$31", 0.26),
-        ("wu@example.com", "吴", "4 个对话 · 118 次调用 · 最多 Sonnet 5", "$4.50", 0.04),
-        ("chen@example.com", "陈", "2 个对话 · 52 次调用 · 最多 Haiku 5", "$1.80", 0.015),
-        ("zhao@example.com", "赵", "1 个对话 · 24 次调用 · 最多 Haiku 5", "$0.90", 0.008),
-      ],
-    ),
-    (
-      "chats",
-      "按对话",
-      [
-        ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$31", 0.26),
-        ("Willow/4", "给设置页加一个深色模式开关", "Ana · GPT-6 · Willow", "$22", 0.19),
-        ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$15", 0.13),
-        ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$12", 0.10),
-        ("Maple/6", "补充支付回调单元测试", "Ana · Sonnet 5 · Maple", "$9.40", 0.08),
-        ("deleted/all", "已删除的对话（14 个）", "共 312 次调用 · Opus 5.5、GPT-6", "$28.60", 0.24),
-      ],
-    ),
-    (
-      "profiles",
-      "按账号",
-      [
-        ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$84", 0.71),
-        ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$34", 0.29),
-      ],
-    ),
-    (
-      "models",
-      "按模型",
-      [
-        ("claude-opus-5-5", "Opus 5.5", "1,620 万 token · 842 次调用", "$84", 0.71),
-        ("gpt-6", "GPT-6", "510 万 token · 390 次调用", "$28", 0.24),
-        ("claude-haiku-5", "Haiku 5", "223 万 token · 184 次调用", "$6.10", 0.05),
-      ],
-    ),
-  ]
+  let lists = if is_lin_only {
+    [
+      (
+        "people",
+        "按人",
+        [
+          ("lin@example.com", "林", "18 个对话 · 595 次调用 · 最多 Opus 5.5", "$50", 1.0),
+        ],
+      ),
+      (
+        "chats",
+        "按对话",
+        [
+          ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$22", 0.44),
+          ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$14", 0.28),
+          ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$8.50", 0.17),
+        ],
+      ),
+      (
+        "profiles",
+        "按账号",
+        [
+          ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$39", 0.78),
+          ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$11", 0.22),
+        ],
+      ),
+      (
+        "models",
+        "按模型",
+        [
+          ("claude-opus-5-5", "Opus 5.5", "710 万 token · 412 次调用", "$36", 0.72),
+          ("gpt-6", "GPT-6", "218 万 token · 131 次调用", "$11", 0.22),
+          ("claude-haiku-5", "Haiku 5", "60 万 token · 52 次调用", "$3.00", 0.06),
+        ],
+      ),
+    ]
+  } else {
+    [
+      (
+        "people",
+        "按人",
+        [
+          ("lin@example.com", "林", "18 个对话 · 812 次调用 · 最多 Opus 5.5", "$80", 0.68),
+          ("ana@example.com", "Ana", "9 个对话 · 410 次调用 · 最多 GPT-6", "$31", 0.26),
+          ("wu@example.com", "吴", "4 个对话 · 118 次调用 · 最多 Sonnet 5", "$4.50", 0.04),
+          ("chen@example.com", "陈", "2 个对话 · 52 次调用 · 最多 Haiku 5", "$1.80", 0.015),
+          ("zhao@example.com", "赵", "1 个对话 · 24 次调用 · 最多 Haiku 5", "$0.90", 0.008),
+        ],
+      ),
+      (
+        "chats",
+        "按对话",
+        [
+          ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$31", 0.26),
+          ("Willow/4", "给设置页加一个深色模式开关", "Ana · GPT-6 · Willow", "$22", 0.19),
+          ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$15", 0.13),
+          ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$12", 0.10),
+          ("Maple/6", "补充支付回调单元测试", "Ana · Sonnet 5 · Maple", "$9.40", 0.08),
+          ("deleted/all", "已删除的对话（14 个）", "共 312 次调用 · Opus 5.5、GPT-6", "$28.60", 0.24),
+        ],
+      ),
+      (
+        "profiles",
+        "按账号",
+        [
+          ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$84", 0.71),
+          ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$34", 0.29),
+        ],
+      ),
+      (
+        "models",
+        "按模型",
+        [
+          ("claude-opus-5-5", "Opus 5.5", "1,620 万 token · 842 次调用", "$84", 0.71),
+          ("gpt-6", "GPT-6", "510 万 token · 390 次调用", "$28", 0.24),
+          ("claude-haiku-5", "Haiku 5", "223 万 token · 184 次调用", "$6.10", 0.05),
+        ],
+      ),
+    ]
+  }
   // (the day's name as the core says it: 10/5 for 2026-10-05)
   let dd = if utf16::len(day) >= 10 { utf16::slice(day, 8, utf16::len(day)) } else { "" }
   // (its cost, as its bar says it)
@@ -3371,14 +3590,32 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
   out_fields.push(("ticks", codec::Json::Array([obj([("value", codec::Json::Number(15.0, Option::None)), ("label", str("$15"))]), obj([("value", codec::Json::Number(30.0, Option::None)), ("label", str("$30"))])])))
   out_fields.push(("lists", codec::Json::Array(collections::arr_map(lists, fn(l) {
     let (key, title, its) = l
-    let shown = if only == "" { its } else { collections::arr_filter(its, fn(it) { it.0 == only || key != only_shown_list(lists, only) }) }
+    let shown = if only == "" {
+      its
+    } else if key == "chats" && only == "lin@example.com" {
+      collections::arr_filter(its, fn(it) { it.2.starts_with("林") })
+    } else {
+      collections::arr_filter(its, fn(it) { it.0 == only || key != only_shown_list(lists, only) })
+    }
     let listed = collections::arr_map(shown, fn(it) {
       let billing = if with_split && key == "profiles" {
         if it.0 == "Willow/codex" { "api" } else { "subscription" }
       } else {
         ""
       }
-      item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%", billing)
+      let tok = if key == "people" {
+        match it.0 {
+          "lin@example.com" => "988 万"
+          "ana@example.com" => "380 万"
+          "wu@example.com" => "95 万"
+          "chen@example.com" => "42 万"
+          "zhao@example.com" => "18 万"
+          _ => ""
+        }
+      } else {
+        ""
+      }
+      item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%", billing, tok)
     })
     obj([("key", str(key)), ("title", str(title)), ("items", codec::Json::Array(listed)),
       ("parts", codec::Json::Array(collections::arr_map(shown, fn(it) { obj([("key", str(it.0))]) })))])
@@ -3769,8 +4006,15 @@ fn pairing_places() -> Array[codec::Json] {
 }
 
 ///|
+/// The shell can read the first topic before fixture_page opens the requested place.
+pub fn fx_no_station(mode : String) -> Bool {
+  fx.none || mode == "settings-first-station" || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
+}
+
+///|
 /// A made-up settings topic, None for one these do not make.
 pub fn fixture_topic(mode : String, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  fixture_open.on_reset = fixture_reset
   if name == "lock" && mode.starts_with("lock-") {
     return Some(waiting_lock(mode))
   }
@@ -3818,7 +4062,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -3839,7 +4083,21 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-provision-keys" || mode == "settings-workspace-provision-keys" {
+        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" {
+          match view {
+            codec::Json::Object(fields) => {
+              let next = fields.copy()
+              let _ = next.set("garden", obj([
+                ("origin", str("https://monoid.garden")),
+                ("tenant_slug", str("spark-lab")),
+                ("handle", str("monoid-agent")),
+                ("updated_at", codec::Json::Number(1796544000.0, None)),
+              ]))
+              Some(codec::Json::Object(next))
+            }
+            _ => Some(view)
+          }
+        } else if mode == "settings-provision-keys" || mode == "settings-workspace-provision-keys" || mode == "settings-provision-keys-operator" {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -3864,6 +4122,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
                 ("created_at", codec::Json::Number(1796600000.0, None)),
               ])
               let _ = next.set("provision_keys", codec::Json::Array([k1, k2]))
+              if mode == "settings-provision-keys-operator" {
+                let _ = next.set("operator_provision", codec::Json::True)
+              }
               Some(codec::Json::Object(next))
             }
             _ => Some(view)
@@ -3913,7 +4174,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (远程 at real size: twenty machines online, remote20_fixture.pion)
     "stations" if remote20_mode(mode) => Some(remote20_stations_topic())
     "stations" =>
-    if fx.none {
+    if fx_no_station(mode) {
       Some(codec::Json::Array([]))
     } else if mode.starts_with("settings-mcp") {
       Some(codec::Json::Array(fx_mcp_stations(mode)))
@@ -3994,6 +4255,10 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (place-remote-20-peek: studio-east-0's of its own, remote20_peek_st1)
     "screens" if mode == "place-remote-20-peek" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" => Some(remote20_peek_st1())
     "screens" if remote20_mode(mode) && remote20_screens(text(Some(codec::Json::Object(params)), "station")) is Some(_) => remote20_screens(text(Some(codec::Json::Object(params)), "station"), mode=mode)
+    // (place-remote-ws-blank: Willow's display and simulator alone, no tab of its browser: a phone's 远程 with nothing
+    // open nor running of the person's own, its machines listed as its page)
+    "screens" if mode == "place-remote-ws-blank" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" =>
+    Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))])])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
     // (Willow's: Maple is away, none of its own known)
@@ -4018,7 +4283,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "resources" => Some(fx_resources())
     "adbShare" => Some(fx_adb_share())
     "joinable" =>
-    Some(obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
+    Some(fx_with_pairing([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
     "memberships" if fleet_mode(mode) => Some(fleet_memberships(text(Some(codec::Json::Object(params)), "station")))
     "memberships" => {
       let st_addr = match params.get("station") {
@@ -4050,6 +4315,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "profileFlow" if fx_google.v != "" => Some(fx_profile_flow_google(fx_google.v))
     "profileFlow" if mode == "settings-new-profile-anthropic-ways" || mode == "settings-new-profile-anthropic-ways-token" =>
     Some(fx_profile_flow_anthropic_ways(fx.claude_token))
+    "profileFlow" if mode == "settings-new-profile-mistral" =>
+    Some(fx_profile_flow_mistral())
+    "profileFlow" if mode == "settings-new-profile-mistral-ways" =>
+    Some(fx_profile_flow_mistral_ways())
+    "profileFlow" if mode == "settings-new-profile-mistral-login" =>
+    Some(fx_profile_flow_mistral_login())
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
     "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
@@ -4074,16 +4345,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     } else {
       codec::Json::Array([obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("station", str("st1")), ("chatTitle", str("整理发布清单")), ("mode", str("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("command", str("git push origin main")), ("howText", str("git push origin main · 代理"))]), obj([("at", stamp_of("3 天前")), ("session", str("s-c4")), ("station", str("st1")), ("chatTitle", str("给设置页加一个深色模式开关")), ("mode", str("proxy")), ("hosts", codec::Json::Array([])), ("denied", codec::Json::True), ("howText", str("代理"))])])
     })]),)
-    "decisionForm" =>
-    Some(obj([("enabled", codec::Json::True), ("model", str("gpt-6-mini")), ("dirty", codec::Json::False), ("pending", codec::Json::False)]))
-    "policyForm" =>
-    Some(obj([("policy", str("做完、没有待办的对话归档；还在等人回复或有后续计划的留下。")), // the station's options, each its draft's key its id
-      ("options", codec::Json::Array([obj([("key", str("o1")), ("id", str("o1")), ("name", str("已完成")), ("rubric", str("任务做完，没有后续")), ("archive", codec::Json::True)]), obj([("key", str("o2")), ("id", str("o2")), ("name", str("被放弃")), ("rubric", str("明确不再继续")), ("archive", codec::Json::True)]), obj([("key", str("o3")), ("id", str("o3")), ("name", str("等回复")), ("rubric", str("在等某人的答复")), ("archive", codec::Json::False)])])), ("dirty", codec::Json::False), ("pending", codec::Json::False)]),)
-    // what the settings say of the workspace (the core's views/settings.ts): Willow's completion rule on
-    // what the settings say of the workspace (the core's views/settings.ts): Willow's completion rule on
+    // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("decisionsOn", codec::Json::Number(1.0, Option::None)), ("decisionsText", str("1 台 station 已启用")), // (Willow reviews, Maple is offline: nothing to say of the hint)
-      ("hintNoReview", codec::Json::False), ("hintReviewText", str("")), ("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False })]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False })]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -4104,6 +4368,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode.starts_with("settings-new-hub-connect") =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
+    "connects" if mode == "settings-connect-hub-auto" || mode == "settings-connect-hub-auto-on" =>
+    match fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connect-hub-hosted") {
+      Some(v) => Some(fx_with_auto(v, mode == "settings-connect-hub-auto-on"))
+      None => None
+    }
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" || mode == "settings-connect-hub-codex" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
@@ -4138,6 +4407,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(v) => Some(fx_with_auto(v, true, worker=mode == "settings-connect-comma-auto-worker"))
       None => None
     }
+    "hub" if mode == "settings-first-station-hub" || mode == "place-first-station-hub-profiles" =>
+    Some(obj([("id", str("hub")), ("name", str("Monoid Hub")), ("online", codec::Json::True)]))
+    "hub" => Some(codec::Json::Null)
+    // (a workspace with no station yet: no connect on any, settings-first-station)
+    "connects" if fx_no_station(mode) =>
+    Some(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))]))
     "connects" =>
     Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
@@ -4221,6 +4496,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 
     "vaultItems" =>
     Some(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", codec::Json::Array([]))])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", codec::Json::False), ("mono", codec::Json::False)]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
+    // (a workspace with no station yet: no profile on any, settings-first-station)
+    "profiles" if fx_no_station(mode) =>
+    Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
     "profiles" => {
       let row = fn(p : codec::Json) -> codec::Json {
         // how it is, as the core says it (views/profiles.ts stateOf): its trouble, in its check's words where the check
@@ -4297,6 +4575,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(codec::Json::String(s)) => s
       _ => ""
     }, details_pending=mode == "settings-usage-details-pending", fleet=mode.contains("stations-overview-fleet")),)
+    "usageRecap" =>
+    Some(fx_usage_recap(match params.get("year") {
+      Some(codec::Json::Number(n, _)) => n.to_int()
+      _ => 2026
+    }))
     "archive" =>
     Some(fx_archive(q=match params.get("q") {
       Some(codec::Json::String(q)) => q
@@ -4307,7 +4590,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }, tag=match params.get("tag") {
       Some(codec::Json::String(t)) => Some(t)
       _ => Option::None
-    }, offers=mode == "archived-filter" || mode == "archived-filter-many", many=mode == "archived-filter-many"),)
+    }, offers=mode == "archived-filter" || mode == "archived-filter-many", many=mode == "archived-filter-many", subchats=params.get("subchats") == Some(codec::Json::True)),)
     "memory" => Some(fx_memory())
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)
@@ -4348,7 +4631,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 /// take.
 ///|
 /// What the made-up core says of deleting the archived 整理上个月的发票 with the chats its agents opened
-/// (`fixture_cascade`, sffilm's MBUI_FIX_CASCADE): `loading` its preview never answered (`None`), `failed` refused,
+/// (`fixture_cascade`, sffilm's STILLFAIL_FIX_CASCADE): `loading` its preview never answered (`None`), `failed` refused,
 /// `choices` three to go (one on Elm, one running), `mixed` those with two that stay and two not archived, `none` none
 /// to go (two no longer led, one held), `kept` as `choices` with the delete keeping the chat. Deleted, it leaves the list.
 pub fn fixture_cascade_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
@@ -4382,6 +4665,7 @@ pub fn fixture_cascade_call(name : String, params : codec::Json) -> Option[Resul
 }
 
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  fixture_open.on_reset = fixture_reset
   if name == "usage.csv" {
     return Some(Ok(obj([
       ("filename", str("usage-ws1-7d-2026-10-07.csv")),
@@ -4458,7 +4742,13 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     Option::None => ()
   }
   if name == "copies.history" {
-    return Some(Ok(fixture_copies_history()))
+    let history = fixture_copies_history()
+    if flag(fx.copies, "lightOnly") {
+      let record = items(Some(history), "records")[0]
+      let elm = set_field(set_field(record, "target", str("st5")), "targetName", str("Elm"))
+      return Some(Ok(obj([("records", codec::Json::Array([elm]))])))
+    }
+    return Some(Ok(history))
   }
   if name == "copies.compact" && flag(field(fx.copies, "backup"), "canCompact") && text(p, "station") == "ws1/st1" {
     return Some(Ok(obj([("accepted", codec::Json::True)])))
@@ -4501,7 +4791,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       Some(Ok(obj([])))
     }
     "archive.filters" =>
-    Some(Ok(fx_archive_filters(text(p, "q"), number(p, "offset").to_int(), number(p, "limit").to_int(), true)))
+    if !fx.archive_offers {
+      Some(Ok(obj([("items", codec::Json::Array([])), ("total", codec::Json::Number(0.0, Option::None)), ("more", codec::Json::False), ("version", str("fx@0"))])))
+    } else {
+      Some(Ok(fx_archive_filters(text(p, "q"), number(p, "offset").to_int(), number(p, "limit").to_int(), true, subchats=field(p, "subchats") is Some(codec::Json::True))))
+    }
     // still.fail's buddies a Slack app can wear (the core's own list, web/public/avatars/index.json: three of it)
     // still.fail's buddies a Slack app can wear (the core's own list, web/public/avatars/index.json: three of it)
     "buddies" =>
@@ -4800,6 +5094,26 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       Some(Ok(codec::Json::Null))
     }
     "machineSessions.list" => Some(Ok(obj([("sessions", codec::Json::Array([]))])))
+    "station.pair" => {
+      match fx.station_pair_first {
+        "wrong" => fixture_station_pair("waiting", case="wrong")
+        "linux" => {
+          fixture_station_pair("asking", case="linux")
+          adding.tasks.set(pair_holder(), true)
+        }
+        "" => fixture_station_pair("waiting")
+        stage => fixture_station_pair(stage)
+      }
+      Some(Ok(obj([("code", str("K7M-4X2"))])))
+    }
+    "station.pairConfirm" => {
+      fixture_station_pair("joining")
+      Some(Ok(obj([])))
+    }
+    "station.pairEnd" => {
+      fixture_station_pair("")
+      Some(Ok(obj([])))
+    }
     "workspace.enroll" =>
     Some(Ok(obj([("token", str("made-up")), ("install", str("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b")), ("installWindows", str("& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b")), ("installDocker", str("docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b")), ("command", str("stillfail station enroll https://still.fail 4f7c2a9e1b"))]),),)
     "software.auto" => {
@@ -4900,6 +5214,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(s)) => utf16::trim(s, chars=" \t\r\n")
         _ => ""
       }
+      ensure_fx_git_identities()
       fx_git_identities.set(ws_id, (gn, ge))
       fx_git_error.v = ""
       fx_changed()
@@ -4910,6 +5225,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
+      ensure_fx_git_identities()
       fx_git_identities.set(ws_id, ("", ""))
       fx_git_error.v = ""
       fx_changed()
@@ -4992,11 +5308,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "claudeArtifacts") => {
       fx.cc_claude_artifacts = flag(field(p, "input"), "claudeArtifacts")
-      fx_changed()
-      Some(Ok(obj([])))
-    }
-    "profile.put" if text(p, "id") == "gp" && has(field(p, "input"), "agyFastReset") => {
-      fx_google_fast_reset.v = flag(field(p, "input"), "agyFastReset")
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -5086,12 +5397,14 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(Ok(obj([])))
       }
     }
-    // the drafts' forms (a new profile's, a new connect's, the decisions' and the archive policy's), opened and edited
+    // the drafts' forms (a new profile's, a new connect's), opened and edited
     // an Anthropic plan's sign-in for a new profile, begun (settings-new-profile-login…)
-    // the drafts' forms (a new profile's, a new connect's, the decisions' and the archive policy's), opened and edited
+    // the drafts' forms (a new profile's, a new connect's), opened and edited
     // an Anthropic plan's sign-in for a new profile, begun (settings-new-profile-login…)
     "login.new" if fx_colab_login.v =>
     Some(Ok(obj([("id", str("login-new")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))]),),)
+    "login.new" if fx_mistral_login.v =>
+    Some(Ok(obj([("id", str("login-new")), ("job", obj([("profile", str("login-new")), ("runtime", str("vibe")), ("state", str("needs_approval")), ("url", str("https://console.mistral.ai/device?user_code=VIBE-4829")), ("userCode", str("VIBE-4829")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))]),),)
     "login.new" if fx.new_login => Some(Ok(obj([("id", str("login-new")), ("job", fx_login_job("login-new", "needs_code"))])))
     // a code pasted back for Claude's sign-in, as the station takes it (station/src/accounts/login.ts claudeCodeOf):
     // refused without its `#` and what follows it, the sign-in still waiting; whole, signed in
@@ -5200,19 +5513,27 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
     }
-    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
-    // connect's Opus 5.5, following it again)
-    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
-    // connect's Opus 5.5, following it again)
-    "pick.save" if text(p, "of").starts_with("connect-worker:") => {
-      let model = text(p, "model")
-      if model != "" {
-        { let res = fx_worker_model; res.v = (if model == "claude-opus-5-5" { "" } else { model }) }
+    "pick.set" | "pick.save" if text(p, "of").starts_with("connect-worker:") || text(p, "of").starts_with("connect-tier:") || text(p, "of").starts_with("connect-worker-tier:") => {
+      let of = text(p, "of")
+      if has(p, "open") { fx_pick_drafts.remove(of) }
+      let old = fx_pick_drafts.get(of)
+      let patch = match old { Some(codec::Json::Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+      for key in ["model", "runtime", "effort", "speed", "fast", "context", "tui"] {
+        match field(p, key) { Some(x) => patch.set(key, x); None => () }
+      }
+      if !patch.keys().is_empty() { fx_pick_drafts.set(of, codec::Json::Object(patch)) }
+      if name == "pick.save" {
+        if of.starts_with("connect-worker:") {
+          let model = text(Some(codec::Json::Object(patch)), "model")
+          if model != "" { fx_worker_model.v = if model == "claude-opus-5-5" { "" } else { model } }
+        } else {
+          fx_tier_picks.set(of, codec::Json::Object(patch))
+        }
+        fx_pick_drafts.remove(of)
       }
       fx_changed()
-      Some(Ok(obj([("saved", codec::Json::True)])))
+      Some(Ok(obj([("saved", if name == "pick.save" { codec::Json::True } else { codec::Json::False })])))
     }
-    "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
     // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
     // connect k1's new conversations' visibility, as the station saves it
     // the Hub's answers to a new connect's steps (hub_connect_create.pion): Slack's workspaces and apps of its
@@ -5252,7 +5573,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
-    "pick.save" | "pick.set" if text(p, "of").starts_with("connect-tier:") => Some(Ok(obj([])))
     // its × (`workerBind: null`): back on the Router's
     // its × (`workerBind: null`): back on the Router's
     "connect.put" if field(field(p, "input"), "workerBind") is Some(codec::Json::Null) => {
@@ -5290,7 +5610,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
-    "profile.flow.open" | "profile.flow.edit" | "profile.flow.drop" | "connect.flow.open" | "connect.flow.edit" | "connect.flow.drop" | "automaticDecisions.form.open" | "automaticDecisions.form.edit" | "automaticDecisions.form.drop" | "automaticDecisions.policy.open" | "automaticDecisions.policy.drop" =>
+    "profile.flow.open" | "profile.flow.edit" | "profile.flow.drop" | "connect.flow.open" | "connect.flow.edit" | "connect.flow.drop" =>
     Some(Ok(obj([])))
     // people added: each as one who has not signed in yet
     // people added: each as one who has not signed in yet
@@ -5335,7 +5655,7 @@ fn personal_lock_approvers(code : Bool) -> codec::Json {
 }
 
 ///|
-/// The lock as a device not confirmed in it has it (MBUI_FIXTURE=lock-waiting, lock-finding, lock-code, lock-wrong,
+/// The lock as a device not confirmed in it has it (STILLFAIL_FIXTURE=lock-waiting, lock-finding, lock-code, lock-wrong,
 /// lock-wrong-gone, lock-checking, lock-confirming, lock-none, lock-failed, lock-nocode, lock-security, each also -dark: its waiting page
 /// asking, finding, the code being typed, typed wrong (or the device showing it gone), being checked (the device showing
 /// it asking its person there), no device found,
@@ -5438,7 +5758,7 @@ fn waiting_lock(mode : String) -> codec::Json {
   match own {
     "restart" => {
       me.push(("restartText", str("我的其它设备都不在了")))
-      me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。")))
+      me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
     }
     "rebound" =>
     me.push(("reboundText", str("已将这台设备设为你唯一的受信任设备。请此 workspace 的另一位 owner 先将你移出再重新添加；若只有你一位 owner，请在各台 station 所在的机器上运行 stillfail lock reset 后重新开启安全模式。")))
@@ -5466,7 +5786,7 @@ pub fn fixture_copies() -> Option[codec::Json] {
 }
 
 ///|
-/// What a fixture's mode puts up over the settings (MBUI_FIXTURE=settings-…), said once.
+/// What a fixture's mode puts up over the settings (STILLFAIL_FIXTURE=settings-…), said once.
 pub fn fixture_desk() -> String {
   let d = fixture_open.desk
   fixture_open.desk = ""
@@ -5488,9 +5808,11 @@ fn fixture_sheet(core : Core, here : Here) -> Unit {
     }
     "add-people" => open_add_people(core, here, workspace_view(core, here).value)
     "workspace-mark" => open_mark_pick(core, "星火工作室", "", "glyph:rocket:orange", "", fn(_, _, _) { })
-    "add" | "add-existing" | "add-command" => {
+    "add" | "add-ways" | "add-existing" | "add-command" => {
       open_add_station(core, here, ["st1", "st2"], existing=what == "add-existing")
+      if what == "add-ways" { adding.ways.set(true) }
       if what == "add-command" {
+        adding.manual.set(true)
         adding.made.set(Some(("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b", "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b", "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b", "4f7c2a9e1b"),))
       }
     }
@@ -5557,6 +5879,48 @@ fn fx_profile_flow_anthropic_ways(token : Bool) -> codec::Json {
 }
 
 ///|
+/// A new profile's provider picker with Mistral included (settings-new-profile-mistral).
+fn fx_profile_flow_mistral() -> codec::Json {
+  guard fx_profile_flow() is codec::Json::Object(m) else { return fx_profile_flow() }
+  let mistral = obj([("id", str("mistral")), ("name", str("Mistral")), ("group", str("labs")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])
+  let groups = match m.get("groups") {
+    Some(codec::Json::Array(gs)) =>
+    collections::arr_mapi(gs, fn(i, g) {
+      match g {
+        .Object(o) if i == 0 =>
+        match o.get("providers") {
+          Some(.Array(ps)) => {
+            let o2 = o.copy()
+            let next = ps.copy()
+            next.push(mistral)
+            o2.set("providers", codec::Json::Array(next))
+            codec::Json::Object(o2)
+          }
+          _ => g
+        }
+        _ => g
+      }
+    })
+    _ => []
+  }
+  let m2 = m.copy()
+  m2.set("groups", codec::Json::Array(groups))
+  codec::Json::Object(m2)
+}
+
+///|
+/// A new profile's draft at Mistral's access ways (`profileFlow`, settings-new-profile-mistral-ways): 连接 Mistral.
+fn fx_profile_flow_mistral_ways() -> codec::Json {
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Mistral")), ("hint", str("Mistral 账号，用于运行 Mistral Vibe。用设备码登录一次。"))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Mistral 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+}
+
+///|
+/// A new profile's draft at Mistral's sign-in in progress (`profileFlow`, settings-new-profile-mistral-login): 连接 Mistral.
+fn fx_profile_flow_mistral_login() -> codec::Json {
+  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", str("plan")), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", obj([("runtime", str("vibe")), ("provider", str("Mistral")), ("access", str("")), ("kind", str("mistral"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于：Mistral Vibe"))])
+}
+
+///|
 /// A new profile's draft at an Anthropic plan's sign-in (`profileFlow`, settings-new-profile-login…): 连接 Anthropic.
 fn fx_profile_flow_plan() -> codec::Json {
   obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Anthropic")), ("hint", str("")), ("method", str("plan")), ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("subscription")), ("runtime", str("claude")), ("mark", str("anthropic"))])), ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str("")), ("kind", str("claude"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
@@ -5600,7 +5964,7 @@ fn fx_profile_flow_google(at : String) -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
   let way = if at == "method" { "" } else { at }
   let fields : Array[(String, codec::Json)] = [("step", str(if at == "method" { "method" } else { "connect" })), ("station", str("ws1/st1")), ("title", str("连接 Google Gemini")), ("hint", str("")), ("method", str(way)), ("tile", obj([("id", str("google")), ("name", str("Google Gemini")), ("kind", str("api-provider")), ("runtime", str("agy")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", if at == "method" {
-    codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])
+    codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])
   } else {
     codec::Json::Array([])
   }), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", (if (at == "key") { codec::Json::True } else { codec::Json::False })), ("key", str("")), ("keyLabel", str(if at == "key" { "API key" } else { "" })), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str(if at == "key" { "验证并添加" } else { "" })), ("usesLine", str(if at == "method" { "" } else { "添加后可用于：Antigravity CLI" }))]
@@ -5622,14 +5986,14 @@ fn fx_profile_flow_key() -> codec::Json {
 /// A new profile's draft at Google's 4-way method picker (`profileFlow`, settings-new-profile-google-colab-ways).
 fn fx_profile_flow_google_colab_ways() -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|
 /// A new profile's draft at Google's 5-way method picker with Vertex AI (`profileFlow`, settings-new-profile-google-vertex-ways).
 fn fx_profile_flow_google_vertex_ways() -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|
@@ -5676,7 +6040,7 @@ fn fx_profile_flow(hermes? : Bool, colab? : Bool, acp? : Bool) -> codec::Json {
 // moved to 00_init_order.pion: fx_memory_texts
 
 ///|
-/// Whether a save of the memory is refused as made after an agent's change (MBUI_FIXTURE=settings-memory-conflict).
+/// Whether a save of the memory is refused as made after an agent's change (STILLFAIL_FIXTURE=settings-memory-conflict).
 // moved to 00_init_order.pion: fx_memory_conflict
 
 ///|
@@ -5696,7 +6060,7 @@ fn fx_memory_text(path : String) -> String {
 }
 
 ///|
-/// Whether many chats are kept (MBUI_FIXTURE=settings-kept-many): 200 more after the three, each with a few KB.
+/// Whether many chats are kept (STILLFAIL_FIXTURE=settings-kept-many): 200 more after the three, each with a few KB.
 // moved to 00_init_order.pion: fx_many_kept
 
 ///|
@@ -5732,7 +6096,7 @@ fn fx_session_pick() -> codec::Json {
 }
 
 ///|
-/// A new connect on Feishu's path (MBUI_FIXTURE=settings-new-connect-platform, -scan): the platform picked (飞书), or
+/// A new connect on Feishu's path (STILLFAIL_FIXTURE=settings-new-connect-platform, -scan): the platform picked (飞书), or
 /// the bot being made by scanning, its QR code waiting.
 fn fx_feishu_flow(step : String) -> codec::Json {
   let scanned = step == "feishuScanned"
@@ -5811,7 +6175,7 @@ fn fx_resources() -> codec::Json {
 }
 
 ///|
-/// 共享调试 as a fixture's mode has it (MBUI_FIXTURE=settings-adb-<off|unpaired|pairing|connected|failed|chats|idle|desk>;
+/// 共享调试 as a fixture's mode has it (STILLFAIL_FIXTURE=settings-adb-<off|unpaired|pairing|connected|failed|chats|idle|desk>;
 /// "" not lent).
 // moved to 00_init_order.pion: fx_adb
 
@@ -5910,7 +6274,7 @@ fn fx_adb_share() -> codec::Json {
     // a grant from before the person's own lock: signed by no device on it, so the phone
     // lends nothing on it; no reason given, and its station not lent yet
     "unsigned" =>
-    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("toConfirm", codec::Json::Number(1.0, Option::None)), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chatTitle", str("定时 · 每 15 分钟审 mbui 三条线")), ("status", str("granted")), ("scope", str("chat")), ("held", codec::Json::False)])]))])
+    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("toConfirm", codec::Json::Number(1.0, Option::None)), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chatTitle", str("定时 · 每 15 分钟审 Pion 三条线")), ("status", str("granted")), ("scope", str("chat")), ("held", codec::Json::False)])]))])
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb
     // holding the phone and the other's waiting to be paired
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb
@@ -5922,7 +6286,7 @@ fn fx_adb_share() -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
+/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
 /// apart too), their list open over the new chat: two runtimes, a few folders, still.fail's own among them, one of them
 /// already going on in a chat.
 pub fn fixture_machine_sessions(core : Core) -> Unit {
@@ -5943,7 +6307,7 @@ pub fn fixture_machine_sessions(core : Core) -> Unit {
 fn fixture_copies_row(alone~ : Bool) -> codec::Json {
   let fields : Array[(String, codec::Json)] = [("line", str(if alone { "再加一台 station 就会自动备份" } else { "已备份到 Cedar 和 Aspen · 2 分钟前" })), ("level", str(if alone { "amber" } else { "ok" })), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([]))]
   if !alone {
-    fields.push(("backup", obj([("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(15.0, Option::None)), ("peers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))])))
+    fields.push(("backup", obj([("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("peers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))])))
   }
   obj(fields)
 }
@@ -5952,14 +6316,14 @@ fn fixture_copies_row(alone~ : Bool) -> codec::Json {
 /// Willow's expanded backup configuration: manual station selection (Cedar selected, Aspen declining, Birch offline)
 /// plus a configured Cloudflare R2 target.
 fn fixture_copies_config() -> codec::Json {
-  obj([("line", str("已备份到 Cedar 和 Cloudflare R2 · 2 分钟前")), ("level", str("ok")), // (Cedar up to date; Elm with the chats, its first copy of the transcripts still going)
-    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("line", str("2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("line", str("聊天已备份到最新（1 分钟前），会话记录还差 33012 个文件")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("mode", str("manual")), ("stations", codec::Json::Array([str("st2")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(15.0, Option::None)), ("settingsSummary", str("手动互备：Cedar · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
+  obj([("line", str("已备份到 Cedar、Elm 和 Cloudflare R2（1 分钟前）")), ("level", str("ok")), // (Cedar on LAN, Elm over relay)
+    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
 }
 
 ///|
 /// Maple's backup configuration in `settings-backup`: automatic 2-station backup, accepting others, no S3.
 fn fixture_copies_maple() -> codec::Json {
-  obj([("line", str("已备份到 Willow · 5 分钟前")), ("level", str("ok")), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(15.0, Option::None)), ("settingsSummary", str("自动互备（2 台） · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st1")), ("name", str("Willow")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))]))])
+  obj([("line", str("聊天已轻量备份到 Willow（5 分钟前）")), ("level", str("ok")), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("自动互备（2 台） · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st1")), ("name", str("Willow")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))]))])
 }
 
 ///|
@@ -6183,7 +6547,7 @@ fn fx_lock_case_fields() -> Array[(String, codec::Json)] {
       if fx.pair_flow != "done" {
         me.push(("ownLock", codec::Json::True))
         me.push(("restartText", str("我的其它设备都不在了")))
-        me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。")))
+        me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
       }
       [("me", obj(me))]
     }
@@ -6253,7 +6617,16 @@ fn fx_with_auto(v : codec::Json, on : Bool, worker : Bool = false) -> codec::Jso
               let models = codec::Json::Array([obj([("id", str("jev-latest")), ("name", str("Jev"))]), obj([("id", str("qwen3.6-flash")), ("name", str("Qwen3.6 Flash"))])])
               let fs : Array[(String, codec::Json)] = [("models", models)]
               if run != "" {
-                fs.push(("run", obj([("decisionModel", str(run)), ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" }))])))
+                let tiers = obj([
+                  ("high", str("Claude · Opus 5.5 · high")),
+                  ("medium", str("Claude · Sonnet 5.5")),
+                  ("low", str("Claude · Haiku 4.5")),
+                ])
+                fs.push(("run", obj([
+                  ("decisionModel", str(run)),
+                  ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" })),
+                  ("tiers", tiers),
+                ])))
               }
               if worker {
                 fs.push(("worker", obj([("decisionModel", str("qwen3.6-flash")), ("decisionName", str("Qwen3.6 Flash"))])))
@@ -6349,6 +6722,85 @@ fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] 
       ("Haiku", [("claude-haiku-5-5", "Haiku 5.5"), ("claude-haiku-4-5-20251001", "Haiku 4.5")]),
     ]
   }
+}
+
+fn fx_usage_recap(year : Int) -> codec::Json {
+  let y = if year >= 2000 && year <= 2100 { year } else { 2026 }
+  let daily : Array[codec::Json] = []
+  let mut active_days = 0
+  let mut cur_streak = 0
+  let mut max_streak = 0
+  for i in 0..<356 {
+    let wd = (4 + i) % 7
+    let is_weekend = wd == 0 || wd == 6
+    let season = if i < 60 { 0.42 } else if i < 150 { 0.65 } else if i < 230 { 0.52 } else if i < 310 { 0.78 } else { 0.88 }
+    let in_streak = i >= 288 && i < 330
+    let is_peak = i == 327 || i == 328 || i == 312 || i == 298 || i == 254 || i == 140
+    let v = if is_peak {
+      0.96
+    } else if in_streak {
+      let wave = ((i * 19 + 7) % 10).to_double() / 18.0
+      if 0.42 + wave > 0.90 { 0.90 } else { 0.42 + wave }
+    } else if is_weekend && (i % 3 != 0) {
+      0.0
+    } else if !is_weekend && (i % 13 == 0) {
+      0.0
+    } else {
+      let jitter = ((i * 37 + 11) % 100).to_double() / 220.0
+      let raw = season * 0.68 + jitter
+      if raw > 0.89 { 0.89 } else if raw < 0.08 { 0.08 } else { raw }
+    }
+    let rounded = (v * 1000.0 + 0.5).floor() / 1000.0
+    if rounded > 0.0 {
+      active_days += 1
+      cur_streak += 1
+      if cur_streak > max_streak {
+        max_streak = cur_streak
+      }
+    } else {
+      cur_streak = 0
+    }
+    daily.push(codec::Json::Number(rounded, Option::None))
+  }
+  let monthly : Array[codec::Json] = []
+  for x in [0.38, 0.44, 0.62, 0.58, 0.71, 0.54, 0.49, 0.66, 0.78, 0.85, 1.0, 0.82] {
+    monthly.push(codec::Json::Number(x, Option::None))
+  }
+  let is_en = sf::language() == "en"
+  let calls_text = if is_en { "112K calls" } else { "11.2 万 次" }
+  let tokens_text = if is_en { "16.8B" } else { "168 亿" }
+  obj([
+    ("year", codec::Json::Number(y.to_double(), Option::None)),
+    ("startDay", str("2026-01-01")),
+    ("endDay", str("2026-12-22")),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", str("$14,820")),
+    ("callsText", str(calls_text)),
+    ("tokensText", str(tokens_text)),
+    ("activeDays", codec::Json::Number(active_days.to_double(), Option::None)),
+    ("streakDays", codec::Json::Number(max_streak.to_double(), Option::None)),
+    ("busiestLabel", str("11/24")),
+    ("busiestValue", str("$248")),
+    ("dailyBars", codec::Json::Array(daily)),
+    ("monthlyBars", codec::Json::Array(monthly)),
+    ("models", codec::Json::Array([
+      obj([("title", str("Opus 5.5")), ("share", codec::Json::Number(0.48, Option::None)), ("costText", str("$7,114")), ("tokensText", str("7.9B"))]),
+      obj([("title", str("Gemini 4 Neon")), ("share", codec::Json::Number(0.24, Option::None)), ("costText", str("$3,557")), ("tokensText", str("4.2B"))]),
+      obj([("title", str("Sonnet 5.5")), ("share", codec::Json::Number(0.16, Option::None)), ("costText", str("$2,371")), ("tokensText", str("2.8B"))]),
+      obj([("title", str("GPT-6.2 Sol")), ("share", codec::Json::Number(0.08, Option::None)), ("costText", str("$1,186")), ("tokensText", str("1.3B"))]),
+      obj([("title", str("Haiku 5.5")), ("share", codec::Json::Number(0.04, Option::None)), ("costText", str("$592")), ("tokensText", str("0.6B"))]),
+    ])),
+    ("topChats", codec::Json::Array([
+      obj([("title", str("GPU Layout Engine Refactor")), ("valueText", str("$1,420")), ("tokensText", str("1.8B")), ("costText", str("$1,420"))]),
+      obj([("title", str("Station Sync Parity & ETag Cache")), ("valueText", str("$980")), ("tokensText", str("1.2B")), ("costText", str("$980"))]),
+      obj([("title", str("2026 Holiday Recap Poster")), ("valueText", str("$640")), ("tokensText", str("820M")), ("costText", str("$640"))]),
+    ])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ])
 }
 
 ///|

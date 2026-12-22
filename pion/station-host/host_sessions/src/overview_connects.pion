@@ -4,6 +4,7 @@ import "host_http"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_sys"
 
 // The local admin door's connect writes, and what the overview shows of a connect beyond its config
 // (api/routes/connects.ts `shown`).
@@ -22,6 +23,7 @@ fn admin_put_connect(
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   pending : Option[PendingOverviews] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   let patch = match base_codec::json_parse(body) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
@@ -89,8 +91,8 @@ fn admin_put_connect(
     }
     None => ()
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
+  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
 }
 
 fn admin_delete_connect_begin(
@@ -143,7 +145,7 @@ fn find_preset_by_name_or_id(w : World, data : String, wanted : String, ws : Opt
 
 fn admin_presets(w : World, data : String, events : MemberEvents, method : String, path : String, body : String) -> host_http::Reply {
   let at = match presets_at(w,data,None) { Ok(a) => a; Err(e) => return presets_error(503,e) }
-  let home_dir = env_get(w,"HOME").unwrap_or("")
+  let home_dir = station_sys::env_homedir()
   match presets_route(at,data,method,path,body,"","",false,clock_now_ms(w),home_dir) {
     Some((r,changed)) => { if changed { tell_presets(events) }; r }
     None => presets_error(404,"no route " + method + " " + path)

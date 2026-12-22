@@ -8,22 +8,23 @@ import "station_store"
 let CAS_BUSY : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
 
 fn cas_enter(id : String) -> Bool {
-  let held = CAS_BUSY.lock()
-  let free = !held.contains(id)
-  if free { held.set(id,true) }
-  CAS_BUSY.unlock()
+  let free = CAS_BUSY.with_lock(fn(held) {
+    let free = !held.contains(id)
+    if free { held.set(id,true) }
+    free
+  })
   free
 }
 
 fn cas_leave(id : String) -> Unit {
-  let held = CAS_BUSY.lock()
-  let _ = held.remove(id)
-  CAS_BUSY.unlock()
+  CAS_BUSY.with_lock(fn(held) {
+    let _ = held.remove(id)
+  })
 }
 
 fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, origin : String) -> Result[Map[String,Bool],String] {
   let base = station_replica::s3_known_base(client.target.prefix,key,ws,origin)
-  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new() }
+  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new(),sink:None }
   let known = match list_s3(client,base) { Ok(v) => v; Err(e) => return Err(e.why) }
   if known.capped { return Err("incomplete Live listing") }
   let roots : Map[String,Bool] = Map::new()

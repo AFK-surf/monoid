@@ -114,6 +114,7 @@ const STATION = {
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
 const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
+const transferRoutes = ["pause", "resume"].map((action) => regexAfter(read("station/src/move/routes.ts"), "station/src/move/routes.ts", "pattern: /^\\/move\\/" + action));
 const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
 const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
@@ -140,6 +141,12 @@ const SAID = [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
+  ]],
+  ["pion/station-host/host_sessions/src/move_member.pion", read("pion/station-host/host_sessions/src/move_member.pion"), [
+    'method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch")',
+  ]],
+  ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
+    'if path == "/switchable-chats" && changed.is_none()',
   ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
@@ -172,8 +179,7 @@ const SAID = [
   ]],
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
-    'const overviewPatch = param(r, "overviewPatch") === "1";',
-    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
+    'const profilePatch = param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
@@ -183,7 +189,7 @@ const SAID = [
   ]],
   ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
   ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
-    'let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]',
+    'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
   // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
   ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
@@ -344,7 +350,7 @@ async function buildLiveContractDriver() {
   } else {
     ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict]);
   }
-  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]]);
+  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${pionRtDir}`]]);
   const objs = ccJobs.map(([src]) => path.join(buildDir, `${path.basename(src)}.o`));
   await Promise.all([
     execFileAsync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }),
@@ -359,7 +365,7 @@ async function buildLiveContractDriver() {
 class Core {
   constructor(dataDir, origin, extraEnv = {}) {
     const libDirs = [path.join(repoRoot, "client/target/debug"), shellLibDir].join(":");
-    const env = { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1", ...extraEnv };
+    const env = { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, STILLFAIL_KEYS_IN_FILES: "1", ...extraEnv };
     if (process.platform === "linux") {
       // Keep the test driver off the host's session bus. D-Bus accepts each UTF-8 byte as %HH.
       const socket = Buffer.from(path.join(buildDir, "no-session-bus")).toString("hex").replace(/../g, "%$&");
@@ -453,7 +459,7 @@ class Loopback {
     this.idleWaiters = [];
     this.cloudDown = false;
     this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
-    this.stationBuild = "0.1.9999";
+    this.stationBuild = "0.1.99999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
       named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
@@ -478,6 +484,7 @@ class Loopback {
     this.server = http.createServer((req, res) => this.#take(req, res));
     this.server.on("connection", (socket) => {
       this.sockets.add(socket);
+      socket.on("error", () => {});
       socket.on("close", () => this.sockets.delete(socket));
     });
     this.server.on("upgrade", (req, socket) => this.#upgrade(req, socket));
@@ -857,7 +864,7 @@ class Loopback {
       return this.#json(res, 200, { deleted: true });
     }
     if (method === "GET" && p === "/v1/me") {
-      if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
+      if (this.meError && (!this.meError.sub || this.meError.sub === account.sub)) return this.#json(res, this.meError.status, { error: this.meError.code });
       const listed = this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }];
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
@@ -939,6 +946,9 @@ class Loopback {
       res.on("close", () => this.sse.delete(entry));
       return;
     }
+    if (method === "POST" && transferRoutes.some((route) => route.test(p))) {
+      return this.#json(res, 200, { ok: true, paused: p === "/move/pause" }, headers);
+    }
     if (method === "GET" && movedRoute.test(p)) {
       const after = url.searchParams.get("after");
       const limit = Number(url.searchParams.get("limit"));
@@ -948,6 +958,7 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
     if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
@@ -1069,6 +1080,14 @@ class Loopback {
       return this.#stationJson(req, res, p, raw, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
+      // (the chats a page's links name, many at once: `chats_read`'s scoped rows, archived ones too)
+      const scoped = url.searchParams.getAll("session").length + url.searchParams.getAll("thread").length > 0;
+      if (url.searchParams.get("archived") === "1" && scoped && this.linkedChats) {
+        const sessions = new Set(url.searchParams.getAll("session"));
+        const threads = new Set(url.searchParams.getAll("thread").map(Number));
+        const rows = this.linkedChats.filter(r => sessions.has(r.id) || sessions.has(r.session) || threads.has(r.thread));
+        return this.#stationJson(req, res, p, raw, 200, { rows, scope: rows.map(r => r.id) }, headers);
+      }
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
           page => this.#stationJson(req, res, p, raw, 200, page, headers),
@@ -1164,7 +1183,7 @@ async function browse(url) {
   return { status: res.status, query: location ? new URL(location).search : null };
 }
 
-describe("live contract", { concurrency: 3 }, () => {
+describe("live contract", { concurrency: 6 }, () => {
 before(buildLiveContractDriver);
 
 after(() => {
@@ -1368,7 +1387,7 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
-/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/fs_ops.rs` `storage_path`).
+/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/storage.rs` `storage_path`).
 function keepStorage(dataDir, key, value) {
   const name = [...Buffer.from(key)].map((b) => /[A-Za-z0-9_-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
   fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));
@@ -1592,6 +1611,11 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
+    for (const [id, action] of [[71, "pause"], [72, "resume"]]) {
+      const result = await core.call(id, "move." + action, { station: STATION_ID });
+      assert.ok(!result.error, JSON.stringify(result));
+      await station.heard((e) => e.method === "POST" && e.path === "/move/" + action);
+    }
     const compact = await core.call(11, "copies.compact", { station: STATION_ID });
     assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
@@ -1637,9 +1661,10 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     }
     const eventsAsk = stationAsks.find((e) => e.path === "/events");
     assert.ok(eventsAsk, "the stream opened");
-    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+    for (const flag of ["running", "overviewPatch", "profilePatch"]) {
       assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
     }
+    for (const flag of ["views", "rows", "shared"]) assert.equal(eventsAsk.url.searchParams.get(flag), null, `/events no longer carries ${flag}`);
     assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
@@ -1938,9 +1963,10 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
-      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+      const ov = db.prepare("SELECT s.json, CASE WHEN s.made IN (2,-2) THEN coalesce((SELECT '[' || group_concat(json, ',') || ']' FROM (SELECT p.json FROM station_profile p WHERE p.address=s.address ORDER BY p.ord)),'[]') END AS profiles FROM station s WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
+      const profiles = ov?.profiles == null ? JSON.parse(ov.json).profiles : JSON.parse(ov.profiles);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
     });
     assert.deepEqual(station.broken, []);
   } finally {
@@ -2301,8 +2327,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(projected.muted, true);
         assert.equal(projected.archiveReminderDismissed, true);
         assert.equal(projected.need.dismissed, true);
-        assert.deepEqual(projected.answered, [{ seq: 4, answer: "Yes" }]);
-        for (const field of ["mineOf", "said", "answeredBy", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
+        // No client reads answered, so omit it from persisted chat.json to avoid rewrites when answeredBy changes.
+        for (const field of ["mineOf", "said", "answeredBy", "answered", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
         assert.ok(!("quotedOnly" in projected.last));
         assert.match(projected.last.text, scenario === "stream" ? /quot/i : /引用/);
         assert.match(projected.last.authorName, scenario === "stream" ? /admin/i : /管理员/);
@@ -2723,12 +2749,13 @@ for (const refused of [false, true]) {
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
     if (refused) {
-      cloud.meError = { status: 403, code: "not_beta" };
+      cloud.meError = { status: 403, code: "not_beta", sub: "candidate" };
       const candidate = jwtLike("candidate");
       cloud.sessions.set(candidate, { sub: "candidate", sid: "other", kind: "access" });
       const before = choice();
       assert.ok((await temporary.call(4, "cloud.sync", {token:candidate})).error);
       assert.deepEqual(choice(),before);
+      cloud.meError = { status: 403, code: "not_beta" };
       assert.ok((await temporary.call(2, "cloud.sync")).error);
       assert.equal(choice().pendingMe["u-live"], null);
       cloud.meError = { status: 503, code: "temporarily_unavailable" };
@@ -2754,7 +2781,7 @@ for (const refused of [false, true]) {
 
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
-registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
+registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
 });

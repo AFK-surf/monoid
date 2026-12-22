@@ -1,0 +1,120 @@
+import "base_codec"
+import "session_state"
+
+// A kept chat's record read of `MARKS_KEPT_KEYS` alone says all `marks_kept_build_item` reads of it as the record read
+// whole does, whatever else it holds or however it is written.
+
+fn mkf_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("marks_kept_fields_test: " + msg) }
+}
+
+/// What `marks_kept_build_item` reads of a record `raw`, its row's unread column `col`, as one text.
+fn mkf_said(raw : base_codec::Json, col : Option[Int64], lang : String) -> String {
+  let unread = match col {
+    Some(v) => v != 0L
+    None => j_bool(raw, "unread")
+  }
+  let held = match base_codec::json_get(raw, "unread") {
+    Some(base_codec::Json::Bool(b)) if b == unread => raw
+    _ => nv_set(raw, "unread", base_codec::json_bool(unread))
+  }
+  let thread = j_opt_int(raw, "thread")
+  let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
+  let parts : Array[String] = [
+    json_is_archived(raw).to_string(), j_bool(raw, "muted").to_string(), is_led_subchat(raw).to_string(),
+    mkf_int(thread), j_opt_str(raw, "session").unwrap_or("-"),
+    mkf_int(marks_change_thread(raw, thread)),
+    unread.to_string(), marks_state_what(held, session_state::raw_sessions_of_row(raw), lang),
+    mkf_int64(j_opt_int64(last, "seq")),
+    mkf_int64(j_opt_int64(raw, "lastActiveAt")),
+    given_title_of(raw).unwrap_or("-"),
+  ]
+  parts.join("|")
+}
+
+fn mkf_int(v : Option[Int]) -> String {
+  match v { Some(n) => n.to_string(); None => "-" }
+}
+
+fn mkf_int64(v : Option[Int64]) -> String {
+  match v { Some(n) => n.to_string(); None => "-" }
+}
+
+fn mkf_opened(n : Int) -> String {
+  let items : Array[String] = []
+  for i in 0..<n {
+    items.push("{\"thread\":" + (500 + i).to_string() + ",\"title\":\"a sub-chat named at length \\u4e2d\\ud83d\\ude00\",\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"need\":\"x\",\"ending\":\"block\"}}],\"unread\":true}")
+  }
+  "[" + items.join(",") + "]"
+}
+
+let MKF_AGENTS : Array[String] = [
+  "[{\"key\":\"a\",\"lastTurn\":{\"endedAt\":1,\"outcome\":\"ok\",\"ending\":\"final\"}}]",
+  "[{\"key\":\"a\",\"lastTurn\":{\"endedAt\":1,\"outcome\":\"ok\",\"ending\":\"block\",\"need\":\"  批准推送  \"}}]",
+  "[{\"key\":\"a\",\"lastTurn\":{\"endedAt\":1,\"outcome\":\"failed\",\"detail\":\"boom\",\"about\":{\"thread\":7,\"seq\":3}}}]",
+  "[{\"key\":\"a\",\"process\":\"running\"},{\"key\":\"b\",\"lastTurn\":{\"endedAt\":2,\"ending\":\"waiting\"},\"watch\":{\"names\":[\"w\"]}}]",
+  "[{\"key\":\"a\",\"lastTurn\":{\"endedAt\":1,\"outcome\":\"aborted\"}},{\"key\":\"b\",\"pending\":2}]",
+  "[]",
+]
+
+/// Records as a station writes them and as no station should: every field the item reads, in every place, said twice,
+/// escaped in its key, beside a large `opened`.
+fn mkf_records() -> Array[String] {
+  let opened = mkf_opened(60)
+  let out : Array[String] = []
+  for i, agents in MKF_AGENTS {
+    let card = if i % 2 == 0 {
+      ",\"card\":{\"seq\":4,\"card\":{\"type\":\"options\"},\"text\":\"待处理 · 选一个\"}"
+    } else {
+      ",\"decision\":{\"seq\":5,\"options\":[\"a\"],\"message\":{\"text\":\"Pick one\\nplease\"}},\"need\":{\"seq\":6,\"message\":{\"text\":\"q\"},\"decider\":\"lin@example.com\"}"
+    }
+    out.push("{\"id\":\"c" + i.to_string() + "\",\"opened\":" + opened + ",\"session\":\"s" + i.to_string() + "\",\"thread\":7,\"title\":\"T\",\"agents\":" + agents +
+      card + ",\"last\":{\"seq\":9,\"text\":\"hi\"},\"lastActiveAt\":12345,\"unread\":" + (i % 2 == 0).to_string() + "}")
+    out.push("{\"autoTitle\":\" made \",\"agents\":" + agents + ",\"opener\":{\"led\":" + (i == 3).to_string() + "},\"origin\":{\"thread\":44},\"muted\":" +
+      (i == 4).to_string() + ",\"archived\":" + (if i == 5 { "{\"at\":1}" } else { "0" }) + ",\"opened\":" + opened + ",\"unread\":false}")
+  }
+  // (what it asks, let go of by the viewer, with no card: its blocked agent says nothing)
+  out.push("{\"opened\":" + opened + ",\"agents\":" + MKF_AGENTS[1] + ",\"need\":{\"seq\":6,\"message\":{\"text\":\"q\"},\"dismissed\":true}}")
+  // (said twice: the place of the first, what the last says; a key escaped; one only `opened` would hide)
+  out.push("{\"title\":\"first\",\"opened\":" + opened + ",\"agents\":" + MKF_AGENTS[0] + ",\"title\":\"second\",\"\\u0074hread\":8,\"thread\":9,\"unread\":true,\"unread\":false}")
+  out.push("{\"opened\":{\"title\":\"not mine\",\"thread\":1},\"lastActiveAt\":1.5e3,\"last\":{\"seq\":-1},\"session\":\"\"}")
+  out.push("{\"opened\":\"" + mkf_repeat("x", 4096) + "\",\"session\":\"\\u0000\\\\\\\"\",\"thread\":12345678901234567890}")
+  // (no record of an object, none at all)
+  for bad in ["", "{", "[]", "123", "null", "\"s\"", "{\"a\":1} x", "{\"opened\":[1,}", "{\"opened\":\"\\ud800\\uzzzz\"}", "{\"title\":\"x\",}", "[{\"title\":\"x\"}]"] {
+    out.push(bad)
+  }
+  out
+}
+
+fn mkf_repeat(s : String, n : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<n { parts.push(s) }
+  parts.join("")
+}
+
+test "a kept chat's record read of its fields alone says what it says read whole" {
+  for text in mkf_records() {
+    for col in [None, Some(0L), Some(1L)] {
+      for lang in ["zh", "en"] {
+        let whole = mkf_said(parse_json_or_null(text), col, lang)
+        let fields = mkf_said(marks_kept_record(text), col, lang)
+        mkf_must(whole == fields, "differs for " + text.slice(0, if text.length() > 200 { 200 } else { text.length() }) + ": " + whole + " / " + fields)
+      }
+    }
+  }
+}
+
+test "a kept chat's record read of its fields keeps none of its sub-chats" {
+  let text = mkf_records()[0]
+  match marks_kept_record(text) {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        mkf_must(MARKS_KEPT_KEYS.contains(f.0), "kept " + f.0)
+      }
+      mkf_must(base_codec::json_get(base_codec::Json::Obj(fs), "agents").is_some(), "its agents")
+    }
+    _ => panic("marks_kept_fields_test: an object")
+  }
+  mkf_must(marks_kept_record("[1]") is base_codec::Json::Arr(_), "an array read whole")
+  mkf_must(marks_kept_record("{") is base_codec::Json::Null, "none of no JSON")
+}

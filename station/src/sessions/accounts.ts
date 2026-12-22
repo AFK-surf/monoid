@@ -10,7 +10,7 @@ import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, isPoolBorrowedProfile, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, lastSeat, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
@@ -394,6 +394,26 @@ export class Accounts {
     const entry: SpentEntry = { at: now, untilAt, strikes };
     map.set(mapKey, entry);
     this.persistSpent(account, scope, entry, false);
+  }
+
+  /// Marks a subscription profile spent from an external lease holder (account-lease.sock): reuses the exact same
+  /// per-account / agy-scope cooldown accounting as native turns so all sessions and leases share one cooldown state.
+  markExternalSpent(id: string, model: string | null, detail: string): boolean {
+    const profile = this.profile(id);
+    if (!profile || billedPerUse(profile)) return false;
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const health = this.health(id);
+    const dbKey = spentDbAccount(this.accountKey(id, health));
+    const hasOkQuota = health.quota?.state === "ok";
+    const msg = detail.trim() || "rate limit reached";
+    if (this.hasAgyScopes(id, health.quota)) {
+      const scope = agyScopeForModel(model ?? profile.model ?? null);
+      this.recordSpentEntry(this.scopeSpent, dbKey, scope, now, hasOkQuota, msg);
+    } else {
+      this.recordSpentEntry(this.spent, dbKey, "", now, hasOkQuota, msg);
+    }
+    this.quotaAgain(id).catch(() => {});
+    return true;
   }
 
   /// An explicit reset supersedes the failure which made this account unavailable to the pool.
@@ -908,6 +928,7 @@ export class Accounts {
 
   /// Whether session `key` may run on `profile` (its workspace's).
   allows(key: string, profile: Profile): boolean {
+    if (this.deps.config().profileMode === "console_only" && !isPoolBorrowedProfile(profile)) return false;
     return profile.enabled !== false && (this.deps.allows?.(key, profile) ?? true);
   }
 
@@ -1527,7 +1548,7 @@ export class Accounts {
   /// its own profile is (`refillOf`), or, left to the station, the first of those it could go on on, another runtime's
   /// too (`runOn` moves it there as it wakes): one that can actually run it now (not tools-out, disabled, or at its
   /// session cap) at once, one that cannot sign in never.
-  refillsAt(key: string): number {
+  refillsAt(key: string, onCapped?: () => void): number {
     const row = this.deps.store.getSession(key);
     const now = this.deps.clock.currentTimeMillisUnsafe();
     if (!row) return now + SPENT_FOR_MS;
@@ -1539,21 +1560,27 @@ export class Accounts {
     const active = same.length > 0 || across.length > 0 ? this.activeMap(key) : null;
     const load = same.length > 0 || across.length > 0 ? this.loadMap(key) : new Map<string, number>();
     const roomy = (p: Profile) => this.roomOn(p, row.model, load);
-    const capped = (p: Profile) =>
-      active !== null && !billedPerUse(p) && isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0);
+    let waitingForSlot = false;
+    const capped = (p: Profile) => {
+      if (active === null || billedPerUse(p) || !isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0)) return false;
+      waitingForSlot = true;
+      return true;
+    };
     const sameCanNow = (p: Profile) =>
-      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && !capped(p) && roomy(p);
+      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && roomy(p) && !capped(p);
     const acrossCanNow = (p: Profile) =>
       runtime !== null &&
       this.can(p.id, row.model) &&
       p.runtimes.some((r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
-      !capped(p) &&
-      roomy(p);
-    return Math.min(
+      roomy(p) &&
+      !capped(p);
+    const at = Math.min(
       own,
       ...same.map((p) => (sameCanNow(p) ? now : this.refillOf(p.id, row.model, now))),
       ...across.map((p) => (acrossCanNow(p) ? now : this.refillOf(p.id, row.model, now))),
     );
+    if (waitingForSlot && at > now) onCapped?.();
+    return at;
   }
 
   /// When profile `id`, unable to run `model` now, is expected to: the last refill of its used-up windows, or, none
@@ -1726,11 +1753,10 @@ export class Accounts {
         if (!efforts.includes(effort)) throw new Error(t("station.profile.efforts", { runtime: runtimeTitle(target), efforts: efforts.join(t("station.list.separator")) }));
       }
       if (change.fast != null && !FAST_RUNTIMES.includes(target)) throw new Error(t("station.session.fastOpenAiOnly"));
-      checkContext(target, change.context, lang);
+      checkContext(target, change.context, lang, model ?? picked.model);
       return { row, runtime: target, model, effort, profile: picked.id, profiles: nextProfiles, pinned: nextProfiles?.length === 1, repick: false };
     }
     if (change.fast !== undefined && change.fast !== null && !FAST_RUNTIMES.includes(runtime)) throw new Error(t("station.session.fastOpenAiOnly"));
-    checkContext(runtime, change.context, lang);
     const switchedAcp = runtime === "acp" && wantedProfiles?.length === 1 && wantedProfiles[0] !== row.profile;
     const defaultModel = switchedAcp ? null : row.model;
     if (Array.isArray(wantedProfiles)) {
@@ -1770,6 +1796,7 @@ export class Accounts {
       if (!efforts.includes(effort)) throw new Error(t("station.profile.efforts", { runtime: name, efforts: efforts.join(t("station.list.separator")) }));
     }
     const profile = nextProfiles === undefined ? undefined : nextProfiles !== null && nextProfiles.length === 1 ? nextProfiles[0]! : null;
+    checkContext(runtime, change.context, lang, model ?? this.profile(profile ?? row.profile)?.model);
     const canRepick = change.repick === true && (nextProfiles === undefined ? !row.profilePinned : nextProfiles === null || nextProfiles.length > 1);
     return { row, runtime, model, effort, profile, profiles: nextProfiles, pinned: runtime === "acp" ? true : undefined, repick: canRepick };
   }

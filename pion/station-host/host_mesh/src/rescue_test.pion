@@ -99,7 +99,8 @@ test "rescue: response reader caches expected length across chunks" {
   }
 }
 
-test "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch" {
+test "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp/front-rescue-ssot", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true)
   plane.net.endpoint = 9L
   let drain = fn() -> Unit {
@@ -157,7 +158,8 @@ test "P1-3: rescue dial success and late connect close flow through front_link S
   debug_assert(f.held.length() + f.queue.length() > held_before, "front conn.close queued for late handle")
 }
 
-test "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak" {
+test "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/stillfail-rescue-cold-removed-" + host_shim::pid().to_string()
   let rescue_dir = dir + "/rescue"
   let _ = station_sys::mkdir_mode(dir, mode=448)

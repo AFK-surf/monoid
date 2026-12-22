@@ -1,0 +1,129 @@
+// Check the scan bounds as well as the bytes returned by each read (ugc_scans compares with usage_groups_uncached).
+import "base_codec"
+import "readops_local"
+import "sql_db"
+import "sqlite_ffi"
+
+fn upd_read(db : sql_db::Db, v : Option[readops_local::Viewer], what : String, days : Int, fills : Int = 1, off : Int64 = 0L, start : Int64 = 0L) -> Array[(Int64, Int64)] {
+  let (scans, f, d, h) = ugc_scans(db, ugc_midnight(start, off), readops_local::i64_top(), off, v, what)
+  debug_assert(f == fills && d == days && h == (if fills == 0 { 1 } else { 0 }), what + " fills " + f.to_string() + " days " + d.to_string() + " hits " + h.to_string())
+  scans
+}
+
+fn upd_one_day(scans : Array[(Int64, Int64)], day : Int64, off : Int64, what : String) -> Unit {
+  let q = ugc_midnight(day, off) / 900000L
+  debug_assert(scans.length() == 1 && scans[0] == (q, q + 96L), what + ": only the changed day, no scan today")
+}
+
+test "usage_groups_per_day T1: a late call and its growth across scopes and local midnights" (w : World) {
+  let db = ugc_store(w, "upd-late")
+  for v in ugc_viewers() {
+    for off in [0L, 480L, -480L] {
+      let id = "late-" + ugc_viewer_name(v) + off.to_string()
+      let _ = upd_read(db, v, id, 31, off=off)
+      let at = (ugc_midnight(5L, off) + 1L).to_double()
+      for amount in [10.0, 20.0] {
+        ugc_record(db, ugc_write(id, at, amount, 0.0))
+        upd_one_day(upd_read(db, v, id, 1, off=off), 5L, off, id)
+      }
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_per_day T2: invalidate outside a short request without scanning it" (w : World) {
+  let db = ugc_store(w, "upd-window")
+  let _ = upd_read(db, None, "warm", 31)
+  ugc_record(db, ugc_write("late", ugc_midnight(6L, 0L).to_double(), 2.0, 0.0))
+  let scans = upd_read(db, None, "short", 0, fills=0, start=24L)
+  debug_assert(scans.length() == 0, "no group scan")
+  upd_one_day(upd_read(db, None, "wide", 1), 6L, 0L, "wide")
+  db.close()
+}
+
+test "usage_groups_per_day T3: midnight and a late call" (w : World) {
+  let db = ugc_store(w, "upd-midnight")
+  let _ = upd_read(db, None, "warm", 31)
+  ugc_record(db, ugc_write("late", ugc_midnight(26L, 0L).to_double(), 5.0, 0.0))
+  ugc_record(db, ugc_write("new", ugc_midnight(32L, 0L).to_double(), 5.0, 0.0))
+  let scans = upd_read(db, None, "midnight", 2, fills=2)
+  debug_assert(scans[0].0 == ugc_today_q(0L) - 480L && scans[1].0 == ugc_today_q(0L), "late and yesterday")
+  db.close()
+}
+
+test "usage_groups_per_day T4: adoption at equal home totals and ring overflow" (w : World) {
+  let db = ugc_store(w, "upd-session")
+  let home = ugc_viewers()[1]
+  let ws = ugc_viewers()[2]
+  ugc_call(db, "orphan", ugc_midnight(21L, 0L), "new", "m", 1)
+  for v in [home, ws] { let _ = upd_read(db, v, "warm", 31) }
+  ugc_session(db, "new", Some("W"))
+  for v in [home, ws] { upd_one_day(upd_read(db, v, "adopt", 1), 21L, 0L, "adopt") }
+  for i in 0..<257 { ugc_session(db, "extra-" + i.to_string(), Some("W")) }
+  let _ = upd_read(db, ws, "overflow", 31)
+  db.close()
+}
+
+fn upd_external(db : sql_db::Db, sql : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  let gen = sql_db::usage_15m_hist_gen()
+  debug_assert(raw.exec(sql).is_ok(), sql)
+  let _ = raw.close()
+  debug_assert(sql_db::usage_15m_hist_gen() == gen, "external write")
+}
+
+test "usage_groups_per_day T5: external delete, rebuild, scattered edits and tail retreat" (w : World) {
+  let db = ugc_store(w, "upd-external")
+  let _ = upd_read(db, None, "warm", 31)
+  upd_external(db, "DELETE FROM usage WHERE id = 'c15'")
+  upd_one_day(upd_read(db, None, "delete", 1), 2L, 0L, "delete")
+  upd_external(db, "UPDATE usage_15m_meta SET since = 42 WHERE id = 1")
+  let _ = upd_read(db, None, "since", 31)
+  upd_external(db, "UPDATE usage SET output = output + 1 WHERE id IN ('c0','c14','c28','c42','c56','c70','c84','c112','c126','c140')")
+  let scans = upd_read(db, None, "scattered", 10)
+  debug_assert(scans.length() == 1 && scans[0] == (ugc_midnight(0L, 0L) / 900000L, ugc_midnight(21L, 0L) / 900000L), "single bounded scan")
+  upd_external(db, "DELETE FROM usage WHERE at >= " + ugc_midnight(31L, 0L).to_string())
+  let back = upd_read(db, None, "retreat", 0, fills=0)
+  debug_assert(back.length() > 0 && back[0].0 == ugc_today_q(0L) - 96L, "only the new tail")
+  db.close()
+}
+
+test "usage_groups_per_day T6: local non-monotonic writes invalidate every day" (w : World) {
+  let db = ugc_store(w, "upd-local")
+  let v = ugc_viewers()[1]
+  let _ = upd_read(db, v, "warm", 31)
+  for sql in ["UPDATE usage SET model = 'other' WHERE id = 'c15'", "DELETE FROM usage WHERE id = 'c16'", "UPDATE sessions SET ws = 'O' WHERE key = 'sw'"] {
+    let gen = sql_db::usage_15m_hist_gen()
+    ugc_ok(db.run(sql, []), sql)
+    debug_assert(sql_db::usage_15m_hist_gen() > gen, sql)
+    let _ = upd_read(db, v, sql, 31)
+  }
+  db.close()
+}
+
+test "usage_groups_per_day T7: totals and session range plans before and after ANALYZE" (w : World) {
+  let db = ugc_store(w, "upd-plan")
+  for phase in ["before", "after"] {
+    if phase == "after" { debug_assert(db.exec("ANALYZE").is_ok(), "analyze") }
+    for v in ugc_viewers() {
+      readops_local::clear_usage_groups_cache()
+      let _ = upd_read(db, v, "warm", 31)
+      let id = phase + ugc_viewer_name(v)
+      ugc_record(db, ugc_write(id, ugc_midnight(6L, 0L).to_double(), 4.0, 0.0))
+      ugc_session(db, id, Some("W"))
+      let seen : Array[(String, Array[base_codec::Json])] = []
+      db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+        if s.starts_with("SELECT t.quarter, t.calls") || s.starts_with("SELECT u.quarter FROM json_each") { seen.push((s, p)) }
+      }))
+      let got = readops_local::usage_groups(db, ugc_midnight(0L, 0L), readops_local::i64_top(), 0L, v)
+      db.set_query_observer(None)
+      debug_assert(got.is_ok() && seen.length() == (if v is None { 1 } else { 2 }), id + " plans")
+      for query in seen {
+        let plan = rpl_plan(db, query.0, query.1)
+        let seek = if query.0.contains("json_each") { "SEARCH u USING COVERING INDEX usage_15m_session" } else { "SEARCH t USING PRIMARY KEY" }
+        debug_assert(plan.contains(seek) && !plan.contains("SCAN t") && !plan.contains("SCAN u") && !plan.contains("TEMP B-TREE"), id + plan)
+      }
+    }
+  }
+  db.close()
+}

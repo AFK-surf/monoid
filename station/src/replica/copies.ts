@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type DiskTier, nextDiskLowPaused } from "../ops/disk.ts";
+import { type DiskSpace, diskTier, nextDiskLowPaused } from "../ops/disk.ts";
 import { log } from "../ops/log.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import type { Store } from "../store/store.ts";
@@ -21,13 +21,13 @@ import { BATCH, GEN, HASH, type Head, STATION, VERSION, WORKSPACE, asHead, genMa
 import { loadLocalTranscriptFiles, loadTranscriptManifest, readStreamBounded } from "./manifest.ts";
 import { FolderPlace, type Held, type Known, type Levelled, type Place, handOver, holdsAllLogical, level } from "./places.ts";
 import { type Ask, COPIES, MOST, PeerPlace, REPLICA_ENCODINGS, REPLICA_HEADS, keepers, ranked, serve } from "./peers.ts";
-import { CHECK_BYTES, guardBytes, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
+import { CHECK_BYTES, guardBytes, LAN_ONLY, PATH_LIMIT, METER, type Meter, type PathTier, NotDirect, REUSE_ONLY, NoLink, NotLan, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
 import { Pace, bytesPerSecond } from "./pace.ts";
-import { type SentPurpose, SentMinutes, countedAsk, sentKind } from "./sent.ts";
+import { type SentPurpose, RelayBudget, RelayQuota, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
 import type { Traces } from "../mesh/traces.ts";
 import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile } from "./restore.ts";
-import type { Runner, WorkPassed } from "./runner.ts";
+import { type ReplicaPassDiag, type Runner, type WorkPassed, passDiagOf } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
@@ -48,6 +48,47 @@ export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
 /// once a `PEER_LEVEL_MIN_MS` anyway, each pass rewriting the head whole in between. Deletions, a first change after
 /// this quiet, small heads, `settle()`, a pass with `more` and the last pass at close go as before.
 export const EXPORT_BURST_MIN_MS = PEER_LEVEL_MIN_MS;
+/// A pass taking this long or longer (`runner.pass` asked to answered) says what it spent its time on in the log.
+export const SLOW_PASS_MS = 1_000;
+
+/// A count as telemetry says it (a span's integer, a log field): whole, safe and not below 0, else 0. The pass keeps its own.
+export function telemetryCount(n: unknown): number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+/// The whole milliseconds a pass took where it is slow (`SLOW_PASS_MS` or more) and a safe integer; else null, a clock
+/// saying no finite time too.
+export function slowPassMs(rawMs: number): number | null {
+  if (!Number.isFinite(rawMs)) return null;
+  const ms = Math.floor(rawMs);
+  return ms >= SLOW_PASS_MS && ms <= Number.MAX_SAFE_INTEGER ? ms : null;
+}
+
+/// A pass's diag (runner.ts `passDiagOf`) as `replica.export` span attributes: numbers, flags and the transcripts' mode.
+export function diagAttributes(diag: ReplicaPassDiag | undefined): [string, unknown][] {
+  if (diag === undefined) return [];
+  return [
+    ["stillfail.replica.tr_mode", diag.trMode],
+    ["stillfail.replica.db_ms", diag.dbMs],
+    ["stillfail.replica.tr_discover_ms", diag.trDiscoverMs],
+    ["stillfail.replica.tr_sql_ms", diag.trSqlMs],
+    ["stillfail.replica.tr_pack_ms", diag.trPackMs],
+    ["stillfail.replica.write_ms", diag.writeMs],
+    ["stillfail.replica.fold_ms", diag.foldMs],
+    ["stillfail.replica.gc_ms", diag.gcMs],
+    ["stillfail.replica.tr_trunc", diag.trTrunc],
+    ["stillfail.replica.tr_resume", diag.trResume],
+    ["stillfail.replica.tr_sealed_hits", diag.trSealedHits],
+    ["stillfail.replica.tr_sealed_count", diag.trSealedCount],
+    ["stillfail.replica.tr_pack_failed", diag.trPackFailed],
+    ["stillfail.replica.tr_files_packed", diag.trFilesPacked],
+    ["stillfail.replica.tr_bytes_read", diag.trBytesRead],
+    ["stillfail.replica.tr_chunks_cached", diag.trChunksCached],
+    ["stillfail.replica.tr_chunks_written", diag.trChunksWritten],
+    ["stillfail.replica.tr_looks", diag.trLooks],
+    ["stillfail.replica.tr_rows_asked", diag.trRowsAsked],
+  ];
+}
 
 /// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
 /// asked it again, walking every file's key.
@@ -180,7 +221,12 @@ export function formerlyOf(data: string): string[] {
   }
 }
 
+export const RELAY_COPIES = 1;
+
+class RelayNotNeeded extends Error {}
+
 export type CopiesDeps = {
+  relayDailyBytes?: number;
   store?: Store;
   data: string;
   /// This station's id (null before it is enrolled).
@@ -209,7 +255,7 @@ export type CopiesDeps = {
   /// Active OTLP traces batcher for `replica.export` and `replica.level` spans.
   traces?: () => Traces | null;
   /// Optional startup disk-tier probe so a station starting under low disk refuses copies immediately.
-  diskTier?: () => Promise<DiskTier>;
+  diskSpace?: () => Promise<DiskSpace>;
   /// Persistent privacy-delete watermark per `(ws, targetId)`: when > 0, retire old S3 generations once synced.
   retireOldGensNeeded?: (ws: string, targetId: string) => number;
   clearRetireOldGens?: (ws: string, targetId: string, retiredAt: number) => void;
@@ -237,7 +283,7 @@ type Keeping = { failedAtClose?: boolean; urgent?: boolean; to: number; at: numb
 
 /// Why a station is not brought level, as the settings say it: it is not reached, it is from before copies (it answers
 /// none of `replica.*`), or something else (its words in the log), a keeper that answers but whose copy timed out too.
-export type Reason = "offline" | "old" | "error";
+export type Reason = "quota" | "offline" | "old" | "error";
 
 /// A restore under way, as the station's settings show it; one that failed says why (`reason`; `error` the log's words).
 export type Restoring = { origin: string; name: string; workspace: string; gen: string; from: string; done: number; total: number; error: string | null; reason: RestoreReason | null; restart: boolean };
@@ -281,6 +327,9 @@ export function tell(t: Told, change: StoreChange): boolean {
       return true;
     case "muted":
       t.marks.push({ table: "muted_chats", key: { viewer: change.viewer, thread: change.thread } });
+      return true;
+    case "mentioned":
+      t.marks.push({ table: "thread_mentions", key: { viewer: change.viewer, thread: change.thread } });
       return true;
     case "pins":
       if (change.session !== undefined) t.marks.push({ table: "pins", key: { viewer: change.viewer, session: change.session } });
@@ -429,6 +478,7 @@ export class Copies {
   /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
   readonly #peerPatch = new Map<string, boolean>();
   /// Which stations said they take heads naming their transcripts by manifest (`heads`: `manifest`, peers.ts `REPLICA_HEADS`).
+  readonly #peerLight = new Map<string, boolean>();
   readonly #peerManifest = new Map<string, boolean>();
   /// Per `(ws, origin)` incoming write tracking and atomic rename gate for safe handover removal.
   readonly #activeWrites = new Map<string, number>();
@@ -447,14 +497,14 @@ export class Copies {
   /// to one asked by then says nothing newer than that refusal, so it never takes the station for accepting again.
   #hellosAsked = 0;
   readonly #refusedAt = new Map<string, number>();
-  /// When each station was last found not reached directly on the local network (mesh/bus.ts `NotLan`): copies go
-  /// only on a direct path of the local network, never through a relay or across the internet.
+  /// Reprobe paths outside the LAN with exponential backoff. Keep lightweight sync available meanwhile.
   readonly #notLan = new Map<string, { until: number; tries: number }>();
   /// Each station's levels again once it is no longer left out (`#notLan`), by station.
   readonly #notLanAgain = new Map<string, () => void>();
   /// Transient low-disk pause (`nextDiskLowPaused` hysteresis): refuses new incoming `replica.put` and announces
   /// `acceptCopies: false`, without ever handing over or dropping already-kept copies.
   #diskLowPaused = false;
+  #diskPressure = false;
   /// Peers recently heard from (online).
   readonly #online = new Set<string>();
   /// The stand-in whose first copy is being brought, by workspace (`#level`): one at a time.
@@ -467,6 +517,8 @@ export class Copies {
   readonly #history: Map<string, BackupRecord[]>;
   /// Each failing place's backoff, kept across restarts (`retry-gate.ts`).
   readonly #retryGate: RetryGate;
+  readonly #budget: RelayBudget;
+  readonly #paths = new Map<string, PathTier>();
   #historySeq = 0;
   #savingHistory: Promise<void> | null = null;
   #saveHistoryAgain = false;
@@ -495,9 +547,9 @@ export class Copies {
   readonly #sent: SentMinutes;
   /// `ask`, the bytes a request sends at that rate; a backup's (`purpose`) counted by what the transport says it carried
   /// (mesh/bus.ts `METER`), an answer's bytes as they come (sent.ts).
-  /// A copy's (`purpose` not null) goes only direct on the local network (`LAN_ONLY`): a station it would not go to so is
-  /// left out for NOT_LAN_MS (`#notLan`).
-  #asker(purpose: SentPurpose | null): Ask {
+  /// Bind each sync to the policy used to select its objects. A downgrade
+  /// aborts that level before writing and starts a new one with a smaller set.
+  #asker(purpose: SentPurpose | null, opening: PathTier = "lan"): Ask {
     return async (station, request) => {
       if (this.#closed && purpose === "handover") throw new Error("The station is stopping");
       const check = this.#closed && purpose === "sync" ? () => {
@@ -509,22 +561,37 @@ export class Copies {
       const paced = body ? withBytes({ ...request }, check ? guardBytes(body, check) : body) : request;
       const kind = purpose === null ? null : sentKind(request);
       if (purpose === null) return this.#d.ask(station, paced);
-      const flags = check ? { [LAN_ONLY]: true, [REUSE_ONLY]: true, [CHECK_BYTES]: check } : { [LAN_ONLY]: true };
-      const ask = (r: object) => this.#d.ask(station, Object.assign(r, flags)).then(
-        (got) => {
-          // (gone on the local network: found off it again later, from NOT_LAN_FIRST_MS again)
-          this.#notLan.delete(station);
-          this.#notLanAgain.get(station)?.();
-          this.#notLanAgain.delete(station);
-          return got;
-        },
-        (e) => {
-          if (e instanceof NotLan) this.#foundNotLan(station);
-          // A final send must not retry an unsupported encoding.
+      const limit = check ? "lan" : purpose === "handover" ? "lan" :
+        opening === "relay" ? "any" : opening === "direct" ? "direct" : "lan";
+      const flags = { [PATH_LIMIT]: limit, ...(limit === "lan" ? { [LAN_ONLY]: true } : {}),
+        ...(check ? { [REUSE_ONLY]: true, [CHECK_BYTES]: check } : {}) };
+      const ask = async (r: object) => {
+        const meter: Meter = (r as { [METER]?: Meter })[METER] ?? { sent: 0, recv: 0, path: "unknown" };
+        const send = async () => {
+          if (limit === "any" && (!this.#targets(request.workspace).includes(station) || this.#paths.get(station) !== "relay")) throw new RelayNotNeeded("relay no longer needed");
+          return this.#d.ask(station, Object.assign(r, flags, { [METER]: meter }));
+        };
+        try {
+          const result = await (limit === "any" ? this.#budget.run(meter, send) : send());
+          if (limit === "lan" && purpose === "sync") {
+            this.#paths.set(station, "lan");
+            this.#notLan.delete(station);
+            this.#notLanAgain.get(station)?.();
+            this.#notLanAgain.delete(station);
+          }
+          return result;
+        } catch (e) {
+          if (e instanceof NotLan || e instanceof NotDirect) {
+            if (purpose === "sync" && !check) {
+              if (meter.tier) this.#paths.set(station, meter.tier === "unknown" ? "relay" : meter.tier);
+              else this.#paths.delete(station);
+            }
+            this.#foundNotLan(station);
+          }
           if (check) throw new Error("Final peer transfer failed", { cause: e });
           throw e;
-        },
-      );
+        }
+      };
       if (kind === null) return ask(paced === request ? { ...request } : paced);
       return countedAsk(this.#sent, station, kind, purpose, paced === request ? { ...request } : paced, ask);
     };
@@ -535,12 +602,18 @@ export class Copies {
     const tries = (this.#notLan.get(station)?.tries ?? -1) + 1;
     const wait = Math.min(NOT_LAN_MS, NOT_LAN_FIRST_MS * 2 ** Math.min(tries, 20));
     this.#notLan.set(station, { until: this.#d.fibers.now() + wait, tries });
-    log.info("copies", "a station not reached directly on the local network: no copies go to it for now", { place: station, secs: wait / 1000 });
+    log.info("copies", "a station not reached directly on the local network: retrying the local path later", { place: station, secs: wait / 1000 });
     this.#changed(0);
     this.#notLanAgain.get(station)?.();
     if (this.#closed) return;
     this.#notLanAgain.set(station, this.#d.fibers.after(wait, () => { // timer: a retry after a failure (its places tried again once it is let back in)
       this.#notLanAgain.delete(station);
+      this.#paths.delete(station);
+      for (const [key, k] of this.#keeping) if (key.endsWith("\n" + station)) {
+        k.known = null;
+        k.again?.();
+        k.again = null;
+      }
       if (this.#closed) return;
       // (every workspace it is of: its place's record went as it left the places, `#level`, `#pruneNonTargets`)
       for (const { workspace: ws } of this.#d.places().workspaces) {
@@ -592,6 +665,7 @@ export class Copies {
       history = parseHistoryFile(JSON.parse(readFileSync(historyFile(d.data), "utf8"))); // sync: read once, before the station serves
     } catch {}
     this.#history = history;
+    this.#budget = new RelayBudget(d.data, () => d.fibers.now(), d.relayDailyBytes);
     this.#retryGate = RetryGate.load(d.data, d.fibers.now());
   }
 
@@ -599,9 +673,12 @@ export class Copies {
   async start(): Promise<void> {
     // (what each place holds asked of it again as this station starts)
     for (const k of this.#keeping.values()) k.known = null;
-    if (this.#d.diskTier !== undefined) {
-      const tier = await this.#d.diskTier().catch(() => "ok" as const);
-      this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
+    if (this.#d.diskSpace !== undefined) {
+      const tier = await this.#d.diskSpace().catch(() => null);
+      if (tier !== null) {
+        this.#diskPressure = diskTier(tier.free, tier.total) !== "ok";
+        this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
+      }
     }
     await this.#sweepChatWork();
     await this.placesChanged();
@@ -624,7 +701,8 @@ export class Copies {
   }
 
   #canFinishPeer(ws: string, peer: string): boolean {
-    return !this.#s3Stop.signal.aborted && (this.#deleting || this.#peerDeletes.has(ws)) &&
+    const path = this.#paths.get(peer);
+    return path !== "direct" && path !== "relay" && !this.#s3Stop.signal.aborted && (this.#deleting || this.#peerDeletes.has(ws)) &&
       this.#d.attached?.() !== false && this.#online.has(peer) && !this.#old.has(peer) &&
       this.#peerAccepts.get(peer) !== false && this.now(ws, peer) === peer &&
       this.inWorkspace(peer, ws) && this.#targets(ws).includes(peer) && this.#d.fibers.now() < this.#peerUntil;
@@ -653,7 +731,7 @@ export class Copies {
           // Leave the first full transfer to a stand-in to the normal serial queue.
           if (!kept?.whole && this.#standIns(ws).includes(peer)) return;
           // Check the remote generation once. A rollback must wait for normal startup.
-          await level(this.#peerPlace(peer), ws, this.#own(head), null, { includeTranscripts: false });
+          await level(this.#peerPlace(peer), ws, this.#own(head), null, { includeAttachments: this.#backup().includeAttachments, includeTranscripts: false });
         })());
       }
     }
@@ -1050,12 +1128,18 @@ export class Copies {
             for (const { workspace } of workspaces) remember(workspace);
           }
         }
+        const passStarted = this.#d.fibers.now();
         const passed = await this.#d.runner.pass(told);
+        const rawWallMs = this.#d.fibers.now() - passStarted;
         if (!passed.more) for (const [ws, h] of Object.entries(passed.heads)) {
           const row = stamps.get(ws);
           if (row && h.origin === owner) this.#liveStamps.set(h, row);
         }
-        if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
+        const diag = passDiagOf(passed);
+        const changed = telemetryCount(passed.wrote);
+        if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", changed], ...diagAttributes(diag)], false, { alwaysKeep: true });
+        const wallMs = slowPassMs(rawWallMs);
+        if (wallMs !== null) log.info("replica", "slow export pass", { reason, changed, wallMs, ...diag });
         this.#passed = passed;
         // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
         // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
@@ -1240,14 +1324,14 @@ export class Copies {
     return this.#d.backup?.() ?? DEFAULT_BACKUP;
   }
 
-  /// Whether any place wants this station's transcripts: only an S3 target with `includeTranscripts` (keepers hold the
-  /// chats alone, `#level`). None: the export packs none (`Told.noTranscripts`).
+  /// Pack transcripts only while an enabled station backup or S3 target requests them.
   #wantsTranscripts(): boolean {
-    return this.#backup().s3.some((t) => t.includeTranscripts);
+    const b = this.#backup();
+    return (b.includeTranscripts === true && (b.mode !== "manual" || b.stations.length > 0)) || b.s3.some((t) => t.includeTranscripts);
   }
 
   #s3Sig(t: NormalizedS3Target): string {
-    return JSON.stringify([t.id, t.endpoint, t.region, t.bucket, t.prefix, t.forcePathStyle, t.accessKeyId, t.secretAccessKey, t.encryptionKey, t.includeTranscripts]);
+    return JSON.stringify([t.id, t.endpoint, t.region, t.bucket, t.prefix, t.forcePathStyle, t.accessKeyId, t.secretAccessKey, t.encryptionKey, t.includeAttachments !== false, t.includeTranscripts]);
   }
 
   #s3Place(t: NormalizedS3Target): S3Place {
@@ -1272,6 +1356,7 @@ export class Copies {
       this.#wholeTranscripts = true;
       this.#gatherTranscripts();
     }
+    for (const [key, k] of this.#keeping) if (!key.includes("\ns3:")) { k.known = null; k.head = null; }
     const s3ById = new Map(cfg.s3.map((t) => [t.id, t]));
     for (const [id, entry] of [...this.#s3Places.entries()]) {
       const next = s3ById.get(id);
@@ -1342,9 +1427,14 @@ export class Copies {
     return this.#diskLowPaused;
   }
 
+  diskPressure(): boolean {
+    return this.#diskLowPaused || this.#diskPressure;
+  }
+
   /// Updates the low-disk pause state with hysteresis (`low` pauses new incoming `replica.put` and announces
-  /// `acceptCopies: false`, `ok` resumes, `soft` holds). Never hands over or drops already-kept copies.
-  setDiskTier(tier: DiskTier): void {
+  /// `acceptCopies: false`, free space at the resume mark restores admission). Never hands over or drops already-kept copies.
+  setDiskSpace(tier: DiskSpace): void {
+    this.#diskPressure = diskTier(tier.free, tier.total) !== "ok";
     const next = nextDiskLowPaused(this.#diskLowPaused, tier);
     if (next === this.#diskLowPaused) return;
     this.#diskLowPaused = next;
@@ -1364,19 +1454,23 @@ export class Copies {
     for (const { workspace: ws } of this.#d.places().workspaces) {
       for (const s of this.#d.roster(ws) ?? []) {
         if (s.id === here) continue;
-        void this.#sayHello(ws, s.id, formerly, acceptCopies);
+        void this.#sayHello(ws, s.id, { formerly, acceptCopies });
       }
     }
   }
 
   /// `peer` told this station is up in `ws` (`replica.hello`, a few bytes its station's process answers): "up" where it
   /// answers, "old" where it refuses as a station from before copies does, "away" where the request fails.
-  #peerPlace(peer: string, purpose: SentPurpose | null = "sync"): PeerPlace {
-    return new PeerPlace(peer, purpose === "handover" ? this.#handoverAsk : purpose === null ? this.#readAsk : this.#ask, {
+  #peerPlace(peer: string, purpose: SentPurpose | null = "sync", lanOnly = false): PeerPlace {
+    const path = lanOnly ? "lan" : this.#paths.get(peer);
+    return new PeerPlace(peer, purpose === "handover" ? this.#handoverAsk : purpose === null ? this.#readAsk :
+      path === "direct" || path === "relay" ? this.#asker("sync", path) : this.#ask, {
       zstd: this.#peerZstd.get(peer) === true,
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
       onPatch: (v) => { this.#peerPatch.set(peer, v); },
+      light: this.#peerLight.get(peer),
+      onLight: v => this.#peerLight.set(peer, v),
       manifest: this.#peerManifest.get(peer) === true,
       onManifest: (v) => { this.#peerManifest.set(peer, v); },
       retryStopping: { sleep: (ms) => this.#d.fibers.sleep(ms), stopped: () => this.#closed },
@@ -1392,9 +1486,9 @@ export class Copies {
     }
   }
 
-  #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
+  #sayHello(ws: string, peer: string, { formerly = this.#was, acceptCopies = this.#acceptingCopies(), probe = false }: { formerly?: string[]; acceptCopies?: boolean; probe?: boolean } = {}): Promise<"up" | "old" | "away"> {
     const asked = ++this.#hellosAsked;
-    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
+    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, ...(probe && { probe }), encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
       (answer) => {
         this.#old.delete(peer);
         this.#online.add(peer);
@@ -1441,7 +1535,7 @@ export class Copies {
 
   /// Another station is up (`replica.hello`): it is brought what it keeps of this one; what this station keeps and
   /// should hand over may go to it now. What this station once was, said back.
-  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[], heads?: string[]): string[] {
+  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[], heads?: string[], probe = false): string[] {
     this.#heardFormerly(ws, peer, formerly);
     this.#old.delete(peer);
     const wasOnline = this.#online.has(peer);
@@ -1455,12 +1549,14 @@ export class Copies {
     this.#peerAccepts.set(peer, acceptCopies);
     this.#refusedAt.set(peer, this.#hellosAsked);
     if (prev !== acceptCopies) this.#changed(0);
+    // A liveness probe must leave the reverse transfer and its backoff alone.
+    if (probe) return this.#was;
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);
     if (k !== undefined) k.known = null;
     // (heard from: tried at once, whatever backoff a failure before kept)
     this.#retryGate.clear(`${ws}\nstation:${peer}`, this.#d.fibers.now());
-    if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#keepersOf(ws).includes(peer)))) {
+    if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#paths.get(peer) !== "relay" && this.#keepersOf(ws).includes(peer)))) {
       this.#level(ws, peer, { now: true, fresh: true });
     } else if (!acceptCopies && this.#backup().mode === "auto") {
       this.#levelAll(ws);
@@ -1498,7 +1594,7 @@ export class Copies {
     return serve({
       place: this.kept,
       inWorkspace: (peer, ws) => this.inWorkspace(peer, ws),
-      hello: (peer, ws, formerly, acceptCopies, encodings, heads) => this.heard(peer, ws, formerly, acceptCopies, encodings, heads),
+      hello: (peer, ws, formerly, acceptCopies, encodings, heads, probe) => this.heard(peer, ws, formerly, acceptCopies, encodings, heads, probe),
       acceptOthers: () => this.#backup().acceptOthers,
       diskLow: () => this.#diskLowPaused,
       guardWrite: (ws, origin, fn) => this.#guardWrite(ws, origin, fn),
@@ -1635,18 +1731,19 @@ export class Copies {
     if (here === null || roster === null) return [];
     const cfg = this.#backup();
     const rosterIds = new Set(roster.map((r) => r.id));
-    if (cfg.mode === "manual") {
-      return cfg.stations.filter((s) => s !== here && rosterIds.has(s) && !this.#notLanNow(s));
-    }
+    const manual = cfg.mode === "manual";
+    const order = manual ? cfg.stations.filter(s => s !== here && rosterIds.has(s)) : ranked(ws, here, [...rosterIds]);
+    const eligible = order.filter(s => (manual || this.#peerAccepts.get(s) !== false) && (!this.#notLanNow(s) || this.#paths.has(s)));
+    const group = (path: PathTier) => eligible.filter(s => (this.#paths.get(s) ?? "unknown") === path);
     const out: string[] = [];
     let reached = 0;
-    for (const s of ranked(ws, here, roster.map((r) => r.id))) {
-      if (this.#peerAccepts.get(s) === false || this.#notLanNow(s)) continue;
+    for (const s of [...eligible.filter(s => !this.#paths.has(s) || this.#paths.get(s) === "lan"), ...group("direct")]) {
       out.push(s);
-      const k = this.#keeping.get(`${ws}\n${s}`);
+      const k = this.#keeping.get(ws + "\n" + s);
       if (k === undefined || k.error === null || k.answers) reached++;
-      if (reached >= COPIES) break;
+      if (!manual && reached >= COPIES) break;
     }
+    if (!reached) out.push(...group("relay").slice(0, RELAY_COPIES));
     return out;
   }
 
@@ -1674,7 +1771,7 @@ export class Copies {
       return { reason: "offline", answers: false };
     }
     if (this.#closed) return { reason: "error", answers: false };
-    const said = await this.#sayHello(ws, peer);
+    const said = await this.#sayHello(ws, peer, { probe: true });
     if (said === "up") return { reason: "error", answers: true };
     return { reason: said === "old" ? "old" : "offline", answers: false };
   }
@@ -1784,12 +1881,16 @@ export class Copies {
       const traces = this.#d.traces?.() ?? null;
       const span = traces?.startRoot() ?? null;
       try {
+        const path = this.#paths.get(peer);
+        const chat = path === "relay" || path === "direct";
+        const policy = { tier: chat ? "chat" as const : "full" as const, includeTranscripts: !chat && this.#backup().includeTranscripts === true,
+          includeAttachments: !chat && this.#backup().includeAttachments !== false };
         const place = this.#peerPlace(peer);
         let { head: syncedHead, done } = await levelNewest(
           head,
           keeping.known,
           (cur) => this.#closed ? Promise.resolve(undefined) : this.#newestHead(ws, cur),
-          (h, known, onProgress) => level(place, ws, this.#own(h), known, { includeTranscripts: false, onPartial, onProgress }),
+          (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...policy, onPartial, onProgress }),
         );
         if (done.behind) {
           if (this.#closed) throw new Error("that station keeps more of this station's than it has");
@@ -1815,7 +1916,7 @@ export class Copies {
             next,
             null,
             (cur) => this.#newestHead(ws, cur),
-            (h, known, onProgress) => level(place, ws, this.#own(h), known, { includeTranscripts: false, onPartial, onProgress }),
+            (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...policy, onPartial, onProgress }),
           ));
           if (done.behind) throw new Error("that station keeps more of this station's than it has");
         }
@@ -1860,6 +1961,33 @@ export class Copies {
         if (refusedCopies) {
           this.#peerAccepts.set(peer, false);
           this.#refusedAt.set(peer, this.#hellosAsked);
+        }
+        if (e instanceof RelayNotNeeded) {
+          keeping.known = null;
+          keeping.error = null;
+          keeping.reason = null;
+          keeping.answers = false;
+          keeping.again?.();
+          keeping.again = null;
+          this.#pruneNonTargets(ws);
+          return;
+        }
+        if (e instanceof RelayQuota) {
+          keeping.error = e.message;
+          keeping.reason = "quota";
+          keeping.answers = true;
+          keeping.known = null;
+          keeping.again = this.#d.fibers.after(Math.max(1, e.retryAt - this.#d.fibers.now()), () => { // timer: retry once the oldest relay charge expires
+            keeping.again = null;
+            if (!this.#closed && this.#targets(ws).includes(peer)) this.#level(ws, peer, { fresh: true });
+          });
+          return;
+        }
+        if ((e instanceof NotLan || e instanceof NotDirect) && this.#paths.has(peer) && !this.#closed) {
+          keeping.known = null;
+          keeping.error = null;
+          this.#levelAll(ws);
+          return;
         }
         const notLan = e instanceof NotLan;
         const { reason, answers } = await this.#failedWhy(ws, peer, e, wasError !== null && prevReason === "offline");
@@ -2032,6 +2160,7 @@ export class Copies {
         const place = this.#s3Place(target);
         const retireWatermark = this.#d.retireOldGensNeeded?.(ws, target.id) ?? 0;
         const opts = {
+          includeAttachments: target.includeAttachments,
           includeTranscripts: target.includeTranscripts,
           retireOlderGens: retireWatermark > 0,
           onPruneError: (err: unknown) => {
@@ -2309,7 +2438,7 @@ export class Copies {
       this.#refusedAt.set(peer, this.#hellosAsked);
       this.#changed(0);
     }
-    if (!refused && !(e instanceof NotLan)) return false;
+    if (!refused && !(e instanceof NotLan || e instanceof NotDirect)) return false;
     return !this.#handEligible(roster, here, acceptOthers).includes(peer);
   }
 
@@ -2682,7 +2811,7 @@ export class Copies {
       }));
     return buildBackupView(this.#backup(), peers, (id) => {
       const k = this.#keeping.get(`${ws}\ns3:${id}`);
-      return { to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason ?? null };
+      return { to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason === "quota" ? "error" : k?.reason ?? null };
     });
   }
 
@@ -2697,7 +2826,9 @@ export class Copies {
       chats: head?.chats ?? 0,
       keepers: (here === null ? [] : this.#targets(ws)).map((station) => {
         const k = this.#keeping.get(`${ws}\n${station}`);
-        return { station, name: names.get(station) ?? "", to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason ?? null, partial: k?.partial ?? false, lacking: k?.lacking ?? 0 };
+        const path = this.#paths.get(station) ?? "unknown";
+        const tier = path === "lan" ? "full" : path === "unknown" ? "unknown" : "chat";
+        return { station, path, tier, name: names.get(station) ?? "", to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason === "quota" ? "error" : k?.reason ?? null, partial: k?.partial ?? false, lacking: k?.lacking ?? 0 };
       }),
       backup: this.backupView(ws),
       // (the export not going: why, and since how many tries)
@@ -2808,7 +2939,7 @@ export class Copies {
     await this.settleExport();
     const head = this.#passed?.heads[ws];
     if (head === undefined) throw new Error("no copy of this workspace's chats");
-    const done = await level(this.#peerPlace(peer), ws, this.#own(head));
+    const done = await level(this.#peerPlace(peer, "sync", true), ws, this.#own(head));
     if (done.behind) throw new Error("that station keeps more of this station's chats than it has");
     if (done.missing > 0) {
       throw new Error(`retired copy incomplete: ${done.missing} file${done.missing === 1 ? "" : "s"} missing or changed while sending`);
@@ -2972,7 +3103,11 @@ export class Copies {
       } else {
         transcriptMap = head.transcriptFiles;
       }
-      const chatWanted = new Set(Object.keys(head.files));
+      const stored = (h: string) => source
+        ? head.fileMeta === undefined || Object.hasOwn(head.fileMeta, h) || heldFiles.has(h)
+        : heldFiles.has(h);
+      const chatWanted = new Set(Object.keys(head.files).filter(stored));
+      for (const h of Object.keys(head.lightFiles ?? {})) if (stored(h)) chatWanted.add(h);
       for (const h of chatWanted) {
         if (!HASH.test(h)) throw new Error(`unsafe restored file hash in head.files: ${h}`);
       }

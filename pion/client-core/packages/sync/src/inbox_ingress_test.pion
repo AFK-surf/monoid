@@ -29,7 +29,7 @@ fn ig_marks(core : ClientCore) -> String {
 }
 
 fn ig_told(core : ClientCore, before : String, after : String, first : Bool) -> Unit {
-  core.notices_rows_changed(pcs_address(1), [RowTold::{ counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
+  core.notices_rows_changed(pcs_address(1), [RowTold::{ opened: None, counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
 }
 
 test "ingress: a chat whose notice is heard is kept in 待处理 at once, in one write; none at a first read, with the inbox off or the workspace not heard of" {
@@ -53,11 +53,17 @@ test "ingress: a chat whose notice is heard is kept in 待处理 at once, in one
     Some(e) => bp_must(e.seq == Some(6L), "kept with its seq: " + e.seq.unwrap_or(-1L).to_string())
     None => bp_must(false, "heard: kept at once")
   }
+  bp_must(store::pref_pending_has(core.db, OPS_WS, "inboxState"), "notice staged")
+  let pending = wpk_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"), "read before commit")
+  bp_must(pending.unwrap_or("").contains("\"seq\":6"), "sequence visible before commit")
+  wpk_ok(core.db.flush_soon(), "commit notice")
   bp_must(core.db.table_generation("workspace_pref") != gen, "written")
   // (heard again of a chat kept as late and as far: no write of the record; a later notice moves it on)
   let at = match core.inbox_state_shown(OPS_WS).kept.get(key) { Some(e) => e.at; None => 0L }
   let gen2 = core.db.table_generation("workspace_pref")
   core.inbox_auto_keep_batch(OPS_WS, [(key, Some(6L), at)])
+  bp_must(!store::pref_pending_has(core.db, OPS_WS, "inboxState"), "duplicate not staged")
+  wpk_ok(core.db.flush_soon(), "settle duplicate")
   bp_must(core.db.table_generation("workspace_pref") == gen2, "kept already as late: nothing written")
   ig_told(core, nr_row("c2", 8, "failed", 6, true, "agent", "broke"), nr_row("c2", 8, "", 7, true, "agent", "fine now"), false)
   match core.inbox_state_shown(OPS_WS).kept.get(key) {

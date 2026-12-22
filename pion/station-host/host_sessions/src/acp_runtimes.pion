@@ -18,6 +18,7 @@ struct AcpAsk {
   method : String
   params : base_codec::Json
   optional : Bool
+  sets_model : Bool
 }
 
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
@@ -36,8 +37,8 @@ fn agy_open_fail_kind(said : String) -> TurnFailKind {
   }
 }
 
-// Extracts the `--log-file <path>` argument from an Antigravity CLI launch (direct or wrapped by a proxy).
-fn agy_log_file_from_args(args : Array[String]) -> Option[String] {
+// Extracts the `--log-file <path>` argument from an Antigravity CLI launch.
+fn agy_log_file_from_args(args : ImmArray[String]) -> Option[String] {
   let mut i = 0
   while i + 1 < args.length() {
     if args[i] == "--log-file" && args[i + 1] != "" { return Some(args[i + 1]) }
@@ -74,10 +75,12 @@ struct AcpRun {
   // What is taken out of anything said back of it: the station's tools' token, a sign-in key, the runtimes' keys its
   // environment carries.
   secrets : Array[String]
-  // Antigravity CLI: per-process `--log-file` path from launch args, consumer-subscription gate, and whether retries
-  // remain (once retries exhaust with models loaded, `opened` logs and continues rather than hard-failing).
+  // Antigravity CLI: per-process `--log-file` path from launch args, consumer-subscription gate, API-provider auth
+  // method (`gemini-api-key` or `agent-platform`), and whether retries remain (once retries exhaust with models
+  // loaded, `opened` logs and continues rather than hard-failing).
   agy_log : Option[String]
   agy_consumer : Bool
+  agy_auth : Option[String]
   mut agy_retry_experiments : Bool
   // Devin: the key its profile's sign-in left, read once.
   devin_key : Option[String]
@@ -135,19 +138,29 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
     _ => []
   }
   let header : Array[(String,base_codec::Json)] = match spec.runtime {
-    Hermes => match station_drivers::env_get(spec.env,"HERMES_HOME") { Some(h) => [("hermesHome",base_codec::json_str(h))]; None => [] }
+    Hermes => match spec.env_var("HERMES_HOME") { Some(h) => [("hermesHome",base_codec::json_str(h))]; None => [] }
     _ => []
   }
   let secrets = if input.credential != "" { [input.credential] } else { [] }
-  for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY"] {
-    match station_drivers::env_get(spec.env,name) { Some(v) if v != "" => secrets.push(v); _ => () }
+  for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY","MISTRAL_API_KEY","GEMINI_API_KEY"] {
+    match spec.env_var(name) { Some(v) if v != "" => secrets.push(v); _ => () }
   }
   let agy_log = match spec.runtime { Agy => agy_log_file_from_args(spec.args); _ => None }
   let agy_consumer = match spec.runtime { Agy => agy_log.is_some() && agy_is_consumer_profile(input.profile_home); _ => false }
+  let agy_auth = match spec.runtime {
+    Agy => if spec.env_var("AGY_ADC_AUTH") == Some("1") {
+      Some("agent-platform")
+    } else if spec.env_var("GEMINI_API_KEY").unwrap_or("") != "" {
+      Some("gemini-api-key")
+    } else {
+      None
+    }
+    _ => None
+  }
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
   let init_model = if spec.runtime is Devin && input.model != "" { station_sessions::devin_fusion_base(input.model) } else { input.model }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -159,15 +172,38 @@ fn devin_key(home : String) -> Option[String] {
 }
 
 fn is_acp_runtime(rt : String) -> Bool {
-  rt == "agy" || rt == "devin" || rt == "hermes" || rt == "kiro" || rt == "grok" || rt == "fx" || rt == "acp"
+  rt == "agy" || rt == "devin" || rt == "hermes" || rt == "kiro" || rt == "grok" || rt == "fx" || rt == "vibe" || rt == "acp"
+}
+
+// Materializes the private service-account JSON file for a Google Vertex AI `agy` profile before spawn
+// (`station/src/agents/agy.ts` `beginOnce`).
+fn agy_prepare_vertex_key(profile : station_drivers::Profile) -> Result[Unit,String] {
+  if !(profile.access_kind is station_drivers::AccessKind::ApiProvider) || profile.access_provider != Some("google-vertex") {
+    return Ok(())
+  }
+  let key = profile.access_key.trim()
+  if key == "" { return Ok(()) }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let dir = station_drivers::agy_home(profile.home, sep)
+  if !station_sys::mkdir_p(dir) { return Err("cannot create Antigravity CLI home") }
+  let file = station_drivers::vertex_key_file(profile.home, sep)
+  let existing = match station_sys::read_file_strict(file) { Ok(b) => Some(b.to_string()); Err(_) => None }
+  if existing != Some(key) {
+    if !station_sys::write_file_atomic(file, key.to_bytes(), mode=384) {
+      return Err("cannot write Vertex AI credentials")
+    }
+  }
+  Ok(())
 }
 
 // What must be there before the process starts (each driver's `starting`): Devin's configuration, store and folder of
 // the station's rules (given as another workspace directory); Kiro's session-private home with the rules as steering,
-// and on macOS the `HOME` its launch names; the directories where the station keeps their transcripts.
+// and on macOS the `HOME` its launch names; Vertex AI's private key file for Antigravity CLI; the directories where
+// the station keeps their transcripts.
 fn acp_prepare_launch(kind : station_drivers::RuntimeKind, profile : station_drivers::Profile, spec : station_drivers::DriverLaunchSpec, key : String, instructions : String, skills : Option[String]) -> Result[Unit,String] {
   let home = profile.home
   match kind {
+    Agy => agy_prepare_vertex_key(profile)
     Devin => {
       if !station_sys::mkdir_p(home + "/devin/sessions/store") { return Err("cannot create Devin sessions directory") }
       if !station_sys::write_file_atomic(home + "/devin/config.json",station_drivers::DEVIN_CONFIG.to_bytes()) { return Err("cannot write Devin configuration") }
@@ -184,6 +220,7 @@ fn acp_prepare_launch(kind : station_drivers::RuntimeKind, profile : station_dri
     Grok => if station_sys::mkdir_p(home + "/grok") { Ok(()) } else { Err("cannot create Grok Build home") }
     Acp => prepare_generic_acp(home)
     Fx => if station_sys::mkdir_p(station_drivers::fx_sessions(home,"/")) && station_sys::mkdir_p(fx_home_abs(home)) { Ok(()) } else { Err("cannot create fx directories") }
+    Vibe => if station_sys::mkdir_p(station_drivers::vibe_sessions(home,"/")) && station_sys::mkdir_p(vibe_home_abs(home)) { Ok(()) } else { Err("cannot create Vibe directories") }
     _ => Ok(())
   }
 }
@@ -249,15 +286,33 @@ fn AcpRun::resumable(self : AcpRun, input : RunnerInput, sid : String) -> Bool {
   }
 }
 
+// Whether an ACP `initialize` result advertises `method_id` in `authMethods`.
+fn acp_has_auth_method(result : base_codec::Json, method_id : String) -> Bool {
+  match prop(result, "authMethods") {
+    Arr(methods) => {
+      for m in methods {
+        if field(m, "id") == method_id { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // Once initialize is answered (each driver's `initialized`): Hermes Agent's version checked, Devin signed in with the
-// profile's key.
+// profile's key, Antigravity CLI authenticated when using a Gemini API key or Vertex AI profile.
 fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array[AcpAsk],String] {
   match self.runtime {
     "hermes" => { station_drivers::hermes_version_ok(result)?; Ok([]) }
     "fx" => if station_drivers::fx_version_ok(result) { Ok([]) } else { Err(failover_words_for(None,self.data).tr("station.fx.tooOld",[("version",station_drivers::FX_MIN_VERSION)])) }
+    "vibe" => if station_drivers::vibe_version_ok(result) { Ok([]) } else { Err(failover_words_for(None,self.data).tr("station.vibe.tooOld",[("version",station_drivers::VIBE_MIN_VERSION)])) }
     "devin" => match self.devin_key {
       Some(key) => Ok([acp_ask("auth","authenticate",base_codec::json_obj([("methodId",base_codec::json_str("devin-browser")),("_meta",base_codec::json_obj([("api_key",base_codec::json_str(key))]))]))])
       None => Ok([])
+    }
+    "agy" => match self.agy_auth {
+      Some(method_id) if acp_has_auth_method(result, method_id) => Ok([acp_ask(acp_new_id("auth"),"authenticate",base_codec::json_obj([("methodId",base_codec::json_str(method_id))]))])
+      _ => Ok([])
     }
     _ => Ok([])
   }
@@ -265,18 +320,18 @@ fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array
 
 fn acp_new_id(kind : String) -> String { kind + ":" + fresh_id() }
 
-fn acp_set_option(sid : String, id : String, value : String) -> AcpAsk {
-  acp_ask(acp_new_id("config"),"session/set_config_option",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("configId",base_codec::json_str(id)),("value",base_codec::json_str(value))]))
+fn acp_set_option(sid : String, id : String, value : String, sets_model~ : Bool = false) -> AcpAsk {
+  acp_ask(acp_new_id("config"),"session/set_config_option",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("configId",base_codec::json_str(id)),("value",base_codec::json_str(value))]),sets_model=sets_model)
 }
 
 fn acp_set_model(sid : String, model : String) -> AcpAsk {
-  acp_ask(acp_new_id("model"),"session/set_model",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("modelId",base_codec::json_str(model))]))
+  acp_ask(acp_new_id("model"),"session/set_model",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("modelId",base_codec::json_str(model))]),sets_model=true)
 }
 
 // Once its session is open (`res`: session/new's or session/load's answer), what it runs with (each driver's `opened`
 // and `ready`): Antigravity CLI's catalog checked and its model set; Devin in Bypass Permissions; Hermes Agent's model;
 // Kiro's model and effort; Grok Build's models' windows.
-fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result[Array[AcpAsk],String] {
+fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : base_codec::Json = base_codec::Json::Null) -> Result[Array[AcpAsk],String] {
   match self.runtime {
     "agy" => {
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
@@ -308,13 +363,20 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
     "hermes" => if self.asked != "" { Ok([acp_set_model(sid,self.asked)]) } else { Ok([]) }
     "kiro" => Ok(kiro_tune(self,sid,res))
     "fx" => Ok(fx_tune(self,sid,res))
+    "vibe" => Ok(vibe_tune(self,sid,res))
     "acp" => {
       self.absorb(prop(res,"configOptions"))
       let picker = station_drivers::kiro_option(self.options,"model")
       let current = match picker { Some(m) => field(m,"currentValue"); None => field(prop(res,"models"),"currentModelId") }
-      if self.asked == "" { self.model = current; return Ok([]) }
-      if current == self.asked { return Ok(fx_thought(self,sid)) }
-      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),self.asked); None => acp_set_model(sid,self.asked) }])
+      let mut wanted = self.asked
+      if current == "auto" && (wanted == "" || wanted == "auto") {
+        let (models,_) = generic_catalog(res,caps=caps)
+        if models.length() > 0 && !models.contains(current) { wanted = models[0] }
+      }
+      if wanted == "" { self.model = current; return Ok([]) }
+      self.model = wanted
+      if current == wanted { return Ok(fx_thought(self,sid)) }
+      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),wanted,sets_model=true); None => acp_set_model(sid,wanted) }])
     }
     "grok" => {
       let models = prop(res,"models")
@@ -340,7 +402,7 @@ fn kiro_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk
   match station_drivers::kiro_option(run.options,"model") {
     Some(picker) => {
       if run.model == "" { run.model = field(picker,"currentValue") }
-      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked)] }
+      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked,sets_model=true)] }
       return kiro_thought(run,sid,field(picker,"currentValue"))
     }
     None => ()
@@ -366,17 +428,26 @@ fn fx_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk] 
   if run.model == "" { run.model = field(picker,"currentValue") }
   if run.asked != "" && field(picker,"currentValue") != run.asked {
     run.model = run.asked
-    return [acp_set_option(sid,field(picker,"id"),run.asked)]
+    return [acp_set_option(sid,field(picker,"id"),run.asked,sets_model=true)]
   }
   fx_thought(run,sid)
 }
 
 fn fx_thought(run : AcpRun, sid : String) -> Array[AcpAsk] {
   let thought = match (if run.runtime == "acp" { generic_thought(run.options) } else { station_drivers::kiro_option(run.options,"thought_level") }) { Some(t) => t; None => return [] }
-  if run.runtime == "acp" && run.effort == "" { return [] }
+  if (run.runtime == "acp" || run.runtime == "vibe") && run.effort == "" { return [] }
   let level = if run.effort != "" { run.effort } else { "auto" }
   if field(thought,"currentValue") == level || !station_drivers::kiro_choices(thought).contains(level) { return [] }
   [acp_set_option(sid,field(thought,"id"),level)]
+}
+
+fn vibe_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk] {
+  let out : Array[AcpAsk] = []
+  if field(prop(res, "modes"), "currentModeId") != "auto-approve" {
+    out.push(acp_ask(acp_new_id("mode"), "session/set_mode", base_codec::json_obj([("sessionId", base_codec::json_str(sid)), ("modeId", base_codec::json_str("auto-approve"))]), optional=true))
+  }
+  for ask in fx_tune(run, sid, res) { out.push(ask) }
+  out
 }
 
 // What fx's session is opened with of the station's instructions (fx.ts `starting`): a new one's system prompt where it
@@ -391,6 +462,15 @@ fn AcpRun::fx_opening(self : AcpRun, load : Bool, sid : String) -> Array[(String
       ("mode",base_codec::json_str("append")),
       ("content",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(self.instructions))])])),
     ]))]
+  }
+  if self.runtime == "vibe" {
+    if load {
+      let given = match station_sys::read_file_strict(station_drivers::vibe_instructions_file(self.home,sid,"/")) { Ok(b) => station_drivers::fx_hash_in(b.to_string()); Err(_) => None }
+      self.fx_due = self.instructions != "" && given != Some(self.fx_hash)
+    } else {
+      self.fx_due = self.instructions != ""
+    }
+    return []
   }
   if self.runtime != "fx" { return [] }
   if load {
@@ -407,13 +487,13 @@ fn AcpRun::fx_opening(self : AcpRun, load : Bool, sid : String) -> Array[(String
 
 // How a session the station keeps is taken up (acp.ts `AcpStart.resumeMethod`): fx's goes on without saying its history.
 fn AcpRun::resume_method(self : AcpRun) -> String {
-  if self.runtime == "fx" { "session/resume" } else { "session/load" }
+  if self.runtime == "fx" || self.runtime == "vibe" { "session/resume" } else { "session/load" }
 }
 
 // fx's session named: the instructions it now has noted beside its transcript (fx.ts `#noteGiven`), when its system
 // prompt carried them.
 fn AcpRun::fx_named(self : AcpRun, sid : String, new_session : Bool) -> Unit {
-  if self.runtime != "fx" && self.runtime != "acp" { return }
+  if self.runtime != "fx" && self.runtime != "vibe" && self.runtime != "acp" { return }
   self.fx_sid = sid
   if self.runtime == "acp" && !new_session && self.instructions != "" {
     let given = match station_sys::read_file_under_nofollow_capped(generic_acp_dir(self.home),sid + ".instructions",65L) { Ok(b) => station_drivers::fx_hash_in(b.to_string()); Err(_) => None }
@@ -430,9 +510,10 @@ fn AcpRun::fx_note(self : AcpRun) -> Unit {
     let _ = station_sys::write_atomic_under_nofollow(generic_acp_dir(self.home),self.fx_sid + ".instructions",(self.fx_hash + "\n").to_bytes(),384)
     return
   }
-  match host_upkeep::write_private(station_drivers::fx_instructions_file(self.home,self.fx_sid,"/"),self.fx_hash + "\n") {
+  let path = if self.runtime == "vibe" { station_drivers::vibe_instructions_file(self.home,self.fx_sid,"/") } else { station_drivers::fx_instructions_file(self.home,self.fx_sid,"/") }
+  match host_upkeep::write_private(path,self.fx_hash + "\n") {
     Ok(_) => ()
-    Err(_) => { let _ = host_shim::write_stderr_line("agents::fx: the instructions given were not noted") }
+    Err(_) => { let _ = host_shim::write_stderr_line("agents::" + self.runtime + ": the instructions given were not noted") }
   }
 }
 
@@ -480,7 +561,7 @@ fn AcpRun::followed(self : AcpRun, ask : AcpAsk, res : base_codec::Json, sid : S
       _ => return []
     }
   }
-  if self.runtime == "fx" {
+  if self.runtime == "fx" || self.runtime == "vibe" {
     self.absorb(prop(res,"configOptions"))
     match station_drivers::kiro_option(self.options,"model") {
       Some(p) if ask.method == "session/set_config_option" && field(ask.params,"configId") == field(p,"id") => return fx_thought(self,sid)
@@ -508,7 +589,7 @@ fn AcpRun::followed(self : AcpRun, ask : AcpAsk, res : base_codec::Json, sid : S
 fn AcpRun::prompt_text(self : AcpRun, text : String) -> String {
   if self.runtime == "hermes" { return station_drivers::hermes_prompt_text(self.instructions,text) }
   // (fx: the station's instructions once, where its session does not have them as they are: fx.ts `promptText`)
-  if (self.runtime == "fx" || self.runtime == "acp") && self.fx_due {
+  if (self.runtime == "fx" || self.runtime == "vibe" || self.runtime == "acp") && self.fx_due {
     self.fx_due = false
     self.fx_said = true
     return station_drivers::fx_context(self.instructions,text)
@@ -522,7 +603,7 @@ fn AcpRun::prompt_text(self : AcpRun, text : String) -> String {
 // turn's spend survives a crash.
 fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, params : base_codec::Json, sid : String, prompt : String) -> Unit {
   let update = prop(params,"update")
-  if field(update,"sessionUpdate") == "config_option_update" && (self.runtime == "kiro" || self.runtime == "fx" || self.runtime == "acp") {
+  if field(update,"sessionUpdate") == "config_option_update" && (self.runtime == "kiro" || self.runtime == "fx" || self.runtime == "vibe" || self.runtime == "acp") {
     match prop(params,"sessionId") { Str(from) if sid != "" && from != sid => (); _ => self.absorb(prop(update,"configOptions")) }
     return
   }
@@ -553,6 +634,7 @@ fn AcpRun::answered(self : AcpRun, kept : KeptTranscript, prompt : String, answe
     "agy" | "kiro" => kept.usage(prompt,answer,self.model,self.context[0],self.context[1])
     "acp" => match generic_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
     "fx" => match station_drivers::fx_turn_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
+    "vibe" => match station_drivers::vibe_turn_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
     "grok" => {
       let model = match prop(prop(prop(answer,"result"),"_meta"),"modelId") { Str(m) => m; _ => self.model }
       let line = match grok_usage_line(answer,host_shim::wall_ms(),self.windows.get(model)) { Some(l) => l; None => return }

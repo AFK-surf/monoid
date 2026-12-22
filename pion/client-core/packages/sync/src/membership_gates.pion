@@ -201,6 +201,49 @@ pub fn MembershipAuthority::set_role(self : MembershipAuthority, ws : String, ro
 
 pub fn MembershipAuthority::clear_role(self : MembershipAuthority, ws : String) -> Unit {
   self.ws_roles.remove(ws)
+  self.ws_chats_mine_only.remove(ws)
+}
+
+// ── What the operator turned off of a workspace's app (cloud `ui_config`) ──
+
+/// Whether a workspace role is one of its managers (`owner`, `admin`), whom `chats_mine_only` never holds.
+pub fn is_manager_workspace_role(role : String) -> Bool {
+  role == "owner" || role == "admin"
+}
+
+/// Whether workspace `ws`'s chat lists show only the viewer's own chats, whatever a page asks: its `ui_config` says so
+/// and the viewer is no owner or admin there (a cloud from before told them it too, and a database it wrote keeps it).
+pub fn MembershipAuthority::chats_mine_only(self : MembershipAuthority, ws : String) -> Bool {
+  if self.ws_chats_mine_only.get(ws).is_none() {
+    return false
+  }
+  match self.ws_roles.get(ws) {
+    Some(r) => !is_manager_workspace_role(r)
+    None => true
+  }
+}
+
+/// Takes what a committed `workspace` row (a `/v1/me` entry merged, or the view) says of `ui_config`; true where
+/// what it says moved (what the lists show depends on the role too: `chats_mine_only`).
+pub fn MembershipAuthority::note_ui_config(self : MembershipAuthority, ws : String, row : base_codec::Json) -> Bool {
+  let on = ui_config_chats_mine_only(row)
+  let was = self.ws_chats_mine_only.get(ws).is_some()
+  if on == was || ws.length() == 0 {
+    return false
+  }
+  if on { self.ws_chats_mine_only.set(ws, true) } else { self.ws_chats_mine_only.remove(ws) }
+  true
+}
+
+/// Whether a workspace's row or summary says `ui_config.chats_mine_only: true`.
+pub fn ui_config_chats_mine_only(row : base_codec::Json) -> Bool {
+  match base_codec::json_get(row, "ui_config") {
+    Some(cfg) => match base_codec::json_get(cfg, "chats_mine_only") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
 }
 
 pub fn MembershipAuthority::cred_epoch_of(self : MembershipAuthority, ws : String) -> Int64 {
@@ -484,6 +527,16 @@ pub fn MembershipAuthority::pending_auth_confirm_of(
 
 pub fn MembershipAuthority::has_pending_auth_confirm(self : MembershipAuthority, ws : String) -> Bool {
   self.pending_auth_confirm.get(ws).is_some()
+}
+
+/// Whether `resource_key` was confirmed under the active `PendingAuthConfirm` of `ws` (`true` when none stands).
+/// Unlike `is_auth_key_confirmed`, never taken as confirmed for an `authGen` still below the boundary's: between the
+/// boundary's install and `auth.bump_workspace` nothing it gates is let through.
+pub fn MembershipAuthority::pending_key_confirmed(self : MembershipAuthority, ws : String, resource_key : String) -> Bool {
+  match self.pending_auth_confirm.get(ws) {
+    Some(p) => p.confirmed_keys.get(resource_key).is_some()
+    None => true
+  }
 }
 
 /// Immutable `boundary_seq` of the active `PendingAuthConfirm` for `ws` (`0L` when none).

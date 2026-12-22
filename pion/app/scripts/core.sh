@@ -9,7 +9,7 @@ set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 cd "$SF_SRC"
-OUT=${MBUI_CORE_OUT:-$A/out/core}
+OUT=${STILLFAIL_CORE_OUT:-$A/out/core}
 # The shell's intermediate build lives outside the checkout (and outside this repo): only the .a is kept in out/core.
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$A/out/core-target}
 export CARGO_TARGET_DIR

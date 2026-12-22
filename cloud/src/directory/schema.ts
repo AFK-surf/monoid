@@ -5,7 +5,7 @@ import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
 
 /** Sets up Durable Object SQLite tables and forward-only column migrations. */
-export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }): void {
+export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
   db.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -17,6 +17,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE INDEX IF NOT EXISTS invitations_by_email ON invitations (email, expires_at);
       CREATE INDEX IF NOT EXISTS invitations_by_workspace ON invitations (workspace, expires_at);
       CREATE TABLE IF NOT EXISTS stations (id TEXT PRIMARY KEY, last_seen INTEGER, version TEXT);
+      CREATE TABLE IF NOT EXISTS station_caps (station TEXT PRIMARY KEY, caps TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, PRIMARY KEY (workspace, station));
       CREATE INDEX IF NOT EXISTS station_members_by_station ON station_members (station, enrolled_at);
       CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -33,6 +34,12 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_endpoint ON push (sub, endpoint);
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_token ON push (sub, token);
       CREATE INDEX IF NOT EXISTS push_by_user ON push (sub, sid);
+      CREATE TABLE IF NOT EXISTS activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
+      CREATE INDEX IF NOT EXISTS activity_push_workspace ON activity_push (workspace, expires);
+      CREATE INDEX IF NOT EXISTS activity_push_expiry ON activity_push (expires);
+      CREATE TRIGGER IF NOT EXISTS activity_push_left AFTER DELETE ON members BEGIN
+        DELETE FROM activity_push WHERE workspace = OLD.workspace AND sub = OLD.sub;
+      END;
       CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS feedback_by_key ON feedback (sender, key);
       CREATE INDEX IF NOT EXISTS feedback_by_sender ON feedback (sender, created_at);
@@ -55,6 +62,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE INDEX IF NOT EXISTS added_by_lower_email ON added (lower(email));
       CREATE INDEX IF NOT EXISTS invitations_by_lower_email ON invitations (lower(email));
       CREATE INDEX IF NOT EXISTS added_mail_retries_by_lower_email ON added_mail_retries (lower(email));
+      CREATE TABLE IF NOT EXISTS federated_identities (issuer TEXT NOT NULL, external_sub TEXT NOT NULL, user_sub TEXT NOT NULL, email TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (issuer, external_sub));
+      CREATE INDEX IF NOT EXISTS federated_identities_by_user ON federated_identities (user_sub);
       CREATE TABLE IF NOT EXISTS apple_identities (apple_sub TEXT PRIMARY KEY, user_sub TEXT NOT NULL, email TEXT NOT NULL, refresh_token TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS apple_identities_by_user ON apple_identities (user_sub);
       CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0);
@@ -74,7 +83,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
   // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin
@@ -124,8 +133,11 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
-  // a company. max_stations is its full station cap (its rigs keep the shared one).
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER"]) {
+  // a company. max_stations is its full station cap (its rigs keep the shared one). ui_config: what the operator turned
+  // off of its members' app (JSON of `WorkspaceUiConfig`), NULL for none. operator_provision: 1 when the admin made it
+  // letting platform operators make its provisioning keys without being its owners (stations.ts), NULL when not or
+  // once its owners turned that off.
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT", "operator_provision INTEGER", "transport_mode TEXT"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   db.ctx.storage.sql.exec(`
@@ -153,6 +165,13 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run(`CREATE TABLE IF NOT EXISTS managed_stations (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL,
     size TEXT NOT NULL, enrollment TEXT UNIQUE, station TEXT, external_id TEXT, failed INTEGER, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_by_workspace ON managed_stations (workspace, station)");
+  // (NULL: Linux, as every station made before macOS ones)
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "system")) db.run("ALTER TABLE managed_stations ADD COLUMN system TEXT");
+  // Why a `failed` one did not join, and its sandbox as L4ES said it; when that was last read while it starts (l4es.ts settleStarting).
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_code")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_code TEXT");
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_why")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_why TEXT");
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "read_at")) db.run("ALTER TABLE managed_stations ADD COLUMN read_at INTEGER");
+  db.run("CREATE INDEX IF NOT EXISTS managed_stations_starting ON managed_stations (read_at, created_at) WHERE station IS NULL AND failed IS NULL");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,
   // l4es.ts revokeRetired): L4ES never revokes a client's earlier tokens itself.
@@ -165,18 +184,60 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // (a token sealed in place, directory/l4es.ts sealLegacy, is the same token: not retired)
   db.run(`CREATE TRIGGER l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token AND old.token LIKE 'sealed1:%'
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
+  db.run(`CREATE TABLE IF NOT EXISTS workspace_garden (
+    workspace TEXT PRIMARY KEY, origin TEXT NOT NULL, tenant_id TEXT NOT NULL, tenant_slug TEXT NOT NULL,
+    principal_id TEXT NOT NULL, handle TEXT NOT NULL, token_id TEXT NOT NULL, token TEXT NOT NULL,
+    updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS garden_grants (
+    workspace TEXT PRIMARY KEY, sub TEXT NOT NULL, origin TEXT NOT NULL, device_code TEXT NOT NULL,
+    user_code TEXT NOT NULL, expires_at INTEGER NOT NULL
+  )`);
   db.run(`CREATE TABLE IF NOT EXISTS hub_wake_jtis (
     jti TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL
   )`);
+  db.run(`CREATE TABLE IF NOT EXISTS hub_kick_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    aud TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    device TEXT NOT NULL,
+    cutoff INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL DEFAULT 0,
+    last_status INTEGER,
+    last_error TEXT,
+    last_jti TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS hub_kick_outbox_due ON hub_kick_outbox (next_at) WHERE state = 'pending'");
+  db.run(`CREATE TABLE IF NOT EXISTS hub_kick_cutoffs (
+    workspace TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    cutoff INTEGER NOT NULL,
+    PRIMARY KEY (workspace, sub)
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS hub_kick_cutoffs_by_cutoff ON hub_kick_cutoffs (cutoff)");
   runMigrations.freePlan();
   runMigrations.stationMembers();
+  db.run(`CREATE TRIGGER IF NOT EXISTS station_caps_delete AFTER DELETE ON stations BEGIN
+    DELETE FROM station_caps WHERE station = OLD.id;
+  END`);
   runMigrations.stationCapFloor();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one
   // who added it: `enrolled_by`). `rig` is 1 on its row and on the enrollment that makes one; absent before them.
   for (const table of ["station_members", "enrollments"]) {
     if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "rig")) db.run(`ALTER TABLE ${table} ADD COLUMN rig INTEGER`);
   }
+  // An enrollment nobody pressed for (stations.ts `#alone`), and the station that came in by it: `alone` is 1 on both.
+  for (const table of ["station_members", "enrollments"]) {
+    if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "alone")) db.run(`ALTER TABLE ${table} ADD COLUMN alone INTEGER`);
+  }
+  // The whole stations a person took out of a workspace: none comes back into it by itself (stations.ts `#alone`).
+  db.run("CREATE TABLE IF NOT EXISTS stations_taken_out (workspace TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (workspace, station))");
   // The first whole membership is the station's home. The index breaks enrollment ties by rowid.
   db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);
@@ -241,6 +302,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   `);
   emailLowers(db);
   workspaceLatestSeen(db);
+  initEnterprise?.(db);
 }
 
 /**

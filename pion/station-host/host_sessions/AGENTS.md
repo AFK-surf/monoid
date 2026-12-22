@@ -23,6 +23,19 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
+  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
+  (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
+  several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
+  station were moved off it unasked.
+- Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
+  out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
+  `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
+  others, and the station handed the chat refuses it only with no usable account for it (`connect_peer_admit.pion`).
+  There the chat waits in its account's queue, where a person may let it start (`cap_queue.pion`). The summary counts
+  an account's sessions with those about to start and those queued for it, and says the queue as `queuedSessions`.
+  Why: a station turned away as full left chats refused while a person could have let them in.
 - A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
   or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
   allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where
@@ -96,3 +109,10 @@
   with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
   free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
   (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
+- A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
+  (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
+  `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown
+  model errors (such as silence stalls or `Empty prompt`) stay on the current account.
+- Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
+  `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
+  preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.

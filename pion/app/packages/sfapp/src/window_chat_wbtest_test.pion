@@ -615,7 +615,7 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
     let calls : Array[Made] = []
     let t = wide_tester(calls, mode="chat-station-screen", w=1280.0, h=800.0, platform=platform, window_inset=true, windows_beside=true)
     t.set_window_level_supported(true)
-    t.set_window_beside_size(1, 440.0, 640.0)
+    t.set_window_beside_size(1, 480.0, 640.0)
     t.run_for(ui::move_most_ms)
     // Open standalone chat window via more menu, then open attention place in main window to verify it never leaks
     if !cw_open_in_window(t, 0) { panic("\{platform}: could not open standalone chat window") }
@@ -754,7 +754,7 @@ test "大屏: in a chat's window of its own, narrow (520×740) and wide (960×78
 test "大屏 in Comma's look: a narrow chat window's panel a drawer in the look's corner, its close concentric in it, no corner fault" {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("MBUI_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
+  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("STILLFAIL_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
   t.set_window_beside_size(1, 520.0, 740.0)
   t.run_for(ui::move_most_ms)
   let src = collections::opt_unwrap(made.v)
@@ -881,7 +881,7 @@ fn cw_rect_of(t : ui::Tester, wid : Int, label : String) -> Option[(Double, Doub
 }
 
 ///|
-test "大屏, 待处理 on and rows waiting but the chat's: a chat window's bar [下一条 N | 在收件箱查看] as high as its [置顶 | 更多] beside it, every key the bar's side and on one line, in Comma's look and still.fail's" {
+test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条] at its start as high as its [更多] at its end, 取消置顶 in that alone, every key the bar's side and on one line, in Comma's look and still.fail's" {
   for comma in [true, false] {
     // (待处理 on, and Comma's look where said, as the prefs say them)
     new_run()
@@ -904,20 +904,18 @@ test "大屏, 待处理 on and rows waiting but the chat's: a chat window's bar 
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true, windows_beside=true, corners_held=!comma, loc="src/sfapp/window_chat_wbtest_test.pion:inbox@stillfail")
     t.host_says_finger(Some(false))
     t.set_window_level_supported(true)
-    t.set_window_beside_size(1, 560.0, 640.0)
+    t.set_window_beside_size(1, 960.0, 780.0)
     t.run_for(ui::move_most_ms)
-    if !sfbase::chat_window_open(src, cw_chat) { panic("comma=\{comma}: no chat window") }
+    if !sfbase::chat_window_open(src, cw_chat, notice=true) { panic("comma=\{comma}: no chat window") }
     t.run_for(ui::move_most_ms)
     let (wid, _) = t.windows_beside()[0]
     let at = "comma=\{comma}"
-    // (triage-place's 待处理 holds 4 rows but this chat's)
-    let next = cw_rect_of(t, wid, sf::t("web-pages.chatWindow.next", args=[("n", "4")]))
     let keys = [
-      ("next", next),
-      ("inbox", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.inInbox"))),
-      ("pin", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.pin"))),
+      ("prev", cw_rect_of(t, wid, sf::t("web-main.attention.prev"))),
+      ("next", cw_rect_of(t, wid, sf::t("web-main.attention.next"))),
       ("more", cw_rect_of(t, wid, sf::t("common.more"))),
     ]
+    if cw_rect_of(t, wid, sf::t("web-pages.chatWindow.unpin")) is Some(_) { panic("\{at}: a pin beside its few keys") }
     let side = if comma { 28.0 } else { 32.0 }
     let group_h = if comma { 32.0 } else { 36.0 }
     let tokens : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
@@ -936,13 +934,14 @@ test "大屏, 待处理 on and rows waiting but the chat's: a chat window's bar 
       if !(h == side) { panic("\{at}: \{keys[i].0} \{h} high, not \{side}") }
       if !((y + h / 2.0 - mid).abs() < 0.01) { panic("\{at}: \{keys[i].0}'s middle at \{y + h / 2.0}, not \{mid}") }
     }
-    // (each group's ground: from its first key's start, its keys' pad in, the bar's group high)
+    // (each group's ground: from its first key's start, its keys' pad in, the
+    // bar's group high)
     let grounds : signals::Ref[Array[Array[Double]]] = signals::ref_new([])
     t.in_window(wid, fn() { grounds.v = t.drawn_instances() })
     for first in [rects[0], rects[2]] {
       let (fx, fy, _, _) = first
       let g = collections::arr_filter(grounds.v, fn(a) {
-        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
+        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && a[2] < 200.0 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
       })
       if g.length() == 0 { panic("\{at}: no group \{group_h} high round the key at \{fx},\{fy}") }
     }
@@ -981,4 +980,371 @@ fn cw_fault_tops(f : String) -> Array[Double] {
     }
   }
   out
+}
+
+///|
+/// The first of `a` `f` holds of, by its place.
+fn cw_index(a : Array[String], f : (String) -> Bool) -> Option[Int] {
+  for i, m in a {
+    if f(m) {
+      return Some(i)
+    }
+  }
+  Option::None
+}
+
+///|
+/// What each window is told of chat `session` on `station` by every `client.focus` of `calls` before `upto` (the core's
+/// focus_showing_chat as it reads them: a window's `chat` shows one, its `left` of it, `chat: null` or `closed` none; a
+/// window not `visible` shows nothing, cc_chat_attend's; one never said `visible` taken as not): by window, whether it
+/// names the chat, and whether it is visible.
+fn cw_showing(calls : Array[Made], station : String, session : String, upto : Int) -> collections::OrderedMap[Int, (Bool, Bool)] {
+  let shows : collections::OrderedMap[Int, (Bool, Bool)] = collections::ordered_map_new()
+  let names = fn(c : Option[codec::Json]) {
+    c is Some(.Object(o)) && collections::ordered_map_get_mapkey(o, "station") == Some(codec::Json::String(station)) && collections::ordered_map_get_mapkey(o, "session") == Some(codec::Json::String(session))
+  }
+  for i in 0..<upto {
+    guard calls[i].name == "client.focus" && calls[i].params is .Object(p) else { continue }
+    let wid = match collections::ordered_map_get_mapkey(p, "window") {
+      Some(.Number(n, _)) => n.to_int()
+      _ => 0
+    }
+    if collections::ordered_map_get_mapkey(p, "closed") == Some(codec::Json::True) {
+      shows.remove(wid)
+      continue
+    }
+    let (was_named, was_visible) = collections::ordered_map_get_mapkey(shows, wid).unwrap_or((false, false))
+    let mut named = was_named
+    if names(collections::ordered_map_get_mapkey(p, "left")) {
+      named = false
+    }
+    match collections::ordered_map_get_mapkey(p, "chat") {
+      c if names(c) => named = true
+      Some(_) => named = false
+      None => ()
+    }
+    let visible = match collections::ordered_map_get_mapkey(p, "visible") {
+      Some(.True) => true
+      Some(.False) => false
+      _ => was_visible
+    }
+    shows.set(wid, (named, visible))
+  }
+  shows
+}
+
+///|
+/// Whether window `wid` shows chat `session` on `station`, shown, after every `client.focus` of `calls` (cw_showing's).
+fn cw_window_shows(calls : Array[Made], station : String, session : String, wid : Int) -> Bool {
+  collections::ordered_map_get_mapkey(cw_showing(calls, station, session, calls.length()), wid) is Some((true, true))
+}
+
+///|
+/// The first `client.focus` from `from` of `calls` on, or the moment at `from`, after which no window shows chat
+/// `session` on `station` and is shown (cw_showing's, replayed from the first call): None where some window showed it,
+/// shown, all along.
+fn cw_gap(calls : Array[Made], from : Int, station : String, session : String) -> Option[String] {
+  let any_at = fn(upto : Int) {
+    let mut any = false
+    { let it = collections::ordered_map_iter_lazy(cw_showing(calls, station, session, upto)); while true { match (it.next)() { Some((_, (named, visible))) => if named && visible { any = true }, None => break } } }
+    any
+  }
+  if !any_at(from) {
+    return Some("none shows it as it begins: \{cw_listed(cw_focus(calls, 0))}")
+  }
+  for i in from..<calls.length() {
+    guard calls[i].name == "client.focus" else { continue }
+    if !any_at(i + 1) {
+      return Some("none shows it after \{calls[i].params.stringify()}: \{cw_listed(cw_focus(calls, from))}")
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether `client.focus` `m` says of the chat anything a page tells only once a frame has drawn it (its end, the last
+/// message at it, what was seen).
+fn cw_says_drawn(m : String) -> Bool {
+  m.contains("\"end\"") || m.contains("\"endSeq\"") || m.contains("\"seen\"")
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: a chat sent to a window of its own and back (移回主窗口 there, 移回此处 here) is shown by some window all along, the window it goes to told first, its end never said before its page draws it" {
+  for fps in [60.0, 120.0] {
+    for back_here in [false, true] {
+      let at = "\{fps} fps, back \{if back_here { "here" } else { "there" }}"
+      let calls : Array[Made] = []
+      let (t, src) = cw_desk(calls, fps)
+      let from = calls.length()
+      if !sfbase::chat_window_open(src, cw_chat) { panic("\{at}: not opened") }
+      // (the moment it went: the window it went to told before the first's `left`, nothing of its end said)
+      let opened = cw_focus(calls, from)
+      let wid = t.windows_beside()[0].0
+      let w = "\"window\":\{wid}"
+      let to = cw_index(opened, fn(m) { m.contains(w) && m.contains("\"chat\"") && m.contains("s-c1") })
+      let left = cw_index(opened, fn(m) { !m.contains("\"window\"") && m.contains("\"left\"") && m.contains("s-c1") })
+      match (to, left) {
+        (Some(a), Some(b)) if a < b => if cw_says_drawn(opened[a]) { panic("\{at}: its end said before its page drew it: \{opened[a]}") }
+        _ => panic("\{at}: the window it went to not told first: \{cw_listed(opened)}")
+      }
+      t.run_for(ui::move_most_ms)
+      // (its page there tells where it is once drawn)
+      if !collections::arr_iter(cw_focus(calls, from)).any(fn(m) { m.contains(w) && m.contains("\"end\":true") && m.contains("\"endSeq\"") }) { panic("\{at}: its page there never told its end: \{cw_listed(cw_focus(calls, from))}") }
+      let back = calls.length()
+      if back_here {
+        if !cw_press(t, 0, sf::t("web-pages.window.takeBack")) { panic("\{at}: no 移回此处") }
+      } else if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) {
+        panic("\{at}: no 移回主窗口")
+      }
+      // (the frame the press ends closes the window: the first told it shows the chat before its `closed`)
+      let closing = cw_focus(calls, back)
+      let first = cw_index(closing, fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains("s-c1") })
+      match first {
+        Some(i) => {
+          if cw_says_drawn(closing[i]) { panic("\{at}: its end said before its page drew it: \{closing[i]}") }
+          let shut = cw_index(closing, fn(m) { m.contains(w) && m.contains("\"closed\"") })
+          match shut {
+            Some(j) if j < i => panic("\{at}: the window closed before the first was told: \{cw_listed(closing)}")
+            _ => ()
+          }
+        }
+        None => panic("\{at}: the first window not told before the window closes: \{cw_listed(closing)}")
+      }
+      t.run_for(ui::move_most_ms)
+      if t.windows_beside() != [] { panic("\{at}: the window still open") }
+      // (its page here tells where it is once drawn)
+      let drawn = cw_focus(calls, back)
+      if !collections::arr_iter(drawn).any(fn(m) { !m.contains("\"window\"") && m.contains("s-c1") && m.contains("\"end\":true") && m.contains("\"endSeq\"") }) { panic("\{at}: its page here never told its end: \{cw_listed(drawn)}") }
+      if !cw_window_shows(calls, "ws1/st1", "s-c1", 0) { panic("\{at}: the first window does not show it at the end: \{cw_listed(drawn)}") }
+      match cw_gap(calls, from, "ws1/st1", "s-c1") {
+        Some(gap) => panic("\{at}: \{gap}")
+        None => ()
+      }
+    }
+  }
+}
+
+///|
+test "大屏 on a Mac: a chat's window made again as Comma's look is turned on and off in the first window's moment (the prefs read there) tells the core of the chat by its own id, never the first's; its buttons said of it by its id, the first's of the first" {
+  let calls : Array[Made] = []
+  // (Comma's look as the prefs say it, turned on and off by the test: read by the app where the first window reads them)
+  let look = signals::signal(false)
+  let flips = signals::ref_new(0)
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  }, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    guard name == "prefs" && got.value is Some(.Object(o)) else { return got }
+    let m = o.copy()
+    m.set("features", codec::Json::Object(collections::ordered_map_from_array([("commaLook", if look.get() { codec::Json::True } else { codec::Json::False })])))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)), version: got.version + 1000000 * flips.v }
+  } }
+  sfbase::open_chat(cw_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true, windows_beside=true, loc="src/sfapp/window_chat_wbtest_test.pion:1080@stillfail")
+  t.set_window_beside_size(1, 960.0, 780.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::chat_window_open(src, cw_chat) |> ignore
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  let from = calls.length()
+  for on in [true, false, true] {
+    flips.v += 1
+    t.in_window(0, fn() { look.set(on) })
+    t.run_for(ui::move_most_ms)
+    if sf::comma_look_now() != on { panic("look \{on}: not told by the prefs") }
+    let base = sfdesk::window_buttons_base()
+    if on && !(base < 0.0) { panic("Comma's look's line \{base}") }
+    if t.window_buttons_down_of(wid) != (base, 0.0) { panic("look \{on}: the chat window's buttons \{t.window_buttons_down_of(wid).0} over \{t.window_buttons_down_of(wid).1} ms, not \{base}") }
+    if t.window_buttons_down_of(0).0 != base { panic("look \{on}: the first window's buttons \{t.window_buttons_down_of(0).0}, not \{base}") }
+  }
+  // (read up a way there and back to its end: what it tells of where it is, the window's)
+  t.in_window(wid, fn() { t.wheel(480.0, 400.0, -240.0) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.wheel(480.0, 400.0, 2400.0) })
+  t.run_for(ui::move_most_ms)
+  let told = cw_focus(calls, from)
+  if collections::arr_iter(told).any(fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains("s-c1") }) { panic("the chat's window's page told as the first's: \{cw_listed(told)}") }
+  if !collections::arr_iter(told).any(fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"chat\"") && m.contains("s-c1") }) { panic("the chat's window never told where it is: \{cw_listed(told)}") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: a chat's window opened before its chat came, the chat coming in the first window's moment (that window hidden or not): its page there tells the core it shows the chat by the window's id alone, never as the first's" {
+  for fps in [60.0, 120.0] {
+    for first_hidden in [false, true] {
+      let at = "\{fps} fps, the first \{if first_hidden { "hidden" } else { "shown" }}"
+      let calls : Array[Made] = []
+      // (the chat's own topic held back till the test lets it come)
+      let ready = signals::signal(false)
+      new_run()
+      let base = sffixture::fixture("chat")
+      let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+        (base.call)(name, params, done)
+      }, topic_read: fn(name, params) {
+        let got = (base.topic_read)(name, params)
+        guard name == "chat" && !ready.get() else { return got }
+        sfbase::Topic::{ ..got, value: Option::None, version: 0 }
+      } }
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/window_chat_wbtest_test.pion:1140@stillfail")
+      t.set_frame_period(1000.0 / fps)
+      t.set_window_beside_size(1, 960.0, 780.0)
+      t.run_for(ui::move_most_ms)
+      if !sfbase::chat_window_open(src, cw_chat) { panic("\{at}: not opened") }
+      t.run_for(ui::move_most_ms)
+      let wid = t.windows_beside()[0].0
+      if cw_finds(t, wid, "做完了：") { panic("\{at}: the chat came before it was let come") }
+      if first_hidden {
+        t.set_window_state(0, false, false)
+        t.run_for(ui::move_most_ms)
+      }
+      let from = calls.length()
+      // (come in the first window's moment: what the chat's window builds of it built then)
+      t.in_window(0, fn() { ready.set(true) })
+      t.run_for(ui::move_most_ms)
+      if !cw_finds(t, wid, "做完了：") { panic("\{at}: the chat not shown in its window: \{cw_listed(cw_words(t, wid))}") }
+      t.in_window(wid, fn() { t.wheel(480.0, 400.0, -240.0) })
+      t.run_for(ui::move_most_ms)
+      t.in_window(wid, fn() { t.wheel(480.0, 400.0, 2400.0) })
+      t.run_for(ui::move_most_ms)
+      let told = cw_focus(calls, from)
+      if collections::arr_iter(told).any(fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains("s-c1") }) { panic("\{at}: the chat's window's page told as the first's: \{cw_listed(told)}") }
+      if !collections::arr_iter(told).any(fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"chat\"") && m.contains("s-c1") && m.contains("\"end\":true") }) { panic("\{at}: the chat's window never told its end seen: \{cw_listed(told)}") }
+    }
+  }
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: a message come to a chat in its window of its own comes in moving while that window is shown, at once while it is hidden, the first window shown either way" {
+  for fps in [60.0, 120.0] {
+    for hidden in [false, true] {
+      let at = "\{fps} fps, its window \{if hidden { "hidden" } else { "shown" }}"
+      let calls : Array[Made] = []
+      let (t, src) = cw_desk(calls, fps)
+      sfbase::chat_window_open(src, cw_chat) |> ignore
+      t.run_for(ui::move_most_ms)
+      let wid = t.windows_beside()[0].0
+      t.set_window_state(0, true, true)
+      t.set_window_state(wid, !hidden, false)
+      t.run_for(ui::move_most_ms)
+      // (at rest before it comes: whatever moves after is its coming)
+      let still = signals::ref_new(false)
+      t.in_window(wid, fn() {
+        still.v = match ui::window_tree_of(wid) {
+          Some(tree) => tree.ways_end() <= t.time()
+          None => false
+        }
+      })
+      if !still.v { panic("\{at}: its window not at rest before the message") }
+      let seq = 170 + (if hidden { 1 } else { 0 }) + (if fps > 60.0 { 2 } else { 0 })
+      let words = "窗口里新来的一句 \{seq}"
+      // (come in the first window's moment, where the core's messages are read)
+      t.in_window(0, fn() {
+        sffixture::fix_now(fn() {
+          sffixture::fix_chat("s-c1").sent.push(sffixture::msg(seq, "person", sffixture::by_person("安娜"), words, "刚刚", collections::ordered_map_from_array([("ts", codec::Json::String("ana\{seq}")), ("said", codec::Json::True)])))
+        })
+      })
+      let now = t.time()
+      let moving = signals::ref_new(false)
+      t.in_window(wid, fn() {
+        t.draw()
+        moving.v = match ui::window_tree_of(wid) {
+          Some(tree) => tree.ways_end() > now
+          None => false
+        }
+      })
+      if moving.v == hidden { panic("\{at}: moving \{moving.v}") }
+      if !hidden {
+        // (come in moving: its row whole in its window's list as it rests, never cut by the window's foot)
+        t.run_for(ui::move_most_ms)
+        let whole = signals::ref_new(false)
+        t.in_window(wid, fn() {
+          let (_, wh) = t.size()
+          whole.v = collections::arr_iter(t.words()).any(fn(w) { w.0.contains(words) && w.5 > 0.5 && w.2 >= 0.0 && w.2 + w.4 <= wh })
+        })
+        if !whole.v { panic("\{at}: the message not whole in its window: \{cw_listed(cw_words(t, wid))}") }
+      }
+      t.set_window_state(wid, true, false)
+      t.run_for(ui::move_most_ms)
+      if !cw_finds(t, wid, words) { panic("\{at}: the message not in its window: \{cw_listed(cw_words(t, wid))}") }
+    }
+  }
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: a chat taken back from its window (移回主窗口 there, 移回此处 here) and left in the first window before a frame drew it there (back to Home, or on to another chat): the first window told it shows the chat no more, the other chat it went to kept" {
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+  for fps in [60.0, 120.0] {
+    for back_here in [false, true] {
+      for on_to_other in [false, true] {
+        let at = "\{fps} fps, back \{if back_here { "here" } else { "there" }}, then \{if on_to_other { "another chat" } else { "Home" }}"
+        let calls : Array[Made] = []
+        let (t, src) = cw_desk(calls, fps)
+        if !sfbase::chat_window_open(src, cw_chat) { panic("\{at}: not opened") }
+        t.run_for(ui::move_most_ms)
+        let wid = t.windows_beside()[0].0
+        let from = calls.length()
+        // (taken back and left in one moment of the first window's, before a frame there draws its page)
+        t.in_window(0, fn() {
+          collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+            let back = if back_here { sfbase::window_take_back(.Chat(cw_chat)) } else { sfbase::chat_window_take_back(src, cw_chat) }
+            if !back { panic("\{at}: not taken back") }
+            sfbase::app.nav.pop() |> ignore
+            if on_to_other {
+              sfbase::open_chat(other)
+            }
+          })
+        })
+        t.run_for(ui::move_most_ms)
+        if t.windows_beside() != [] { panic("\{at}: the window still open") }
+        let told = cw_focus(calls, from)
+        if cw_window_shows(calls, "ws1/st1", "s-c1", 0) { panic("\{at}: the first window still shows the chat it left: \{cw_listed(told)}") }
+        if on_to_other && !cw_window_shows(calls, "ws1/st1", "s-c2", 0) { panic("\{at}: the other chat not shown: \{cw_listed(told)}") }
+        // (nothing said of the chat's window once it said it closed: the core would keep it again)
+        match cw_index(told, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"closed\"") }) {
+          Some(c) => {
+            for i in (c + 1)..<told.length() {
+              if told[i].contains("\"window\":\{wid}") { panic("\{at}: told of its window after it closed: \{cw_listed(told)}") }
+            }
+          }
+          None => panic("\{at}: its window never said closed: \{cw_listed(told)}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: a chat's window closed by its own button while the first window's page of it is on top: the first told it shows the chat before the window's `closed`, some window showing it all along" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    let calls : Array[Made] = []
+    let (t, src) = cw_desk(calls, fps)
+    if !sfbase::chat_window_open(src, cw_chat) { panic("\{at}: not opened") }
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    if !cw_held_here(t) { panic("\{at}: the first window's page not held") }
+    let from = calls.length()
+    t.close_window_beside(wid)
+    let closing = cw_focus(calls, from)
+    let first = cw_index(closing, fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains("s-c1") })
+    let shut = cw_index(closing, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"closed\"") })
+    match (first, shut) {
+      (Some(a), Some(b)) if a < b => if cw_says_drawn(closing[a]) { panic("\{at}: its end said before its page drew it: \{closing[a]}") }
+      _ => panic("\{at}: the first window not told before the window's closed: \{cw_listed(closing)}")
+    }
+    t.run_for(ui::move_most_ms)
+    match cw_gap(calls, from, "ws1/st1", "s-c1") {
+      Some(gap) => panic("\{at}: \{gap}")
+      None => ()
+    }
+    let told = cw_focus(calls, from)
+    if !cw_window_shows(calls, "ws1/st1", "s-c1", 0) { panic("\{at}: the first window does not show it: \{cw_listed(told)}") }
+    if !collections::arr_iter(told).any(fn(m) { !m.contains("\"window\"") && m.contains("s-c1") && m.contains("\"end\":true") }) { panic("\{at}: its page here never told its end: \{cw_listed(told)}") }
+  }
 }

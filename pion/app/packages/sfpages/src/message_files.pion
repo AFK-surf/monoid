@@ -53,11 +53,11 @@ fn beside_option(here : MessageHere, a : sfbase::Attachment, at : String) -> Opt
 
 ///|
 /// A link in what agent `agent` wrote, pressed: a file it names opens from that agent's machine, any other link as
-/// links do.
-fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String) -> Unit {
+/// links do. `chat`: the chat it is in, where known.
+fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String, chat? : sfbase::ChatRef) -> Unit {
   match sf::local_path_of_link(href) {
     Some(path) if agent != "" => open_named(src, station, agent, path)
-    _ => sfbase::open_link(href)
+    _ => sfbase::open_link(href, chat?=chat)
   }
 }
 
@@ -452,7 +452,10 @@ fn message_reset() -> Unit {
 ///|
 /// A picture's box's corner `corner` on a node (message_image_node, message_video_node: a message's file's, or a
 /// quote's own picture's concentric with its card: @sf.quote_picture_corner).
-fn frame_corner_node(corner : Double) -> ui::Style {
+fn frame_corner_node(corner : Double, menu_open : Bool) -> ui::Style {
+  if menu_open {
+    return ui::style(radius=sf::file_radius(corner), border=.B2, border_color=.Accent)
+  }
   ui::style(radius=sf::file_radius(corner))
 }
 

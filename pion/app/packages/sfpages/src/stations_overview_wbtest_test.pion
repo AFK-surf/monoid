@@ -418,7 +418,7 @@ test "stations overview cross-workspace groups: by other workspace's name and ow
     // (not this workspace's now: left out)
     so_obj([("id", codec::Json::String("gone")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
   ]
-  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false }) } }
+  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }) } }
   let gs = so_cross_groups(entries, name_of)
   if !(gs.length() == 2) { panic("groups \{gs.length()}") }
   if !(gs[0].name == "Lab" && gs[0].owners == "zhou (zhou@example.com)" && collections::arr_map(gs[0].rows, fn(r) { r.name }) == ["S1", "S2"]) { panic("lab zhou") }
@@ -901,5 +901,22 @@ test "stations overview with no machine up: no heads to sort by, only who is dow
     }
     let faults = t.audit()
     if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+test "shared station warnings never list external workspace names or IDs" {
+  let warning = so_obj([
+    ("station", settings::str("atlas")),
+    ("shared_count", codec::Json::Number(3.0, None)),
+    ("workspaces", codec::Json::Array([
+      so_obj([("id", settings::str("ws1")), ("name", settings::str("Studio"))]),
+      so_obj([("name", settings::str("Hidden"))]),
+      so_obj([("id", settings::str("")), ("name", settings::str("Secret"))]),
+    ])),
+  ])
+  if !so_mixed_stations([warning]).contains("atlas") { panic("external membership shown") }
+  let summary = so_warning_names([warning])
+  if summary != "Studio · " + sfbase::fill("web-pages.stations.orgExternal", [("count", "2")]) {
+    panic(summary)
   }
 }

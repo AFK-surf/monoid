@@ -54,7 +54,7 @@ function parseWorkflowPaths(workflowPath: string, event: "push" | "pull_request"
   return out;
 }
 
-function globMatch(pattern: string, filePath: string): boolean {
+function globPattern(pattern: string): RegExp {
   let rx = "^";
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
@@ -77,11 +77,11 @@ function globMatch(pattern: string, filePath: string): boolean {
     }
   }
   rx += "$";
-  return new RegExp(rx).test(filePath);
+  return new RegExp(rx);
 }
 
-function matchesAny(patterns: string[], filePath: string): boolean {
-  return patterns.some((p) => globMatch(p, filePath));
+function matchesAny(patterns: RegExp[], filePath: string): boolean {
+  return patterns.some((p) => p.test(filePath));
 }
 
 type NativeTree = ReturnType<typeof tree>;
@@ -180,14 +180,15 @@ function concWorktreeRepo(dir: string): { repo: string; gitEnv: NodeJS.ProcessEn
   return { repo, gitEnv, head };
 }
 
-describe("launcher-install-guards-parity", () => {
+// Each subprocess check stages its files in a separate temporary repository or home.
+describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
   test("cache-key isolation and pion-station-main.yml paths dispatch cover exhaustive native inputs", () => {
     // The key a single command reads by git, the default (two git processes a part), before the keys below are read
     // off one listing (some 30 of them, each recipe's shell part by git, took 50-90 s of a 4 vCPU runner).
     const byGit = key("station-pion", "linux-x64");
     readInputsOffListing();
     assert.equal(key("station-pion", "linux-x64"), byGit, "one listing and git read station-pion's inputs alike");
-    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push");
+    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push").map(globPattern);
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
     assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
     assert.deepEqual(
@@ -350,48 +351,56 @@ exit 0
     }
   });
 
-  test("scripts/check.sh Pion static guards reject negative mutations and allow comments/prose/triggers", { skip: process.platform === "win32" }, (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "pion-check-guards-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+  test("scripts/check.sh Pion static guards reject negative mutations and allow comments/prose/triggers", { skip: process.platform === "win32" }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pion-check-guards-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cli = "pion/station-main/packages/station_cli/src/cli.pion";
 
-    const put = (rel: string, content: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, content);
-    };
-    const copy = (rel: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      copyFileSync(join(ROOT, rel), abs);
-    };
-
-    copy("scripts/check.sh");
-    copy("scripts/mesh-base.ts");
-    copy("scripts/i18n-words.ts");
-    put("scripts/pion-station-words.allow", "");
-    copy("pion/app/scripts/check-hygiene.sh");
-    put("scripts/agents-paths.ts", "process.exit(0);\n");
-    put("scripts/features-check.ts", "process.exit(0);\n");
-    put("scripts/front-generation.ts", "process.exit(0);\n");
-    put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
-    put("pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
-
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
-    git("init", "-q");
-    git("config", "user.email", "lin@example.com");
-    git("config", "user.name", "lin");
-    git("config", "commit.gpgsign", "false");
-    git("add", "-A");
-    git("commit", "-qm", "base");
-
-    const runCheckOn = (code: string) => {
-      put("pion/station-main/packages/station_cli/src/cli.pion", code);
-      git("add", "pion/station-main/packages/station_cli/src/cli.pion");
-      return spawnSync("sh", ["scripts/check.sh", "commit"], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, STILLFAIL_CHECK_PART: "ts" },
-      });
+    // Each lane is a copy of the same small repository, so the cases (a `sh scripts/check.sh commit` each, seconds on a
+    // busy runner) run a few at once instead of one after another: what one stages is never seen by another.
+    const repo = (name: string) => {
+      const dir = join(root, name);
+      const put = (rel: string, content: string) => {
+        const abs = join(dir, rel);
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, content);
+      };
+      const copy = (rel: string) => {
+        const abs = join(dir, rel);
+        mkdirSync(dirname(abs), { recursive: true });
+        copyFileSync(join(ROOT, rel), abs);
+      };
+      copy("scripts/check.sh");
+      copy("scripts/mesh-base.ts");
+      copy("scripts/i18n-words.ts");
+      put("scripts/pion-station-words.allow", "");
+      copy("pion/app/scripts/check-hygiene.sh");
+      put("scripts/agents-paths.ts", "process.exit(0);\n");
+      put("scripts/features-check.ts", "process.exit(0);\n");
+      put("scripts/front-generation.ts", "process.exit(0);\n");
+      put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
+      put(cli, "pub fn ok() -> Int { 1 }\n");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+      git("init", "-q");
+      git("config", "user.email", "lin@example.com");
+      git("config", "user.name", "lin");
+      git("config", "commit.gpgsign", "false");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      const stage = (rel: string, content: string) => {
+        put(rel, content);
+        git("add", rel);
+      };
+      const check = () =>
+        new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+          const child = execFile(
+            "sh",
+            ["scripts/check.sh", "commit"],
+            { cwd: dir, encoding: "utf8", maxBuffer: 64 << 20, env: { ...process.env, STILLFAIL_CHECK_PART: "ts" } },
+            (err, stdout, stderr) => done({ status: err ? (child.exitCode ?? 1) : 0, stdout, stderr }),
+          );
+        });
+      return { stage, check };
     };
 
     const cleanCode = `
@@ -430,60 +439,52 @@ pub fn local_only() -> Unit {
   mux.call_async_raw(tok, "tcp.listen", base_codec::json_stringify(args), None)
 }
 `;
-    const clean = runCheckOn(cleanCode);
-    assert.equal(clean.status, 0, `${clean.stdout}\n${clean.stderr}`);
-
-    const badTimer = runCheckOn("pub fn poll() -> Unit {\n  effect::sleep_k(rt, 5000, k)\n}\n");
-    assert.notEqual(badTimer.status, 0);
-    assert.match(badTimer.stdout + badTimer.stderr, /no polling timers without timer:/);
-
-    const goodTimer = runCheckOn("pub fn poll() -> Unit {\n  // timer: heartbeat\n  effect::sleep_k(rt, 5000, k)\n}\n");
-    assert.equal(goodTimer.status, 0);
-
-    const badProcRun = runCheckOn('pub fn run_it() -> String { "proc.run" }\n');
-    assert.notEqual(badProcRun.status, 0);
-    assert.match(badProcRun.stdout + badProcRun.stderr, /no proc\.run on main loop/);
-
-    const badSync = runCheckOn('pub fn blocking() -> Unit { shell_call_wait("fs.meta", "{}") }\n');
-    assert.notEqual(badSync.status, 0);
-    assert.match(badSync.stdout + badSync.stderr, /no unmarked blocking shell sync calls/);
-
-    const goodSync = runCheckOn('pub fn blocking() -> Unit {\n  // sync: startup\n  shell_call_wait("fs.meta", "{}")\n}\n');
-    assert.equal(goodSync.status, 0);
-
-    for (const tx of ['"BEGIN IMMEDIATE"', '"begin immediate"', '"END"', '"END TRANSACTION"', '"SAVEPOINT sp1"']) {
-      const badSql = runCheckOn(`pub fn bad_tx() -> String { ${tx} }\n`);
-      assert.notEqual(badSql.status, 0);
-      assert.match(badSql.stdout + badSql.stderr, /no raw SQLite transaction SQL/);
-    }
-
-    for (const badListen of [
-      "pub fn serve() -> Unit { tcp_listen(cfg.host, cfg.port, opts.path) }\n",
-      'pub fn serve() -> Unit { tcp_listen(host_of("0.0.0.0", "127.0.0.1")) }\n',
-      'pub fn serve() -> Unit {\n  shell_call(\n    "tcp.listen",\n    "{ \\"host\\": \\"0.0.0.0\\" }"\n  )\n}\n',
-      "pub fn probe() -> Unit {\n  // listen: comments must NOT bypass local-only bind\n  udp_bind(cfg.addr, 0)\n}\n",
-    ]) {
-      const res = runCheckOn(badListen);
+    // Each case: the code staged as the CLI's source, and what check.sh says of it (null: passes).
+    const cases: [string, RegExp | null][] = [
+      [cleanCode, null],
+      ["pub fn poll() -> Unit {\n  effect::sleep_k(rt, 5000, k)\n}\n", /no polling timers without timer:/],
+      ["pub fn poll() -> Unit {\n  // timer: heartbeat\n  effect::sleep_k(rt, 5000, k)\n}\n", null],
+      ['pub fn run_it() -> String { "proc.run" }\n', /no proc\.run on main loop/],
+      ['pub fn blocking() -> Unit { shell_call_wait("fs.meta", "{}") }\n', /no unmarked blocking shell sync calls/],
+      ['pub fn blocking() -> Unit {\n  // sync: startup\n  shell_call_wait("fs.meta", "{}")\n}\n', null],
+      ...['"BEGIN IMMEDIATE"', '"begin immediate"', '"END"', '"END TRANSACTION"', '"SAVEPOINT sp1"'].map(
+        (tx): [string, RegExp] => [`pub fn bad_tx() -> String { ${tx} }\n`, /no raw SQLite transaction SQL/],
+      ),
+      ...[
+        "pub fn serve() -> Unit { tcp_listen(cfg.host, cfg.port, opts.path) }\n",
+        'pub fn serve() -> Unit { tcp_listen(host_of("0.0.0.0", "127.0.0.1")) }\n',
+        'pub fn serve() -> Unit {\n  shell_call(\n    "tcp.listen",\n    "{ \\"host\\": \\"0.0.0.0\\" }"\n  )\n}\n',
+        "pub fn probe() -> Unit {\n  // listen: comments must NOT bypass local-only bind\n  udp_bind(cfg.addr, 0)\n}\n",
+      ].map((code): [string, RegExp] => [code, /listeners on this machine only/]),
+      ['pub fn tunnel() -> String { "cloudflared" }\n', /no tunnel into a station/],
+    ];
+    const lanes = 4;
+    let next = 0;
+    const retired = (async () => {
+      const r = repo("retired");
+      r.stage("pion/bench/检验.pion", "// " + "__" + "mbt" + "_v_3\n");
+      const res = await r.check();
       assert.notEqual(res.status, 0);
-      assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-    }
-
-    const badTunnel = runCheckOn('pub fn tunnel() -> String { "cloudflared" }\n');
-    assert.notEqual(badTunnel.status, 0);
-    assert.match(badTunnel.stdout + badTunnel.stderr, /no tunnel into a station/);
-
-    put("pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
-    git("add", "pion/station-main/packages/station_cli/src/cli.pion");
-    put("pion/bench/检验.pion", "// " + "__" + "mbt" + "_v_3\n");
-    git("add", "pion/bench/检验.pion");
-    const badRetired = spawnSync("sh", ["scripts/check.sh", "commit"], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, STILLFAIL_CHECK_PART: "ts" },
-    });
-    assert.notEqual(badRetired.status, 0);
-    const retiredRe = new RegExp("no " + "mbt_" + "compat or " + "mbt2" + "pion names anywhere under pion/ \\S* ?FAILED");
-    assert.match(badRetired.stdout + badRetired.stderr, retiredRe);
+      const retiredRe = new RegExp("no " + "mbt_" + "compat or " + "mbt2" + "pion names anywhere under pion/ \\S* ?FAILED");
+      assert.match(res.stdout + res.stderr, retiredRe);
+    })();
+    await Promise.all([
+      retired,
+      ...Array.from({ length: lanes }, async (_, lane) => {
+        const r = repo(`lane-${lane}`);
+        for (let i = next++; i < cases.length; i = next++) {
+          const [code, refused] = cases[i]!;
+          r.stage(cli, code);
+          const res = await r.check();
+          if (refused) {
+            assert.notEqual(res.status, 0, `case ${i} must be refused`);
+            assert.match(res.stdout + res.stderr, refused);
+          } else {
+            assert.equal(res.status, 0, `case ${i}: ${res.stdout}\n${res.stderr}`);
+          }
+        }
+      }),
+    ]);
   });
 
   test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when present", (t) => {
@@ -644,7 +645,10 @@ pub fn local_only() -> Unit {
     assert.ok(why.includes("handoff-error") && why.includes("UTF8"), "HandoffWhy must read handoff-error as UTF-8");
     assert.ok(fail.includes("[Console]::Error.WriteLine") && fail.includes("exit 1"), "Fail must write to stderr and exit 1");
 
-    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    const updates = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    assert.ok(updates.includes("host_upkeep::start_windows_installer("));
+    assert.ok(updates.includes("host_upkeep::windows_update_script("));
+    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_upkeep/src/windows_installer.pion"), "utf8");
     assert.ok(pionSrc.includes("[Console]::OutputEncoding = [Text.Encoding]::UTF8"));
     assert.ok(pionSrc.includes("-RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru"));
     assert.ok(pionSrc.includes("Get-Content -LiteralPath $err -Raw -Encoding UTF8"));

@@ -310,7 +310,7 @@ fn apply_codex_catalog(check : base_codec::Json, catalog : CodexCatalog, codex_s
     Some(uf) => base_codec::json_obj_set(fs, "codexUltrafastModels", uf)
     None => ()
   }
-  base_codec::json_obj(fs)
+  clear_model_effort_error(base_codec::json_obj(fs), "codex")
 }
 
 /// Preserves prior Codex capabilities (`modelEfforts`, `modelEffortDefaults`, `codexUltrafastModels`,
@@ -357,10 +357,11 @@ fn apply_codex_catalog_error(
   prev_check : Option[base_codec::Json],
   codex_subscription : Bool,
   words : host_upkeep::Words,
+  err : String,
   keep_models~ : Bool = true,
 ) -> base_codec::Json {
   let kept = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models)
   let fs = match kept { Obj(xs) => xs.copy(); _ => return kept }
   base_codec::json_obj_set(fs, "detail", base_codec::json_str(words.tr("station.profile.modelsStale", [("detail", field(kept, "detail"))])))
-  base_codec::json_obj(fs)
+  set_model_effort_error(base_codec::json_obj(fs), "codex", err)
 }

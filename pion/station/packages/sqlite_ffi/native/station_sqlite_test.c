@@ -4,13 +4,22 @@
 // `stq_stmt_readonly`, `stq_bind_parameter_count`, `stq_reset` vs `stq_clear_bindings`,
 // and concurrent table access.
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <unistd.h>
 #include "station_sqlite.h"
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 #define REQUIRE(cond)                                                            \
     do {                                                                         \
@@ -23,6 +32,7 @@
 
 struct sqlite3 {
     int flags;
+    int no_ckpt;
     int busy_timeout;
     int changes;
     int autocommit;
@@ -32,9 +42,13 @@ struct sqlite3 {
     int (*busy)(void *, int);
     void *busy_arg;
     int cache_misses;
+    int cache_writes;
+    int write_status;
     int errcode;
     int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
     int released;
+    int schema_grown; // bytes its schema holds past 2 KiB
+    int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
 };
 
 struct sqlite3_stmt {
@@ -53,6 +67,16 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 
 // The connection the mock opened last.
 static sqlite3 *g_last_opened;
+
+int sqlite3_config(int op, ...) {
+    REQUIRE(op == 9); // SQLITE_CONFIG_MEMSTATUS
+    va_list args;
+    va_start(args, op);
+    int enabled = va_arg(args, int);
+    va_end(args);
+    REQUIRE(enabled == 0);
+    return 0;
+}
 
 int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     (void)vfs;
@@ -79,8 +103,16 @@ void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) 
 
 int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
-    // (what it holds: its page cache, a schema of 2 KiB, no statements' worth counting)
-    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 : 0;
+    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, no statements' worth counting)
+    if (op == 2) {
+        db->schema_reads++;
+    }
+    if (op == 9) {
+        *cur = db->cache_writes;
+        *hiwtr = 0;
+        return db->write_status;
+    }
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 + db->schema_grown : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -159,9 +191,106 @@ int sqlite3_backup_finish(sqlite3_backup *b) {
     return rc;
 }
 
+typedef struct sqlite3_context { int result; } sqlite3_context;
+typedef struct sqlite3_value { int type, len; const char *text; int64_t number; } sqlite3_value;
+typedef void (*stq_scalar)(sqlite3_context *, int, sqlite3_value **);
+static _Thread_local stq_scalar scalar;
+static _Thread_local int reg_error, closed;
+
+int sqlite3_create_function_v2(sqlite3 *db, const char *name, int argc, int flags, void *data,
+                               stq_scalar fn, stq_scalar step, void (*last)(sqlite3_context *), void (*drop)(void *)) {
+    REQUIRE(db && !strcmp(name, "stq_search_match") && argc == -1 && flags == 0x200801);
+    REQUIRE(fn && !data && !step && !last && !drop);
+    scalar = fn;
+    return reg_error;
+}
+
+int sqlite3_value_type(sqlite3_value *v) { return v->type; }
+int64_t sqlite3_value_int64(sqlite3_value *v) { return v->number; }
+const unsigned char *sqlite3_value_text(sqlite3_value *v) { return (const unsigned char *)v->text; }
+int sqlite3_value_bytes(sqlite3_value *v) { return v->len; }
+void sqlite3_result_int(sqlite3_context *ctx, int result) { ctx->result = result; }
+
+static int candidate(int argc, sqlite3_value **args) {
+    sqlite3_context ctx = {-1};
+    scalar(&ctx, argc, args);
+    return ctx.result;
+}
+
+#define TEXT(s) ((sqlite3_value){3, (int)sizeof(s) - 1, (s), 0})
+static void test_search_match(void) {
+    REQUIRE(stq_has_search_match() == 1);
+    int64_t h = stq_open(":memory:", 6, 0);
+    REQUIRE(h > 0 && scalar);
+    sqlite3_value spec = TEXT("E6:中文A3:kit"), mask = {.type = 1, .number = 2};
+    sqlite3_value a = TEXT("中文"), b = TEXT("x\0KiT"), nil = {.type = 5};
+    sqlite3_value *args[] = {&spec, &mask, &a, &b, &nil, &nil, &nil, &nil, &nil, &nil};
+    REQUIRE(candidate(4, args) == 1);
+    REQUIRE(candidate(3, args) == 0);
+    REQUIRE(candidate(2, args) == 1 && candidate(11, args) == 1);
+    spec = TEXT("E3:KiT");
+    REQUIRE(candidate(4, args) == 1);
+    spec = TEXT("E3:kit");
+    REQUIRE(candidate(10, args) == 0);
+    spec = TEXT("A2::x");
+    a = TEXT("::X");
+    REQUIRE(candidate(3, args) == 1);
+    a = TEXT("İ");
+    spec = TEXT("I1:i");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("K1:k");
+    REQUIRE(candidate(3, args) == 0);
+    a = TEXT("K");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("B2:ik");
+    REQUIRE(candidate(3, args) == 1);
+    a = TEXT("İ");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("A1:z");
+    a = TEXT("\\");
+    b = TEXT("\\");
+    REQUIRE(candidate(3, args) == 0);
+    REQUIRE(candidate(4, args) == 1);
+    b = nil;
+    REQUIRE(candidate(4, args) == 0);
+    for (int type = 1; type <= 4; type++) {
+        if (type == 3) continue;
+        b.type = type;
+        REQUIRE(candidate(4, args) == 1);
+    }
+    mask.type = 3;
+    REQUIRE(candidate(3, args) == 1);
+    mask.type = 1;
+    spec.type = 4;
+    REQUIRE(candidate(3, args) == 1);
+    sqlite3_value bad[] = {TEXT(""), TEXT("A"), TEXT("A:x"), TEXT("A0:"), TEXT("E1."),
+        TEXT("E2:x"), TEXT("A1:z?"), TEXT("Q1:x"), TEXT("E1:\0"), TEXT("E18446744073709551617:x")};
+    for (size_t j = 0; j < sizeof(bad) / sizeof(bad[0]); j++) {
+        spec = bad[j];
+        REQUIRE(candidate(3, args) == 1);
+    }
+    REQUIRE(stq_close(h) == 0);
+}
+#undef TEXT
+
+static _Thread_local int no_ckpt_at_close;
+
 int sqlite3_close_v2(sqlite3 *db) {
+    no_ckpt_at_close = db != NULL ? db->no_ckpt : -1;
+    closed++;
     free(db);
     return 0;
+}
+
+static int config_rc, config_mismatch;
+int sqlite3_db_config(sqlite3 *db, int op, ...) {
+    if (op != 1006) return 1;
+    va_list args;
+    va_start(args, op);
+    db->no_ckpt = va_arg(args, int);
+    *va_arg(args, int *) = db->no_ckpt ^ config_mismatch;
+    va_end(args);
+    return config_rc;
 }
 
 int sqlite3_busy_timeout(sqlite3 *db, int ms) {
@@ -221,6 +350,27 @@ int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLo
     if (pnLog != NULL) *pnLog = 0;
     if (pnCkpt != NULL) *pnCkpt = 0;
     return 0;
+}
+
+int sqlite3_libversion_number(void) {
+    return 3051003;
+}
+
+void *sqlite3_vfs_find(const char *name) {
+    static int vfs;
+    return name != NULL && strcmp(name, "unix-excl") == 0 ? &vfs : NULL;
+}
+
+// (the hook a connection was last given, and its argument)
+typedef int (*wal_hook_fn)(void *, sqlite3 *, const char *, int);
+static wal_hook_fn g_wal_hook_cb;
+static void *g_wal_hook_arg;
+void *sqlite3_wal_hook(sqlite3 *db, wal_hook_fn cb, void *arg) {
+    (void)db;
+    void *was = g_wal_hook_arg;
+    g_wal_hook_cb = cb;
+    g_wal_hook_arg = arg;
+    return was;
 }
 
 int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) {
@@ -593,6 +743,11 @@ static void test_budgets(void) {
     REQUIRE(stq_budget_disarm(waits) == 0);
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 400);
     REQUIRE(stq_close(waits) == 0);
+    conn->cache_writes = 42;
+    REQUIRE(stq_cache_writes(db) == 42);
+    conn->write_status = 1;
+    REQUIRE(stq_cache_writes(db) == -1);
+    conn->write_status = 0;
     conn->cache_misses = 7;
     REQUIRE(stq_cache_misses(db) == 7);
     // The meter: a fingerprint's entry, statements counted to it (the connection's cache misses from its open: the
@@ -673,6 +828,7 @@ static void test_budgets(void) {
     REQUIRE(stq_budget_arm(db, 1, -1, 0) == 21);
     REQUIRE(stq_budget_disarm(db) == 0);
     REQUIRE(stq_cache_misses(db) == 0);
+    REQUIRE(stq_cache_writes(db) == 0);
 }
 
 // A stop word (`stq_stop_on`): looked at as a budget is, armed or not, every statement and every wait for a lock given
@@ -682,6 +838,14 @@ static void test_stop_word(void) {
     int64_t db = stq_open("stop.db", 2 | 64 | 32768, 250);
     sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
     REQUIRE(db > 0 && conn->busy_timeout == 250 && conn->progress == NULL);
+    REQUIRE(stq_set_no_ckpt_on_close(0, 1) == 21);
+    REQUIRE(stq_set_no_ckpt_on_close(db, 7) == 0 && conn->no_ckpt == 1);
+    REQUIRE(stq_set_no_ckpt_on_close(db, 0) == 0 && conn->no_ckpt == 0);
+    config_mismatch = 1;
+    REQUIRE(stq_set_no_ckpt_on_close(db, 1) == 1);
+    config_rc = 5;
+    REQUIRE(stq_set_no_ckpt_on_close(db, 0) == 5);
+    config_rc = config_mismatch = 0;
     REQUIRE(stq_stop_on(db, &word) == 0);
     REQUIRE(conn->progress != NULL && conn->progress_every == 1000 && conn->busy != NULL);
     // Not said: nothing given up; a wait for a lock waits as the busy timeout would.
@@ -857,9 +1021,136 @@ static void test_borrowed_columns(void) {
     REQUIRE(stq_close(db) == 0);
 }
 
+// Runs `st` whole `n` times.
+static void run_whole(int64_t st, int n) {
+    for (int i = 0; i < n; i++) {
+        REQUIRE(stq_step(st) == 101);
+        REQUIRE(stq_reset(st) == 0);
+    }
+}
+
+// A connection's schema is walked again only where a statement of its own may have changed it (one beginning
+// CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM, after blanks and comments), or every 64th paced read for another's;
+// its cache and statements on every paced read as before.
+static void test_db_memory_schema(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("dbschema.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(conn->schema_reads == 1);
+    REQUIRE(stq_exec(db, "CREATE TABLE t(a)") == 0); // tick 0: read whole
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048);
+    int32_t rc = 0;
+    int64_t sel = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(sel > 0 && rc == 0);
+    // (grown by another connection: the cache read at tick 64, the schema as it was)
+    conn->schema_grown = 1024;
+    mock_fill_cache(conn, 1);
+    run_whole(sel, 64);
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048 + 4096);
+    // (statements that change no schema mark none: a savepoint, a write, a column named created_at)
+    REQUIRE(stq_exec(db, "SAVEPOINT s; INSERT INTO t(a) VALUES('drop'); RELEASE s") == 0);
+    int64_t ins = stq_prepare(db, " UPDATE t SET a = created_at", -1, &rc);
+    REQUIRE(ins > 0 && rc == 0);
+    run_whole(ins, 1);
+    // (its own index made, in lower case after a comment: read again at the next paced read, tick 128)
+    int64_t idx = stq_prepare(db, "  /* an index */ -- of a\n create index i on t(a)", -1, &rc);
+    REQUIRE(idx > 0 && rc == 0);
+    run_whole(idx, 1);
+    REQUIRE(conn->schema_reads == 2);
+    run_whole(sel, 60);
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048 + 4096);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 3 && stq_db_memory_used() == before + 3072 + 4096);
+    // (a script's second statement dropping a table marks it too: read at tick 192)
+    conn->schema_grown = 0;
+    REQUIRE(stq_exec(db, "SELECT 1;\n\tDrop TABLE t") == 0);
+    run_whole(sel, 62);
+    REQUIRE(conn->schema_reads == 3);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 4 && stq_db_memory_used() == before + 2048 + 4096);
+    // (another's change read at the latest every 64th paced read: tick 64 * 64)
+    conn->schema_grown = 512;
+    run_whole(sel, 64 * 64 - 193);
+    REQUIRE(conn->schema_reads == 4 && stq_db_memory_used() == before + 2048 + 4096);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 5 && stq_db_memory_used() == before + 2560 + 4096);
+    // (a release reads it whole at once)
+    conn->schema_grown = 0;
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(conn->schema_reads == 6 && stq_db_memory_used() == before + 2048);
+    REQUIRE(stq_finalize(sel) == 0 && stq_finalize(ins) == 0 && stq_finalize(idx) == 0);
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(stq_db_memory_used() == before);
+}
+
+static void test_file_id(void) {
+    char path[] = "stq-file-XXXXXX";
+    int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    int64_t dev = 0, ino = 0;
+    REQUIRE(stq_file_id(path, &dev, &ino) == 1 && ino != 0);
+    REQUIRE(close(fd) == 0);
+    REQUIRE(unlink(path) == 0);
+    REQUIRE(stq_file_id(path, &dev, &ino) == 0);
+    REQUIRE(stq_file_id(".", &dev, &ino) == 0);
+}
+
+// The WAL hook set and let go of on a connection held, never on one closed; the version and VFS as SQLite says them.
+static int test_hook_cb(void *arg, sqlite3 *db, const char *name, int frames) {
+    (void)arg, (void)db, (void)name, (void)frames;
+    return 0;
+}
+
+static void test_wal_hook(void) {
+    REQUIRE(stq_libversion_number() == 3051003);
+    REQUIRE(stq_has_vfs("unix-excl") == 1 && stq_has_vfs("nope") == 0 && stq_has_vfs(NULL) == 0);
+    int64_t db = stq_open("ok.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    int arg = 7;
+    REQUIRE(stq_wal_hook_set(db, test_hook_cb, &arg) == 0);
+    REQUIRE(g_wal_hook_cb == test_hook_cb && g_wal_hook_arg == &arg);
+    REQUIRE(stq_wal_hook_set(db, NULL, &arg) == 0);
+    REQUIRE(g_wal_hook_cb == NULL && g_wal_hook_arg == NULL);
+    REQUIRE(stq_close(db) == 0);
+    g_wal_hook_cb = NULL;
+    REQUIRE(stq_wal_hook_set(db, test_hook_cb, &arg) == 21);
+    REQUIRE(g_wal_hook_cb == NULL);
+}
+
+#ifndef _WIN32
+static void *stq_stamp_tsan_worker(void *arg) {
+    const char *db_path = (const char *)arg;
+    int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    for (int i = 0; i < 40; i++) {
+        int64_t h = stq_open(db_path, 6, 0);
+        REQUIRE(h > 0);
+        (void)stq_file_stamp(db_path, &w0, &w1, &w2, &w3);
+        REQUIRE(stq_close(h) == 0);
+    }
+    return NULL;
+}
+#endif
+
+static void test_handover_close(void) {
+    int64_t first = stq_open("first.db", 6, 0);
+    int64_t second = stq_open("second.db", 6, 0);
+    REQUIRE(first > 0 && second > 0);
+    stq_set_no_ckpt_on_close_all(1);
+    REQUIRE(stq_close(first) == 0 && no_ckpt_at_close == 1);
+    stq_set_no_ckpt_on_close_all(0);
+    REQUIRE(stq_close(second) == 0 && no_ckpt_at_close == 0);
+}
+
 int main(void) {
+    test_handover_close();
+    test_search_match();
+    test_file_id();
+    test_wal_hook();
+    REQUIRE(stq_disable_memstatus() == 0);
     test_borrowed_columns();
     test_db_memory();
+    test_db_memory_schema();
     test_release_memory();
     test_budgets();
     test_stop_word();
@@ -1177,6 +1468,251 @@ int main(void) {
         REQUIRE(stq_backup(dst, src) == 21);
         REQUIRE(stq_close(dst) == 0);
     }
+
+    // stq_file_stamp: Rollback mode, WAL mode, WAL missing -shm (no fallback), -shm mismatch, bad magic/version.
+    {
+        char dir_tmpl[] = "/tmp/stq_stamp_test_XXXXXX";
+        char *dir = mkdtemp(dir_tmpl);
+        REQUIRE(dir != NULL);
+        char db_path[256];
+        char shm_path[264];
+        snprintf(db_path, sizeof(db_path), "%s/test.db", dir);
+        snprintf(shm_path, sizeof(shm_path), "%s/test.db-shm", dir);
+
+        int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+        REQUIRE(stq_file_stamp("", &w0, &w1, &w2, &w3) == 0);
+        REQUIRE(stq_file_stamp(NULL, &w0, &w1, &w2, &w3) == 0);
+
+        // Bad magic
+        uint8_t hdr[100];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "Not SQLite hdr!", 16);
+        hdr[18] = 1;
+        hdr[19] = 1;
+        FILE *fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Mode 1 (Rollback journal)
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "SQLite format 3", 16);
+        hdr[18] = 1;
+        hdr[19] = 1;
+        // change=0x01020304, db_size=0x00000010, fl_trunk=0x00000005, fl_cnt=0x00000002, schema=0x00000007
+        hdr[24] = 0x01; hdr[25] = 0x02; hdr[26] = 0x03; hdr[27] = 0x04;
+        hdr[31] = 0x10;
+        hdr[35] = 0x05;
+        hdr[39] = 0x02;
+        hdr[43] = 0x07;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        REQUIRE(w0 == (int64_t)((1ULL << 32) | 0x01020304ULL));
+        REQUIRE(w1 == (int64_t)((0x10ULL << 32) | 0x07ULL));
+        REQUIRE(w2 == (int64_t)((0x05ULL << 32) | 0x02ULL));
+        REQUIRE(w3 == 0);
+
+        // Mode 2 (WAL) without -shm: MUST return 0, never fall back to Mode 1!
+        hdr[18] = 2;
+        hdr[19] = 2;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Mode 2 (WAL) with valid -shm
+        uint8_t shm[96];
+        memset(shm, 0, sizeof(shm));
+        uint32_t i_ver = 3007000u, i_chg = 42u, mx_fr = 7u, n_pg = 12u;
+        uint32_t ck0 = 0x11223344u, ck1 = 0x55667788u, s0 = 0xAABBCCDDu, s1 = 0x13579BDFu;
+        uint16_t sz_pg = 4096u;
+        memcpy(shm + 0, &i_ver, 4);
+        memcpy(shm + 8, &i_chg, 4);
+        shm[12] = 1u;
+        shm[13] = 0u;
+        memcpy(shm + 14, &sz_pg, 2);
+        memcpy(shm + 16, &mx_fr, 4);
+        memcpy(shm + 20, &n_pg, 4);
+        memcpy(shm + 24, &ck0, 4);
+        memcpy(shm + 28, &ck1, 4);
+        memcpy(shm + 32, &s0, 4);
+        memcpy(shm + 36, &s1, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        REQUIRE(w0 == (int64_t)((2ULL << 32) | 42ULL));
+        REQUIRE(w1 == (int64_t)((7ULL << 32) | 12ULL));
+        REQUIRE(w2 == (int64_t)(((uint64_t)ck0 << 32) | (uint64_t)ck1));
+        REQUIRE(w3 == (int64_t)(((uint64_t)s0 << 32) | (uint64_t)s1));
+
+        // -shm double-buffer mismatch -> 0
+        shm[48 + 8] ^= 0xFF;
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // -shm bad iVersion -> 0
+        uint32_t bad_ver = 1234u;
+        memcpy(shm + 0, &bad_ver, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Unsupported header version -> 0
+        hdr[18] = 3;
+        hdr[19] = 3;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        unlink(shm_path);
+        unlink(db_path);
+        rmdir(dir);
+    }
+
+#ifndef _WIN32
+    // POSIX fcntl(F_SETLK) lock survival across stq_file_stamp (verified from forked child
+    // because same-process F_GETLK always returns F_UNLCK), plus bounded fd lifecycle and
+    // concurrent open/stamp/close stress for TSan.
+    {
+        char dir[] = "/tmp/stq_fcntl_XXXXXX";
+        REQUIRE(mkdtemp(dir) != NULL);
+        char db_path[256], shm_path[256];
+        snprintf(db_path, sizeof(db_path), "%s/wal.db", dir);
+        snprintf(shm_path, sizeof(shm_path), "%s/wal.db-shm", dir);
+
+        uint8_t hdr[100];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "SQLite format 3", 16);
+        hdr[18] = 2;
+        hdr[19] = 2;
+        FILE *fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+
+        uint8_t shm[96];
+        memset(shm, 0, sizeof(shm));
+        uint32_t i_ver = 3007000u, i_chg = 7u, mx_fr = 3u, n_pg = 5u;
+        uint16_t sz_pg = 4096u;
+        memcpy(shm + 0, &i_ver, 4);
+        memcpy(shm + 8, &i_chg, 4);
+        shm[12] = 1u;
+        shm[13] = 0u;
+        memcpy(shm + 14, &sz_pg, 2);
+        memcpy(shm + 16, &mx_fr, 4);
+        memcpy(shm + 20, &n_pg, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+
+        // (a) Hold F_WRLCK on both .db and .db-shm while stq_open is active; 10x stq_file_stamp
+        // must NOT release either lock (verified via fork() + F_GETLK).
+        int lock_db_fd = open(db_path, O_RDWR);
+        int lock_shm_fd = open(shm_path, O_RDWR);
+        REQUIRE(lock_db_fd >= 0 && lock_shm_fd >= 0);
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_start = 1073741824; // SQLite PENDING_BYTE
+        fl.l_len = 1;
+        REQUIRE(fcntl(lock_db_fd, F_SETLK, &fl) == 0);
+        fl.l_start = 120; // SQLite WAL_WRITE_LOCK
+        fl.l_len = 1;
+        REQUIRE(fcntl(lock_shm_fd, F_SETLK, &fl) == 0);
+
+        int64_t h = stq_open(db_path, 6, 0);
+        REQUIRE(h > 0);
+        int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+        for (int i = 0; i < 10; i++) {
+            REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+            REQUIRE(w0 == (int64_t)((2ULL << 32) | 7ULL));
+        }
+
+        pid_t parent_pid = getpid();
+        pid_t child = fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            int cdb = open(db_path, O_RDWR);
+            int cshm = open(shm_path, O_RDWR);
+            if (cdb < 0 || cshm < 0) _exit(2);
+            struct flock q;
+            memset(&q, 0, sizeof(q));
+            q.l_type = F_WRLCK;
+            q.l_whence = SEEK_SET;
+            q.l_start = 1073741824;
+            q.l_len = 1;
+            if (fcntl(cdb, F_GETLK, &q) != 0 || q.l_type != F_WRLCK || q.l_pid != parent_pid) _exit(3);
+            memset(&q, 0, sizeof(q));
+            q.l_type = F_WRLCK;
+            q.l_whence = SEEK_SET;
+            q.l_start = 120;
+            q.l_len = 1;
+            if (fcntl(cshm, F_GETLK, &q) != 0 || q.l_type != F_WRLCK || q.l_pid != parent_pid) _exit(4);
+            close(cdb);
+            close(cshm);
+            _exit(0);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+        REQUIRE(stq_close(h) == 0);
+        close(lock_db_fd);
+        close(lock_shm_fd);
+
+        // (b) 50 rounds of stq_open + stq_file_stamp + stq_close must not leak fds.
+        int probe0 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe0 >= 0);
+        close(probe0);
+        reg_error = 7;
+        int before = closed;
+        REQUIRE(stq_open(db_path, 6, 0) == -7 && closed == before + 1);
+        reg_error = 0;
+        // A leaked stamp reference would keep both descriptors open after this read.
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        int probe = open("/dev/null", O_RDONLY);
+        REQUIRE(probe == probe0);
+        close(probe);
+        for (int r = 0; r < 50; r++) {
+            int64_t rh = stq_open(db_path, 6, 0);
+            REQUIRE(rh > 0);
+            REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+            REQUIRE(stq_close(rh) == 0);
+        }
+        int probe1 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe1 >= 0);
+        close(probe1);
+        REQUIRE(probe1 <= probe0 + 2);
+
+        // (c) Concurrent stq_open / stq_file_stamp / stq_close across 4 threads (for TSan).
+        pthread_t threads[4];
+        for (int t = 0; t < 4; t++) {
+            REQUIRE(pthread_create(&threads[t], NULL, stq_stamp_tsan_worker, db_path) == 0);
+        }
+        for (int t = 0; t < 4; t++) {
+            REQUIRE(pthread_join(threads[t], NULL) == 0);
+        }
+        int probe2 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe2 >= 0);
+        close(probe2);
+        REQUIRE(probe2 <= probe0 + 2);
+
+        unlink(shm_path);
+        unlink(db_path);
+        rmdir(dir);
+    }
+#endif
 
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;

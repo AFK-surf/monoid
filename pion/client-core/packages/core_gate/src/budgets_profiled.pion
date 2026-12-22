@@ -180,6 +180,21 @@ fn budget_profiled_parts(g : Budgets,world : World) -> Result[Unit,String] {
     ba_read_limit(g,world,"cold.pick."+suffix,d.count.bytes,[96,216,240][scale])?
     ensure_eq_int(d.core.overview_cache.overviews_read,0,"pick full reads")?
     ensure_eq_int(d.core.overview_cache.model_slim_reads,1,"pick model cuts")?
+    ba_cold_profiles(d)?
+    let nc = d.value([631,632,633][scale],jobj([("topic",js("newChat")),("scope",js("ws"))]))?
+    ensure(ba_arr(nc,"stations").length() >= 1 && !(ba_get(nc,"model") is base_codec::Json::Null),"empty newChat")?
+    ba_read_limit(g,world,"cold.newChat."+suffix,d.count.bytes,[96,216,240][scale])?
+    let nc_slim = d.core.overview_cache.model_slim_reads
+    let nc_models = d.core.choose.models_runs
+    ensure_eq_int(d.core.overview_cache.overviews_read,0,"newChat full reads")?
+    ensure(nc_slim >= 1,"newChat model cuts")?
+    ensure(nc_models >= 1,"newChat model runs")?
+    let pick2 = d.value([634,635,636][scale],jobj([("topic",js("pick")),("station",js(d.core.station)),("of",js("new"))]))?
+    ensure(ba_arr(pick2,"options").length() >= 1,"empty pick after newChat")?
+    ba_read_limit(g,world,"warm.pickAfterNewChat."+suffix,d.count.bytes,[16,40,48][scale])?
+    ensure_eq_int(d.core.overview_cache.overviews_read,0,"newChat->pick full reads")?
+    ensure_eq_int(d.core.overview_cache.model_slim_reads,nc_slim,"newChat->pick model cuts")?
+    ensure_eq_int(d.core.choose.models_runs,nc_models,"newChat->pick model runs")?
     if scale == 0 { ba_profile_ticks(d)? }
     d.close()
   }

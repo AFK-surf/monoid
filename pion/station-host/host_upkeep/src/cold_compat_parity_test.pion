@@ -80,12 +80,13 @@ fn cc_run_bytes(argv : Array[String], cwd : String) -> (Int, Bytes) {
   let mut exited = false
   let mut out_eof = false
   let mut err_eof = false
-  let mut tries = 0
+  let deadline = host_shim::now_ms() + 300000L
   // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
   // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
-  while !(exited && out_eof && err_eof) && tries < 6000 {
-    tries += 1
-    match host_shim::wait(50L) {
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => chunks.push(b)
@@ -302,7 +303,8 @@ fn cc_restore_production(tok : host_runtime::CancelToken, data : String, room : 
   )
 }
 
-test "parity(cold-compat): workspace tar+zstd round-trip, direct tar.file read, and overlay preservation" {
+test "parity(cold-compat): workspace tar+zstd round-trip, direct tar.file read, and overlay preservation" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = cc_tmp("ws")
   let data = root + "/data"
@@ -378,7 +380,8 @@ test "parity(cold-compat): workspace tar+zstd round-trip, direct tar.file read, 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-compat): git worktree lock survives prune and unlocks cleanly with uncommitted edit intact" {
+test "parity(cold-compat): git worktree lock survives prune and unlocks cleanly with uncommitted edit intact" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = cc_tmp("gitwt")
   let data = root + "/data"
@@ -415,7 +418,8 @@ test "parity(cold-compat): git worktree lock survives prune and unlocks cleanly 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-compat): production pack_transcript_file/restore_transcript_body 30k and 900k lines with 0600 mode" {
+test "parity(cold-compat): production pack_transcript_file/restore_transcript_body 30k and 900k lines with 0600 mode" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   cc_test_transcript_pair("Pion", "Pion", 30000, None)
   cc_test_transcript_pair("Pion", "Pion", 900000, None)

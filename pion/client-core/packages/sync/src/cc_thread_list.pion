@@ -22,13 +22,19 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   let db = self.db.id
   let owner = self.db_account_sub
   let member = self.membership.account_sub
-  let (stream, stream_epoch) = match self.station_events(st) { Some(ev) => (ev.stream_no(), ev.stream_epoch); None => (0, 0L) }
+  let (live_epoch, retry_gen) = match self.station_events(st) {
+    Some(ev) => {
+      if heard_epoch.is_some() { ev.handoff.threads_retry_gen += 1L }
+      (ev.live_epoch(), ev.handoff.threads_retry_gen)
+    }
+    None => (0L, 0L)
+  }
   let connected = match self.station_events(st) {
     Some(ev) => ev.connection_state() is ConnectionState::Connected
     None => false
   }
   let current = fn() -> Bool {
-    if heard_epoch.is_none() && self.station_stream_no(st) != stream { return false }
+    if heard_epoch.is_none() && (match self.station_events(st) { Some(ev) => ev.live_epoch(); None => 0L }) != live_epoch { return false }
     match self.history.links.get(st) {
       Some(link) if self.run_epoch == run && self.db.id == db && self.db_account_sub == owner && self.membership.account_sub == member && link.lists_turn == turn => {
         let now = self.history_fence(st, link.sweep)
@@ -41,7 +47,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   let valid = fn() -> Bool {
     if !current() { return false }
     match self.station_events(st) {
-      Some(ev) => ev.stream_no() == stream && ev.stream_epoch == stream_epoch &&
+      Some(ev) => ev.live_epoch() == live_epoch &&
       (match heard_epoch { Some(epoch) => ev.heard_epoch() == epoch; None => true }) &&
       (!connected || ev.connection_state() is ConnectionState::Connected)
       None => false
@@ -52,13 +58,16 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     guard heard_epoch is Some(epoch) else { listed(published); return false }
     // Answers with a conflict can publish the other rows. Only a complete list pays the cursor.
     match self.station_events(st) {
-      Some(ev) => ev.heard_list_read("threads", epoch, published && !retry)
+      Some(ev) => {
+        if published && !retry { ev.handoff.threads_retry_gen += 1L }
+        ev.heard_list_read("threads", epoch, published && !retry)
+      }
       None => ()
     }
     if attempt == 0 {
       listed(published)
     } else if published {
-      self.history_start(st)
+      self.history_retry_succeeded(st, turn)
     }
     if retry && attempt < HISTORY_RETRIES {
       if !schedule_retry { return true }
@@ -66,7 +75,8 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
         // timer: a transient failure of the thread list, with the history retry cadence.
         effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
           let same_stream = match self.station_events(st) {
-            Some(ev) => ev.stream_no() == stream && ev.connection_state() is ConnectionState::Connected
+            Some(ev) => ev.live_epoch() == live_epoch && ev.connection_state() is ConnectionState::Connected &&
+            ev.handoff.threads_retry_gen == retry_gen
             None => false
           }
           if ex is effect::Exit::Succeeded(_) && valid() && same_stream {
@@ -143,7 +153,8 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       left[0] -= 1
       if left[0] != 0 { return }
       let same_stream = match self.station_events(st) {
-        Some(ev) => ev.stream_no() == stream && ev.connection_state() is ConnectionState::Connected
+        Some(ev) => ev.live_epoch() == live_epoch && ev.connection_state() is ConnectionState::Connected &&
+        ev.handoff.threads_retry_gen == retry_gen
         None => false
       }
       if valid() && same_stream {
@@ -913,7 +924,7 @@ fn ClientCore::persist_thread_digests(
     let mut params : Array[base_codec::Json] = []
     for pair in fresh_sums {
       let (id, dig) = pair
-      if writes.rows.contains(id) || writes.water.contains(id) || writes.absent.contains(id) {
+      if writes.rows.contains(id) || writes.water.contains(id) || writes.absent.contains(id) || store::thread_json_is_pending(self.db, st, id) {
         continue
       }
       params.push(st_json)
@@ -934,7 +945,8 @@ fn insert_thread_digests(b : sql::Burst, params : Array[base_codec::Json]) -> sq
   if params.length() == 0 { return sql::SqlResult::Ok(()) }
   let groups : Array[String] = []
   for _ in 0..<(params.length() / 3) { groups.push("(?, ?, ?)") }
-  let statement = "INSERT OR REPLACE INTO thread_digest(station, id, digest) VALUES " + groups.join(", ")
+  let values = groups.join(", ")
+  let statement = "INSERT INTO thread_digest(station, id, digest) VALUES " + values + " ON CONFLICT(station, id) DO UPDATE SET digest = excluded.digest WHERE thread_digest.digest IS NOT excluded.digest"
   match b.run(statement, params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
@@ -954,23 +966,26 @@ fn ClientCore::load_persisted_thread_held(
   self.membership.account_sub != owner || !self.history_read_permitted(st, fence) {
     return None
   }
-  let rows = match self.db.all(
-    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192",
-    params=[base_codec::json_str(st)],
-  ) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(_) => return None
+  // (read of `thread_listed_id` alone where it stands: the primary key would read each `thread` row, its `json` too, to
+  // ask `listed`; an open before the index is made reads without it, `store::THREAD_LISTED_ID_SEEN`)
+  let read = if self.db.verified_tables.contains(store::THREAD_LISTED_ID_SEEN) {
+    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t INDEXED BY thread_listed_id ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192"
+  } else {
+    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192"
   }
-  if rows.length() == 0 { return None }
   let sums : Map[Int, String] = Map::new()
-  for row in rows {
-    if row.length() >= 2 {
-      let id = sql::col_int(row, 0)
-      let dig = sql::col_text(row, 1)
+  match self.db.query_each(read, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    if r.col_count() >= 2 {
+      let id = r.col_int(0)
+      let dig = r.col_text(1)
       if id > 0 && dig.length() > 0 {
         sums.set(id, dig)
       }
     }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => return None
   }
   if sums.length() == 0 { return None }
   Some(ThreadHeld::{

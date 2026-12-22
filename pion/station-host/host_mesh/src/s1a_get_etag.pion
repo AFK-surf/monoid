@@ -63,9 +63,15 @@ fn s1a_if_none_match_hit(req_headers : String, tag : String) -> Bool {
 
 pub fn s1a_get_etag_for(viewer : Viewer, canonical_path_and_query : String, lang : String, body : String) -> String {
   let home = if viewer.home { "1" } else { "0" }
-  let viewer_scope = viewer.sub + "\u{0}" + viewer.email + "\u{0}" + viewer.role + "\u{0}" + viewer.workspace + "\u{0}" + home
+  let viewer_scope = viewer.sub + "\u{0}" + viewer.email + "\u{0}" + viewer.role + "\u{0}" + viewer.workspace + "\u{0}" + home + (if viewer.managed_by_org { "\u{0}org:" + viewer.org_mode } else { "" })
   let payload = "s1a:get:v1\u{0}" + viewer_scope + "\u{0}" + canonical_path_and_query + "\u{0}" + lang + "\u{0}" + body
   "\"" + crypto::sha256_hex(payload.to_bytes()).slice(0, 32) + "\""
+}
+
+/// The tag a `GET` of `path` answered `body` gets (`apply_s1a_get_tag`), for a write answered with what that `GET` would
+/// say (`PUT /inbox-state`: admin.ts `applyS1aTag`).
+pub fn s1a_get_etag_as_read(viewer : Viewer, path : String, req_headers : String, body : String) -> String {
+  s1a_get_etag_for(viewer, s1a_canonical_path(path), s1a_lang_code(req_headers), body)
 }
 
 /// Applies universal `s1a:get:v1` conditional ETag / 304 validation to a member response.

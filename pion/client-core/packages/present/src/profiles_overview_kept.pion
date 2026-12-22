@@ -73,9 +73,9 @@ pub fn ProfilesOverviewMemo::has_pace_station(self : ProfilesOverviewMemo, st : 
 }
 
 pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, items : Array[base_codec::Json],
-  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int, said : String = "") -> base_codec::Json {
+  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int, said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> base_codec::Json {
   self.asked += 1
-  profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)), said=said)
+  profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)), said=said, raw~)
 }
 
 fn ov_optional_num(v : Option[Double]) -> base_codec::Json {
@@ -114,6 +114,7 @@ fn ov_title(i : base_codec::Json, group : String, ws : Array[OvWin]) -> String {
     "devin" => "Devin"
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
+    "mistral" => "Mistral"
     "agy" => {
       let profile = cj_at(i, "profile")
       let runtime = ov_str(profile, "runtime")
@@ -190,7 +191,7 @@ fn ov_pool_rows(items : Array[base_codec::Json], prev : Option[OvKeptScope], mem
     }
   }
   let order : Array[String] = []
-  for title in ["Claude", "Fable", "Codex", "Gemini", "SuperGrok", "Kimi Code", "OpenCode Go", "Cursor", "Devin", "GitHub Copilot", "Kiro"] {
+  for title in ["Claude", "Fable", "Codex", "Gemini", "SuperGrok", "Kimi Code", "OpenCode Go", "Cursor", "Devin", "GitHub Copilot", "Kiro", "Mistral"] {
     if groups.contains(title) { order.push(title) }
   }
   OvSelection::{ accounts, keyed, groups, order, stations }
@@ -287,6 +288,10 @@ fn ov_pool_input(title : String, accounts : Array[OvAccount], was : Option[OvKep
       // A compact pace reads a pair. A whole pace reads an object. The
       // same node under the other format contributes no hours.
       let (ps, compact) = profiles.get(loc.0).unwrap_or((base_codec::Json::Null, false))
+      if compact && ps is base_codec::Json::Str(_) {
+        hours.push(ps)
+        continue
+      }
       let node = cj_at(ps, loc.1)
       hours.push(match node {
         base_codec::Json::Arr(pair) if compact && pair.length() == 2 => node
@@ -337,7 +342,7 @@ fn ov_slots(pool : OvPoolInput, h : (base_codec::Json) -> OvHours, now : Double,
 }
 
 fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json,
-  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)], said : String = "") -> base_codec::Json {
+  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)], said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> base_codec::Json {
   let asked = (now_ms.to_double() / 60000.0).floor() * 60000.0
   let prev = match memo { Some((kept, ws)) => kept.scopes.get(ws); None => None }
   let pace_memo = match memo { Some((kept, _)) => Some(kept.pace_memo); None => None }
@@ -352,12 +357,16 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
   let mut same_speeds = match prev { Some(v) => v.speeds.inputs.length() == selection.stations.length(); None => false }
   let mut same_profiles = same_speeds
   for i, st in selection.stations {
-    let value = pace(st)
-    stations.set(st, value)
-    let ps = cj_at(value, "profiles")
-    refs.push(ps)
+    let source = match raw { Some(m) => m.get(st); None => None }
     let old = match prev { Some(v) if i < v.speeds.inputs.length() => Some(v.speeds.inputs[i]); _ => None }
-    let input = ov_speed_input(st, value, pace_memo, old)
+    let candidate = match source { Some(r) => r.speeds(st, pace_memo); None => None }
+    let value = if candidate.is_some() { base_codec::Json::Null } else { pace(st) }
+    stations.set(st, value)
+    let (ps, input) = match (source, candidate) {
+      (Some(r), Some(v)) => (r.token, v)
+      _ => (cj_at(value, "profiles"), ov_speed_input(st, value, pace_memo, old))
+    }
+    refs.push(ps)
     inputs.push(input)
     profiles.set(st, (ps, input.compact))
     match (old, prev) {
@@ -377,6 +386,28 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     Some(v) if unchanged && same_profiles && physical_equal(v.selection, selection) => return v.out
     _ => ()
   }
+  let sources : Map[String, PaceRaw] = Map::new()
+  match raw {
+    Some(m) => {
+      for a in selection.accounts {
+        if a.title == "" && !a.fable { continue }
+        for loc in a.locs {
+          match m.get(loc.0) {
+            Some(r) if r.input.is_some() => {
+              if !r.prepare(loc.1, pace_memo) {
+                // Discard this station before publishing any new scope.
+                m.remove(loc.0)
+                return profiles_overview_of(items, pace, now_ms, offset_min, memo, said~, raw~)
+              }
+              sources.set(loc.0, r)
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
   let dirty : Map[String, Bool] = Map::new()
   let speeds = match prev {
     Some(v) if same_speeds => v.speeds
@@ -392,7 +423,7 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
   let now = match prev { Some(v) if unchanged => v.now; _ => asked }
   let same_minute = match prev { Some(v) => v.now == now; None => false }
   let same_clock = same_minute && match prev { Some(v) => v.offset == offset_min; None => false }
-  let h = ov_hours_by(fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }, memo=pace_memo)
+  let h = ov_hours_by(fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }, memo=pace_memo, sources=Some(sources))
   let next : Map[String, OvKeptPool] = Map::new()
   let pools : Array[base_codec::Json] = []
   for pool in pending {
@@ -428,4 +459,318 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     None => ()
   }
   out
+}
+
+/// The fast path accepts only the compact writer's spelling. Reject escapes,
+/// whitespace and non-finite values so the ordinary codec can decide instead.
+struct PaceCursor {
+  s : String
+  mut pos : Int
+  mut ok : Bool
+}
+
+fn pace_cursor(s : String, pos : Int = 0) -> PaceCursor {
+  PaceCursor::{ s, pos, ok: true }
+}
+
+fn PaceCursor::peek(self : PaceCursor) -> Int {
+  if self.pos < self.s.length() { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn PaceCursor::take(self : PaceCursor, ch : Int) -> Bool {
+  if self.peek() != ch { return false }
+  self.pos += 1
+  true
+}
+
+fn PaceCursor::expect(self : PaceCursor, ch : Int) -> Unit {
+  if !self.take(ch) { self.ok = false }
+}
+
+fn PaceCursor::literal(self : PaceCursor, text : String) -> Bool {
+  let end = self.pos + text.length()
+  if end > self.s.length() || !self.s.view(self.pos, end).eq_str(text) { return false }
+  self.pos = end
+  true
+}
+
+fn PaceCursor::word(self : PaceCursor) -> String {
+  self.expect(34)
+  let start = self.pos
+  let s = self.s
+  let mut i = start
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 34 {
+      self.pos = i + 1
+      return s.slice(start, i)
+    }
+    if c < 32 || c == 92 { break }
+    i += 1
+  }
+  self.ok = false
+  ""
+}
+
+fn PaceCursor::number(self : PaceCursor) -> Double {
+  let s = self.s
+  let start = self.pos
+  let neg = self.take(45)
+  let first = self.pos
+  let mut i = first
+  let mut n = 0L
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { break }
+    if i - first < 15 { n = n * 10L + (c - 48).to_int64() }
+    i += 1
+  }
+  if i == first || (i > first + 1 && s.code_unit_at(first) == 48) {
+    self.ok = false
+    return 0.0
+  }
+  // (a fraction, then an exponent: `base_codec` writes a small double, `pace_round6`'s `5e-6`, with one)
+  let len = s.length()
+  let mut p = i
+  if p < len && s.code_unit_at(p) == 46 {
+    p += 1
+    let begin = p
+    while p < len && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 {
+      p += 1
+    }
+    if p == begin { self.ok = false; return 0.0 }
+  }
+  if p < len && (s.code_unit_at(p) == 101 || s.code_unit_at(p) == 69) {
+    p += 1
+    if p < len && (s.code_unit_at(p) == 43 || s.code_unit_at(p) == 45) { p += 1 }
+    let begin = p
+    while p < len && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 {
+      p += 1
+    }
+    if p == begin { self.ok = false; return 0.0 }
+  }
+  self.pos = p
+  if self.pos == i && i - first <= 15 && !(neg && n == 0L) {
+    return if neg { (-n).to_double() } else { n.to_double() }
+  }
+  match s.slice(start, self.pos).to_double() {
+    Some(v) if v.is_finite() => v
+    _ => { self.ok = false; 0.0 }
+  }
+}
+
+fn PaceCursor::hour(self : PaceCursor) -> Double {
+  let n = self.number()
+  if n < -2147483648.0 || n > 2147483647.0 || n.to_int().to_double() != n { self.ok = false }
+  n
+}
+
+fn PaceCursor::optional_number(self : PaceCursor) -> Option[Double] {
+  if self.peek() == 110 && self.literal("null") { None } else { Some(self.number()) }
+}
+
+fn PaceCursor::optional_text(self : PaceCursor) -> String {
+  if self.peek() == 110 && self.literal("null") { "" } else { self.word() }
+}
+
+/// Skip a compact tuple list without allocating any of its elements. No
+/// object, escape, nesting deeper than a profile or unbalanced tuple is valid.
+fn PaceCursor::skip_list(self : PaceCursor) -> Unit {
+  let s = self.s
+  let mut i = self.pos
+  let mut depth = 0
+  if self.peek() != 91 { self.ok = false; return }
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    i += 1
+    if (c >= 48 && c <= 57) || c == 44 || c == 45 || c == 46 { continue }
+    if c == 101 || c == 69 {
+      // An exponent closes a number the strict reader takes whole, followed by `,` or `]`.
+      if i < 2 || s.code_unit_at(i - 2) < 48 || s.code_unit_at(i - 2) > 57 { break }
+      let mut start = i - 2
+      while start > 0 {
+        let b = s.code_unit_at(start - 1)
+        if (b < 48 || b > 57) && b != 45 && b != 46 { break }
+        start -= 1
+      }
+      if start <= self.pos || (s.code_unit_at(start - 1) != 91 && s.code_unit_at(start - 1) != 44) { break }
+      if i < s.length() && (s.code_unit_at(i) == 43 || s.code_unit_at(i) == 45) { i += 1 }
+      let digits = i
+      while i < s.length() && s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57 {
+        i += 1
+      }
+      if i == digits || i >= s.length() || (s.code_unit_at(i) != 44 && s.code_unit_at(i) != 93) { break }
+      let r = pace_cursor(s, pos=start)
+      let _ = r.number()
+      if !r.ok || r.pos != i { break }
+      continue
+    }
+    if c == 91 {
+      depth += 1
+      if depth > 5 { break }
+    } else if c == 93 {
+      depth -= 1
+      if depth == 0 { self.pos = i; return }
+    } else if c == 34 {
+      while i < s.length() && s.code_unit_at(i) != 34 {
+        let x = s.code_unit_at(i)
+        if x == 92 || x < 32 { self.ok = false; return }
+        i += 1
+      }
+      i += 1
+    } else if c == 110 && i + 3 <= s.length() && s.code_unit_at(i) == 117 && s.code_unit_at(i + 1) == 108 && s.code_unit_at(i + 2) == 108 {
+      i += 3
+    } else {
+      break
+    }
+  }
+  self.ok = false
+}
+
+/// One immutable document's index and decoded pool inputs. The identity
+/// token participates in the same reference comparisons as an AST node.
+pub struct PaceRaw {
+  pub text : String
+  pub split : Int
+  token : base_codec::Json
+  scopes : Map[String, Map[String, String]]
+  profiles : Map[String, Int]
+  parsed : Map[String, (Array[OvSnap], Map[String, OvSpend])]
+  speed : Int
+  cache : Int
+  mut input : Option[OvSpeedInput]
+}
+
+pub fn pace_raw(text : String) -> Option[PaceRaw] {
+  let r = pace_cursor(text)
+  if !r.literal("{\"compact\":1,") { return None }
+  let split = if r.literal("\"split\":") {
+    let bits = r.hour()
+    if bits < 1.0 || bits > 3.0 || !r.take(44) { return None }
+    bits.to_int()
+  } else { 0 }
+  if !r.literal("\"fromHour\":") { return None }
+  let _ = r.hour()
+  if !r.literal(",\"profiles\":{") { return None }
+  let profiles : Map[String, Int] = Map::new()
+  if !r.take(125) {
+    while r.ok {
+      let key = r.word()
+      if !r.take(58) || profiles.contains(key) { return None }
+      profiles.set(key, r.pos)
+      r.skip_list()
+      if r.take(125) { break }
+      r.expect(44)
+    }
+  }
+  let speed = r.pos
+  if split >= 2 {
+    if !r.literal(",\"speedAgg\":{\"q\":") { return None }
+    r.skip_list()
+    if !r.literal(",\"h\":") { return None }
+    r.skip_list()
+    r.expect(125)
+  } else {
+    if !r.literal(",\"speedHours\":") { return None }
+    r.skip_list()
+    if !r.literal(",\"speedQuarters\":") { return None }
+    r.skip_list()
+  }
+  let cache = r.pos
+  if !r.ok { return None }
+  if split % 2 == 0 {
+    // The cache consumer checks its own tuples. Overview never uses them.
+    if !r.literal(",\"cacheHours\":[") || !text.ends_with("}") { return None }
+  } else {
+    if r.literal(",\"nowAt\":") { let _ = r.number() }
+    if !r.ok || !r.take(125) || r.pos != text.length() { return None }
+  }
+  Some(PaceRaw::{ scopes: Map::new(), text, split, token: base_codec::json_str(text), profiles, parsed: Map::new(), speed, cache, input: None })
+}
+
+fn PaceRaw::normalized(self : PaceRaw, name : String, label : String) -> String {
+  let labels = match self.scopes.get(name) {
+    Some(m) => m
+    None => {
+      let m : Map[String, String] = Map::new()
+      self.scopes.set(name, m)
+      m
+    }
+  }
+  match labels.get(label) {
+    Some(value) => value
+    _ => {
+      let value = ov_norm_scope(name, label)
+      labels.set(label, value)
+      value
+    }
+  }
+}
+
+fn PaceRaw::prepare(self : PaceRaw, pid : String, memo : Option[OvPaceMemo]) -> Bool {
+  if self.parsed.contains(pid) { return true }
+  let start = match self.profiles.get(pid) { Some(i) => i; None => return true }
+  let r = pace_cursor(self.text, pos=start)
+  let snaps : Array[OvSnap] = []
+  let spend : Map[String, OvSpend] = Map::new()
+  if !r.literal("[[") { return false }
+  if !r.take(93) {
+    while r.ok {
+      r.expect(91)
+      let _ = r.hour()
+      r.expect(44)
+      let at = r.number()
+      let windows : Array[OvWin] = []
+      if !r.literal(",[") { return false }
+      if !r.take(93) {
+        while r.ok {
+          r.expect(91)
+          let used = r.number()
+          r.expect(44)
+          let resets_at = r.optional_number()
+          r.expect(44)
+          let minutes = r.optional_number()
+          r.expect(44)
+          let scope_name = r.optional_text()
+          let label = if r.take(44) { r.optional_text() } else { "" }
+          let raw_kind = if r.take(44) { r.optional_text() } else { "" }
+          if r.take(44) {
+            if !r.take(34) { return false }
+            while r.pos < r.s.length() && r.peek() != 34 {
+              if r.peek() < 32 || r.peek() == 92 { return false }
+              r.pos += 1
+            }
+            r.expect(34)
+          }
+          r.expect(93)
+          windows.push(OvWin::{ label, sco: self.normalized(scope_name, label), used: ov_clamp(used, 0.0, 100.0), resets_at, minutes, mark: "", raw_kind, long: ov_long_of(raw_kind, minutes, "", label) })
+          if r.take(93) { break }
+          r.expect(44)
+        }
+      }
+      r.expect(93)
+      snaps.push(OvSnap::{ at, windows })
+      if r.take(93) { break }
+      r.expect(44)
+    }
+  }
+  if !r.literal(",[") { return false }
+  if !r.take(93) {
+    while r.ok {
+      r.expect(91)
+      let hour = r.hour()
+      r.expect(44)
+      let scope_name = r.word()
+      r.expect(44)
+      let weight = r.number()
+      r.expect(93)
+      if weight > 0.0 { ov_spend_add(spend, self.normalized(scope_name, ""), hour, weight) }
+      if r.take(93) { break }
+      r.expect(44)
+    }
+  }
+  if !r.ok || !r.take(93) { return false }
+  self.parsed.set(pid, (ov_sort_snaps(snaps), spend))
+  match memo { Some(m) => m.parsed += 2; None => () }
+  true
 }

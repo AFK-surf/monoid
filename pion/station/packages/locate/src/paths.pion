@@ -380,6 +380,8 @@ pub fn transcript_dir(runtime : String) -> String {
     "acp/sessions"
   } else if runtime == "fx" {
     "fx/sessions"
+  } else if runtime == "vibe" {
+    "vibe/sessions"
   } else {
     "dsh-sessions"
   }
@@ -399,6 +401,7 @@ pub fn runtime_kind(runtime : String) -> Bool {
   runtime == "copilot" ||
   runtime == "kiro" ||
   runtime == "fx" ||
+  runtime == "vibe" ||
   runtime == "acp" || runtime == "mar"
 }
 
@@ -473,13 +476,16 @@ fn Finder::placed_in_with(
   None
 }
 
-fn dsh_version(name : String) -> Option[Double] {
-  if !name.starts_with("session.v") || !name.ends_with(".jsonl") {
+// Exact DSH version transcript filename: `session.v<digits>.jsonl` or `session.v<digits>.jsonl.zst`.
+// Returns `(version, is_zst)` so packed transcripts remain discoverable by their logical `.jsonl` path.
+fn dsh_version(name : String) -> Option[(Double, Bool)] {
+  let is_zst = name.ends_with(".jsonl.zst")
+  if !name.starts_with("session.v") || (!is_zst && !name.ends_with(".jsonl")) {
     return None
   }
   let raw = name.to_bytes()
   let start = 9
-  let end = raw.length() - 6
+  let end = raw.length() - (if is_zst { 10 } else { 6 })
   if end <= start {
     return None
   }
@@ -491,7 +497,7 @@ fn dsh_version(name : String) -> Option[Double] {
     }
     n = n * 10.0 + (c - 48).to_double()
   }
-  Some(n)
+  Some((n, is_zst))
 }
 
 /// A root's names for `dsh` and `grok`, read once when the finder keeps what directories hold.
@@ -515,6 +521,28 @@ fn Finder::root_entries(self : Finder, root : String) -> Option[Array[String]] {
   }
 }
 
+fn dsh_pick(names : Array[String]) -> Option[String] {
+  let mut best_name = ""
+  let mut best_ver = -1.0
+  let mut best_zst = true
+  let mut has_best = false
+  for j in 0..<names.length() {
+    let name = names[j]
+    match dsh_version(name) {
+      Some((v, is_zst)) => {
+        if !has_best || v > best_ver || (v == best_ver && !is_zst && best_zst) {
+          best_name = if is_zst { name.slice(0, name.length() - 4) } else { name }
+          best_ver = v
+          best_zst = is_zst
+          has_best = true
+        }
+      }
+      None => ()
+    }
+  }
+  if has_best { Some(best_name) } else { None }
+}
+
 fn Finder::dsh(self : Finder, root : String, id : String) -> Option[String] {
   let dirs = match self.root_entries(root) {
     Some(ds) => ds
@@ -526,24 +554,9 @@ fn Finder::dsh(self : Finder, root : String, id : String) -> Option[String] {
       Some(ns) => ns
       None => continue
     }
-    let mut best_name = ""
-    let mut best_ver = -1.0
-    let mut has_best = false
-    for j in 0..<names.length() {
-      let name = names[j]
-      match dsh_version(name) {
-        Some(v) => {
-          if !has_best || v > best_ver {
-            best_name = name
-            best_ver = v
-            has_best = true
-          }
-        }
-        None => ()
-      }
-    }
-    if has_best {
-      return Some(self.join([root, dir, id, best_name]))
+    match dsh_pick(names) {
+      Some(best_name) => return Some(self.join([root, dir, id, best_name]))
+      None => ()
     }
   }
   None
@@ -804,7 +817,7 @@ fn Finder::transcript_in(
   if runtime == "grok" {
     return self.grok(dir, id)
   }
-  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" {
+  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" {
     let path = self.join([dir, id + ".jsonl"])
     return if self.kept(path) { Some(path) } else { None }
   }

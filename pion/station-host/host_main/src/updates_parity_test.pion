@@ -16,6 +16,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
   Updates::{
     data: "/tmp/updates-parity-none",
     app: "/tmp/updates-parity-app",
+    station_only: false,
     door: door,
     stop: host_runtime::CancelToken::new(),
     works: Works::{ done: Mutex::new([]) },
@@ -49,8 +50,12 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     until_at: -1L,
     last_setting: "",
     running: 0,
+    logins: host_upkeep::MachineLogins::new(),
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
+    runtime_cancels: Map::new(),
+    runtime_cancel_gen: Map::new(),
+    runtime_done: Map::new(),
   }
 }
 
@@ -172,7 +177,7 @@ test "parity(updates-main-thread): UpdatesDoor caches software lines in memory a
   u.kinds.push("codex")
 
   // Worker posts Checked/StationRead results into Works queue and wakes UpdatesDoor non-blockingly
-  let st_seen = StationSeen::{ version: Some("0.1.1300"), note: None, channel: "stable", feed: None, included: None }
+  let st_seen = StationSeen::{ version: Some("0.1.1300"), note: None, channel: "stable", feed: StationFeed::Unjoined, included: None }
   u.works.put(door, Work::StationRead(st_seen))
   u.works.put(door, Work::Checked)
   let drained = u.works.take()
@@ -203,6 +208,36 @@ test "parity(updates-main-thread): UpdatesDoor caches software lines in memory a
   // Door stop cleanly closes change stream
   door.stop()
   debug_assert(!door.next_change(), "stopped door ends change stream")
+}
+
+test "updates: only a failed read on the same channel keeps the verified release" (w : World) {
+  station_sys::set_world(w)
+  let door = host_upkeep::UpdatesDoor::new()
+  let fixes : Array[Int64] = []
+  let commits : Array[String] = []
+  let included = Included::{ prs: [42L].to_imm(), fixes: fixes.to_imm(), commits: commits.to_imm() }
+  for entry in [
+    ("beta", StationFeed::Failed, false),
+    ("stable", StationFeed::Unjoined, false),
+    ("stable", StationFeed::Text("{}"), false),
+    ("stable", StationFeed::Failed, true),
+  ] {
+    let (channel, feed, keep) = entry
+    let u = up_test_state(door, "0.1.1300", Some("0.1.1310"))
+    u.items["station"].earlier = [sk_release("0.1.1290", 1290L)]
+    u.latest_release = Some(sk_release("0.1.1310", 1310L))
+    u.latest_included = Some(included)
+    u.apply_station_read(w, StationSeen::{ version: Some("0.1.1300"), note: None, channel, feed, included: None })
+    let item = u.items["station"]
+    if keep {
+      debug_assert(item.latest == Some("0.1.1310"), "keep the latest version")
+      debug_assert(item.earlier.length() == 1 && item.earlier[0].build == 1290L, "keep the earlier release")
+      debug_assert(u.latest_release is Some(_) && u.latest_included is Some(_), "keep the release and its manifest")
+    } else {
+      debug_assert(item.latest is None && item.earlier.length() == 0, "clear the release list")
+      debug_assert(u.latest_release is None && u.latest_included is None, "clear the release and its manifest")
+    }
+  }
 }
 
 test "parity(updates): a release out, a setting changed and an update's end read the station's feed alone, keeping when the runtimes are next read" {
@@ -246,15 +281,32 @@ test "parity(updates): a release out, a setting changed and an update's end read
   debug_assert(u.next_due() == 0L, "due at once after it")
   debug_assert(u.due_look(now) == Some((true, false)), "then read, of the station's feed alone")
 
-  // The runtimes' reading when due: the runtimes' alone; the station's feed still unread: the feed alone.
   let _ = u.begin_check(true, false)
   let _ = u.end_check(now)
-  now = u.last_check.unwrap_or(0L) + EVERY_MS
+  let last = u.last_check.unwrap_or(0L)
+  now = last + 60000L
   u.next_look = now
-  debug_assert(u.due_look(now) == Some((false, true)), "due: the runtimes alone")
+  debug_assert(u.due_look(now) is None, "an early look with a known channel skips both reads")
+  debug_assert(u.next_look == last + EVERY_MS, "the full check stays on schedule")
   u.next_look = now
   u.items["station"].channel = None
-  debug_assert(u.due_look(now) == Some((true, false)), "the station's feed not read: it alone")
+  debug_assert(u.due_look(now) == Some((true, false)), "an early look fills in only the missing feed")
+  let _ = u.begin_check(true, false)
+  let _ = u.end_check(now)
+  u.schedule_at(now)
+  debug_assert(u.last_check == Some(last) && u.checked_at == Some(last), "the early read keeps both timestamps")
+
+  // A missed release notification must not leave the station on an old build.
+  for channel in [Some("stable"), None] {
+    u.items["station"].channel = channel
+    now = u.next_look
+    debug_assert(u.due_look(now) == Some((true, true)), "a periodic check reads both the feed and the runtimes")
+    debug_assert(u.begin_check(true, true) is Started, "the periodic check started")
+    let _ = u.end_check(now)
+    u.schedule_at(now)
+    debug_assert(u.last_check == Some(now) && u.checked_at == Some(now), "the periodic check advances both timestamps")
+    debug_assert(u.next_look == now + EVERY_MS, "the next check is six hours away")
+  }
   door.stop()
 }
 
@@ -280,5 +332,42 @@ test "parity(updates): readings asked while one goes on are one more, reading th
   let _ = alone.begin_check(true, false)
   let _ = alone.end_check(2000L)
   debug_assert(alone.last_check == Some(2000L) && alone.checked_at == Some(2000L), "no runtime: the station's reading is the reading")
+  door.stop()
+}
+
+test "updates: worked coalesces StationRead and MarRead into Checked while keeping direct reads immediate" (w : World) {
+  station_sys::set_world(w)
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.1300", Some("0.1.1300"))
+  u.kinds.push("mar")
+  let seen_same = StationSeen::{ version: Some("0.1.1300"), note: None, channel: "stable", feed: StationFeed::Unjoined, included: None }
+
+  scope(w, fn(s : Scope) {
+    // 1. checking=true, checking_runtimes=false: StationRead does not signal; Checked signals once.
+    u.checking = true
+    u.checking_runtimes = false
+    u.worked(w, s, Work::StationRead(seen_same))
+    debug_assert(door.changes.try_recv().is_err(), "station-only check suppresses intermediate StationRead signal")
+    u.worked(w, s, Work::Checked)
+    debug_assert(door.next_change(), "Checked publishes once for station-only check")
+    debug_assert(door.changes.try_recv().is_err(), "no extra signal after Checked")
+
+    // 2. checking=true, checking_runtimes=true: MarRead does not signal early; Checked signals once.
+    u.checking = true
+    u.checking_runtimes = true
+    u.worked(w, s, Work::MarRead(Some("1.2.3")))
+    debug_assert(door.changes.try_recv().is_err(), "MarRead deferred while checking=true")
+    u.worked(w, s, Work::Checked)
+    debug_assert(door.next_change(), "Checked publishes once after MarRead")
+
+    // 3. checking=false: StationRead and MarRead publish immediately when state changes.
+    u.checking = false
+    u.checking_runtimes = false
+    u.worked(w, s, Work::MarRead(Some("1.2.4")))
+    debug_assert(door.next_change(), "direct MarRead publishes when checking=false")
+    let seen_next = StationSeen::{ version: Some("0.1.1301"), note: None, channel: "stable", feed: StationFeed::Unjoined, included: None }
+    u.worked(w, s, Work::StationRead(seen_next))
+    debug_assert(door.next_change(), "direct StationRead publishes when checking=false")
+  })
   door.stop()
 }

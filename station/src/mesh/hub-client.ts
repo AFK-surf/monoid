@@ -521,6 +521,20 @@ export class HubClient {
 
   // ── the connection ──
 
+  #paused = false;
+
+  setPaused(paused: boolean): void {
+    if (this.#paused === paused) return;
+    this.#paused = paused;
+    if (!paused) {
+      if (!this.#stopped && this.#kickedFor !== "replaced" && this.#kickedFor !== "revoked") this.reconnect();
+      return;
+    }
+    this.#retry?.();
+    this.#retry = null;
+    this.#drop("station_sleeping");
+  }
+
   start(): void {
     if (!this.#stopped) return;
     this.#stopped = false;
@@ -566,7 +580,7 @@ export class HubClient {
   }
 
   #open(): void {
-    if (this.#stopped || this.#socket !== null) return;
+    if (this.#paused || this.#stopped || this.#socket !== null) return;
     this.counts.dials++;
     this.#dialed = wordOf(this.#opts.workspaces());
     let me: HubSocket | null = null;
@@ -665,7 +679,7 @@ export class HubClient {
     this.#inboxGoing.clear();
     this.#inboxDone.clear();
     if (was) this.#tell("disconnected");
-    if (this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
+    if (this.#paused || this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
     this.#retryWait = this.#retryWait === 0 ? RECONNECT_MS : Math.min(this.#retryWait * 2, RECONNECT_MOST_MS);
     log.info("hub", "the hub connection closed; opening it again", { why, waitMs: this.#retryWait });
     this.#retry?.();

@@ -14,6 +14,13 @@ fn parsed(text : String) -> json::Json {
   }
 }
 
+fn applied(r : Result[String, String]) -> String {
+  match r {
+    Ok(t) => t
+    Err(e) => panic("unexpected: " + e)
+  }
+}
+
 fn count(re : String, text : String) -> Int {
   rx(re).find_iter(text).length()
 }
@@ -56,7 +63,7 @@ test "overrides_from_json merges top-level and variant fields" {
 
 let SAMPLE_LEGACY : String =
 #|<?xml version="1.0" encoding="utf-8"?>
-#|<manifest package="dev.mbui.demo" xmlns:android="http://schemas.android.com/apk/res/android">
+#|<manifest package="dev.example.demo" xmlns:android="http://schemas.android.com/apk/res/android">
 #|    <uses-permission android:name="android.permission.INTERNET" />
 #|    <application android:label="MoonBit UI">
 #|        <activity android:name="dev.mbui.MainActivity" android:exported="true">
@@ -69,9 +76,9 @@ let SAMPLE_LEGACY : String =
 #|</manifest>
 
 test "legacy apk.json without declarative fields leaves manifest unchanged" {
-  let cfg = parsed("{\"namespace\":\"dev.mbui\",\"applicationId\":\"dev.mbui.demo\",\"manifest\":\"app/src/main/AndroidManifest.xml\"}")
+  let cfg = parsed("{\"namespace\":\"dev.example\",\"applicationId\":\"dev.example.demo\",\"manifest\":\"app/src/main/AndroidManifest.xml\"}")
   let variant = parsed("{\"debuggable\":true,\"placeholders\":{}}")
-  let out = apply_manifest_overrides(SAMPLE_LEGACY, overrides_from_json(cfg, variant))
+  let out = applied(apply_manifest_overrides(SAMPLE_LEGACY, overrides_from_json(cfg, variant)))
   apk_must(out == SAMPLE_LEGACY, out)
 }
 
@@ -96,19 +103,19 @@ let SAMPLE_APP : String =
 #|</manifest>
 
 test "apply_manifest_overrides injects label, meta-data, urlSchemes, and deduped permissions" {
-  let out = apply_manifest_overrides(SAMPLE_APP, ManifestOverrides::{
+  let out = applied(apply_manifest_overrides(SAMPLE_APP, ManifestOverrides::{
     label: Some("My & \"Cool\" App"),
     edge_to_edge: Some(true),
     ground: Some("#FFFFFF,#1B1C1F"),
     env: Some("A=1&2;B=<tag>"),
     url_schemes: ["myapp", "myapp", "dev.example.app"],
     permissions: ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.CAMERA"],
-  })
+  }))
   apk_must(out.contains("android:label=\"My &amp; &quot;Cool&quot; App\""), "label")
   apk_must(!out.contains("Old Label"), "old label")
-  apk_must(out.contains("<meta-data android:name=\"dev.mbui.edge\" android:value=\"true\" />"), "edge")
-  apk_must(out.contains("<meta-data android:name=\"dev.mbui.ground\" android:value=\"#FFFFFF,#1B1C1F\" />"), "ground")
-  apk_must(out.contains("<meta-data android:name=\"dev.mbui.env\" android:value=\"A=1&amp;2;B=&lt;tag&gt;\" />"), "env")
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.edge\" android:value=\"true\" />"), "edge")
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.ground\" android:value=\"#FFFFFF,#1B1C1F\" />"), "ground")
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.env\" android:value=\"A=1&amp;2;B=&lt;tag&gt;\" />"), "env")
   apk_must(out.contains("<data android:scheme=\"myapp\" />"), "myapp")
   apk_must(out.contains("<data android:scheme=\"dev.example.app\" />"), "dev.example.app")
   apk_must(out.contains("<uses-permission android:name=\"android.permission.CAMERA\" />"), "camera")
@@ -116,35 +123,168 @@ test "apply_manifest_overrides injects label, meta-data, urlSchemes, and deduped
   apk_must(count("android\\.permission\\.INTERNET", out) == 1, "internet once")
   apk_must(count("android\\.permission\\.CAMERA", out) == 1, "camera once")
   // Re-applying with updated meta-data replaces in place rather than duplicating
-  let out2 = apply_manifest_overrides(out, ManifestOverrides::{
+  let out2 = applied(apply_manifest_overrides(out, ManifestOverrides::{
     label: Some("Updated"),
     edge_to_edge: Some(false),
     ground: None,
     env: Some("K=V"),
     url_schemes: ["myapp"],
     permissions: ["android.permission.CAMERA"],
-  })
+  }))
   apk_must(out2.contains("android:label=\"Updated\""), "updated")
-  apk_must(count("dev\\.mbui\\.edge", out2) == 1, "edge once")
-  apk_must(out2.contains("<meta-data android:name=\"dev.mbui.edge\" android:value=\"false\" />"), "edge false")
-  apk_must(count("dev\\.mbui\\.env", out2) == 1, "env once")
-  apk_must(out2.contains("<meta-data android:name=\"dev.mbui.env\" android:value=\"K=V\" />"), "env K=V")
+  apk_must(count("dev\\.invar\\.edge", out2) == 1, "edge once")
+  apk_must(out2.contains("<meta-data android:name=\"dev.invar.edge\" android:value=\"false\" />"), "edge false")
+  apk_must(count("dev\\.invar\\.env", out2) == 1, "env once")
+  apk_must(out2.contains("<meta-data android:name=\"dev.invar.env\" android:value=\"K=V\" />"), "env K=V")
   apk_must(count("android:scheme=\"myapp\"", out2) == 1, "myapp once")
+  // only Invar's names: nothing under the names a host from before read
+  apk_must(!out2.contains("dev.mbui.edge") && !out2.contains("dev.mbui.env") && !out.contains("dev.mbui.ground"), out2)
 }
 
-test "resolve_manifest_path falls back to @mbui default when omitted or @mbui" {
+/// The launcher as android-pion.sh stages it: the host's activity without filters, its launcher filter on the
+/// alias of its old name.
+let SAMPLE_ALIAS : String =
+#|<?xml version="1.0" encoding="utf-8"?>
+#|<manifest package="dev.example.app" xmlns:android="http://schemas.android.com/apk/res/android">
+#|    <application android:label="App">
+#|        <activity android:name="dev.invar.MainActivity" android:exported="false">
+#|        </activity>
+#|        <activity-alias android:name="dev.example.MainActivity" android:targetActivity="dev.invar.MainActivity" android:exported="true">
+#|            <intent-filter>
+#|                <action android:name="android.intent.action.MAIN" />
+#|                <category android:name="android.intent.category.LAUNCHER" />
+#|            </intent-filter>
+#|        </activity-alias>
+#|        <activity-alias android:name="dev.example.OverActivity" android:targetActivity="dev.invar.OverActivity" android:exported="true">
+#|            <intent-filter>
+#|                <action android:name="android.intent.action.SEND" />
+#|            </intent-filter>
+#|        </activity-alias>
+#|    </application>
+#|</manifest>
+
+fn schemes_only(s : Array[String]) -> ManifestOverrides {
+  ManifestOverrides::{ label: None, edge_to_edge: None, ground: None, env: None, url_schemes: s, permissions: [] }
+}
+
+test "URL schemes go to the launcher's alias where the launcher filter is the alias's, once" {
+  let out = applied(apply_manifest_overrides(SAMPLE_ALIAS, schemes_only(["myapp"])))
+  let alias_at = out.index_of("<activity-alias android:name=\"dev.example.MainActivity\"")
+  let alias_end = out.index_of("</activity-alias>")
+  let scheme_at = out.index_of("<data android:scheme=\"myapp\" />")
+  apk_must(alias_at >= 0 && scheme_at > alias_at && scheme_at < alias_end, out)
+  apk_must(count("android:scheme=\"myapp\"", out) == 1, out)
+  let again = applied(apply_manifest_overrides(out, schemes_only(["myapp"])))
+  apk_must(again == out, again)
+}
+
+test "URL schemes asked of a manifest with no launcher fail, not dropped" {
+  let none = SAMPLE_ALIAS.replace("android.intent.category.LAUNCHER", "android.intent.category.DEFAULT")
+  match apply_manifest_overrides(none, schemes_only(["myapp"])) {
+    Ok(t) => panic("no launcher, yet: " + t)
+    Err(e) => apk_must(e.contains("launcher"), e)
+  }
+  // none asked: as it was
+  apk_must(applied(apply_manifest_overrides(none, schemes_only([]))) == none, "none asked")
+}
+
+test "a manifest that says a host's meta-data under its name from before has both set alike" {
+  let at = SAMPLE_APP.index_of("    </application>")
+  let before = SAMPLE_APP.slice(0, at) + "        <meta-data android:name=\"dev.mbui.env\" android:value=\"OLD=1\" />\n" +
+  SAMPLE_APP.slice(at, SAMPLE_APP.length())
+  let out = applied(apply_manifest_overrides(before, ManifestOverrides::{
+    label: None,
+    edge_to_edge: Some(true),
+    ground: None,
+    env: Some("NEW=1"),
+    url_schemes: [],
+    permissions: [],
+  }))
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.env\" android:value=\"NEW=1\" />"), out)
+  apk_must(out.contains("<meta-data android:name=\"dev.mbui.env\" android:value=\"NEW=1\" />"), out)
+  apk_must(!out.contains("OLD=1"), out)
+  // (edge was never said under its old name: only Invar's)
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.edge\" android:value=\"true\" />") && !out.contains("dev.mbui.edge"), out)
+}
+
+test "repack: an APK of before, its env said only under the old name, comes out with Invar's names saying it" {
+  let tree =
+  #|  E: application (line=28)
+  #|        E: meta-data (line=77)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.env" (Raw: "dev.mbui.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="STILLFAIL_UPDATE_FEED=android" (Raw: "STILLFAIL_UPDATE_FEED=android")
+  #|        E: meta-data (line=78)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.edge" (Raw: "dev.mbui.edge")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0xffffffff
+  let orig = parse_xmltree_app_attrs(tree)
+  let meta = ApkMeta::{
+    pkg: "dev.example.app",
+    version_code: "7",
+    version_name: "0.1.7",
+    min_sdk: "26",
+    target_sdk: "36",
+    label: "Demo",
+    java_ns: "dev.example.app",
+    permissions: [],
+  }
+  let args = RepackArgs::{
+    input: "in.apk",
+    out: "out.apk",
+    app_id: "",
+    label: None,
+    version_code: "",
+    version_name: "",
+    env: None,
+    edge_to_edge: None,
+    ground: Some("#000000,#FFFFFF"),
+    debuggable: None,
+    url_schemes: [],
+    permissions: [],
+    manifest: "",
+    signing: SigningArgs::{ keystore: "", key_alias: "", ks_pass: "", key_pass: "", v3_signing: false, verify_cert: "" },
+  }
+  let out = match repack_manifest(SAMPLE_APP, args, meta, orig, "dev.example.app") {
+    Ok(t) => t
+    Err(e) => panic(e)
+  }
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.env\" android:value=\"STILLFAIL_UPDATE_FEED=android\" />"), out)
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.edge\" android:value=\"true\" />"), out)
+  apk_must(out.contains("<meta-data android:name=\"dev.invar.ground\" android:value=\"#000000,#FFFFFF\" />"), out)
+  // the app's activity, its alias and its id are what the manifest said
+  apk_must(out.contains("package=\"dev.example.app\""), out)
+}
+
+test "the cache's directory: $APK_CACHE where said, else the default, the one of before moved to it where it alone is" {
+  let (now, before) = default_cache_dirs("/home/lin")
+  apk_must(now == "/home/lin/.cache/stillfail-apk", now)
+  apk_must(before.ends_with("-apk") && before != now, before)
+  // the old one alone: moved over
+  let (d1, m1) = cache_dir_plan(None, "/home/lin", false, true)
+  apk_must(d1 == now && m1 == Some(before), d1)
+  // both: the new one kept, the old one left
+  let (d2, m2) = cache_dir_plan(None, "/home/lin", true, true)
+  apk_must(d2 == now && m2 is None, d2)
+  // neither: the new one, nothing moved
+  let (d3, m3) = cache_dir_plan(None, "/home/lin", false, false)
+  apk_must(d3 == now && m3 is None, d3)
+  // $APK_CACHE said: it, whatever is at home
+  let (d4, m4) = cache_dir_plan(Some("/ci/apk"), "/home/lin", false, true)
+  apk_must(d4 == "/ci/apk" && m4 is None, d4)
+}
+
+test "resolve_manifest_path falls back to @app default when omitted or @app" {
   let empty_cfg = parsed("{}")
-  let at_cfg = parsed("{\"manifest\":\"@mbui\"}")
+  let at_cfg = parsed("{\"manifest\":\"@app\"}")
   let custom_cfg = parsed("{\"manifest\":\"custom/AndroidManifest.xml\"}")
   apk_must(
-    resolve_manifest_path(empty_cfg, "/proj", "/mbui/scripts") == "/mbui/scripts/../../android/app/src/main/AndroidManifest.xml",
+    resolve_manifest_path(empty_cfg, "/proj", "/app/scripts") == "/app/scripts/../../android/app/src/main/AndroidManifest.xml",
     "omitted",
   )
   apk_must(
-    resolve_manifest_path(at_cfg, "/proj", "/mbui/scripts") == "/mbui/scripts/../../android/app/src/main/AndroidManifest.xml",
-    "@mbui",
+    resolve_manifest_path(at_cfg, "/proj", "/app/scripts") == "/app/scripts/../../android/app/src/main/AndroidManifest.xml",
+    "@app",
   )
-  apk_must(resolve_manifest_path(custom_cfg, "/proj", "/mbui/scripts") == "/proj/custom/AndroidManifest.xml", "custom")
+  apk_must(resolve_manifest_path(custom_cfg, "/proj", "/app/scripts") == "/proj/custom/AndroidManifest.xml", "custom")
 }
 
 test "resolve_signing rejects missing explicit keystore and supports release options" {
@@ -215,7 +355,7 @@ test "verify_cert_match normalizes and checks SHA-256 fingerprint" {
 
 test "parse_badging extracts package, versions, sdk, label, namespace, and permissions" {
   let sample =
-  #|package: name='dev.mbui.demo' versionCode='42' versionName='1.2.3'
+  #|package: name='dev.example.demo' versionCode='42' versionName='1.2.3'
   #|sdkVersion:'30'
   #|targetSdkVersion:'36'
   #|uses-permission: name='android.permission.INTERNET'
@@ -223,7 +363,7 @@ test "parse_badging extracts package, versions, sdk, label, namespace, and permi
   #|application-label:'Demo App'
   #|launchable-activity: name='dev.mbui.MainActivity'  label='' icon=''
   let m = parse_badging(sample)
-  apk_must(m.pkg == "dev.mbui.demo", m.pkg)
+  apk_must(m.pkg == "dev.example.demo", m.pkg)
   apk_must(m.version_code == "42", m.version_code)
   apk_must(m.version_name == "1.2.3", m.version_name)
   apk_must(m.min_sdk == "30", m.min_sdk)
@@ -256,7 +396,7 @@ test "set_application_attr adds, replaces, and removes attributes cleanly" {
   apk_must(no_debug.contains("android:label=\"Demo\""), no_debug)
 }
 
-test "parse_xmltree_app_attrs extracts appComponentFactory, debuggable, and dev.mbui meta-data" {
+test "parse_xmltree_app_attrs extracts appComponentFactory, debuggable, and a host's meta-data of before" {
   let tree =
   #|N: android=http://schemas.android.com/apk/res/android (line=2)
   #|  E: manifest (line=2)
@@ -293,6 +433,75 @@ test "parse_xmltree_app_attrs extracts appComponentFactory, debuggable, and dev.
   let attrs37 = parse_xmltree_app_attrs(tree37)
   apk_must(opt_str(attrs37.app_component_factory) == "Some(androidx.core.app.CoreComponentFactory)", "factory 37")
   apk_must(opt_str(attrs37.env) == "Some(K=V)", opt_str(attrs37.env))
+}
+
+test "an env or ground said empty under Invar's name is said, whichever name comes first" {
+  let new_first =
+  #|  E: application (line=28)
+  #|        E: meta-data (line=77)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.env" (Raw: "dev.invar.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="" (Raw: "")
+  #|        E: meta-data (line=78)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.env" (Raw: "dev.mbui.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="OLD=1" (Raw: "OLD=1")
+  #|        E: meta-data (line=79)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.ground" (Raw: "dev.invar.ground")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="" (Raw: "")
+  #|        E: meta-data (line=80)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.ground" (Raw: "dev.mbui.ground")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="#111111,#222222" (Raw: "#111111,#222222")
+  let old_first =
+  #|  E: application (line=28)
+  #|        E: meta-data (line=77)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.env" (Raw: "dev.mbui.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="OLD=1" (Raw: "OLD=1")
+  #|        E: meta-data (line=78)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.env" (Raw: "dev.invar.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="" (Raw: "")
+  #|        E: meta-data (line=79)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.ground" (Raw: "dev.mbui.ground")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="#111111,#222222" (Raw: "#111111,#222222")
+  #|        E: meta-data (line=80)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.ground" (Raw: "dev.invar.ground")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="" (Raw: "")
+  for tree in [new_first, old_first] {
+    let attrs = parse_xmltree_app_attrs(tree)
+    apk_must(opt_str(attrs.env) == "Some()", opt_str(attrs.env))
+    apk_must(opt_str(attrs.ground) == "Some()", opt_str(attrs.ground))
+    // repacked with no --env or --ground: the empty ones written back, not the old
+    let out = applied(apply_manifest_overrides(SAMPLE_APP, ManifestOverrides::{
+      label: None,
+      edge_to_edge: None,
+      ground: attrs.ground,
+      env: attrs.env,
+      url_schemes: [],
+      permissions: [],
+    }))
+    apk_must(out.contains("<meta-data android:name=\"dev.invar.env\" android:value=\"\" />"), out)
+    apk_must(out.contains("<meta-data android:name=\"dev.invar.ground\" android:value=\"\" />"), out)
+    apk_must(!out.contains("OLD=1") && !out.contains("#111111"), out)
+  }
+}
+
+test "parse_xmltree_app_attrs reads Invar's names first, the old ones only where the new are not there" {
+  let tree =
+  #|  E: application (line=28)
+  #|        E: meta-data (line=77)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.env" (Raw: "dev.invar.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="NEW=1" (Raw: "NEW=1")
+  #|        E: meta-data (line=78)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.env" (Raw: "dev.mbui.env")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="OLD=1" (Raw: "OLD=1")
+  #|        E: meta-data (line=79)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.mbui.ground" (Raw: "dev.mbui.ground")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)="#111111,#222222" (Raw: "#111111,#222222")
+  #|        E: meta-data (line=80)
+  #|            A: http://schemas.android.com/apk/res/android:name(0x01010003)="dev.invar.edge" (Raw: "dev.invar.edge")
+  #|            A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0x0
+  let attrs = parse_xmltree_app_attrs(tree)
+  apk_must(opt_str(attrs.env) == "Some(NEW=1)", opt_str(attrs.env))
+  apk_must(opt_str(attrs.ground) == "Some(#111111,#222222)", opt_str(attrs.ground))
+  apk_must(attrs.edge_to_edge == Some(false), "edge false")
 }
 
 fn sums_of(r : Result[Map[String, String], String]) -> Map[String, String] {

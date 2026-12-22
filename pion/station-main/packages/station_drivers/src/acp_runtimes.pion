@@ -115,7 +115,7 @@ pub fn kiro_option(config_options : base_codec::Json, category : String) -> Opti
 }
 
 /// The choices a select option offers, its groups' too (kiro.ts `choices`).
-fn kiro_choice_items(option : base_codec::Json) -> Array[base_codec::Json] {
+pub fn kiro_choice_items(option : base_codec::Json) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   match base_codec::json_get(option, "options") {
     Some(base_codec::Json::Arr(xs)) => {

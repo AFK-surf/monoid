@@ -204,7 +204,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
   }, wake=fn() { resting.set(false) })
   |> ignore
   // (asked while all of it holds; stopped as any stops: nothing of its ending kept to ask again by)
-  v.reacts(fn() { shows() && ui::app_visible() && !resting.get() }, fn(want) {
+  v.reacts(fn() { shows() && ui::this_window_visible() && !resting.get() }, fn(want) {
     if want {
       if p.run == .PeekOff {
         peek_start(src, p)
@@ -219,7 +219,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
     guard now.0 else { return }
     let view = now.1
     v.at_moment(v.cause_at() + peek_again_ms, fn() {
-      if p.run == .PeekEnded && p.view == view && signals::untracked(fn() { shows() && ui::app_visible() && !resting.get() }) {
+      if p.run == .PeekEnded && p.view == view && signals::untracked(fn() { shows() && ui::this_window_visible() && !resting.get() }) {
         peek_start(src, p)
       }
     }, later=true, loc="src/sfbase/screen_links_node.pion@stillfail")

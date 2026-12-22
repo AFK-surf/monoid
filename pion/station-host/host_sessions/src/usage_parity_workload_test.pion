@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "readops_local"
 import "sql_db"
@@ -378,9 +379,14 @@ test "perf(usage-workload): covering job_workload_ended avoids jobs lookups and 
   //    from job_workload_ended and executes zero queries joining `job_ended_by_time` or scanning `jobs` for ended jobs.
   let mut saw_covering = 0
   let mut saw_ended_jobs_join = 0
+  let mut saw_remote_runs = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
     if sql.contains("FROM job_workload_ended") {
       saw_covering = saw_covering + 1
+      debug_assert(sql == readops_local::JOB_WORKLOAD_ENDED_SQL, "ended jobs read job_workload_ended alone: " + sql)
+    }
+    if sql == readops_local::REMOTE_RUNS_OF_SQL {
+      saw_remote_runs = saw_remote_runs + 1
     }
     if sql.contains("job_ended_by_time") || sql.contains("WHERE j.ended_at >") {
       saw_ended_jobs_join = saw_ended_jobs_join + 1
@@ -403,6 +409,7 @@ test "perf(usage-workload): covering job_workload_ended avoids jobs lookups and 
   db.set_query_observer(None)
   debug_assert(saw_covering == 1, "expected 1 covering query on job_workload_ended, got " + saw_covering.to_string())
   debug_assert(saw_ended_jobs_join == 0, "expected 0 ended-job joins against jobs table, got " + saw_ended_jobs_join.to_string())
+  debug_assert(saw_remote_runs == 1, "expected the viewer's tasks' remote_runs read at once, got " + saw_remote_runs.to_string())
 
   // 2. Byte-for-byte parity between covering path (complete=1) and seamless fallback (complete=0, zero 503) across all viewer variants.
   let viewers : Array[base_codec::Json] = [
@@ -434,7 +441,8 @@ test "perf(usage-workload): covering job_workload_ended avoids jobs lookups and 
   db.close()
 }
 
-test "parity(job-workload-ended): >64 bounded 64-row backfill and ReadIndexBuilder handover gating" {
+test "parity(job-workload-ended): >64 bounded 64-row backfill and ReadIndexBuilder handover gating" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-workload-ended-handover")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -529,9 +537,14 @@ test "perf(usage-workload): covering turn_workload_ended avoids turns lookups an
   //    from turn_workload_ended and executes zero queries scanning `turns` for ended turns.
   let mut saw_covering = 0
   let mut saw_ended_turns_join = 0
+  let mut saw_sessions_ws = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
     if sql.contains("FROM turn_workload_ended") {
       saw_covering = saw_covering + 1
+      debug_assert(sql == readops_local::TURN_WORKLOAD_ENDED_SQL, "ended turns read turn_workload_ended alone: " + sql)
+    }
+    if sql == readops_local::SESSIONS_WS_OF_SQL {
+      saw_sessions_ws = saw_sessions_ws + 1
     }
     if sql.contains("FROM turns t INDEXED BY turns_ended") {
       saw_ended_turns_join = saw_ended_turns_join + 1
@@ -554,6 +567,7 @@ test "perf(usage-workload): covering turn_workload_ended avoids turns lookups an
   db.set_query_observer(None)
   debug_assert(saw_covering == 1, "expected 1 covering query on turn_workload_ended, got " + saw_covering.to_string())
   debug_assert(saw_ended_turns_join == 0, "expected 0 ended-turn joins against turns table, got " + saw_ended_turns_join.to_string())
+  debug_assert(saw_sessions_ws == 1, "expected the turns' sessions looked up at once, got " + saw_sessions_ws.to_string())
 
   // 2. Byte-for-byte parity between covering path (complete=1) and seamless fallback (complete=0) across all viewer variants.
   let viewers : Array[base_codec::Json] = [
@@ -585,7 +599,8 @@ test "perf(usage-workload): covering turn_workload_ended avoids turns lookups an
   db.close()
 }
 
-test "parity(turn-workload-ended): >64 bounded 64-row backfill and ReadIndexBuilder handover gating" {
+test "parity(turn-workload-ended): >64 bounded 64-row backfill and ReadIndexBuilder handover gating" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("turn-workload-ended-handover")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -634,5 +649,58 @@ test "parity(turn-workload-ended): >64 bounded 64-row backfill and ReadIndexBuil
   let cnt_wl = uc_i64(db, "SELECT COUNT(*) AS n FROM turn_workload_ended")
   let cnt_exp = uc_i64(db, "SELECT COUNT(*) AS n FROM turns WHERE id IS NOT NULL AND ended_at IS NOT NULL AND started_at IS NOT NULL AND COALESCE(kind, '') != 'title' AND ended_at > started_at")
   debug_assert(c2 == 1L && cnt_wl == cnt_exp && cnt_wl == 80L, "turn backfill completed cleanly with exact 80 eligible rows, got c=" + c2.to_string() + " wl=" + cnt_wl.to_string() + " exp=" + cnt_exp.to_string())
+  db.close()
+}
+
+test "usage-workload: flush_host_15m only deletes old rows when prune is set" {
+  let db = wl_db()
+  debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "old row")
+  for prune in [false, true] {
+    let at = if prune { WL_Q0 + 15000L } else { WL_Q0 }
+    let seg = station_store::CpuSegment::{ start_ms: at, end_ms: at + 15000L, busy_ratio: 0.5, peak_milli: 2000L, cpus: 4 }
+    debug_assert(station_store::flush_host_15m(db, [seg], [], at + 15000L, prune=prune).is_ok(), "flush")
+    let gone = match db.first("SELECT 1 FROM host_15m WHERE quarter = 0", []) { Ok(r) => r.is_none(); Err(e) => panic(e.message) }
+    debug_assert(gone == prune, "prune flag controls retention")
+  }
+  db.close()
+}
+
+test "usage-workload: sampler first prunes on a quarter change" {
+  let db = wl_db()
+  debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "old row")
+  let sampler = WorkloadSampler::new()
+  for i in 0..<5 {
+    let at = WL_Q0 - 45000L + i.to_int64() * 15000L
+    let _ = sampler.note_sample(at, false, 4, None, Some((4000000000L, 8000000000L)), true)
+    if i > 0 {
+      debug_assert(sampler.drain_to_db(db, at), "write memory segment")
+      let gone = match db.first("SELECT 1 FROM host_15m WHERE quarter = 0", []) { Ok(r) => r.is_none(); Err(e) => panic(e.message) }
+      debug_assert(gone == (i == 3), "retain until next quarter")
+      if i == 3 {
+        debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "second old row")
+      }
+    }
+  }
+  db.close()
+}
+
+test "usage-workload: shutdown before serving leaves buffered samples off disk" (w : World) {
+  let db = wl_db()
+  let sampler = WorkloadSampler::new()
+  let now = clock_now_ms(w)
+  for at in [now - 15000L, now] {
+    let _ = sampler.note_sample(at, true, 4, None, Some((4000000000L, 8000000000L)), true)
+  }
+  let ran : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("host_15m") { ran.push(sql) }
+  }))
+  let serving = AtomicInt::new(0)
+  sampler.flush_on_shutdown(w, ".", db, Some(serving))
+  debug_assert(ran.length() == 0, "no host_15m SQL during startup")
+  serving.store(1)
+  sampler.flush_on_shutdown(w, ".", db, Some(serving))
+  debug_assert(ran.length() > 0, "serving shutdown drains samples")
+  debug_assert(uc_i64(db, "SELECT COUNT(*) AS n FROM host_15m") > 0L, "persisted")
   db.close()
 }

@@ -7,7 +7,9 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "i18n"
 import "present"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -39,8 +41,9 @@ fn mbb_run(db : sql::Sql, stmt : String) -> Unit {
   }
 }
 
-fn mbb_open(name : String) -> (sql::Sql, sqlite_shell::SqliteShell) {
+fn mbb_open(name : String, seed~ : Bool = false) -> (sql::Sql, sqlite_shell::SqliteShell) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  if seed { s.seed_empty_account(name) }
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => (h.db, s)
     sql::SqlResult::Err(e) => panic("marks borrow batch: open: " + e.message)
@@ -87,7 +90,7 @@ fn mbb_chat(db : sql::Sql, st : String, k : Int, th : Int) -> Unit {
 
 /// Two workspaces of `n1` and `n2` stations, each station but the last two of each `per` chats (`mbb_chat`).
 fn mbb_marks_db(name : String, n1 : Int, n2 : Int, per : Int) -> (sql::Sql, sqlite_shell::SqliteShell) {
-  let (db, s) = mbb_open(name)
+  let (db, s) = mbb_open(name, seed=true)
   mbb_roster(db, OPS_WS, "Core", n1)
   if n2 > 0 { mbb_roster(db, MBB_WS2, "Side", n2) }
   for pair in [(OPS_WS, n1), (MBB_WS2, n2)] {
@@ -232,7 +235,7 @@ test "marks batch: one station cold is read alone, as before" {
 // ── a model panel's lenders ──
 
 let MBB_FIT : String = "SELECT readable FROM station_fit "
-let MBB_PROFILED : String = "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles "
+let MBB_PROFILED : String = "SELECT profiled IS NOT NULL, profiled"
 let MBB_FITS : String = "SELECT f.address, f.readable FROM json_each(?1) AS a CROSS JOIN station_fit f"
 let MBB_PARTS : String = "SELECT j.value, p.profiled IS NOT NULL"
 
@@ -307,9 +310,9 @@ test "borrow batch: fifteen lenders cold in two statements, as each read alone m
   let from = dbs.ran.length()
   let v = cf_panel(core, pcs_address(1))
   let to = dbs.ran.length()
-  mbb_must(pcs_asked(dbs, from, to, MBB_FITS) == 1 && pcs_asked(dbs, from, to, MBB_PARTS) == 1, "cold: one statement of each")
-  // (the panel's own station's alone: `choose_readable_profiles` reads its fit and profiles before any lender)
-  mbb_must(pcs_asked(dbs, from, to, MBB_FIT) == 1 && pcs_asked(dbs, from, to, MBB_PROFILED) == 1, "cold: no lender's point read, " + mbb_kept(core, n) + " fit " +
+  mbb_must(pcs_asked(dbs, from, to, MBB_FITS) == 1 && pcs_asked(dbs, from, to, MBB_PARTS) == 2 && pbp_asked(dbs, from, to, MBB_PARTS, has="count(proj)") == 1, "cold: lender fits, lender profiles and local stars")
+  // Only the local fit is read alone. Its defaults use the same projection as remote stars.
+  mbb_must(pcs_asked(dbs, from, to, MBB_FIT) == 1 && pcs_asked(dbs, from, to, MBB_PROFILED) == 0, "cold: no lender's point read, " + mbb_kept(core, n) + " fit " +
     pcs_asked(dbs, from, to, MBB_FIT).to_string() + " profiled " + pcs_asked(dbs, from, to, MBB_PROFILED).to_string())
   mbb_must(present::cj_arr(v, "options").length() > 0, "models to borrow")
   let batched = mbb_panel(core, n)
@@ -340,13 +343,16 @@ test "borrow batch: fifteen lenders cold in two statements, as each read alone m
   dbs.dispose()
 }
 
-test "borrow batch: a panel listing no other station's models reads none at once" {
+test "borrow batch: a panel listing no other station's models reads the others at once for its starred defaults alone" {
   let (core, dbs) = mbb_lenders(4)
   core.choose.other_stations.clear()
   mbb_lenders_cold(core)
   let from = dbs.ran.length()
   let _ = cf_panel(core, pcs_address(1))
-  mbb_must(pcs_asked(dbs, from, dbs.ran.length(), MBB_FITS) + pcs_asked(dbs, from, dbs.ran.length(), MBB_PARTS) == 0, "no lenders listed: none read at once")
+  // The lazy search batches the fits. The first sharing lender is read alone, the remaining stars together.
+  let to = dbs.ran.length()
+  mbb_must(pcs_asked(dbs, from, to, MBB_FITS) == 1 && pcs_asked(dbs, from, to, MBB_PARTS) == 1, "the defaults' reads at once")
+  mbb_must(pcs_asked(dbs, from, to, MBB_FIT) == 1 && pcs_asked(dbs, from, to, MBB_PROFILED) == 1, "one local fit and one sharing lender")
   dbs.dispose()
 }
 
@@ -427,4 +433,114 @@ test "marks borrow bench: choose_pick_warm_15_stations_guardrail" {
   mbb_bench("choose_pick_warm_15_stations_guardrail", dbs, fn() -> Unit { }, fn() -> String { base_codec::json_stringify(cf_panel(core, pcs_address(1))) },
     fn(a : Int, b : Int) -> Int { b - a })
   dbs.dispose()
+}
+
+test "borrow batch: fourteen non-sharing stations contribute no point reads to pick" {
+  let (core, dbs) = pool_open(15)
+  for i in 1..<16 { ce_send(core, pcs_address(i), "overview", mbb_overview(i, i == 1)) }
+  let here = pcs_address(1)
+  let topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(here)), ("of", base_codec::json_str("new"))] }
+  let read = fn() -> String {
+    core.pick_forget(protocol::topic_key(topic))
+    match core.evaluate_pick_topic(31L, topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("no pick")
+    }
+  }
+  pbp_cold(core)
+  for i in 1..<16 { let _ = core.overview_profiled(pcs_address(i)) }
+  let expected = read()
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  mbb_must(read() == expected, "same pick as individual reads")
+  let points = pcs_asked(dbs, from, dbs.ran.length(), MBB_PROFILED)
+  mbb_must(points <= 1 && core.overview_cache.profiled_overviews.length() == points, "at most the local station read alone")
+  for i in 2..<16 {
+    mbb_must(!core.overview_cache.profiled_overviews.contains(pcs_address(i)) && core.overview_cache.borrow_overviews.contains(pcs_address(i)), "remote negative cached")
+  }
+  let remote = pcs_address(2)
+  ce_send(core, remote, "overview-patch", "{\"set\":{\"sharing\":true}}")
+  mbb_must(!core.overview_cache.borrow_overviews.contains(remote), "sharing change drops negative")
+  mbb_must(present::cj_true(core.choose_borrow_overview(remote), "sharing"), "new lender visible")
+  dbs.dispose()
+}
+
+test "borrow batch: ambiguous flags, invalid profiles and missing boundary slots stay lazy" {
+  let (core, dbs) = pool_open(7)
+  for i in 1..<8 { ce_send(core, pcs_address(i), "overview", mbb_overview(i, false)) }
+  let bad = ["{\"sharing\":false,\"sharing\":true,\"profiles\":[]}", "{\"shar\\u0069ng\":false,\"profiles\":[]}", "{\"profiles\":{}}"]
+  for i in 0..<bad.length() {
+    mt_run(core.db, "UPDATE station_part_profiles SET profiled=? WHERE address=?", params=[base_codec::json_str(bad[i]), base_codec::json_str(pcs_address(i + 2))])
+  }
+  for i in [5, 6] {
+    mt_run(core.db, "DELETE FROM station_profile WHERE address=? AND ord=?", params=[base_codec::json_str(pcs_address(i)), base_codec::json_int(if i == 5 { 0 } else { 5 })])
+  }
+  let here = pcs_address(1)
+  let metas = core.choose_station_metas(OPS_WS)
+  pbp_cold(core)
+  core.preload_borrow_lazy(here, metas)
+  for i in 2..<7 { mbb_must(!core.overview_cache.borrow_overviews.contains(pcs_address(i)), "uncertain lender read normally") }
+  mbb_must(core.overview_cache.borrow_overviews.contains(pcs_address(7)), "valid negative")
+  pbp_cold(core)
+  core.profile_models.edits.set(pm_key(pcs_address(7), "p0"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
+  core.preload_borrow_lazy(here, metas)
+  core.preload_liked_profiles([pcs_address(7)])
+  mbb_must(core.overview_cache.borrow_overviews.length() == 0 && core.overview_cache.liked_profiles.length() == 0, "pending edits bypass")
+  core.profile_models.edits.clear()
+  core.db.set_read_only(true)
+  core.preload_borrow_lazy(here, metas)
+  mbb_must(core.overview_cache.borrow_overviews.length() == 0, "read-only fallback")
+  mbb_must(base_codec::json_stringify(core.choose_borrow_overview(pcs_address(7))) == base_codec::json_stringify(NOT_SHARING_BORROW_OVERVIEW), "read alone")
+  core.db.set_read_only(false)
+  dbs.dispose()
+}
+
+test "borrow batch: mixed Codex Ultrafast offers leave memoized labels and widths unchanged" {
+  let (core, dbs) = pool_open(1)
+  let st = pcs_address(1)
+  ce_send(core, st, "overview", pnb_overview(1))
+  let panel = fn(memo : Bool) -> String {
+    match core.choose_pick_view(st, "new", memo=memo) {
+      Ok(Some(v)) => base_codec::json_stringify(v)
+      _ => panic("no mixed panel")
+    }
+  }
+  mbb_must(panel(true) == panel(false), "same bytes with memo")
+  dbs.dispose()
+}
+
+test "borrow batch: a warm first lender stops the panel before any further SQL" {
+  let (core, dbs) = pnb_open()
+  core.choose_keep_station(OPS_WS, "st1")
+  pbp_cold(core)
+  let panel = fn() -> String { base_codec::json_stringify(cf_panel(core, pcs_address(1))) }
+  let expected = panel()
+  mbb_must(core.overview_cache.borrow_overviews.contains(pcs_address(2)), "first lender held")
+  for i in 3..<16 {
+    mbb_must(!core.overview_cache.borrow_overviews.contains(pcs_address(i)), "later lenders not read")
+  }
+  let from = dbs.ran.length()
+  mbb_must(panel() == expected, "same warm panel")
+  for i in from..<dbs.ran.length() { cw_say(dbs.ran[i]) }
+  mbb_must(dbs.ran.length() == from, "warm search executed " + (dbs.ran.length() - from).to_string() + " statements")
+  dbs.dispose()
+}
+
+test "borrow batch: a Codex model with no local accounts reserves the Ultrafast fallback label" {
+  let core = cf_small(true)
+  let st = ch_st("st1")
+  core.attach_station_transport(ch_st("st2"), ChStation::new().transport(), workspace=CH_WS)
+  ch_overview(core, "st2", #|{"sharing":true,"profiles":[{"id":"remote","name":"Remote","runtimes":["codex"],"models":["gpt-remote-only"],"access":{"kind":"subscription"},"check":{"state":"ok"}}]}
+  )
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + st + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  core.choose.other_stations.set(choose_pick_key(st, "new"), true)
+  let panel = cf_panel(core, st)
+  mbb_must(present::cj_true(panel, "ultrafastAvailable"), "local Ultrafast")
+  let model = "gpt-remote-only"
+  let opt = cf_option(panel, model)
+  mbb_must(cj_string(opt, "availability") == Some("borrowable"), "remote only: " + base_codec::json_stringify(opt))
+  let widest = cf_most(panel, model)
+  mbb_must(widest.contains(i18n::tr(core.lang, "core-logic.choose.speed.ultrafast_fallback")), "missing fallback in " + widest)
+  let plain = match core.choose_pick_view(st, "new", memo=false) { Ok(Some(v)) => v; _ => panic("no reference") }
+  mbb_must(base_codec::json_stringify(panel) == base_codec::json_stringify(plain), "same borrowed option bounds with memo")
 }

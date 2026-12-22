@@ -8,7 +8,6 @@ import "effect"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 
 /// Set the host's cloud executor: `(sub, method, path, body, after_write, may_send, k)` runs one cloud operation as
 /// account `sub` (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
@@ -56,20 +55,16 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
     Some(st) => return !st.disabled
     None => if kept > 0 { return true }
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => {
-        match base_codec::json_get(j, "members") {
-          Some(base_codec::Json::Arr(_)) => ()
-          _ => return true
-        }
-        match base_codec::json_get(j, "locked") {
-          Some(base_codec::Json::Bool(false)) | None => false
-          _ => true
-        }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => {
+      match base_codec::json_get(j, "members") {
+        Some(base_codec::Json::Arr(_)) => ()
+        _ => return true
       }
-      base_codec::JsonParseResult::Err(_) => true
+      match base_codec::json_get(j, "locked") {
+        Some(base_codec::Json::Bool(false)) | None => false
+        _ => true
+      }
     }
     _ => true
   }
@@ -368,7 +363,7 @@ fn ClientCore::station_op_readable(self : ClientCore, st : String, ws : String, 
   self.can_read_station(st) &&
   (!is_write || self.write_refused(st).is_none()) &&
   self.auth.workspace_auth_gen(ws) == gen &&
-  !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  !self.station_confirm_pending(st)
 }
 
 fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String, is_write : Bool) -> protocol::CoreError {
@@ -378,7 +373,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
       None => ()
     }
   }
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+  if self.station_confirm_pending(st) && self.can_read_station(st) {
     ClientCore::pending_confirm_err(lang=self.lang)
   } else {
     self.gate_err()
@@ -395,6 +390,7 @@ fn ClientCore::call_station_read(
   call_name : String,
   req : OpRequest,
   st : String,
+  signin_id~ : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -404,7 +400,7 @@ fn ClientCore::call_station_read(
     }
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err(lang=self.lang)))
   }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
@@ -508,7 +504,12 @@ fn ClientCore::call_station_read(
         if eff_use_cache && reply.status >= 400 && reply.status < 500 {
           let _ = self.etag_cache.delete(eff_etag_key)
         }
-        protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
+        let err = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
+        // (the memory page reads the code, not the words it was said in: a skill gone is not a station from before)
+        match (req.effect, station_error_code(reply.body)) {
+          (OpEffect::Memory, Some(c)) => protocol::CoreEvent::CodedErr(id, err, c, None)
+          _ => protocol::CoreEvent::Err(id, err)
+        }
       }
     }
     match (req.effect, ev) {
@@ -528,6 +529,7 @@ fn ClientCore::call_station_read(
       }
       _ => ()
     }
+    if signin_id is Some(ask) && ev is protocol::CoreEvent::Ok(_, _, _) { self.ask_answered(st, "signin:" + ask) }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
       self.archive_changed(canon)
     }
@@ -578,6 +580,17 @@ fn ClientCore::call_station_read(
       return
     }
     let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
+    // (a station's archive: every page of it, answered as one list, never cached by an ETag of its first)
+    if call_name == "chats.archived" {
+      let fresh_cap = fn() -> ReadCap {
+        caps[0] = ReadCap::json()
+        caps[0]
+      }
+      archived_all_k(streams, base_headers, fresh_cap, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        finish(ex, fk, req.method, req.path, etag_key, None, false)
+      }, still_readable)
+      return
+    }
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() => {
@@ -605,7 +618,8 @@ fn ClientCore::call_station_read(
 }
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,
-/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`):
+/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`, and `session.delete`
+/// without `cascade`: out of the lists and the archive at once, never put back in the list, never held for its station):
 /// applies the local SQLite `changing` overlay immediately for instant UI response (under way on `doing` as its call
 /// is, `cc_call_doing.pion`), and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
 fn ClientCore::call_overlay_op(
@@ -616,9 +630,10 @@ fn ClientCore::call_overlay_op(
   st_target : String,
   chat_id : String,
   arc_was~ : Option[ArcPinWas] = None,
+  folder_end~ : Option[(Bool) -> Unit] = None,
 ) -> Option[protocol::CoreEvent] {
   // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
-  let undo = fn() -> Unit { match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
+  let undo = fn() -> Unit { if let Some(end) = folder_end { end(false) }; match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
     Some(e) => {
       undo()
@@ -634,9 +649,12 @@ fn ClientCore::call_overlay_op(
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
       match res {
-        Ok(v) => protocol::CoreEvent::Ok(id, v, None)
+        Ok(v) => { if let Some(end) = folder_end { end(true) }; protocol::CoreEvent::Ok(id,v,None) }
         Err(e) => {
           undo()
+          if op_kind == "session.delete" {
+            self.doing_fail_brief(op_kind, base_codec::json_obj([("station", base_codec::json_str(st_target)), ("key", base_codec::json_str(chat_id))]), e.message)
+          }
           protocol::CoreEvent::Err(id, e)
         }
       }

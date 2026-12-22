@@ -360,7 +360,7 @@ test "大屏, a chat only in Feishu, built as a host builds: words a mouse picke
 }
 
 ///|
-/// 大屏's chat in `dark` (glass drawn solid where `solid`, as MBUI_GLASS=solid makes it), words of a message a mouse
+/// 大屏's chat in `dark` (glass drawn solid where `solid`, as INVAR_GLASS=solid makes it), words of a message a mouse
 /// picked, its 引用 shown: the Tester, the faults it had before the pick and where 引用's words are drawn.
 fn quote_pill_tester(dark : Bool, solid : Bool) -> (ui::Tester, Array[String], (Double, Double, Double, Double)) {
   let calls : Array[Made] = []
@@ -396,7 +396,7 @@ fn holds_middle(x : Double, y : Double, w : Double, h : Double, r : (Double, Dou
 }
 
 ///|
-test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under MBUI_GLASS=solid the panel's ground with a hairline edge" {
+test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under INVAR_GLASS=solid the panel's ground with a hairline edge" {
   for dark in [false, true] {
     // glass
     let (t, before, q) = quote_pill_tester(dark, false)

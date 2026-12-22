@@ -19,6 +19,7 @@ fn fuk_must(cond : Bool, msg : String) -> Unit {
 fn fuk_core(n : Int, now : Int64, st1_online : Array[Bool] = [true]) -> (effect::Runtime, ClientCore) {
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "fuk-" + n.to_string())
   let h = match store::open_account_db(sh.sh, "fuk-" + n.to_string()) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -130,6 +131,7 @@ fn fuk_mark(core : ClientCore) -> Unit {
     members_rev: kept.members_rev,
     account_meta_sig: kept.account_meta_sig,
     sources_sig: kept.sources_sig,
+    allowances_kept: None,
     core: present::UsageViewCore::{ view: present::cj_with(kept.core.view, "tiles", base_codec::json_arr(marked)), spent_by: kept.core.spent_by },
   })
 }

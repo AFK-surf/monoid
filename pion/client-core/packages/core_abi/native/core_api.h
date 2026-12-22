@@ -24,6 +24,8 @@ typedef void (*mb_core_message_fn)(const char *json, size_t len, const uint8_t *
 /// bundle (Android: its assets). Returns once the core's thread is up (the script still loading): mb_core_send can follow at once.
 /// A failure to start (no script, the files' directory) comes as {"fatal": ...}.
 void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+/// Start for a silent notification. The app takes over with client.syncAuth.
+void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
 
 /// Something the UI says (`json`: UTF-8, `len` bytes; `bytes`/`blen` beside it, or NULL). Copied; any thread.
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -47,7 +49,7 @@ int mb_core_screen_input(double call, const uint8_t *json, size_t len);
 /// Where the shell offers a remote screen's records it reads itself (client/shell `Media`), before saying them to the
 /// app: `take(call, kind, key, seq, ts, bytes, len)`, from the shell's threads, a view's in order (2 a video frame, 6 a
 /// sound packet, 1 and 5 their configs, offered to be seen); 1 when it took it (nothing said to the app then). The
-/// app's host's (mbui's mb_stream_route_take), handed over as the app loads (src/sfcore/apple_engine.m, win_engine.c,
+/// app's host's (Invar's mb_stream_route_take), handed over as the app loads (src/sfcore/apple_engine.m, win_engine.c,
 /// android_engine.c). Apple's, Windows' and Android's.
 typedef int (*mb_core_media_fn)(uint64_t call, int kind, int key, uint64_t seq, uint64_t ts, const uint8_t *bytes, size_t len);
 void mb_core_route_media(mb_core_media_fn take);

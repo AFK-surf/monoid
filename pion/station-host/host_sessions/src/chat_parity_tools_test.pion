@@ -53,8 +53,9 @@ test "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, nul
   debug_assert(chat_hdr.contains("[安卓 构建](" + link + ")"), "opening_named chat: " + chat_hdr)
 }
 
-test "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter" {
-  let dir = "/tmp/sf-parity-create-opener-" + station_sys::random_hex(6).unwrap_or("1")
+test "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-parity-create-opener-" + station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -139,8 +140,9 @@ test "parity(chat-create-opener): chat_create opens for latest non-automated tur
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal" {
-  let dir = "/tmp/sf-parity-archive-" + station_sys::random_hex(6).unwrap_or("1")
+test "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-parity-archive-" + station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -371,7 +373,8 @@ test "parity(chat-configure): ?history= targets page chat, Slack refused for lea
   db.close()
 }
 
-test "parity(r2-probe): peer_letter_thread surface, first-person platform attribution, and global delivery rowid thread selection" {
+test "parity(r2-probe): peer_letter_thread surface, first-person platform attribution, and global delivery rowid thread selection" (w : World) {
+  station_sys::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "cl", 1L, ws=Some("home"))
   debug_assert(
@@ -407,7 +410,7 @@ test "parity(r2-probe): peer_letter_thread surface, first-person platform attrib
     "add higher-id chat thread without newer delivery",
   )
   mk_sess(db, "caller", "ember", 1L, ws=Some("home"))
-  let dir = "/tmp/sf-r2-probe-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-r2-probe-" + station_sys::random_hex(4).unwrap_or("x")
   let _ = station_sys::mkdir_p(dir)
   let cloud = parity_cloud("home", "st-1")
   let jobs = parity_jobs(dir)
@@ -439,7 +442,8 @@ test "parity(r3-probe): first person follows delivery order at equal timestamps"
   debug_assert(person == "slack:cl:U1" && thread == "10", "actual=" + person + ", thread=" + thread)
 }
 
-test "parity(r3-probe): archive by session retains last heard thread after leaving" {
+test "parity(r3-probe): archive by session retains last heard thread after leaving" (w : World) {
+  station_sys::set_world(w)
   let db = conv_db()
   mk_sess(db, "caller", "ember", 1L, ws=Some("home"))
   mk_sess(db, "target", "cl", 1L, ws=Some("home"))
@@ -452,7 +456,7 @@ test "parity(r3-probe): archive by session retains last heard thread after leavi
     ).is_ok(),
     "fixture",
   )
-  let dir = "/tmp/10360-r3-review-" + station_sys::random_hex(6).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/10360-r3-review-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(dir)
   let result = match archive_chat_tool_at(db, parity_jobs(dir), tar_owner(dir), parity_cloud("home", "st"), "caller", "target", 5000L) {
     Ok(v) => v

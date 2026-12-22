@@ -17,7 +17,7 @@ test "plugins: native settings lists 插件, Bitwarden defaults off, toggling ca
     reply(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:16:11-23:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:16:11-23:4@stillfail")
   t.draw()
   sfapp::open_fixture_over("settings-plugins", src)
   t.draw()
@@ -44,7 +44,7 @@ test "plugins: Bitwarden connected state shows account, sync/lock, timeout, fold
     reply(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:56:11-63:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:56:11-63:4@stillfail")
   t.draw()
   sfapp::open_fixture_over("settings-plugin-bitwarden-connected", src)
   t.draw()
@@ -74,7 +74,7 @@ test "plugins: Liquid Glass Bitwarden approval card renders cleanly and triggers
     reply(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:99:11-106:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:99:11-106:4@stillfail")
   t.draw()
   sfapp::open_fixture_over("chat-bitwarden-approve", src)
   t.draw()
@@ -123,7 +123,7 @@ test "plugins: a password card without Bitwarden set up offers typing it in, app
     reply(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:136:11-143:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.mbt:136:11-143:4@stillfail")
   t.draw()
   sfapp::open_fixture_over("chat-bitwarden-disabled", src)
   t.draw()
@@ -162,7 +162,7 @@ fn ws_plugins_tester(mode : String, calls : Array[(String, codec::Json)], h? : D
     reply(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=h, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:184@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=h, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:184@stillfail")
   t.draw()
   sfapp::open_fixture_over(mode, src)
   t.draw()
@@ -376,7 +376,7 @@ test "plugins: with 实验性功能's plugins off (by default) the page is the b
     (base.topic_read)(name, params)
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
   t.draw()
   sfapp::open_fixture_over("settings-plugins-off", src)
   t.draw()
@@ -422,7 +422,7 @@ test "plugins: settings skips stations without plugins capability and falls back
     }
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:365@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:365@stillfail")
   t.draw()
   sfapp::open_fixture_over("settings-plugins", src)
   t.draw()
@@ -461,7 +461,7 @@ test "plugins: workspace with only non-plugin stations issues no empty-station p
     }
   } }
   sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:435@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:435@stillfail")
   t.draw()
   sfapp::open_fixture_over("settings-plugins", src)
   t.draw()

@@ -1994,3 +1994,173 @@ test "Large desktop panel_nodes: tall >= 0.75 keeps liquid glass for centered pa
     panic("expected explicit solid_panel=true on desktop anchored popover to use solid surface without live glass")
   }
 }
+
+///|
+test "Comma wide pointer Menu -> Confirm closes menu and opens centered modal AsDialog; body/disabled always fall back to AsDialog" {
+  let back_label = "common.back"
+  let cancel_label = "common.cancel"
+  // 1) Comma wide pointer: simple danger confirm closes menu, opens modal AsDialog with scrim, no `< Back`
+  let ran = signals::ref_new(0)
+  let t1 = presenting_tester(desk, fn(from) {
+    menu([Some(menu_item_of("编辑", fn() { })), Some(menu_item_of("删除文件夹", fn() {
+      confirm("删除文件夹", "删除「Zan」不会删除里面的对话。", "删除", fn() { ran.v += 1 }, danger=true)
+    }, danger=true))], from=beside_of(from))
+  }, comma=true)
+  open_it(t1)
+  let menu_serial = last_presented()
+  t1.tap_text("删除文件夹")
+  t1.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog]) { panic("expected Comma wide pointer menu confirm to open AsDialog") }
+  if !(last_presented() != menu_serial) { panic("expected Comma wide pointer menu confirm to close parent menu") }
+  if !(scrim_alpha(t1, desk) > 0L) { panic("expected modal scrim behind centered confirm dialog") }
+  if !(t1.query(.Button, label=back_label) is Option::None) { panic("expected no Back button on centered confirm dialog") }
+  if !(t1.query(.MenuItem) is Option::None) { panic("expected parent menu closed when confirm dialog opens") }
+  let dlg = t1.get(view::Role::Dialog)
+  if !(dlg.label == "删除文件夹") { panic("expected confirm dialog title") }
+  t1.key_named("enter") |> ignore
+  t1.key(ui::key_of_char(' '))
+  t1.run_for(ui::move_most_ms)
+  if !(ran.v == 0 && presenting()) { panic("expected Enter/Space on danger confirm container not to execute action") }
+  t1.key_named("tab") |> ignore
+  if !(t1.get(.Button, label=cancel_label).focused) { panic("expected first Tab to land on Cancel button") }
+  t1.key_named("tab") |> ignore
+  if !(t1.get(.Button, label="删除").focused) { panic("expected second Tab to land on Confirm button") }
+  t1.key_named("tab") |> ignore
+  if !(t1.get(.Button, label=cancel_label).focused) { panic("expected Tab to wrap inside confirm dialog without Back button") }
+  t1.click(.Button, label=cancel_label)
+  t1.run_for(ui::move_most_ms)
+  if presenting() { panic("expected Cancel to close confirm dialog") }
+  if !(ran.v == 0) { panic("expected Cancel not to execute action") }
+  open_it(t1)
+  t1.tap_text("删除文件夹")
+  t1.run_for(ui::move_most_ms)
+  t1.click(.Button, label="删除")
+  t1.run_for(ui::move_most_ms)
+  if !(ran.v == 1) { panic("expected confirm action to run once") }
+  if presenting() { panic("expected confirm dialog closed after action") }
+
+  // 2) Comma wide pointer: Menu -> Confirm with body + disabled preserves both
+  let loading = signals::signal(true)
+  let body_ran = signals::ref_new(0)
+  let t2 = presenting_tester(desk, fn(from) {
+    menu([Some(menu_item_of("删除归档", fn() {
+      confirm("删除归档对话", "不可恢复。", "确认删除", fn() { body_ran.v += 1 }, danger=true, disabled=fn() { loading.get() }, body=fn(b) {
+        words_node(b, fn() { "包含 2 个子对话" }, fn() { meta }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+      })
+    }, danger=true))], from=beside_of(from))
+  }, comma=true)
+  open_it(t2)
+  t2.tap_text("删除归档")
+  t2.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog]) { panic("expected body/disabled confirm in Comma mode to open AsDialog") }
+  if !(t2.find("包含 2 个子对话") is Some(_)) { panic("expected confirm body content to stay visible") }
+  t2.click(.Button, label="确认删除")
+  t2.run_for(ui::move_most_ms)
+  if !(body_ran.v == 0 && presenting()) { panic("expected disabled guard to block action while loading") }
+  loading.set(false)
+  t2.run_for(ui::move_most_ms)
+  t2.click(.Button, label="确认删除")
+  t2.run_for(ui::move_most_ms)
+  if !(body_ran.v == 1 && !presenting()) { panic("expected confirm action to run once after loading finishes") }
+
+  // 3) Comma wide pointer: Menu -> Submenu -> Confirm closes both menus and opens modal AsDialog
+  let sub_ran = signals::ref_new(0)
+  let t3 = presenting_tester(desk, fn(from) {
+    let sub = [Some(menu_item_of("彻底删除", fn() {
+      confirm("彻底删除", "不可撤销。", "删除项", fn() { sub_ran.v += 1 }, danger=true)
+    }, danger=true))]
+    menu([Some(menu_item_of("更多操作", fn() { menu(sub, from=beside_of(from)) }, submenu=fn() { sub }))], from=beside_of(from))
+  }, comma=true)
+  open_it(t3)
+  let root_serial = last_presented()
+  t3.tap_text("更多操作")
+  t3.run_for(ui::move_most_ms)
+  t3.tap_text("彻底删除")
+  t3.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog] && last_presented() != root_serial) { panic("expected submenu confirm to close menu stack and open AsDialog") }
+  if !(t3.query(.Button, label=back_label) is Option::None) { panic("expected no Back button on submenu confirm dialog") }
+  if !(t3.query(.MenuItem) is Option::None) { panic("expected cascading menus closed when confirm dialog opens") }
+  t3.click(.Button, label="删除项")
+  t3.run_for(ui::move_most_ms)
+  if !(sub_ran.v == 1 && !presenting()) { panic("expected submenu confirm action to run once") }
+
+  // 4) Comma wide pointer: ChoiceHeld delayed confirm opens modal AsDialog; stale ChoiceHeld calls let_go()
+  let held_ref : signals::Ref[Option[ChoiceHeld]] = signals::ref_new(Option::None)
+  let let_go_n = signals::ref_new(0)
+  let t4 = presenting_tester(desk, fn(from) {
+    menu([Some(menu_item_of("异步确认", fn() {
+      held_ref.v = choice_held()
+    }))], from=beside_of(from))
+  }, comma=true)
+  open_it(t4)
+  let held_serial = last_presented()
+  t4.tap_text("异步确认")
+  t4.run_for(ui::move_most_ms)
+  if !(held_ref.v is Some(_)) { panic("expected ChoiceHeld in Comma wide pointer mode") }
+  collections::opt_unwrap(held_ref.v).answer(fn() { true }, fn() {
+    confirm("延迟确认", "异步结果需要确认", "确认执行", fn() { })
+  }, fn() { let_go_n.v += 1 })
+  t4.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog] && last_presented() != held_serial) { panic("expected ChoiceHeld confirm in Comma mode to open AsDialog") }
+  if !(t4.query(.Button, label=back_label) is Option::None) { panic("expected no Back button on delayed confirm dialog") }
+  t4.key(ui::key_escape)
+  t4.run_for(ui::move_most_ms)
+  open_it(t4)
+  t4.tap_text("异步确认")
+  t4.run_for(ui::move_most_ms)
+  let stale = collections::opt_unwrap(held_ref.v)
+  t4.key(ui::key_escape)
+  t4.run_for(ui::move_most_ms)
+  stale.answer(fn() { true }, fn() { confirm("过期弹窗", "不应出现", "确认", fn() { }) }, fn() { let_go_n.v += 1 })
+  t4.run_for(ui::move_most_ms)
+  if !(let_go_n.v == 1 && !presenting()) { panic("expected stale ChoiceHeld to call let_go()") }
+
+  // 5) Comma Small phone sheet still pushes inline sheet confirm preserving body and disabled
+  let sheet_loading = signals::signal(true)
+  let sheet_ran = signals::ref_new(0)
+  let t5 = presenting_tester(phone, fn(from) {
+    menu([Some(menu_item_of("删除", fn() {
+      confirm("删除项？", "无法恢复。", "删除", fn() { sheet_ran.v += 1 }, danger=true, disabled=fn() { sheet_loading.get() }, body=fn(b) {
+        words_node(b, fn() { "附带子项" }, fn() { meta }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+      })
+    }, danger=true))], from=beside_of(from))
+  }, button_at=.JEnd, comma=true)
+  open_it(t5)
+  let s5 = last_presented()
+  t5.tap_text("删除")
+  t5.run_for(ui::move_most_ms)
+  if !(last_presented() == s5 && presented_how == [.AsSheet]) { panic("expected Small phone sheet menu confirm to push into sheet") }
+  if !(t5.find("附带子项") is Some(_)) { panic("expected Small phone sheet confirm to keep body") }
+  t5.click(.Button, label="删除")
+  t5.run_for(ui::move_most_ms)
+  if !(sheet_ran.v == 0 && presenting()) { panic("expected Small phone sheet confirm to honor disabled") }
+  sheet_loading.set(false)
+  t5.run_for(ui::move_most_ms)
+  t5.click(.Button, label="删除")
+  t5.run_for(ui::move_most_ms)
+  if !(sheet_ran.v == 1 && !presenting()) { panic("expected Small phone sheet confirm to run once") }
+
+  // 6) Non-Comma popover still falls back to AsDialog whenever body or disabled is supplied
+  let t6 = presenting_tester(desk, fn(from) {
+    menu([Some(menu_item_of("带正文", fn() {
+      confirm("带正文确认", "说明", "好", fn() { }, body=fn(b) {
+        words_node(b, fn() { "自定义正文" }, fn() { meta }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+      })
+    })), Some(menu_item_of("带禁用", fn() {
+      confirm("带禁用确认", "说明", "提交", fn() { }, disabled=fn() { true })
+    }))], from=beside_of(from))
+  }, comma=false)
+  open_it(t6)
+  t6.tap_text("带正文")
+  t6.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog] && t6.find("自定义正文") is Some(_)) { panic("expected non-Comma menu confirm with body to fall back to AsDialog") }
+  t6.key(ui::key_escape)
+  t6.run_for(ui::move_most_ms)
+  open_it(t6)
+  t6.tap_text("带禁用")
+  t6.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsDialog]) { panic("expected non-Comma menu confirm with disabled to fall back to AsDialog") }
+  t6.click(.Button, label="提交")
+  t6.run_for(ui::move_most_ms)
+  if !presenting() { panic("expected disabled guard to stay honored in fallback AsDialog") }
+}

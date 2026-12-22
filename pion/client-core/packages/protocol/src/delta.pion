@@ -19,10 +19,28 @@ fn spec_fields(fs : Array[(String, KeyedSpec)]) -> KeyedSpec {
   KeyedSpec::{ key: [], item: None, fields: fs }
 }
 
+fn spec_rows() -> KeyedSpec {
+  KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
+}
+
+let MARKS_ITEM_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }
+
+let MARKS_DISMISS_KEY_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session", "dismissKey"], item: None, fields: [] }
+
+let MARKS_DISMISS_FIELDS : String = fields_text(MARKS_DISMISS_KEY_SPEC.key)
+
+fn marks_spec() -> KeyedSpec {
+  let ws_item = spec_fields([("items", MARKS_ITEM_SPEC), ("snoozedItems", MARKS_ITEM_SPEC)])
+  let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
+  spec_fields([("workspaces", ws_map)])
+}
+
+let MARKS_SPEC : Option[KeyedSpec] = Some(marks_spec())
+
 /// Keyed collection spec by topic name (matches `client/core-ts/src/collections.ts SPECS` 1:1).
 pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
-  let rows = KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
   if topic_name == "chats" {
+    let rows = spec_rows()
     let day_spec = KeyedSpec::{
       key: ["daysAgo"],
       item: Some(spec_fields([("items", rows)])),
@@ -35,6 +53,14 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     return Some(spec_fields([("days", day_spec), ("groups", group_spec)]))
   }
+  if topic_name == "longJobs" {
+    let group = KeyedSpec::{
+      key: ["key"],
+      item: Some(spec_fields([("jobs", spec_rows())])),
+      fields: [],
+    }
+    return Some(spec_fields([("groups", group), ("otherGroups", group)]))
+  }
   if topic_name == "profileModels" {
     return Some(spec_fields([("items", spec_items("id"))]))
   }
@@ -46,7 +72,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   }
   if topic_name == "chatSearch" {
     let msg_hit = KeyedSpec::{ key: ["station", "thread", "seq"], item: None, fields: [] }
-    return Some(spec_fields([("items", rows), ("messages", msg_hit)]))
+    return Some(spec_fields([("items", spec_rows()), ("messages", msg_hit)]))
   }
   if topic_name == "search" {
     let msg_hit = KeyedSpec::{ key: ["station", "thread", "seq"], item: None, fields: [] }
@@ -56,7 +82,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
       fields: [],
     }
     return Some(spec_fields([
-      ("items", rows),
+      ("items", spec_rows()),
       ("messages", msg_hit),
       ("groups", group_spec),
     ]))
@@ -73,7 +99,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "archive" {
     let day_spec = KeyedSpec::{
       key: ["label"],
-      item: Some(spec_fields([("items", rows)])),
+      item: Some(spec_fields([("items", spec_rows())])),
       fields: [],
     }
     return Some(spec_fields([("days", day_spec)]))
@@ -113,7 +139,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     return Some(spec_fields([("plugins", spec_items("id"))]))
   }
   if topic_name == "driveTransfers" {
-    return Some(spec_fields([("transfers", rows)]))
+    return Some(spec_fields([("transfers", spec_rows())]))
   }
   if topic_name == "downloads" {
     return Some(spec_fields([("downloads", spec_items("id"))]))
@@ -154,11 +180,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     ]))
   }
   if topic_name == "workspaceMarks" {
-    let ws_item = spec_fields([
-      ("items", KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }),
-    ])
-    let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
-    return Some(spec_fields([("workspaces", ws_map)]))
+    return MARKS_SPEC
   }
   None
 }
@@ -619,6 +641,14 @@ fn diff_keyed_list(
   work : DiffWork,
   node : DiffIndex,
 ) -> Bool {
+  // Keep a notice list's longer key while its index still describes the input, even if one notice remains.
+  if physical_equal(spec, MARKS_ITEM_SPEC) {
+    if let Some(cached) = node.list {
+      if physical_equal(cached.rows, old_arr) && cached.fields == MARKS_DISMISS_FIELDS {
+        return diff_keyed_list(path, old_arr, next_arr, MARKS_DISMISS_KEY_SPEC, ops, work, node)
+      }
+    }
+  }
   let fields = spec.key
   let mut start = 0
   while start < old_arr.length() && start < next_arr.length() && json_equal(old_arr[start], next_arr[start]) {
@@ -655,6 +685,12 @@ fn diff_keyed_list(
   keys.rows = next_arr
   if had_duplicates || keys.duplicates > 0 {
     node.clear_children()
+    // System notices share an empty station and no thread or session. Only those lists need the longer key.
+    // The next diff checks the cached field names as well as the rows (DiffWork::list).
+    if physical_equal(spec, MARKS_ITEM_SPEC) {
+      node.list = None
+      return diff_keyed_list(path, old_arr, next_arr, MARKS_DISMISS_KEY_SPEC, ops, work, node)
+    }
     return false
   }
   let kj = fields_json(fields)

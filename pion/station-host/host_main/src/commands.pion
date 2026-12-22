@@ -277,11 +277,12 @@ fn answer_requests(w : World,data : String,dir : String, cpu_profile : CpuProfil
   heap_request(w,dir)
   cpu_profile_request(w,dir,coord=cpu_profile)
   let path = dir + "/channel-ask"
+  if station_sys::lstat_raw(path).is_none() { return }
   let claim = path + "." + getpid().to_string()
   if fs_rename(w,path,claim) {
     let result = match fs_read(w,claim) { Ok(v) => set_channel(w,data,v.trim()); Err(e) => Err(e) }
     let _ = fs_remove(w,claim)
     let msg = match result { Ok(v) => "ok " + v + "\n"; Err(e) => "error " + e + "\n" }
-    let _ = fs_write_atomic_bytes(dir + "/channel-answer",msg.to_bytes())
+    let _ = fs_write_private_atomic_bytes(dir + "/channel-answer",msg.to_bytes())
   }
 }

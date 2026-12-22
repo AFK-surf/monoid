@@ -46,6 +46,7 @@ fn hlt_keep(root : String, ws : String, origin : String) -> Unit {
   let gen = "1000-11223344"
   let batch = "0000000001-0000000020-aabbccdd.ndjson.zst"
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "a", data_dir: "/d",
     made: 20L, to: 20L, batches: [batch], files: Map::new(), transcript_files: None,
     transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
@@ -63,7 +64,8 @@ fn hlt_kept(root : String, ws : String, origin : String) -> Bool {
   !station_sys::stat_raw(root + "/" + ws + "/" + origin).is_none()
 }
 
-test "handover: a keeper off the local network ranking above this station is left out at once, the copy kept here with no backoff" {
+test "handover: a keeper off the local network ranking above this station is left out at once, the copy kept here with no backoff" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -86,7 +88,7 @@ test "handover: a keeper off the local network ranking above this station is lef
   let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
     base_ask(w2, p2, r, b)
   }
@@ -106,7 +108,8 @@ test "handover: a keeper off the local network ranking above this station is lef
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a keeper refusing copies as it is handed one is noted so and left out at once, the next station taking the copy" {
+test "handover: a keeper refusing copies as it is handed one is noted so and left out at once, the next station taking the copy" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -135,7 +138,7 @@ test "handover: a keeper refusing copies as it is handed one is noted so and lef
   let base_ask = rsc_mesh_ask(roots, online, asks)
   // (R says it takes copies, but its disk is low by the time it is sent one)
   let ask = fn(w2 : String, p2 : String, req : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-    if p2 == r && jstr(req, "method") == "replica.put" { return Err(Failed::{ why: "disk is low", unreached: false }) }
+    if p2 == r && jstr(req, "method") == "replica.put" { return Err(Failed::{ refused: false, why: "disk is low", unreached: false }) }
     base_ask(w2, p2, req, b)
   }
   debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 100000L }), "handed over in the one pass")
@@ -146,7 +149,8 @@ test "handover: a keeper refusing copies as it is handed one is noted so and lef
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a backoff stays while the same stations should keep the copy and starts over when they change" {
+test "handover: a backoff stays while the same stations should keep the copy and starts over when they change" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -170,7 +174,7 @@ test "handover: a backoff stays while the same stations should keep the copy and
   let asked : Map[String, Int] = Map::new()
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     asked.set(p2, asked.get(p2).unwrap_or(0) + 1)
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let key = ws + "\n" + a
   let t0 = 100000L
@@ -195,7 +199,8 @@ test "handover: a backoff stays while the same stations should keep the copy and
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: with acceptOthers off and every other station off the local network or refusing copies, the copy waits here with no failed try" {
+test "handover: with acceptOthers off and every other station off the local network or refusing copies, the copy waits here with no failed try" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -212,9 +217,9 @@ test "handover: with acceptOthers off and every other station off the local netw
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
-    Err(Failed::{ why: "not asked", unreached: false })
+    Err(Failed::{ refused: false, why: "not asked", unreached: false })
   }
   let t0 = 100000L
   debug_assert(cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "kept to hand over later")
@@ -225,7 +230,8 @@ test "handover: with acceptOthers off and every other station off the local netw
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a keeper once off the local network let back in is asked first, a keeper not answering not dialed before it is found off again" {
+test "handover: a keeper once off the local network let back in is asked first, a keeper not answering not dialed before it is found off again" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -247,10 +253,10 @@ test "handover: a keeper once off the local network let back in is asked first, 
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
     if p2 == p { to_p[0] = to_p[0] + 1 }
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let t0 = 100000L
   debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "nothing left to hand over: with X out, C is one of its keepers")
@@ -267,7 +273,8 @@ test "handover: a keeper once off the local network let back in is asked first, 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a backoff is kept per set of keepers, one flipping off and on the local network not starting the others' over, and one saying it is up clearing its own" {
+test "handover: a backoff is kept per set of keepers, one flipping off and on the local network not starting the others' over, and one saying it is up clearing its own" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -293,11 +300,11 @@ test "handover: a backoff is kept per set of keepers, one flipping off and on th
   let to_p : Array[Int] = [0]
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
-      if x_off[0] { return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true }) }
-      return Err(Failed::{ why: "stream reset", unreached: false })
+      if x_off[0] { return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true }) }
+      return Err(Failed::{ refused: false, why: "stream reset", unreached: false })
     }
     if p2 == p { to_p[0] = to_p[0] + 1 }
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let key = ws + "\n" + a
   let t0 = 100000L

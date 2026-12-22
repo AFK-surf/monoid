@@ -20,6 +20,8 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
       }
       self.personal_lock_notified(sub, head)
     }
+    CloudEvent::Other("station_pairing", j) => self.station_pair_told(sub, j)
+    CloudEvent::Other("classic", j) => self.absorb_cloud_classic(sub, j)
     // (the team's replies on a workspace's bug reports changed: `sync/cloud.ts` `feedbackChanged`)
     CloudEvent::Feedback(j) => if sub == self.membership.effective_sub() {
       match base_codec::json_get(j, "workspace") {
@@ -437,7 +439,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
   w.again = false
   // (what this write writes and was asked under: each answer settled by its own write alone, true only to those who
   // pinned the root it writes)
-  let snap = w.latest.copy()
+  let snap = clone_codec_json_array(w.latest)
   let snap_fp = person_lock_entries_fingerprint(snap)
   let snap_root = person_chain_root(snap)
   let written_root = if w.deleting { "" } else { snap_root }

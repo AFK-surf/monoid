@@ -14,10 +14,12 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
                        over the client core's production sources, then test-stillfail-web.mjs; merge_group packs it for
-                       pipeline.yml's mbui-web, `ci_mq_artifact.py`'s `web`)
-  client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
+                       pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
+  client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
+                       checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; view-work, pc-scale and replay audit;
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
+                       pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
   fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
                        store and reads), run where any of them changes
@@ -32,23 +34,30 @@ On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke
 runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
-commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
+commit `tree.sha` matches `HEAD^{tree}`: skip passing groups unless main must refresh their caches.
 For any remaining groups, fall back to the main push baseline and up to 16 consecutive clean
 planned skips (checking each segment diff separately, fail-open on any failure or unmapped input).
 
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
-groups only (excluding non-caching motion and contract jobs): skip a group when a recent completed
+groups only (excluding motion and contract jobs): skip a group when a recent completed
 attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache-writing jobs within
 5 days with no changed inputs since; otherwise warm that group.
 
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
-a repeat attempt of this run or the baseline, or an unverified baseline commit runs all groups.
+a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
+A rerun can warm main caches but cannot prove that tests passed for a later push.
 Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shadow`, log the plan and run all.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
+import fnmatch
+from functools import cache
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -78,11 +87,13 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/check-toolchain.sh",
     "pion/app/scripts/ci_build_pion_toolchain.sh",
     "pion/app/scripts/ci_plan_pion_ui.py",
+    "scripts/pion-fetch-retry.sh",
 })
 
 SCHED_INPUTS = (
     "pion/sched/",
     "pion/plugin_sdk/examples/sched_vn_affinity/",
+    "pion/plugin_sdk/examples/sched_model_router/",
 )
 
 RULES_SCHED_SHARED_PREFIXES = (
@@ -158,10 +169,13 @@ CONTRACT_EXACT = frozenset({
     "station/test/fixtures/vault-vectors.json",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
     "pion/station-host/host_sessions/src/plugins_door.pion",
+    "pion/station-host/host_sessions/src/move_member.pion",
+    "pion/station-host/host_sessions/src/member_reads.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
     # (a workspace's records' routes, both stations', which the live contract reads)
     "station/src/mesh/ws-records-routes.ts",
+    "station/src/move/routes.ts",
     "pion/station-host/host_mesh/src/ws_records_plane.pion",
 })
 
@@ -174,9 +188,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the app's UI links itself whatever the core: its words and their JSON, the shell its on-device
     # speech-to-text provider reaches the network by, and their workspaces' manifests)
     # (and the core's bus its frames come on, `core_bus`, which the app's `core` takes them off whatever the host)
+    # (and the workspace records the app reads, `ws_records`, with the rules package it is made of)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
       "pion/client-core/packages/core_bus/", "pion/base/packages/shell/",
-      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
+      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock",
+      "pion/rules/packages/ws_records/", "pion/rules/packages/form/", "pion/rules/pion.toml", "pion/rules/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
     (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),
@@ -236,6 +252,9 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
             "pion/app/scripts/ci_run_replay_motion.sh",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/scripts/pages-motion-weights.json",
+            "pion/app/scripts/pages-test-weights.json",
+            "pion/app/scripts/realsize-weights.json",
+            "pion/app/scripts/replay-flows-weights.json",
             "pion/app/scripts/replay-motion-weights.json",
         )
         or p.startswith("pion/app/e2e/")
@@ -248,6 +267,8 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/build-stillfail.sh",
     "pion/app/scripts/ci_mq_artifact.py",
     "pion/app/scripts/test-stillfail-web.mjs",
+    # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
+    "web/vendor/invar-wasm-delta.mjs",
 })
 
 
@@ -313,6 +334,7 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
     "pion/client-core/pion.lock",
     "package.json",
     "pnpm-lock.yaml",
+    "client/math/font.json",
 })
 
 
@@ -346,6 +368,8 @@ def _is_contract_pr_direct(p: str) -> bool:
             "pion/client-core/packages/sql_native/",
             "pion/client-core/packages/core_bus/",
             "pion/client-core/packages/vault/",
+            "pion/client-core/packages/alloc_gate/",
+            "pion/ui/packages/sf_assets_data/",
             "pion/base/packages/wire/",
             "pion/base/packages/base_codec/",
             "pion/rules/",
@@ -398,6 +422,7 @@ _UI_CHECK_APP_TEST_PACKAGES = frozenset({
     "app_state",
     "settings",
     "sfgraphic",
+    "sfnoel",
     "sffixture",
     "sfreplay",
     "sfdesk",
@@ -445,6 +470,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/film.sh": ("ui_check",),
     "pion/app/scripts/ios-bundle.sh": ("ui_check",),
+    "pion/app/scripts/ios-notify-gate.sh": ("ui_check",),
     "pion/app/scripts/ios-product-test.sh": ("ui_check",),
     "pion/app/scripts/ios.sh": ("ui_check",),
     "pion/app/scripts/link-stillfail.sh": ("ui_check", "web_build", "host", "host_win"),
@@ -452,11 +478,17 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/mac-app.sh": ("ui_check",),
     "pion/app/scripts/mac-dmg-test.sh": ("ui_check",),
     "pion/app/scripts/mac-dmg.sh": ("ui_check",),
+    "pion/app/scripts/mac-icon.swift": ("ui_check",),
     "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
     "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
     "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test"),
+    "pion/app/scripts/realsize-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/replay-flows-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
+    "pion/app/scripts/sfapp-smoke-weights.json": ("ui_smoke",),
     "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
@@ -485,10 +517,11 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
 _APP_SCRIPT_IGNORED = frozenset({
     "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/gen-carried.mjs",
+    "pion/app/scripts/ios-notify-corpus.mjs",
+    "pion/app/scripts/ios-notify-test.m",
     "pion/app/scripts/ios-product-test.m",
     "pion/app/scripts/mac-dmg-bg.swift",
     "pion/app/scripts/mac-dmg-layout.py",
-    "pion/app/scripts/mac-icon.swift",
     "pion/app/scripts/mac_dmg_layout_test.py",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/switches_known_upstream_red.json",
@@ -590,6 +623,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
             out["web_build"] = True
             out["client_core_test"] = True
+            # (`math_glyphs.gz`: the table the contract job's math drawing suite holds the core's drawings to)
+            out["client_core_contract"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
         elif p.startswith(("pion/ui/", "pion/app/")):
@@ -605,10 +640,13 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
         elif p == "client/math/font.json":
+            # (`gen-math-font.mjs --check` in pion-client-core-test, the math drawing suite in the contract job)
             out["client_core_test"] = True
+            out["client_core_contract"] = True
         elif p.startswith(CORE_TEST_INPUTS):
-            # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`, `budgets`, `math.drawing`) and the contract job
-            # (`sfreplay-rpc`, `view-work`, `pc-scale`) and the scale gate, linked by no app)
+            # (`core_gate`: the gates' own driver, run by the contract job alone (`sfreplay-rpc`, `view-work`, `pc-scale`,
+            # `perf`, `budgets`, `math.drawing`) and the scale gate, linked by no app; the tests' sources and data are
+            # read by both jobs)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
@@ -660,6 +698,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p == "scripts/native.ts":
             # (the contract's shell, and the web bundle's ghostty-vt.wasm, which build-stillfail.sh web fetches with it)
             out["client_core_contract"] = True
+            out["web_build"] = True
+        elif p == "web/vendor/invar-wasm-delta.mjs":
+            # (build-stillfail.sh web holds it byte for byte to the pinned invar's web/wasm-delta.mjs)
             out["web_build"] = True
         elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
             # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
@@ -741,6 +782,10 @@ def job_of(run_name: str) -> str:
     return run_name.split(" (", 1)[0]
 
 
+_JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
+
+
 def checkouts(text: str) -> dict[str, list[str]]:
     """Each job's sparse-checkout entries: the `sparse-checkout: |` block of its checkout step, as written (held to
     PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
@@ -748,7 +793,8 @@ def checkouts(text: str) -> dict[str, list[str]]:
     job = None
     block = None
     for line in text.split("\n"):
-        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        # (each regex tried only on a line that can match it: main_push reads the whole workflow, every line twice)
+        m = _JOB_LINE.match(line) if line[2:3] not in ("", " ") and line.startswith("  ") else None
         if m:
             job, block = m.group(1), None
             continue
@@ -759,20 +805,89 @@ def checkouts(text: str) -> dict[str, list[str]]:
                     block.append(e.rstrip("/"))
                 continue
             block = None
-        if job and re.match(r"^          sparse-checkout:\s*\|\s*$", line):
+        if job and line.startswith("          sparse-checkout:") and _SPARSE_LINE.match(line):
             if job in out:
                 raise ValueError(f"{job}: two sparse checkouts")
             block = out[job] = []
     return out
 
 
+@cache
+def _glob_re(pat: str) -> re.Pattern[str]:
+    """Translate a gitignore-style glob (`*` / `?` stay inside a path segment; `**` crosses `/`) to a full-match regex."""
+    out: list[str] = ["^"]
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pat[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
 def visible(path: str, sparse: list[str] | None) -> bool:
-    """Whether a cone-mode sparse checkout of these entries (actions/checkout's) holds the path: what is under an
-    entry, and the files beside each directory on the way to one (the root's too). None: a whole checkout."""
+    """Whether a sparse checkout of these entries holds the path: cone mode (what is under an entry, plus files beside
+    each ancestor directory) or non-cone mode when any entry starts with `/` or `!` (last-match-wins gitignore rules).
+    None: a whole checkout."""
     if sparse is None:
         return True
+    if any(e.startswith(("/", "!")) for e in sparse):
+        matched = False
+        base = path.rsplit("/", 1)[-1]
+        for e in sparse:
+            neg = e.startswith("!")
+            pat = (e[1:] if neg else e).rstrip("/")
+            if not pat:
+                continue
+            has_glob = any(ch in pat for ch in "*?[")
+            if pat.startswith("/"):
+                p = pat[1:]
+                if has_glob:
+                    hit = bool(_glob_re(p).match(path))
+                else:
+                    hit = path == p or path.startswith(p + "/")
+            elif has_glob:
+                hit = bool(_glob_re(pat).match(path)) or fnmatch.fnmatchcase(base, pat)
+            else:
+                hit = path == pat or path.startswith(pat + "/")
+            if hit:
+                matched = not neg
+        return matched
     d = path.rsplit("/", 1)[0] if "/" in path else ""
     for e in sparse:
+        e = e.rstrip("/")
         if path == e or path.startswith(e + "/"):
             return True
         parts = e.split("/")
@@ -862,8 +977,10 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",
     "scripts/changelog.ts",
+    "scripts/check-listeners.ts",
     "scripts/check.sh",
     "scripts/ci-needs.py",
     "scripts/ci-time.ts",
@@ -871,8 +988,11 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
+    "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",
     "scripts/fonts.py",
@@ -887,12 +1007,15 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/gen-pion-i18n.mjs",
     "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.sh",
+    "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
     "scripts/i18n-words.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
+    "scripts/lex.ts",
     "scripts/mac-feeds.sh",
+    "scripts/mac-natives-matrix.sh",
     "scripts/mesh-base.ts",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",
@@ -901,20 +1024,24 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
+    "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-fetch-retry.test.mjs",
     "scripts/pion-station-e2e-gate.mjs",
+    "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",
     "scripts/pion-station-words.allow",
+    "scripts/pion-tui-words.allow",
+    "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan.sh",
-    "scripts/pq-identity-guard.ts",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
-    "scripts/pq-vault-guard.ts",
     "scripts/promote-web.py",
+    "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",
     "scripts/release-drop.ts",
     "scripts/release-included.test.ts",
@@ -928,18 +1055,20 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/set-slack-tokens.py",
     "scripts/shapes.ts",
     "scripts/share-looks.ts",
-    "scripts/share-stripped-tests.mjs",
     "scripts/shared-words.allow",
     "scripts/side.sh",
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-bundle.sh",
     "scripts/station-host-macos-cleanup.sh",
-    "scripts/station-pion-sync.ts",
+    "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
+    "scripts/test-sleeps.allow.json",
+    "scripts/test-sleeps.ts",
     "scripts/test_ci_mq_native_artifact.py",
     "scripts/test_undone.py",
     "scripts/testflight-distribute-test.sh",
@@ -948,6 +1077,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/testflight-products.sh",
     "scripts/testflight-tests-test.sh",
     "scripts/testflight-tests.sh",
+    "scripts/timers.ts",
     "scripts/tokens.ts",
     "scripts/tui-release.ts",
     "scripts/undone.py",
@@ -957,7 +1087,9 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
+    "scripts/windows-checks.ts",
     "scripts/with-timeout-test.sh",
+    "scripts/workflow-guards.test.mjs",
 })
 
 
@@ -968,6 +1100,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/natives/",
     ".github/actions/pion-cas/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
     ".github/actions/setup/",
@@ -1072,6 +1205,67 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
     return out, why
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
     for attempt in range(2):
         left = deadline - time.monotonic()
@@ -1083,8 +1277,7 @@ def _gh(api: str, path: str, token: str, deadline: float) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
-                return json.load(r)
+            return _read_json(req, timeout=min(10.0, max(1.0, left)))
         except urllib.error.HTTPError as e:
             if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
                 raise
@@ -1108,49 +1301,48 @@ def _git(*args: str) -> bytes:
 
 MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
+# Keep cache-warm lookback aligned with MG_RUNS_LOOKED_AT instead of choose_baseline's 5-run window.
+CACHE_WARM_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 # Refresh foundational high-fanout source changes after 10 minutes so back-to-back merges coalesce.
 FOUNDATIONAL_CACHE_SEED_MAX_AGE_S = 600
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
-# Maximum age of a prior attempt-1 push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
+# Maximum age of a prior push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
 PRIOR_WARMED_CACHE_MAX_AGE_S = 24 * 3600
 
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
 # these groups to seed `main` caches instead of skipping them via `merge_group` tree reuse.
+_UI_CACHE_PINS = frozenset({
+    "pion/ui/pion.lock",
+    "pion/app/pion.lock",
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+})
+_CLIENT_CORE_CACHE_PINS = frozenset({
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.lock",
+    "pion/rules/pion.lock",
+    "pion/plugin_sdk/pion.lock",
+    "pion/plugin_registry/pion.lock",
+    "pion/station/pion.lock",
+})
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "ui_check": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    "host_win": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    # (pion-app-web-build's CAS slot, keyed by the toolchain and these three lockfiles)
-    "web_build": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/client-core/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    "client_core_test": frozenset({
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-        "pion/client-core/pion.lock",
-        "pion/base/pion.lock",
-        "pion/rules/pion.lock",
-        "pion/plugin_sdk/pion.lock",
-        "pion/plugin_registry/pion.lock",
-        "pion/station/pion.lock",
-    }),
+    "ui_check": _UI_CACHE_PINS,
+    "ui_smoke": _UI_CACHE_PINS,
+    "ui_suites": _UI_CACHE_PINS,
+    "host": _UI_CACHE_PINS,
+    "host_win": _UI_CACHE_PINS,
+    "web_build": _UI_CACHE_PINS | {"pion/client-core/pion.lock"},
+    "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
+    # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
+    "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
+    "client_core_test": _CLIENT_CORE_CACHE_PINS,
+    "client_core_contract": _CLIENT_CORE_CACHE_PINS,
 }
 
 # High-fanout foundational non-test source directories whose edits invalidate most client-core
@@ -1173,19 +1365,41 @@ MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     }),
 }
 
-# Soft incremental CAS drift inputs (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc"):
-# because `pion-client-core-test` restores via prefix fallback, source-only churn on `main` is throttled
-# to at most one refresh per `SOFT_CACHE_SEED_MAX_AGE_S` when a recent `push: main` already warmed it
-# (failing open to an immediate refresh if no fresh pass can be proven).
+# Linux CAS slots restore by prefix. Refresh their source keys at most once per
+# SOFT_CACHE_SEED_MAX_AGE_S when a recent main run passed the cache writers.
+_UI_CACHE_TREES = frozenset({
+    "pion/ui/",
+    "pion/app/",
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+})
+_CLIENT_CORE_CACHE_TREES = frozenset({
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/station/packages/sqlite_ffi/",
+})
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "client_core_test": frozenset({
-        "pion/client-core/",
-        "pion/base/",
-        "pion/rules/",
-        "pion/plugin_sdk/packages/plugin_proto/",
-        "pion/plugin_registry/packages/plugin_registry/",
-        "pion/station/packages/sqlite_ffi/",
-    }),
+    "ui_check": _UI_CACHE_TREES,
+    "ui_smoke": _UI_CACHE_TREES,
+    "ui_suites": _UI_CACHE_TREES,
+    "host": _UI_CACHE_TREES,
+    "web_build": _UI_CACHE_TREES,
+    "fullstack": _UI_CACHE_TREES | {
+        "pion/fullstack/",
+        "pion/station/packages/",
+        "pion/station-main/packages/station_store/",
+        "pion/station-main/packages/station_ops/",
+        "pion/station-main/packages/station_common/",
+        "pion/station-main/packages/station_sys/",
+    },
+    "client_core_test": _CLIENT_CORE_CACHE_TREES,
+    "client_core_contract": _CLIENT_CORE_CACHE_TREES,
 }
 
 # (as `git diff -- <path>` takes them: a directory names every file under it)
@@ -1197,9 +1411,33 @@ _ALL_CACHE_SEED_PATHS = tuple(sorted({
 }))
 
 
+# Only the package under test compiles its test sources. Dependencies supply
+# production code. Keep these roots in sync with the test commands in pion-ui.yml.
+_CACHE_TEST_ROOTS = {
+    "ui_check": (
+        *(f"pion/app/packages/{pkg}/" for pkg in _UI_CHECK_APP_TEST_PACKAGES),
+        *(f"pion/ui/packages/{pkg}/" for pkg in ("sf", "sf_assets_data", "sf_assets_native", "sf_assets_web", "sf_test")),
+    ),
+    "ui_smoke": ("pion/app/packages/stillfail/", "pion/app/packages/sfstorybook/", "pion/app/packages/sfapp/"),
+    "ui_suites": tuple(f"pion/app/packages/{pkg}/" for pkg in (
+        "sfapp", "sfpages", "sfapp_pages_test", "sfapp_realsize", "sfreplay_flows",
+    )),
+    "host": ("pion/app/packages/stillfail_host/",),
+    "fullstack": ("pion/fullstack/packages/sffullstack/",),
+    "client_core_test": ("pion/client-core/packages/",),
+}
+
+
 def _cache_seed_matches(path: str, seed: str, *, exclude_tests: bool = False) -> bool:
     if seed.endswith("/"):
         if not path.startswith(seed) or path.endswith(".md"):
+            return False
+        # Workspace scripts and external test fixtures do not enter pionc.
+        # Keep package resources, even those with unfamiliar extensions.
+        if "/packages/" not in path and (
+            path.endswith((".py", ".sh")) or path.startswith("pion/client-core/test/")
+            or "/scripts/" in path
+        ):
             return False
         if exclude_tests and path.endswith("_test.pion"):
             return False
@@ -1218,8 +1456,9 @@ SCHEDULE_WARM_GROUPS = (
     "web_build",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
-# in ui_suites and non-caching client_core_contract).
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the main-only cache writer
+# client_core_contract and ui_suites' two motion jobs: no warm run runs them, and they save their slots, ui-motion's
+# from its 2/2 shard, on the pushes to main that run the group, restoring by prefix in between).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
     "ui_smoke": GROUP_RUNS["ui_smoke"],
@@ -1309,15 +1548,19 @@ def _changes(start: str, end: str) -> list[str]:
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
+def _plan_job_passed(jobs: list[dict]) -> bool:
+    return _job_problem([j for j in jobs if j["name"] == "plan"], "plan", (PLAN_STEP,)) is None
+
+
 def _plan_passed(jobs: list[dict]) -> bool:
-    return (_job_problem([j for j in jobs if j["name"] == "plan"], "plan", (PLAN_STEP,)) is None
+    return (_plan_job_passed(jobs)
             and all(j.get("run_attempt") == 1 and j.get("status") == "completed"
                     and j.get("conclusion") in ("success", "skipped") for j in jobs))
 
 
 def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of, head: str,
                  changed: dict[str, str], sparse: dict[str, list[str] | None], deadline: float,
-                 mg_passed_for_tree=None) -> dict[str, int]:
+                 mg_passed_for_tree=None, *, mg_passed: set[str]) -> dict[str, int]:
     """Walk up to `len(prior_chain)` consecutive clean main pushes behind `base`, checking each segment diff
     independently, and return `{group: passed_run_id}` for groups skipped as planned in `base` (and any intermediate
     clean pushes) that passed in an earlier clean push (or a matching-tree `merge_group` run) with no input changed
@@ -1326,7 +1569,8 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
         return {}
     if not _plan_passed(jobs):
         return {}
-    pending = {k for k in ALL_KEYS if k not in changed and _planned_skip(k, jobs)}
+    # The same-tree result below decides these groups even if main must refresh a cache.
+    pending = {k for k in ALL_KEYS if k not in mg_passed and k not in changed and _planned_skip(k, jobs)}
     if not pending or time.monotonic() >= deadline:
         return {}
     reused: dict[str, int] = {}
@@ -1407,6 +1651,15 @@ def _list_merge_group_runs(api: str, repo: str, token: str, deadline: float, log
     return cands[:MG_RUNS_LOOKED_AT]
 
 
+def _commit_tree(api: str, repo: str, token: str, deadline: float, sha: str) -> str | None:
+    # Queue commits often already exist in main's history. Never fetch missing objects here.
+    try:
+        return _git("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify", f"{sha}^{{tree}}").decode().strip()
+    except (OSError, subprocess.SubprocessError):
+        obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
+        return (obj.get("tree") or {}).get("sha")
+
+
 def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs_of, deadline: float, log):
     tree_cache: dict[str, str | None] = {}
     jobs_cache: dict[int, tuple[list[dict], dict[str, str | None]] | None] = {}
@@ -1417,9 +1670,15 @@ def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs
                 break
             mg_sha = r["head_sha"]
             if mg_sha not in tree_cache:
+                # A listing can rule out this target, never prove a match. Keep
+                # the candidate available for subsequent ancestor lookups.
+                commit = r.get("head_commit")
+                if isinstance(commit, dict) and commit.get("id") == mg_sha:
+                    listed = commit.get("tree_id")
+                    if isinstance(listed, str) and re.fullmatch(r"[0-9a-f]{40}", listed) and listed != target_tree:
+                        continue
                 try:
-                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{mg_sha}", token, deadline)
-                    tree_cache[mg_sha] = (commit_obj.get("tree") or {}).get("sha")
+                    tree_cache[mg_sha] = _commit_tree(api, repo, token, deadline, mg_sha)
                 except Exception as e:
                     log(f"merge_group commit {mg_sha[:12]} lookup skipped ({type(e).__name__}: {e})")
                     tree_cache[mg_sha] = None
@@ -1474,7 +1733,10 @@ def _cache_seed_dirty(paths: list[str],
     for p in paths:
         if not p:
             continue
+        test_source = seed_map is MAIN_SOFT_CACHE_SEED_INPUTS and p.endswith("_test.pion")
         for g, seed_paths in seed_map.items():
+            if test_source and not p.startswith(_CACHE_TEST_ROOTS.get(g, ())):
+                continue
             if g not in dirty and any(
                 _cache_seed_matches(p, seed, exclude_tests=exclude_tests) for seed in seed_paths
             ):
@@ -1482,30 +1744,50 @@ def _cache_seed_dirty(paths: list[str],
     return dirty
 
 
+def _valid_cache_attempt(run: dict) -> bool:
+    attempt = run.get("run_attempt")
+    return type(attempt) is int and attempt >= 1
+
+
+def _cache_paths_since(run: dict, paths_cache: dict[str, list[str] | None]) -> list[str] | None:
+    sha = str(run.get("head_sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    if sha not in paths_cache:
+        try:
+            _git("merge-base", "--is-ancestor", sha, "HEAD")
+            paths_cache[sha] = _changes(sha, "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            paths_cache[sha] = None
+    return paths_cache[sha]
+
+
 def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id: int, run_number: int,
-                             base: dict | None, base_jobs: list[dict], jobs_of,
+                             jobs_of, paths_cache: dict[str, list[str] | None],
                              now_epoch: float, deadline: float, max_age_s: int = SOFT_CACHE_SEED_MAX_AGE_S
                              ) -> tuple[int, float] | None:
-    """Return `(run_id, age_s)` if a recent completed attempt-1 `push: main` run actually executed and passed
+    """Return `(run_id, age_s)` if a recent completed `push: main` run actually executed and passed
     `group`'s cache-writing jobs less than `max_age_s` seconds ago; else None (fail-open)."""
     try:
         cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
     except Exception:
         return None
-    base_id = base["id"] if base is not None else None
-    for r in cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
         if age is None or age >= max_age_s:
             break
-        if r.get("run_attempt") != 1:
+        if not _valid_cache_attempt(r):
             continue
         try:
-            r_jobs = base_jobs if r["id"] == base_id else jobs_of(r["id"])
+            r_jobs = jobs_of(r["id"])
         except Exception:
             return None
-        if _schedule_group_warmed(group, r_jobs):
+        if _cache_group_warmed(group, r_jobs):
+            paths = _cache_paths_since(r, paths_cache)
+            if paths is None or group in _cache_seed_dirty(paths):
+                return None
             return r["id"], age
     return None
 
@@ -1514,14 +1796,13 @@ def _prior_main_cache_state(
     group: str,
     prior_cands: list[dict],
     jobs_of,
-    jobs_cache: dict[int, list[dict]],
     paths_cache: dict[str, list[str] | None],
     now_epoch: float,
     deadline: float,
 ) -> tuple[str, int, float, str | None] | None:
     """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
-    attempt-1 `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that actually executed and passed
-    `group`'s cache-writing jobs.
+    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache writers or
+    skipped the group in a clean plan.
 
     Returns:
       - `("clean", rid, age_s, None)` if no hard, foundational, or soft seed input changed since `rid`
@@ -1530,43 +1811,40 @@ def _prior_main_cache_state(
       - `("dirty", rid, age_s, path)` if a hard seed input changed, or a foundational/soft seed input exceeded its freshness window
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
-    for r in prior_cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
         if age is None or age > PRIOR_WARMED_CACHE_MAX_AGE_S:
             break
-        if r.get("run_attempt") != 1:
+        if not _valid_cache_attempt(r):
             continue
         rid = r["id"]
-        if rid not in jobs_cache:
-            try:
-                jobs_cache[rid] = jobs_of(rid)
-            except Exception:
-                return None
-        if not _schedule_group_warmed(group, jobs_cache[rid]):
-            continue
-        r_sha = str(r.get("head_sha") or "")
-        if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
+        try:
+            jobs = jobs_of(rid)
+        except Exception:
             return None
-        if r_sha not in paths_cache:
-            try:
-                _git("merge-base", "--is-ancestor", r_sha, "HEAD")
-                paths_cache[r_sha] = _changes(r_sha, "HEAD")
-            except (OSError, subprocess.SubprocessError):
-                paths_cache[r_sha] = None
-        prior_paths = paths_cache[r_sha]
+        warmed = _cache_group_warmed(group, jobs)
+        if not warmed and not (
+            r["conclusion"] == "success" and r.get("run_attempt") == 1
+            and _plan_passed(jobs) and _planned_skip(group, jobs)
+        ):
+            continue
+        prior_paths = _cache_paths_since(r, paths_cache)
         if prior_paths is None:
             return None
         hard = _cache_seed_dirty(prior_paths)
         if group in hard:
             return ("dirty", rid, age, hard[group])
         foundational = _cache_seed_dirty(prior_paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS)
+        soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
+        # A clean skip proves continuity, but only a writer starts a freshness window.
+        if not warmed and (group in foundational or group in soft):
+            continue
         if group in foundational:
             if age >= FOUNDATIONAL_CACHE_SEED_MAX_AGE_S:
                 return ("dirty", rid, age, foundational[group])
             return ("foundational_throttled", rid, age, foundational[group])
-        soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
         if group in soft:
             if age >= SOFT_CACHE_SEED_MAX_AGE_S:
                 return ("dirty", rid, age, soft[group])
@@ -1588,6 +1866,7 @@ def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
+@_github_session()
 def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
@@ -1597,17 +1876,18 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
         log(f"attempt {env.get('GITHUB_RUN_ATTEMPT')!r} of this run: all")
         return all_true
-    head = _git("rev-parse", "HEAD").decode().strip()
+    head, head_tree = _git("rev-parse", "HEAD", "HEAD^{tree}").decode().split()
     if head != env.get("GITHUB_SHA"):
         log(f"HEAD {head} is not GITHUB_SHA {env.get('GITHUB_SHA')!r}: all")
         return all_true
-    head_tree = _git("rev-parse", "HEAD^{tree}").decode().strip()
     with open(workflow_path, encoding="utf-8") as f:
         sparse: dict[str, list[str] | None] = dict(checkouts(f.read()))
     repo, token = env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"]
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
+    # Groups with shared source trees look back through the same completed runs.
+    @cache
     def jobs_of(rid: int) -> list[dict]:
         got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
         jobs = got.get("jobs")
@@ -1627,7 +1907,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     # commits back that is, never by a fixed window of commits)
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
-                  f"&exclude_pull_requests=true&per_page=25", token, deadline)
+                  f"&exclude_pull_requests=true&per_page=30", token, deadline)
     raw_runs = listing.get("workflow_runs") or []
     base, api_jobs, passed, _prior = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
     for x in passed:
@@ -1667,13 +1947,18 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 and base.get("run_attempt") == 1
                 and _plan_passed(api_jobs)
             )
+            # A rerun can write caches. Look behind a skipped group only if the plan job
+            # passed. A failed or cancelled writer must still refresh its own group.
+            cache_attempt = _valid_cache_attempt(base)
+            can_trace_skips = cache_attempt and _plan_job_passed(api_jobs)
             prior_cands: list[dict] | None = None
-            prior_jobs_cache: dict[int, list[dict]] = {}
-            prior_paths_cache: dict[str, list[str] | None] = {}
+            prior_paths_cache: dict[str, list[str] | None] = {sha: paths}
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g in cache_seed_dirty or evidence.get(g) is None or (plan_clean and _planned_skip(g, api_jobs)):
+                if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
                     continue
-                if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
+                if cache_attempt and _cache_group_warmed(g, api_jobs):
+                    continue
+                if can_trace_skips and _planned_skip(g, api_jobs):
                     if prior_cands is None:
                         try:
                             prior_cands = [
@@ -1683,12 +1968,12 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         except Exception:
                             prior_cands = []
                     prior_state = _prior_main_cache_state(
-                        g, prior_cands, jobs_of, prior_jobs_cache, prior_paths_cache, now, deadline,
+                        g, prior_cands, jobs_of, prior_paths_cache, now, deadline,
                     )
                     if prior_state is not None:
                         kind, prior_rid, prior_age, dirty_path = prior_state
                         if kind == "clean":
-                            log(f"{g}: main cache still clean (warmed in prior main run {prior_rid} "
+                            log(f"{g}: main cache still clean (verified in prior main run {prior_rid} "
                                 f"{int(prior_age)}s ago, skipped in baseline run {base['id']})")
                             continue
                         if kind == "foundational_throttled":
@@ -1709,7 +1994,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                     continue
                 warmed = (
                     _recently_warmed_on_main(
-                        g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of,
+                        g, raw_runs, repo, run_id, run_number, jobs_of, prior_paths_cache,
                         now, deadline, max_age_s=FOUNDATIONAL_CACHE_SEED_MAX_AGE_S,
                     )
                     if mg_cands else None
@@ -1726,7 +2011,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 if g in cache_seed_dirty or g in foundational_throttled:
                     continue
                 warmed = (
-                    _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of, now, deadline)
+                    _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, jobs_of, prior_paths_cache, now, deadline)
                     if mg_cands else None
                 )
                 if warmed is not None:
@@ -1742,7 +2027,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 try:
                     reused = _reuse_skips(
                         prior_chain, base, api_jobs, jobs_of, head, changed, sparse, deadline,
-                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None,
+                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None, mg_passed=mg_passed,
                     )
                     for k, passed_rid in reused.items():
                         out[k] = False
@@ -1820,19 +2105,27 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     return out
 
 
-def _schedule_group_warmed(group: str, api_jobs: list[dict]) -> bool:
+def _cache_group_warmed(group: str, api_jobs: list[dict], *, schedule: bool = False) -> bool:
     """True iff every cache-writing job (and gated step) for `group` actually executed and passed (never skipped)."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
-    for run, gated in SCHEDULE_CACHE_RUNS[group].items():
+    for run, gated in SCHEDULE_CACHE_RUNS.get(group, GROUP_RUNS[group]).items():
         if _job_problem(by_name.get(run, []), run, gated) is not None:
+            return False
+        # A push can pass without enough time to save new objects. Only the scheduled warmer
+        # needs to distinguish that case from a cache hit or a run that compiled nothing.
+        if schedule and any(st.get("name") == "CAS save skipped (budget)" and st["conclusion"] != "skipped"
+                            for st in by_name[run][0]["steps"]):
             return False
     return True
 
 
 def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
-    ts = run.get("updated_at") or run.get("created_at")
+    # A late rerun updates updated_at even for jobs that ran only on the first attempt.
+    ts = run.get("created_at")
+    if run.get("run_attempt") == 1:
+        ts = run.get("updated_at") or ts
     if not isinstance(ts, str) or not ts:
         return None
     try:
@@ -1846,7 +2139,7 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
 
 def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Per-group cache freshness check on `schedule`:
-    - `client_core_contract` never writes caches and is always `False` on `schedule`.
+    - `client_core_contract` writes only on main and is always `False` on `schedule`.
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
       If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`."""
@@ -1917,7 +2210,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
-            if not _schedule_group_warmed(g, r_jobs):
+            if not _cache_group_warmed(g, r_jobs, schedule=True):
                 continue
             changed = get_changed(r["head_sha"])
             if changed is None:
@@ -1931,7 +2224,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             break
         out[g] = warm_needed
         log(f"schedule {g}: {'warm' if warm_needed else 'skip'} ({reason})")
-    log("schedule client_core_contract: skip (non-caching verification job)")
+    log("schedule client_core_contract: skip (main-only cache writer)")
     return out
 
 
@@ -1947,7 +2240,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="Enable all jobs (fail-open / main / dispatch / call)")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin (git diff --no-renames --name-only -z)")
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
-    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
+    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")

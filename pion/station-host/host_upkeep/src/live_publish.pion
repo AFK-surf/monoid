@@ -7,9 +7,17 @@ import "station_replica"
 fn LiveView::put(self : LiveView, key : String, path : String, bytes : Bytes, tagged : Bool = false) -> Result[Unit,String] {
   let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:if tagged { self.tag } else { self.origin },logical_path:path}
   let body = station_replica::sfb1_seal(self.key,ctx,bytes,ca_nonce()?)?
-  match self.client.object_request("PUT",key,Map::new(),body) {
+  let res = match self.cat.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match (self.cat.sink.put_immutable)(key,body) {
+      Ok(_) => Ok(Bytes::new(0))
+      Err(e) => Err(e)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT",key,Map::new(),body)
+  }
+  match res {
     Ok(_) => Ok(())
     Err(Offline) => Err("S3 request failed or timed out")
+    Err(Cancelled) => Err("S3 request cancelled")
     Err(_) => Err("Cannot write the S3 copy. Check bucket permissions.")
   }
 }
@@ -27,24 +35,27 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   let key = cat.allocate("head")
   if prior_objects.contains(key) { return Err("Duplicate S3 copy head") }
   let gen = head.gen
-  let json = live_head_json(cat,head,meta,logs)?
-  let _ = live_log_index(cat,head,json,false)?
+  let bytes = live_head_bytes(cat,head,meta,logs)?
   let kept : Map[String,LiveHead] = Map::new()
   for g in heads.keys() {
     if !live_replaces(g,gen,retire) { kept.set(g,heads[g]) }
   }
   let chunks : Map[String,Bool] = Map::new()
   match head.transcript_files { Some(tf) => { for hash in tf.keys() { chunks.set(hash,true) } }; None => () }
-  kept.set(gen,LiveHead::{head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
+  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }
-  self.put(key,"head/"+gen,base_codec::json_stringify(json).to_bytes(),tagged=true)?
+  self.put(key,"head/"+gen,bytes,tagged=true)?
   if cat.entries("h:")?.length() == 0 {
     let hint = self.base+"origin.enc"
     let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:self.tag,logical_path:"origin"}
     let body = station_replica::sfb1_seal(self.key,ctx,self.origin.to_bytes(),ca_nonce()?)?
-    match self.client.put_conditional(hint,body,None) {
+    let hint_res = match self.cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => (self.cat.sink.put_conditional)(hint,body,None)
+      station_replica::ReplicaSinkKind::ByoS3 => self.client.put_conditional(hint,body,None)
+    }
+    match hint_res {
       Ok(_) => ()
       Err(e) if station_replica::is_s3_conflict(e) => {
         match self.get(hint,"origin",head=true)? {
@@ -87,23 +98,27 @@ struct LiveInventory {
   broken : Map[String,Bool]
 }
 
-fn live_exists(client : station_replica::S3Client, path : String) -> Result[Bool,String] {
-  match catalog_s3(station_replica::s3_head_object(client,path))? {
+fn live_exists_sink(sink : station_replica::ReplicaSink, path : String) -> Result[Bool,String] {
+  match catalog_s3(station_replica::sink_head_object(sink,path))? {
     Some(n) if n > 0L => Ok(true)
     Some(_) => Err("Invalid S3 object size")
     None => Ok(false)
   }
 }
 
+fn live_exists(client : station_replica::S3Client, path : String) -> Result[Bool,String] {
+  live_exists_sink(client.to_sink(),path)
+}
+
 // Budget LIST by distinct physical names. An incomplete listing says nothing
 // about unseen names. Check each of those with HEAD before using the result.
-fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
+fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
   let pending : Map[String,Bool] = Map::new()
   let held : Map[String,Bool] = Map::new()
   for hash in paths.keys() { pending.set(paths[hash],true) }
   let mut budget = pending.length()/16
   if budget > 0 {
-    let complete = catalog_s3(station_replica::s3_list_prefix_pages(client,prefix,fn(page) {
+    let complete = catalog_s3(station_replica::sink_list_prefix_pages(sink,prefix,fn(page) {
       for path in page {
         if pending.contains(path) {
           let _ = pending.remove(path)
@@ -115,8 +130,12 @@ fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map
     }))?
     if complete { return Ok(held) }
   }
-  for path in pending.keys() { if live_exists(client,path)? { held.set(path,true) } }
+  for path in pending.keys() { if live_exists_sink(sink,path)? { held.set(path,true) } }
   Ok(held)
+}
+
+fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
+  live_objects_sink(client.to_sink(),prefix,paths)
 }
 
 // Visit each catalog leaf once even when the working set exceeds the cache.
@@ -149,12 +168,12 @@ fn LiveView::inventory(self : LiveView, wanted : Map[String,Bool]) -> Result[Liv
     if locator.length() != 4 || !station_replica::is_hash(locator[0]) || !station_replica::is_hash(locator[1]) { return Err("Invalid S3 bundle reference") }
     small.set(hash,self.cat.base+"/objects/bundle/"+locator[0]+".enc")
   }
-  let keys = live_objects(self.client,self.cat.base+"/objects/cas/",objects)?
+  let keys = live_objects_sink(self.cat.sink,self.cat.base+"/objects/cas/",objects)?
   for hash in objects.keys() {
     if keys.contains(objects[hash]) { inv.present.set(hash,true) }
     else { inv.broken.set(hash,true) }
   }
-  let packs = live_objects(self.client,self.cat.base+"/objects/bundle/",small)?
+  let packs = live_objects_sink(self.cat.sink,self.cat.base+"/objects/bundle/",small)?
   let ids : Array[String] = []
   for hash in ordered {
     if packs.contains(small[hash]) {
@@ -173,6 +192,9 @@ fn live_raw_meta(hash : String, size : Int64) -> station_replica::FileMeta {
 // Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
 // so a first upload of every chunk never makes them all again on disk at once.
 let CHUNK_SOURCE_BATCH : Int = 8
+// Local attachments are asked for this many at a time: thousands in one `sources` ask hold the exporter's pipe for
+// seconds, and every pass waits behind it (places.ts `LOCAL_SOURCE_BATCH`).
+let LOCAL_SOURCE_BATCH : Int = 32
 
 // A transcript chunk's file is a cache entry the exporter can evict before the bundle reads it:
 // `resolve` asks the exporter to make the chunk again from its transcript.
@@ -213,7 +235,7 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
       cat.forget_small(stored)?
     }
     Some(prior) => {
-      if !inv.broken.contains(stored) && live_exists(self.client,live_key(cat,"cas",prior)?)? {
+      if !inv.broken.contains(stored) && live_exists_sink(self.cat.sink,live_key(cat,"cas",prior)?)? {
         inv.present.set(stored,true)
         return Ok(meta)
       }
@@ -383,11 +405,11 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
         match current.get(batch) { Some(key) => check.set(key,true); None => () }
       }
       if check.length() > 1 {
-        for key in live_list(self.client,self.cat.base+"/objects/log/")? {
+        for key in live_list(self.cat.sink,self.cat.base+"/objects/log/")? {
           if check.contains(key) { available.set(key,true) }
         }
       } else {
-        for key in check.keys() { if live_exists(self.client,key)? { available.set(key,true) } }
+        for key in check.keys() { if live_exists_sink(self.cat.sink,key)? { available.set(key,true) } }
       }
       for key in required.keys() { if !available.contains(key) { return Err("Missing S3 copy batch") } }
     }
@@ -414,12 +436,15 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
 }
 
 fn live_publish(
-  level : S3Level, data : String, head : station_replica::Head,
+  level : S3Level, data : String, source_head : station_replica::Head,
   open_catalog : () -> Result[Catalog,String],
   sources : (Array[String]) -> Result[Map[String,String],String],
   published : (Int64) -> Unit, retire : Bool, seen : (String) -> Unit,
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
 ) -> Result[Int,String] {
+  let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
+  let originals = level.client.target.include_attachments
+  let light = head.light()
   let gen = head.gen
   let ws = head.workspace
   let tf = if level.client.target.include_transcripts { own_transcripts(data,head)?.unwrap_or(Map::new()) } else { Map::new() }
@@ -467,22 +492,35 @@ fn live_publish(
               if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
               for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
             }
-            previous = h.meta
+            previous = if originals { h.meta } else { h.meta.copy() }
           }
           None => ()
+        }
+        if !originals {
+          for g in heads.keys() {
+            let prior = heads[g]
+            if prior.legacy || g == gen { continue }
+            for hash in prior.meta.keys() {
+              if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash,prior.meta[hash]) }
+            }
+          }
         }
         let wanted : Map[String,Bool] = Map::new()
         for hash in head.files.keys() {
           match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256,true); None => wanted.set(hash,true) }
         }
         for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash,true) } }
-        let existing : Map[String,Bool] = if base.is_some() { view.refs(heads).stored } else { Map::new() }
+        let existing : Map[String,Bool] = if originals && base.is_some() { view.refs(heads).stored } else { Map::new() }
         for hash in existing.keys() { let _ = wanted.remove(hash) }
         let inv = view.inventory(wanted)?
         for hash in existing.keys() { inv.present.set(hash,true) }
         let meta : Map[String,station_replica::FileMeta] = Map::new()
         let need : Array[String] = []
         for hash in head.files.keys() {
+          if !originals && !light.contains(hash) && !tf.contains(hash) {
+            match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m); _ => () }
+            continue
+          }
           match previous.get(hash) {
             Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m)
             _ => need.push(hash)
@@ -496,13 +534,14 @@ fn live_publish(
         let local : Array[String] = []
         let shared : Array[String] = []
         for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
-        let paths : Map[String,String] = if local.length() == 0 { Map::new() } else { sources(local)? }
+        let paths : Map[String,String] = Map::new()
         let ask = fn(batch : Array[String]) -> Result[Unit,String] {
           if batch.length() == 0 { return Ok(()) }
           let found = sources(batch)?
           for h in batch { match found.get(h) { Some(p) => paths.set(h,p); None => () } }
           Ok(())
         }
+        let mut local_at = 0
         let mut shared_at = 0
         if !partial { for hash in pending { need.push(hash) } }
         let hot = base.is_some()
@@ -531,6 +570,15 @@ fn live_publish(
               ask(batch)?
             }
             shared_at += 1
+          }
+          if attachment && !chunk {
+            if local_at % LOCAL_SOURCE_BATCH == 0 {
+              let end = if local_at + LOCAL_SOURCE_BATCH < local.length() { local_at + LOCAL_SOURCE_BATCH } else { local.length() }
+              let batch : Array[String] = []
+              for j in local_at..<end { batch.push(local[j]) }
+              ask(batch)?
+            }
+            local_at += 1
           }
           if !attachment && (i - attachments) % CHUNK_SOURCE_BATCH == 0 {
             let batch : Array[String] = []

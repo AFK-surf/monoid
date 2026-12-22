@@ -10,13 +10,13 @@ import "view"
 
 // A passage of a message picked with the mouse in a chat's page made as nodes, quoted into its draft (the old page's
 // pick_pop: sfbase's pick.mbt; web Chat.tsx useSelectionQuote, Chat.css.ts quotePop): once the pointer has let go of a
-// pick wholly within one message, a small dark pill 引用 with its mark 8 over the end it let go (mbui's picked_now,
+// pick wholly within one message, a small dark pill 引用 with its mark 8 over the end it let go (Invar's picked_now,
 // picked_end_piece); pressed, what is picked kept (keeps_picked), quoted as the old page quoted it (whose words, the
 // words, the message, as what: chat_layers'), let go, and gone. A pick across messages, or in a row that is no message
 // (a notice's line, the list's own rows), gives none; what is on its way from here and what was said in Slack or Feishu
 // are quoted with no id (`ts` ""). A finger's
 // pick has no pill: the page's own bar over it, as the old page's (sfbase's pick_bar; @sf.pick_bar_node), never the
-// system's text menu (mbui's picked_bar; the user, 2026-11-15: 「为什么要用系统的」): 引用, 复制, 全选 (but after it), and
+// system's text menu (Invar's picked_bar; the user, 2026-11-15: 「为什么要用系统的」): 引用, 复制, 全选 (but after it), and
 // what that message offers of itself where it offers it (多选, its turn shared from the chat's picture; 复制链接, its
 // link), each pressed doing it for what was picked as the bar was made.
 
@@ -140,9 +140,14 @@ fn chat_picked_words(p : ui::WordsPicked, m : sfbase::Message, whole : Bool) -> 
 /// trimmed, nothing where that is empty), what is picked let go then. One for each pick (its `made`). A finger's pick
 /// in what `v` holds has the page's bar over it instead (@sf.pick_bar_node: 引用, 复制, 全选, the message's own items, its
 /// MessageShare in the chat `here` is: message_share_of).
+fn chat_share_ok(r : sfbase::ChatRef) -> Bool {
+  sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share")
+}
+
+///|
 fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, here : MessageNodeHere, rows : ChatBodyList) -> Unit {
   let draft = r.station + ":" + r.session
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // Register this chat's selection resolver `(canonical_share_keys, single_message_actions)` for sfdesk/context_menu.
   // Maps every row key (including locally-sent `"o:..."` rows after delivery) to its canonical `"m:" + ts` share key.
   excerpt_share_register(v, fn() {
@@ -156,7 +161,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
         }
       }
       let single = match chat_picked_message(v, rows) {
-        Some((sp, sm)) if !here_moving(here) => Some((fn() { if !here_moving_refused(here) { chat_quote_of(src, draft, sp, sm) } }, fn() { chat_excerpt_share_of(src, here, sp, sm) }))
+        Some((sp, sm)) if !here_moving(here) => Some((fn() { if !here_moving_refused(here) { chat_quote_of(src, draft, sp, sm) } }, if chat_share_ok(r) { Some(fn() { chat_excerpt_share_of(src, here, sp, sm) }) } else { Option::None }))
         _ => Option::None
       }
       Some((share_keys, single))
@@ -225,12 +230,14 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
           ui::picked_let_go()
         },
       })
-      items.push(sf::PickBarItem::{
-        label: sf::t("web-main.chat.shareExcerpt.pill"),
-        icon: "share",
-        mark: false,
-        press: fn() { chat_excerpt_share_of(src, here, p, m, whole=whole) },
-      })
+      if chat_share_ok(r) {
+        items.push(sf::PickBarItem::{
+          label: sf::t("web-main.chat.shareExcerpt.pill"),
+          icon: "share",
+          mark: false,
+          press: fn() { chat_excerpt_share_of(src, here, p, m, whole=whole) },
+        })
+      }
       if !whole {
         items.push(sf::PickBarItem::{
           label: sf::t("android-chat.annotate.selectAll"),
@@ -317,7 +324,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       }
       let actions : Array[sf::PickBarAction] = [sf::pick_bar_action(fn() { sf::t("web-main.chat.quote") }, icon=if p.ends_at_start { "quote-open" } else { "quote" }, fn(_) { if !here_moving_refused(here) { chat_quote_take(v, src, draft, rows) } })]
       actions.push(sf::pick_bar_action(fn() { sf::t("web-main.chat.sideAsk") }, icon="chat", fn(_) { chat_side_take(v, src, r, here, rows) }))
-      if utf16::trim(p.text, chars=" \n\t\r") != "" {
+      if utf16::trim(p.text, chars=" \n\t\r") != "" && chat_share_ok(r) {
         actions.push(sf::pick_bar_action(fn() { sf::t("web-main.chat.shareExcerpt.pill") }, icon="share", fn(_) { chat_excerpt_share_take(v, src, here, rows) }))
       }
       let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.pion@stillfail")

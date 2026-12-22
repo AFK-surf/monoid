@@ -4,7 +4,7 @@ import "view"
 // Single-layer iOS 26 / macOS 26 floating liquid glass pill container for top bar action button groups:
 // delegates pill rendering, press feedback, and trigger morph scope to `@glass.liquid_pill_group_node` &
 // `@glass.bind_pill_press` / `@glass.bind_pill_press_by`, adding sf-ui's calibrated outside-only
-// `glass_control_shadow()`, `MBUI_GLASS=solid` hairline `panel_edge()` fallback, and automatic
+// `glass_control_shadow()`, `INVAR_GLASS=solid` hairline `panel_edge()` fallback, and automatic
 // concentric corner scope (`corner_card_node`).
 
 ///|
@@ -58,7 +58,7 @@ pub fn bar_pill_key_press_node(v : view::View) -> Unit {
 /// concentric with 34pt `round_key_node` at `height=40.0, pad=3.0` and 32pt `icon_button_node` at `height=36.0, pad=2.0`),
 /// children `gap` apart (default `2.0`). Never nest inside another glass surface (sole owner-approved exception:
 /// iOS 27 `NavigationBarPlatterContainer_v2` concentric `<`/`×` corner keys in `corner_pill_key_node` inside 38pt
-/// dialogs, which degrade cleanly to `panel_ground` + `panel_edge()` hairline under `MBUI_GLASS=solid`).
+/// dialogs, which degrade cleanly to `panel_ground` + `panel_edge()` hairline under `INVAR_GLASS=solid`).
 
 pub fn bar_pill_group_node(parent : view::View, body : (view::View) -> Unit, height? : Double, pad? : Double, gap? : Double, adaptive? : Bool, keys? : Double, loc~ : String = "") -> view::View {
   let height = match height { Some(v) => v, None => 40.0 }
@@ -80,9 +80,14 @@ pub fn bar_pill_group_node(parent : view::View, body : (view::View) -> Unit, hei
 }
 
 ///|
-/// Groups multiple narrow top-bar icon actions into one floating 40pt liquid glass capsule when placed in a pushed
+pub fn nav_pill_group_node(parent : view::View, body : (view::View) -> Unit, gap? : Double, adaptive? : Bool, loc~ : String = "") -> view::View {
+  bar_pill_group_node(loc=loc, parent, body, height=nav_pill_h(), pad=nav_pill_pad(), keys=nav_pill_key(), gap?=gap, adaptive?=adaptive)
+}
+
+///|
+/// Groups multiple narrow top-bar icon actions into one floating liquid glass capsule when placed in a pushed
 /// narrow page's floating top bar (`back_bar_lent`), gated on `shown` so no empty glass capsule is ever painted.
-/// `count` reports how many 34pt icon buttons are currently visible inside the capsule so the bar can balance its
+/// `count` reports how many icon buttons are currently visible inside the capsule so the bar can balance its
 /// opposite side and keep the inline title dead-centered. Outside that floating bar, renders `body` directly.
 
 pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (view::View) -> Unit, count? : () -> Int, loc~ : String = "") -> Unit {
@@ -94,7 +99,7 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
         let my_owner = owner_ref.v + 1
         owner_ref.v = my_owner
         // (the group's gap as it lays its keys out: bar_pill_group_node's, Comma's keys_apart at least)
-        let step = pg_bar_pill_key + (if comma_look_set.untracked() { dmax(pg_bar_pill_gap, keys_apart()) } else { pg_bar_pill_gap })
+        let step = nav_pill_key() + (if comma_look_set.untracked() { dmax(pg_bar_pill_gap, keys_apart()) } else { pg_bar_pill_gap })
         parent.reacts(fn() {
           if shown() {
             let n = count()
@@ -117,7 +122,7 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
       None => ()
     }
     parent.show(shown, at_once=true, fn(slot) {
-      bar_pill_group_node(loc=loc, slot, height=pg_back_pill_h, pad=pg_bar_pill_pad, gap=pg_bar_pill_gap, adaptive=true, body) |> ignore
+      bar_pill_group_node(loc=loc, slot, height=nav_pill_h(), pad=nav_pill_pad(), keys=nav_pill_key(), gap=pg_bar_pill_gap, adaptive=true, body) |> ignore
     }, loc="src/controls/bar_pill_group_node.pion@ui")
   } else {
     body(parent)

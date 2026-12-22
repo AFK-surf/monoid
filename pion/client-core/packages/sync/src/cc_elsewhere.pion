@@ -9,6 +9,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "session_state"
 import "protocol"
 import "sql"
 import "store"
@@ -213,10 +214,10 @@ pub fn slack_read_item(i : Int, e : base_codec::Json) -> store::SlackRead {
 }
 
 /// The wire agent only carries its connect's display name. Recover the Slack identity from the held overview.
-fn chat_connect_bots(agents : Array[base_codec::Json], overview : base_codec::Json) -> Array[(String, String)] {
+fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_codec::Json) -> Array[(String, String)] {
   let ids : Map[String, Bool] = Map::new()
   for agent in agents {
-    let session = present::cj_at(agent, "session")
+    let session = present::cj_at(agent.as_json(), "session")
     match present::cj_string(session, "connect") { Some(id) => ids.set(id, true); None => () }
   }
   let out : Array[(String, String)] = []
@@ -388,46 +389,18 @@ fn ClientCore::heard_elsewhere(
   }
 }
 
-/// The details of sessions `keys` of `st` (`store::session_detail`), and where `heard` the listed summaries of those
-/// whose detail says none (what `heard_elsewhere` reads of each), read together: a constant number of statements
-/// however many there are.
-fn ClientCore::elsewhere_details(
-  self : ClientCore,
-  st : String,
-  keys : Array[String],
-  heard : Bool,
-) -> (Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) {
-  let details = store::session_details_many(self.db, st, keys)
-  if !heard {
-    return (details, None)
-  }
-  let bare : Array[String] = []
-  for k in keys {
-    match details.get(k) {
-      Some(d) => if base_codec::json_get(d, "session").is_none() { bare.push(k) }
-      None => bare.push(k)
-    }
-  }
-  (details, Some(store::session_listed_summaries_many(self.db, st, bare)))
-}
-
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, for mentions.
 pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(String, String)] {
   if st == "" || !self.can_read_station(st) || !store::has_slack_said(self.db) {
     return []
   }
   let who = store::has_slack_who(self.db)
-  let trusted = !self.db.is_closed() && store::row_cache_trusted(self.db)
-  let said_gen = self.db.table_generation("slack_said")
-  let who_gen = self.db.table_generation("slack_who")
   let cache = self.transcripts.slack_names_cache
-  let names = match cache.get(st) {
-    Some(hit) if trusted && hit.0 == self.db.id && hit.1 == said_gen && hit.2 == who_gen && hit.3 == who => hit.4
+  let names = match cache.hit(self.db, st) {
+    Some(hit) if hit.0 == who => hit.1
     _ => match store::read_slack_names(self.db, st, who) {
       sql::SqlResult::Ok(rows) => {
-        if trusted && said_gen == self.db.table_generation("slack_said") && who_gen == self.db.table_generation("slack_who") {
-          cache.set(st, (self.db.id, said_gen, who_gen, who, rows))
-        }
+        if cache.is_current(self.db) { cache.put(st, (who, rows)) }
         rows
       }
       sql::SqlResult::Err(_) => []
@@ -481,11 +454,20 @@ pub fn ClientCore::slack_said_range_of(
   }
   let ck = tk(st, key)
   self.transcript_sync_losses()
+  if self.slack_said_cache_hit(ck, own, min_at, max_at) is Some(rows) { return rows }
+  let raw_rows = match store::slack_said_range(self.db, st, key, own, min_at, max_at) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return []
+  }
+  self.slack_said_finalize(st, key, own, min_at, max_at, raw_rows)
+}
+
+fn ClientCore::slack_said_cache_hit(self : ClientCore, ck : String, own : Option[String], min_at : Option[Double], max_at : Option[Double]) -> Option[Array[present::Said]] {
   match self.transcripts.slack_said_cache.get(ck) {
     Some(hit) if hit.own == own => {
       self.transcripts.touch_slack_said_order(ck)
       if hit.min_at == min_at && hit.max_at == max_at {
-        return hit.rows
+        return Some(hit.rows)
       }
       let within_min = match (hit.min_at, min_at) {
         (None, _) => true
@@ -499,10 +481,10 @@ pub fn ClientCore::slack_said_range_of(
       }
       if within_min && within_max {
         if hit.rows.length() == 0 {
-          return []
+          return Some([])
         }
         match hit.last_sub {
-          Some((slo, shi, srows)) if slo == min_at && shi == max_at => return srows
+          Some((slo, shi, srows)) if slo == min_at && shi == max_at => return Some(srows)
           _ => ()
         }
         let narrowed : Array[present::Said] = []
@@ -517,22 +499,23 @@ pub fn ClientCore::slack_said_range_of(
           }
         }
         if all_match {
-          return hit.rows
+          return Some(hit.rows)
         }
         if hit.rows.length() > 256 {
           self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: narrowed, last_sub: None })
         } else {
           hit.last_sub = Some((min_at, max_at, narrowed))
         }
-        return narrowed
+        return Some(narrowed)
       }
     }
     _ => ()
   }
-  let raw_rows = match store::slack_said_range(self.db, st, key, own, min_at, max_at) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(_) => return []
-  }
+  None
+}
+
+fn ClientCore::slack_said_finalize(self : ClientCore, st : String, key : String, own : Option[String], min_at : Option[Double], max_at : Option[Double], raw_rows : Array[store::SlackSaid]) -> Array[present::Said] {
+  let ck = tk(st, key)
   let repaired_at : Map[Int, Double] = Map::new()
   let out : Array[present::Said] = []
   for s in raw_rows {
@@ -737,8 +720,8 @@ pub fn ClientCore::sent_elsewhere_of(
   self : ClientCore,
   st : String,
   ident : String,
-  shown : Array[base_codec::Json],
-  raws : Array[base_codec::Json],
+  shown : Array[views::ShownChatAgent],
+  raws : Array[session_state::RawSession],
   own : Option[String],
   messages : Array[base_codec::Json],
   more : Bool,
@@ -760,12 +743,11 @@ pub fn ClientCore::sent_elsewhere_of(
   let key_ids : Array[(String, Array[Int])] = []
   let keys : Array[String] = []
   for a in shown {
-    match present::hw_str(present::hw_at(a, "session"), "key") { Some(k) => keys.push(k); None => () }
+    match present::hw_str(present::hw_at(a.as_json(), "session"), "key") { Some(k) => keys.push(k); None => () }
   }
   let probes = store::elsewhere_probes_many(self.db, st, keys, own.is_some(), present::is_own_surface)
-  for i in 0..<shown.length() {
-    let a = shown[i]
-    let session = present::hw_at(a, "session")
+  for a in shown {
+    let session = present::hw_at(a.as_json(), "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
     let probe = probes.get(key).unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] })
@@ -778,19 +760,42 @@ pub fn ClientCore::sent_elsewhere_of(
     if !reads.contains((st, key)) {
       reads.push((st, key))
     }
-    if skip_said {
-      continue
+  }
+  // Hold hits and new rows for this page even when it exceeds the LRU.
+  let by_key : Map[String, Array[present::Said]] = Map::new()
+  if !skip_said && reads.length() > 0 && store::has_slack_said(self.db) {
+    self.transcript_sync_losses()
+    let cold : Array[String] = []
+    for pair in reads {
+      match self.slack_said_cache_hit(tk(st, pair.1), own, min_at, max_at) {
+        Some(rows) => by_key.set(pair.1, rows)
+        None => cold.push(pair.1)
+      }
     }
-    let said = self.slack_said_range_of(st, key, own, min_at, max_at)
+    if cold.length() > 0 {
+      match store::slack_said_range_many(self.db, st, cold, own, min_at, max_at) {
+        sql::SqlResult::Ok(batch) => {
+          for key in cold {
+            by_key.set(key, self.slack_said_finalize(st, key, own, min_at, max_at, batch.get(key).unwrap_or([])))
+          }
+        }
+        sql::SqlResult::Err(_) => ()
+      }
+    }
+  }
+  for i in 0..<shown.length() {
+    let session = present::hw_at(shown[i].as_json(), "session")
+    let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
+    let said = match by_key.get(key) { Some(rows) => rows; None => continue }
     if said.length() == 0 {
       continue
     }
-    let raw = if i < raws.length() { raws[i] } else { base_codec::Json::Null }
+    let raw = if i < raws.length() { raws[i].as_json() } else { base_codec::Json::Null }
     let with_people = match base_codec::json_get(raw, "participants") {
       Some(p) => present::cj_with(session, "participants", p)
       None => session
     }
-    if probe.has_detail { key_ids.push((key, probe.thread_ids)) }
+    if probes.get(key) is Some(probe) && probe.has_detail { key_ids.push((key, probe.thread_ids)) }
     agents.push(present::ElsewhereAgent::{ key, session: with_people, threads: [], said })
   }
   if key_ids.length() > 0 {
@@ -815,7 +820,7 @@ pub fn ClientCore::sent_elsewhere_of(
     more,
     newer,
     overview,
-    sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(self.db, st) },
+    sessions: fn() -> Array[base_codec::Json] { self.listed_owners(st) },
     bots,
     members: self.live_members_index(present::choose_scope_of(st)),
     lang,
@@ -829,8 +834,8 @@ pub fn ClientCore::elsewhere_reads(
   ident : String,
   lang : String,
   overview : base_codec::Json,
-) -> (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
-  fn(shown : Array[base_codec::Json], raws : Array[base_codec::Json], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
+) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
+  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
     let from = self.spent_begin()
     let out = self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
     self.spent_end("chat.project.elsewhere", from)
@@ -839,6 +844,43 @@ pub fn ClientCore::elsewhere_reads(
 }
 
 /// The `views` reads with what the chat's agents said elsewhere.
-pub fn with_elsewhere(r : views::ChatReads, f : (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
+pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
   views::ChatReads::{ ..r, elsewhere: f }
+}
+
+struct ListedOwners {
+  db : Int
+  generation : Int64
+  losses : Int64
+  owners : Array[base_codec::Json]
+}
+
+/// Called only when resolving a path outside the known agents.
+fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec::Json] {
+  let db = self.db
+  let generation = db.table_generation("session")
+  let losses = db.soon_rollback_count()
+  let cache = self.transcripts.listed_sessions_cache
+  let trusted = !db.is_read_only() && !db.is_closed()
+  if cache.get(st) is Some(e) {
+    if trusted && e.db == db.id && e.losses == losses && (e.generation == generation || store::session_listed_owners_valid(db, st, e.generation)) { return e.owners }
+  }
+  if trusted {
+    if store::session_listed_owners_cached(db, generation, st) is Some((rev_tag, owners)) {
+      if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
+      cache.set(st, ListedOwners::{ db: db.id, generation: rev_tag, losses, owners })
+      return owners
+    }
+  }
+  match store::sessions_listed_owners_entries(db, st) {
+    sql::SqlResult::Err(_) => store::sessions_listed(db, st)
+    sql::SqlResult::Ok((entries, owners)) => {
+      if trusted && !db.is_read_only() && !db.is_closed() && generation == db.table_generation("session") && losses == db.soon_rollback_count() {
+        if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
+        cache.set(st, ListedOwners::{ db: db.id, generation, losses, owners })
+        store::session_listed_owners_store(db, generation, st, entries)
+      }
+      owners
+    }
+  }
 }

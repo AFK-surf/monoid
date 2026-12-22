@@ -61,7 +61,7 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
   if !self.choose_ws_held(f.ws) {
     return Some(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(f.ws) {
+  if self.workspace_cloud_confirm_pending(f.ws) {
     return Some(ClientCore::pending_confirm_err())
   }
   if self.auth.workspace_auth_gen(f.ws) != f.gen {
@@ -76,7 +76,7 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
       if !self.choose_ws_held(t) {
         return Some(self.gate_err())
       }
-      if self.membership.has_pending_auth_confirm(t) {
+      if self.workspace_cloud_confirm_pending(t) {
         return Some(ClientCore::pending_confirm_err())
       }
       if self.auth.workspace_auth_gen(t) != gen {
@@ -149,7 +149,7 @@ fn ClientCore::rig_now(self : ClientCore) -> Int64 {
 
 /// `personal().entries(sub)`: the person's own lock as pinned here, which the rig is given beside what is signed.
 fn ClientCore::rig_chain(self : ClientCore) -> base_codec::Json {
-  base_codec::json_arr(self.person_lock_entries.copy())
+  base_codec::json_arr(clone_codec_json_array(self.person_lock_entries))
 }
 
 /// `#signRig`'s refusal: not on their own lock in a workspace in safe mode, where on this device it is joined.
@@ -809,11 +809,15 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
       }
       let request = match self.rig_need(params, "request", false) { Ok(v) => v; Err(e) => return refused(e) }
       let ask = match base_codec::json_get(params, "ask") { Some(base_codec::Json::Null) | None => base_codec::json_obj([]); Some(a) => a }
+      let decided = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        if r is Ok(_) { self.ask_answered(st, "rig:" + request, session=rig_text(ask, "session", false)) }
+        later(r)
+      }
       let path = "/rigs/requests/" + present::encode_uri_component(request) + "/decide"
       if !allow {
         // (refused with no signature: the person's own lock not looked at)
         let f0 = self.rig_fence_unsigned(ws)
-        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", later, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f0) })
+        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f0) })
         return None
       }
       let f = self.rig_fence(ws)
@@ -851,7 +855,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
         match s {
           Err(e) => later(Err((e, 0)))
           Ok(signed) =>
-          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", later, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
         }
       })
       None

@@ -65,7 +65,7 @@ pub fn Viewer::played(self : Viewer) -> Bool {
 /// window's tree's nodes draw it and its bars; anything else it shows, and its bars, its old views hosted there
 /// (viewer_hosted).
 pub fn Viewer::markable(self : Viewer) -> Bool {
-  self.shown_kind() == Some(KImage) && (self.file.size <= big_file || self.big_previewed())
+  self.shown_kind() == Some(KImage) && (self.file.size <= big_file || self.big_previewed() || self.stand_in_kept.get())
 }
 
 ///|
@@ -85,7 +85,7 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double),
       return (0, false)
     }
     match tree_viewer() {
-      Some(vw) => (vw.serial, vw.no_preview.get())
+      Some(vw) => (vw.serial, vw.no_preview.get() && !vw.stand_in_kept.get())
       Option::None => (0, false)
     }
   }, fn(n, key) {
@@ -100,29 +100,6 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double),
       _ => ()
     }
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
-}
-
-///|
-/// Whether the viewer open covers the whole window with its ground, as node `node` is drawn: in and at rest, nothing of
-/// it going (no fade, flight, zoom or pull), its ground whole and opaque. What is under it then shows nothing and need
-/// not be drawn (its layout kept, so a thumbnail a flight goes back to is where it was). False the moment it is closed,
-/// set to leave, flown back or taken down, so the page under it is drawn again from that frame on.
-pub fn viewer_covers_whole(node : view::View) -> Bool {
-  if pv_leaving.get() is Some(_) {
-    return false
-  }
-  match viewer.get() {
-    Some(vw) => {
-      if vw.closing || vw.tree_back.get() {
-        return false
-      }
-      vw.fade.said()
-      vw.zoom.told()
-      let t = node.drawn_while(fn(at) { vw.fade.goes_at(at) || vw.zoom.goes_at(at) })
-      !vw.fade.goes_at(t) && !vw.zoom.goes_at(t) && vw.ground_alpha_at(t) >= 0.999 && (vw.ground_ink() & 0xFFL) == 0xFFL
-    }
-    Option::None => false
-  }
 }
 
 ///|
@@ -145,9 +122,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       Option::None => false
     }
   }
-  // (its keys, at their moment, where nothing over it (a menu, a field being written in) takes them first;
-  // Escape routes through `@sf.fullscreen_overlay_node` unless the hosted reader/player owns keys)
-  sf::fullscreen_overlay_node(n, fn() {
+  let close = fn() {
     match vw.close_phase.untracked() {
       ClosePhase::Open =>
       if marking.on {
@@ -159,7 +134,21 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       vw.abort_close_wait(n.cause_at())
       ClosePhase::Leaving => ()
     }
-  }, inert=fn() { !vw.occupies_screen() }, on_key=fn(k, dismiss_escape) {
+  }
+  surface_register(n, fn() {
+    if live() && vw.occupies_screen() { Some(.ModalOverlay) } else { None }
+  }, fn() { true }, fn(action) {
+    match action {
+      "web.close" => close()
+      "web.reload" if vw.stage_shows() is StageHtml(_) && vw.page is Some(page) => page.reload()
+      "web.find" | "chat.find" if vw.stage_shows() is StageReads(_, _) => sf::reader_open_panel(sf::reading_for(vw.read_key()), .Find)
+      _ => return false
+    }
+    true
+  })
+  // (its keys, at their moment, where nothing over it (a menu, a field being written in) takes them first;
+  // Escape routes through `@sf.fullscreen_overlay_node` unless the hosted reader/player owns keys)
+  sf::fullscreen_overlay_node(n, close, inert=fn() { !vw.occupies_screen() }, on_key=fn(k, dismiss_escape) {
     if k.code == ui::key_escape && k.mods == 0 {
       match vw.close_phase.untracked() {
         ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) => return dismiss_escape()
@@ -751,7 +740,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // (查看原图 at the stage's foot while its bars show: a big image's preview shown, Viewer::big_previewed)
   n.show(fn() {
     marks_said()
-    !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
+    !marking.on && (vw.thumb_only.get() || vw.whole_offered()) && !vw.image_loading() && vw.bars_shown()
   }, fn(h) { whole_offer_node(h, vw, fn() { sf::viewer_room_of(h).1 }, fn() { vw.shown_on(h) }) })
   // (beside system bars such as iPhone Duo, no own floating/top bar is mounted: show image load & upgrade progress
   // in a centered floating Liquid Glass capsule above the bottom inset, sharing the same foot slot as 查看原图)
@@ -818,7 +807,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
 pub fn Viewer::ground_ink(self : Viewer) -> Int64 {
   if self.dark() {
     0x000000FFL
-  } else if viewer_mbui_rendered(self) {
+  } else if viewer_widget_rendered(self) {
     sf::theme().p.bg
   } else if self.shown_kind() == Some(KPdf) {
     let t = sf::theme()
@@ -1779,7 +1768,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
       // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
       row.show(fn() { !marked() && !vw.upgrading() }, fn(r) {
         r.row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        image_tools(r, src, vw, ink, .Is(sf::tool_side / 2.0), tips, seg_most=fn() {
+        image_tools(r, src, vw, ink, .Is(sf::icon_key_corner(sf::tool_side / 2.0)), tips, seg_most=fn() {
           let w = stage().0
           if w <= 640.0 {
             Some(sf::dmax(96.0, w - 216.0))
@@ -1825,7 +1814,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
     }
   })
   let bar = sf::viewer_bar_node(h, fn() { vw.desk_back(src) }, fn() { vf_shown_title(vw) }, fn() { "" }, fn() {
-    if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) {
+    if vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) {
       ""
     } else if vw.shown_kind() == Some(KImage) {
       if vw.file.path.starts_with("draft:") || vw.file.path == "" {
@@ -1908,7 +1897,15 @@ pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown 
   }))
   |> ignore
   h.box(fn(g) { g.grow(.Is(1.0)) |> ignore }) |> ignore
-  sf::button_node(h, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() }) |> ignore
+  h.pick(fn() { vw.thumb_only.get() }, fn(slot, only) {
+    if only {
+      sf::pill_node(slot, fn() { pv("android-chat.file.image.thumbOnly") }, loc="src/sfbase/viewer_tree.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      |> ignore
+    } else {
+      sf::button_node(slot, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() }) |> ignore
+    }
+  }, loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
 ///|
@@ -1981,7 +1978,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
 
   let whole = fn() { vw.bytes.get() is Some(_) }
   let dl = fn() { vw.download(src) }
-  // 预览 / 源码: a table's, a page's, an mbui widget's once read (Markdown read in the reader, its own bar): the library's
+  // 预览 / 源码: a table's, a page's, a `.mbui` widget's once read (Markdown read in the reader, its own bar): the library's
   // segmented choice, its nodes (@sf.seg_node), what it chooses told (Viewer::set_source)
   row.show(fn() { whole() && vf_has_source(vw) }, fn(r) {
     // (giving way as it does where the bar is short of room: its track fitted to what there is)
@@ -2022,7 +2019,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   row.show(fn() { vw.window_offered() }, fn(r) {
     watch_focus(sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "external", label: sf::t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, fn() { vw.to_window() |> ignore }, tip=tips))
   })
-  let is_mini_app = fn() { vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) }
+  let is_mini_app = fn() { vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) }
   // 分享 on a phone (shares_out): what is here handed to the system's share sheet; one told of, read whole first. Not
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
   row.show(fn() { !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
@@ -2197,9 +2194,14 @@ fn open_viewer_info(vw : Viewer, src : Source, anchor : Option[view::View]) -> U
 /// What viewer `vw` asked the core to download (Viewer::ask_save), told it once, at the moment it was asked
 /// (image_layer's: as that change is done).
 fn download_told(src : Source, vw : Viewer) -> Unit {
-  if vw.download_asked {
-    vw.download_asked = false
-    download_start(src, vw.station, vw.key, vw.name, vw.file.size, from=vw.opened_from())
+  let pending = vw.download_asked_purposes
+  if pending.is_empty() { return }
+  vw.download_asked_purposes = []
+  for purpose in pending {
+    match vw.drive {
+      Some(d) => download_start_drive(src, d.station, d.root, d.path, d.name, d.size, d.mtime, purpose=purpose, mime=vw.mime)
+      None => download_start(src, vw.station, vw.key, vw.name, vw.file.size, from=vw.opened_from(), purpose=purpose, mime=vw.mime)
+    }
   }
 }
 
@@ -2335,10 +2337,10 @@ fn viewer_hosted(n : view::View, src : Source, vw : Viewer, width : () -> Double
       }
     }))
     |> ignore
-    s.show(fn() { stage() == Hosted && viewer_mbui_rendered(vw) }, fn(m) {
-      viewer_mbui_node(m, src, vw, bars=true)
+    s.show(fn() { stage() == Hosted && viewer_widget_rendered(vw) }, fn(m) {
+      viewer_widget_node(m, src, vw, bars=true)
     }, loc="src/sfbase/viewer_tree.pion@stillfail")
-    s.show(fn() { stage() == Hosted && !viewer_mbui_rendered(vw) }, fn(h) { viewer_stage_node(h, src, vw, width) }, loc="src/sfbase/viewer_tree.pion@stillfail")
+    s.show(fn() { stage() == Hosted && !viewer_widget_rendered(vw) }, fn(h) { viewer_stage_node(h, src, vw, width) }, loc="src/sfbase/viewer_tree.pion@stillfail")
     s.show(fn() { stage() != Hosted }, fn(note) { viewer_note_node(note, src, vw, stage) }, loc="src/sfbase/viewer_tree.pion@stillfail")
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   |> ignore
@@ -2650,7 +2652,7 @@ fn Viewer::said_flying(self : Viewer) -> Unit {
 
 ///|
 /// The file viewer `v` plays as its player has it (Viewer::player_stage's): its name, size, type and facts; a film or
-/// a song; where it is (a draft's none); its 下载 the viewer's.
+/// a song; its 下载 the viewer's.
 fn Viewer::player_file(self : Viewer) -> sf::ViewerFile {
   let v = self
   sf::ViewerFile::{
@@ -2659,7 +2661,7 @@ fn Viewer::player_file(self : Viewer) -> sf::ViewerFile {
     mtime: 0.0,
     mime: v.mime,
     kind: if v.shown_kind() == Some(KAudio) { "audio" } else { "video" },
-    title: if v.file.path.starts_with("draft:") { "" } else { v.file.path },
+    title: "",
     key: "",
     bytes: Option::None,
     read: fn(_, _, done) { done(Err("")) },

@@ -122,6 +122,7 @@ test "overlay scope: unresolved selectors and failed move reads keep the full re
 test "overlay scope: a pin below the window and an archive reproject the whole workspace" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("overlay-window")
   let db = match store::open_account_db(sh.sh, "overlay-window") {
     sql::SqlResult::Ok(h) => h.db
     _ => panic("open")
@@ -146,7 +147,7 @@ test "overlay scope: a pin below the window and an archive reproject the whole w
   let pin = overlay_test_take(core, core.drain_frame())
   tch_must(pin.all_dirty && !pin.chat_all && pin.threads.contains(chat_thread_key(DL_ST, 101)), "row id differs from session")
   tch_must(visible(21), "pin enters window")
-  let _ = wr_same(core, 23, ",\"groupBy\":\"project\"", "collapsed project")
+  let _ = wr_same(core, 23, ",\"groupBy\":\"arc\"", "collapsed project")
   let _ = ch_call(core, 30, "chat.archive", p + "\"archived\":true}")
   let _ = rt.run_ready()
   let archived = overlay_test_take(core, core.drain_frame())

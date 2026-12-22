@@ -25,7 +25,7 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 
 - **`mesh.wake`** (`always` sampled on every suspect wake):
   - `stillfail.away_ms`, `stillfail.network`, `stillfail.retry`, `stillfail.reconnect_relays`
-  - `stillfail.links_open`, `stillfail.links_main`, `stillfail.links_raced`, `stillfail.pinned_endpoints`
+  - `stillfail.links_open`, `stillfail.links_main`, `stillfail.links_raced`, `stillfail.links_restarted`, `stillfail.pinned_endpoints`
   - `stillfail.dead_relays_cleared`, `stillfail.stuck_preserved`, `stillfail.hot_relays`
 - **`mesh.race`** (enriched):
   - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.via`
@@ -44,7 +44,7 @@ Real mobile flash I/O stalls on fragmented large SQLite files, Hermes GC pauses,
 
 - **`station.back`** (enriched):
   - Existing: `stillfail.back.away_ms`, `network`, `stream_open`, `opened_ms`, `resumed`, `heard_ms`, `event_ms`, `end` (`event|quiet|again`)
-  - Added: `stillfail.back.requests`, `stillfail.back.bytes` (HTTP fanout during wake window), `stillfail.back.path`, `stillfail.back.via`
+  - Added: `stillfail.back.requests`, `stillfail.back.bytes` (HTTP fanout during wake window), `stillfail.back.path`, `stillfail.back.via`, `stillfail.back.end_state`
 - **`app.fresh` / `station.fresh`** (1:1 TS `station/fresh.ts` + Pion `cc_station_fresh.pion`, verified by `shared/fixtures/fresh-cases.json`):
   - End-to-end monotonic-clock freshness spans from visible/wake/drop/retry until active workspace stations are `online` and `catching == null` (or `held` / `left` / `timeout` at 120 s), with `online_ms`, `tallied_ms`, `fresh_ms`, `stale_ms`, `tries`, `backoff_ms`, `seldom`, `presumed_off`, and dual-check `frozen` (wall-vs-monotonic drift > 5 s or unhidden sleep wake).
 - **`station.first_round`** (1:1 TS `station/first-round.ts` + Pion `station_first_round.pion`): what a station's first round of sync cost, from its stream opening after the device was away (`stillfail.resumed`) until `catching == null` (`stillfail.cut` where a new round or a lost link ended it first). It gives `stillfail.round.{requests,bytes,sent_bytes,unchanged,events_bytes}` and, for each kind answered (`overview`, `marks`, `shared` with `/changed/shared`, `jobs`, `sessions` and `threads` with their `/changed/*`, `changed`, `batch`, `other`), `stillfail.round.<kind>.{requests,bytes,sent_bytes,unchanged}` (`unchanged`: 304). `bytes` are those `http.response.body.size` counts, `sent_bytes` those of `http.request.body.size`. The cloud sums whole rounds' totals as `round_*` client metrics, and cut rounds apart (`round_cut`, `round_cut_bytes`).
@@ -79,3 +79,34 @@ Real cellular RRC tail energy, OS wakelocks, SoC thermal throttling (mW/mA), and
    - Filter `span.name = "station.back"` grouped by `service.version`: track p50/p95 of `stillfail.back.requests`, `stillfail.back.bytes`, `stillfail.back.opened_ms`, and `stillfail.back.event_ms`.
 4. **Dragging smoothness, unbiased**:
    - Filter `span.name = "ui.hang_summary"` + `stillfail.sampled = true`, grouped by `service.version`, `stillfail.display_hz` and `stillfail.core_kind`: the share of drag frames over 8 ms, `sum(moved_over_8 + moved_laid_over_8) / sum(moved_frames + moved_laid_frames)`, and the share of sampled windows whose own such share is `>= 1%` (`0.01`).
+
+## Push delivery and background prefetch telemetry
+
+Push delivery spans cover the full path from station notice generation to cloud fanout, OS push arrival, and background prefetch (`notice.bring`), using only non-PII counts, booleans, enums, and latencies:
+
+- `cloud.push.notify` (emitted by `stillfail-cloud` on `POST /v1/stations/notify` when `notices > 0` or `dismiss > 0`; status ERROR only when `failed > 0 && sent == 0`; sampled 100% on `failed`, `presence_timeout`, or `slow` >= 1000 ms, and 10% on healthy fast requests, tagged with `stillfail.sampled_reason`):
+  - `stillfail.sample_rate` is 1 for failures, presence timeouts and slow calls, and 0.1 for healthy samples. Weight each span by `1 / stillfail.sample_rate` in counts, both sides of failure rates, and latency percentiles. Unweighted queries overrepresent failures and slow calls.
+  - Stage timings: `stillfail.push.station_lag_ms` (`max(0, now - min(n.at))`), `stillfail.push.targets_ms`, `stillfail.push.presence_ms`, `stillfail.push.presence_timed_out`, `stillfail.push.deliver_ms`.
+  - Counts: `stillfail.push.notices`, `stillfail.push.dismiss`, `stillfail.push.skipped_muted`, `stillfail.push.skipped_resting`, `stillfail.push.skipped_quieted`, `stillfail.push.sent`, `stillfail.push.failed`, `stillfail.push.gone`, plus per-provider `apns_sent` / `apns_failed`, `fcm_sent` / `fcm_failed`, `web_sent` / `web_failed`.
+- `push.received` (emitted by `ClientCore` in `notice.pushed` when `provider` is passed; iOS `apns` reports it from `stillfail_host_pushed_apple.m` with `observed=true`, immediately recording `core_acquire_ms` and recording `at`/`delivery_ms` when invoked via `mb_core_pushed_info`):
+  - `stillfail.push.provider` (`"fcm"` / `"apns"`), `stillfail.push.kind`, `stillfail.push.show`, `stillfail.push.reason` (`"shown" | "os_delivered" | "notify_off" | "resting" | "visible" | "kind_off" | "workspace_muted"`), `stillfail.push.delivery_ms` (`0..86400000` ms) or `stillfail.push.clock_skew_ms` (`< 0`), and `stillfail.push.core_acquire_ms`.
+- `push.bring` (emitted by `ClientCore` in `notice.bring` on completion, timeout, cancellation, auth boundary, or skip):
+  - `stillfail.push.provider`, `stillfail.push.outcome` (`"ok" | "timeout" | "cancelled" | "stale" | "skipped"`), `stillfail.push.bring_ms`, and `stillfail.push.core_acquire_ms`.
+
+Post-release Cloud Trace queries:
+- Cloud fanout latency & failure breakdown: filter `span.name = "cloud.push.notify"`, chart p50/p95 of `stillfail.push.station_lag_ms`, `stillfail.push.presence_ms`, `stillfail.push.deliver_ms`, and sum `stillfail.push.apns_failed` / `stillfail.push.fcm_failed` / `stillfail.push.presence_timed_out`.
+- End-to-end OS push delivery latency & suppression mix: filter `span.name = "push.received"`, group by `stillfail.push.provider` and `stillfail.push.reason`, chart p50/p95 of `stillfail.push.delivery_ms` and `stillfail.push.core_acquire_ms`.
+- Background prefetch reliability: filter `span.name = "push.bring"`, group by `stillfail.push.provider` and `stillfail.push.outcome`, track timeout/cancel rates and p50/p95 of `stillfail.push.bring_ms`.
+
+## Classic mode adoption telemetry
+
+Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not forwarding), `stillfail-cloud`'s `reportClassicAdoption` scheduled task aggregates Classic mode enablement across `Directory` `users` and emits non-PII counts only (no account IDs, emails, or chat content; nothing exposed in the Admin Console):
+
+- Cloud Logging (`service.name = "stillfail-cloud"`, `log.target = "classic"`, body `"classic adoption"`, severity `INFO`):
+  - `log.origin` (`PUBLIC_ORIGIN` host; separates `app.still.fail` and `app.monoid.build` while both run independently — once `CLOUD_MOVED == 'on'` sets `FORWARD_TO` on `app.still.fail`, its cron exits early and `app.monoid.build` reports combined totals under `app.monoid.build`)
+  - `log.users_total`, `log.users_enabled`, `log.users_active_7d`, `log.users_enabled_active_7d`
+  - `log.switch_autoScroll`, `log.switch_composerOpen`, `log.switch_escStop`, `log.switch_instantReply`, `log.switch_stopOnEmpty`, `log.switch_workingStop`
+- Cloud Trace root span (`root:cloud.classic.adoption`):
+  - `stillfail.origin`
+  - `stillfail.classic.users_total`, `stillfail.classic.users_enabled`, `stillfail.classic.users_active_7d`, `stillfail.classic.users_enabled_active_7d`
+  - `stillfail.classic.switch.{autoScroll,composerOpen,escStop,instantReply,stopOnEmpty,workingStop}`

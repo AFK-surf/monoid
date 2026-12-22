@@ -12,7 +12,6 @@ import { EgressLook } from "./api/egress.ts";
 import { jobSeen, screenSeen, seerOf, sessionSeen, threadSeen } from "./api/seen.ts";
 import { Store as StationStore } from "./store/store.ts";
 import { type InWorkspace, sees } from "./store/rows.ts";
-import type { Lang } from "./ops/i18n.ts";
 import { buildLegacyEntryLookups } from "./store/legacy-said-builder.ts";
 import { type StationKey, loadKey } from "./cloud/key.ts";
 import { Cloud as CloudState } from "./cloud/state.ts";
@@ -61,6 +60,41 @@ import { StationParts } from "./parts.ts";
 import { wall } from "./ops/fibers.ts";
 
 
+/// Tells the screens to who follows the station as they change, each workspace its own (`screens`), until the station stops
+/// or the returned function is called. While a first look goes on (`ScreenHub.first`) the changes are told as one after it:
+/// the list is always read as it is told.
+export function tellScreens(events: EventStreams, screens: ScreenHub, store: StationStore): () => void {
+  const over = new AbortController();
+  let waiting = false;
+  const tell = () =>
+    events.screens((lang) => {
+      const { browser, entries } = screens.listedEntries(lang);
+      return (viewer: InWorkspace) => ({
+        ...(browser ? { browser: true } : {}),
+        screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
+      });
+    });
+  const unwatch = screens.onChange(() => {
+    if (waiting || !events.tellsScreens()) return;
+    screens.told();
+    const first = screens.first(over.signal);
+    if (first === null) return tell();
+    waiting = true;
+    void first.then(() => {
+      waiting = false;
+      if (!over.signal.aborted) tell();
+    });
+  });
+  const off = () => {
+    over.abort();
+    unwatch();
+    unstop();
+  };
+  // (the screens let go of as the station stops are not gone: a list without them, kept for who comes back, would say so)
+  const unstop = screens.whenStopping(off);
+  return off;
+}
+
 /// Where the station keeps its data, and the release it runs from.
 /// `beforeStore`: what is done before the store first opens (a lost station's chats taken back: replica/restore.ts,
 /// given by main.ts).
@@ -95,7 +129,7 @@ export class ControlPlane extends Context.Service<ControlPlane, ControlPlaneShap
         );
         // (the platform's, not process.platform: test/platform.test.ts)
         const traceResource: [string, string][] = [["service.version", stationVersion(app) ?? ""], ["os.type", platform.buildOs ?? platform.os], ["host.arch", process.arch], ["process.runtime.name", "nodejs"]];
-        const plane = makeControlPlane({ state, changes, key, up, provider, traceResource });
+        const plane = makeControlPlane({ state, changes, key, up, paused: yield* DarkWake, provider, traceResource });
         // (LIFO: flushes and detaches stationLog before state.close() closes CloudTransport)
         // (handing over, the next process waits on this to take its clients' event streams: HANDOVER_FLUSH_MS)
         yield* Effect.addFinalizer(() => Effect.promise(() => stationLog.flushAndDetach(plane, plane.handedOver() ? HANDOVER_FLUSH_MS : undefined)));
@@ -115,6 +149,11 @@ export class Key extends Context.Service<Key, StationKey>()("stillfail/Key") {
   );
 }
 
+/// macOS may wake the CPU for maintenance without waking the user session.
+export class DarkWake extends Context.Service<DarkWake, SubscriptionRef.SubscriptionRef<boolean>>()("stillfail/DarkWake") {
+  static readonly layer = Layer.effect(DarkWake, SubscriptionRef.make(false));
+}
+
 /// Whether the station answers now: its parts started, not stopping or handing over.
 export class Up extends Context.Service<Up, SubscriptionRef.SubscriptionRef<boolean>>()("stillfail/Up") {
   static readonly layer = Layer.effect(Up, SubscriptionRef.make(false));
@@ -129,16 +168,8 @@ export class Readers extends Context.Service<Readers, ReaderPool>()("stillfail/R
       const store = yield* Store;
       const previous = yield* Previous;
       yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const builder = buildLegacyEntryLookups(store, previous.exited);
-          const wait = () => builder.waitForDecisionSessions();
-          store.waitForDecisionSessions = wait;
-          return { builder, wait };
-        }),
-        ({ builder, wait }) => Effect.promise(async () => {
-          if (store.waitForDecisionSessions === wait) store.waitForDecisionSessions = null;
-          await builder.close();
-        }),
+        Effect.sync(() => buildLegacyEntryLookups(store, previous.exited)),
+        (builder) => Effect.promise(() => builder.close()),
       );
       return yield* Effect.acquireRelease(Effect.sync(() => {
         // The usage checker (`startUsageIndex`, reader `--builder usage-check`) only says whether the statistics are
@@ -281,14 +312,6 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       const config = yield* StationConfig;
       const known = yield* Effect.acquireRelease(Effect.sync(() => new KnownNames(data, () => config.raw())), (known) => Effect.sync(() => known.close()));
       let events!: EventStreams;
-      const emitScreens = (langs?: Iterable<Lang>) =>
-        events.screens((lang) => {
-          const { browser, entries } = screens.listedEntries(lang);
-          return (viewer: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
-          });
-        }, langs);
       events = new EventStreams({
         readers,
         said: (thread, entries, lang) => spokenIn(lang, () => entryViews(apiOf(view, config.raw(), known), thread, entries)),
@@ -309,19 +332,19 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
         seer: (of) => seerOf(store, of),
         handover: { file: eventsHandoverFile(data), previous },
         workspaces: () => cloud.state.memberships().map((m) => ({ workspace: m.workspace, home: m.home })),
-        refreshScreens: (langs) => emitScreens(langs),
+        resumed: () => screens.told(),
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.
-      admin.attachWorkloadStore(store.db, () => events.workloadChanged());
+      admin.attachWorkloadStore(store.db, () => events.workloadChanged(), { deferFlush: true });
       yield* Effect.addFinalizer(() => Effect.promise(async () => {
-        await admin.flushWorkload();
+        await admin.flushWorkloadOnShutdown();
         admin.attachWorkloadStore(null);
         await events.handOver();
       }));
       // The screens as they change, and who is on them (`screens`).
       yield* Effect.acquireRelease(
-        Effect.sync(() => screens.onChange(() => emitScreens())),
+        Effect.sync(() => tellScreens(events, screens, store)),
         (off) => Effect.sync(off),
       );
       return events;

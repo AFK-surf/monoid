@@ -1,5 +1,5 @@
-// The top of a workspace's Arc sidebar (`groupBy: "arc"`, the experimental `arcSidebar`), 1:1 with
-// `client/core-ts/src/views/arc-top.ts`: its pinned chats and its folders in one order put by hand, kept in the
+// The top of a workspace's Arc sidebar (`groupBy: "arc"`), 1:1 with
+// `client/core-ts/src/views/arc-top.ts`: its unclassified pins and its folders in one order put by hand, kept in the
 // account's own database (its `choice:arcTopOrder` pref, as the folders' order is) as `["pin:<station>/<id>",
 // "project:<name>", ...]`. A chat pinned goes first (`chat.pin`), one unpinned leaves it; `project.reorder` with `top`
 // moves one among the others; a folder renamed, merged or let go of takes its place along. What the list shows
@@ -153,7 +153,7 @@ pub fn arc_groups(pins : Array[base_codec::Json], groups : Array[base_codec::Jso
   }
   let pin_n = made.length()
   for g in groups {
-    if j_str(g, "kind") == "project" {
+    if j_str(g, "kind") == "project" || j_str(g,"kind") == "folder" {
       made.push(g)
       by_key.set(j_str(g, "key"), made.length() - 1)
     }
@@ -174,7 +174,7 @@ pub fn arc_groups(pins : Array[base_codec::Json], groups : Array[base_codec::Jso
   for g in named { out.push(g) }
   for i in 0..<pin_n { if !placed[i] { out.push(made[i]) } }
   for i in pin_n..<made.length() { if !placed[i] { out.push(made[i]) } }
-  for g in groups { if j_str(g, "kind") != "project" { out.push(g) } }
+  for g in groups { if j_str(g, "kind") != "project" && j_str(g,"kind") != "folder" { out.push(g) } }
   out
 }
 
@@ -187,11 +187,12 @@ pub fn arc_group_order(by_name : Array[String], top : Array[String]) -> Array[St
   out
 }
 
-/// `rows` with the pinned taken out (an Arc sidebar's: each a group of its own, `withoutPinned`), and `totals` with
+/// `rows` with unclassified pins taken out (an Arc sidebar's: each a group of its own, `withoutPinned`), and `totals` with
 /// each of `pins` taken out of its group (`takeRowFromGroupTotals`: its latest activity left).
 fn arc_without_pinned(rows : Array[DayRow], totals : Map[String, GroupCounts], pins : Array[base_codec::Json]) -> Array[DayRow] {
   for row in pins {
-    match totals.get(group_key_of_row(row)) {
+    if group_key_of_row(row) != "unclassified" { continue }
+    match totals.get("unclassified") {
       Some(g) => {
         let (running, alert, asks, unread) = row_group_flags(row, None, None)
         let less = fn(n : Int, by : Bool) -> Int { if by && n > 0 { n - 1 } else { n } }
@@ -206,7 +207,7 @@ fn arc_without_pinned(rows : Array[DayRow], totals : Map[String, GroupCounts], p
     }
   }
   let out : Array[DayRow] = []
-  for r in rows { if !j_bool(r.row, "pinned") { out.push(r) } }
+  for r in rows { if !j_bool(r.row, "pinned") || group_key_of_row(r.row) != "unclassified" { out.push(r) } }
   out
 }
 
@@ -217,6 +218,7 @@ fn arc_read(pg : GroupPaging, pins : Option[Array[base_codec::Json]], window : I
   pg.extra = Map::new()
   for row in rows {
     let k = group_key_of_row(row)
+    if k != "unclassified" { continue }
     pg.extra.set(k, pg.extra.get(k).unwrap_or(0) + 1)
   }
   window
@@ -283,7 +285,7 @@ pub fn arc_paged(groups : Array[base_codec::Json], first : Int, more : Int) -> (
   (out, past)
 }
 
-/// An Arc list's rows as its groups are made of them: its pinned out of their folders, counted there no more
+/// An Arc list's rows as its groups are made of them: its top pins out of unclassified, counted there no more
 /// (`arc_without_pinned`), each folder's rows as many as it shows of its own again.
 fn arc_shown(rows : Array[DayRow], totals : Map[String, GroupCounts], paging : Option[GroupPaging], pins : Option[Array[base_codec::Json]]) -> Array[DayRow] {
   match paging { Some(pg) => pg.extra = Map::new(); None => () }
@@ -297,7 +299,6 @@ pub fn project_keys_by_name(names : Array[String]) -> Array[String] {
   group_order_of(keys)
 }
 
-/// What an Arc list's pinned named past its window read apart says of its list (`ChatFilter.apart`'s `filterKey`).
 fn arc_apart_sig(apart : (Array[String], Array[String])) -> String {
   if apart.0.length() == 0 && apart.1.length() == 0 { return "" }
   "\u{2}" + apart.0.join("\u{3}") + "\u{2}" + apart.1.join("\u{3}")
@@ -306,21 +307,53 @@ fn arc_apart_sig(apart : (Array[String], Array[String])) -> String {
 /// The Arc list's pinned named past its window (`apart`: `station\u{1}thread`, `station\u{1}session` keys) read apart
 /// as those overlaid here are (`#window`): kept from its window's read, read by their keys.
 fn arc_apart_in(apart : (Array[String], Array[String]), stations : Array[String], threads : Array[String], sessions : Array[String], changed : Array[String]) -> Unit {
-  for k in apart.0 { if arc_apart_here(k, stations) && !threads.contains(k) { threads.push(k) } }
+  if apart.0.length() == 0 && apart.1.length() == 0 { return }
+  let here = arc_key_set(stations)
+  let seen_threads = arc_key_set(threads)
+  let seen_sessions = arc_key_set(sessions)
+  let seen_changed = arc_key_set(changed)
+  for k in apart.0 {
+    if arc_apart_here(k, here) && !seen_threads.contains(k) { threads.push(k); seen_threads.set(k, true) }
+  }
   for k in apart.1 {
-    if !arc_apart_here(k, stations) { continue }
-    if !sessions.contains(k) { sessions.push(k) }
-    if !changed.contains(k) { changed.push(k) }
+    if !arc_apart_here(k, here) { continue }
+    if !seen_sessions.contains(k) { sessions.push(k); seen_sessions.set(k, true) }
+    if !seen_changed.contains(k) { changed.push(k); seen_changed.set(k, true) }
   }
 }
 
-fn arc_apart_here(key : String, stations : Array[String]) -> Bool {
-  for st in stations { if key.starts_with(st + "\u{1}") { return true } }
-  false
+fn arc_apart_here(key : String, stations : Map[String, Bool]) -> Bool {
+  let at = key.index_of("\u{1}")
+  at >= 0 && stations.contains(key.slice(0, at))
+}
+
+fn arc_key_set(keys : Array[String]) -> Map[String, Bool] {
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys { seen.set(k, true) }
+  seen
+}
+
+fn arc_apart_sets(apart : (Array[String], Array[String])) -> (Map[String, Bool], Map[String, Bool]) {
+  (arc_key_set(apart.0), arc_key_set(apart.1))
+}
+
+/// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).
+fn arc_extra_in(threads : Map[String, Bool], sessions : Map[String, Bool], station : String, id : String, thread : Option[Int]) -> Bool {
+  if thread is Some(t) && threads.contains(station + "\u{1}" + t.to_string()) { return true }
+  sessions.contains(station + "\u{1}" + id)
 }
 
 /// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).
 fn arc_extra_of(apart : (Array[String], Array[String]), station : String, id : String, thread : Option[Int]) -> Bool {
   match thread { Some(t) => if apart.0.contains(station + "\u{1}" + t.to_string()) { return true }; None => () }
   apart.1.contains(station + "\u{1}" + id)
+}
+
+/// Whether a window read with `q`'s keys apart read those of the Arc list's `arc` alone (`arc_apart_in`'s over
+/// `stations`), as a window grown of it reads them.
+fn arc_apart_holds(arc : (Array[String], Array[String]), stations : Array[String], q : store::ChatWindowQuery) -> Bool {
+  let threads : Array[String] = []
+  let sessions : Array[String] = []
+  arc_apart_in(arc, stations, threads, sessions, [])
+  same_list_args(threads, q.apart_threads) && same_list_args(sessions, q.apart_sessions)
 }

@@ -323,80 +323,65 @@ fn ClientCore::chat_place_workspace(self : ClientCore, station : String) -> Stri
   if ws.length() > 0 { ws } else { self.workspace }
 }
 
-fn ClientCore::cache_chat_place_lru(
-  self : ClientCore,
-  pk : String,
-  entry : Option[(Int, Option[Double])],
-) -> Unit {
-  self.chat_places.set(pk, entry)
+struct ChatPlaces {
+  seen : Map[String, Bool]
+  order : Array[String]
+}
+
+fn ClientCore::note_chat_place(self : ClientCore, pk : String) -> Unit {
+  self.chat_places.seen.set(pk, true)
   let next : Array[String] = []
-  for i in 0..<self.chat_place_order.length() {
-    if self.chat_place_order[i] != pk {
-      next.push(self.chat_place_order[i])
+  for i in 0..<self.chat_places.order.length() {
+    if self.chat_places.order[i] != pk {
+      next.push(self.chat_places.order[i])
     }
   }
   next.push(pk)
-  self.chat_place_order.clear()
+  self.chat_places.order.clear()
   for i in 0..<next.length() {
-    self.chat_place_order.push(next[i])
+    self.chat_places.order.push(next[i])
   }
-  while self.chat_place_order.length() > 256 {
-    let oldest = self.chat_place_order[0]
+  while self.chat_places.order.length() > 256 {
+    let oldest = self.chat_places.order[0]
     let trimmed : Array[String] = []
-    for i in 1..<self.chat_place_order.length() {
-      trimmed.push(self.chat_place_order[i])
+    for i in 1..<self.chat_places.order.length() {
+      trimmed.push(self.chat_places.order[i])
     }
-    self.chat_place_order.clear()
+    self.chat_places.order.clear()
     for i in 0..<trimmed.length() {
-      self.chat_place_order.push(trimmed[i])
+      self.chat_places.order.push(trimmed[i])
     }
-    self.chat_places.remove(oldest)
+    self.chat_places.seen.remove(oldest)
   }
 }
 
-/// Look up scroll position `(at, atOffset)` for `(station, thread)` (`topics.ts:712-721`, `data.ts:1776`):
-/// hits bounded 256-entry in-memory LRU first (caching `None` misses too so repeated reads avoid SQL),
-/// lazily hydrating from SQLite `workspace_pref(ws, "place:<st>/<th>")` across restarts.
-pub fn ClientCore::chat_place_for(
-  self : ClientCore,
-  station : String,
-  thread : Option[Int],
-) -> (Option[Int], Option[Double]) {
-  match thread {
-    None => (None, None)
-    Some(th) => {
-      let pk = station + "\u{01}" + th.to_string()
-      match self.chat_places.get(pk) {
-        Some(Some((seq, off))) => (Some(seq), off)
-        Some(None) => (None, None)
-        None => {
-          let ws = self.chat_place_workspace(station)
-          let loaded : Option[(Int, Option[Double])] = match store::get_workspace_pref(self.db, ws, chat_place_pref_key(station, th)) {
-            sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(j) => match proto_int(j, "at") {
-                Some(seq) => {
-                  let off_opt : Option[Double] = match base_codec::json_get(j, "offset") {
-                    Some(base_codec::Json::Num(n, _)) => Some(n)
-                    _ => None
-                  }
-                  Some((seq, off_opt))
-                }
-                None => None
-              }
-              base_codec::JsonParseResult::Err(_) => None
-            }
-            _ => None
-          }
-          self.cache_chat_place_lru(pk, loaded)
-          self.move_former_chat_place(station, ws, th, pk)
-          match loaded {
-            Some((seq, off)) => (Some(seq), off)
-            None => (None, None)
-          }
-        }
-      }
+fn parse_chat_place(raw : String) -> Option[(Int, Option[Double])] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match proto_int(j, "at") {
+      Some(seq) => Some((seq, match base_codec::json_get(j, "offset") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }))
+      None => None
     }
+    _ => None
   }
+}
+
+pub fn ClientCore::chat_place_for(self : ClientCore, station : String, thread : Option[Int]) -> (Option[Int], Option[Double]) {
+  let th = match thread { Some(t) => t; None => return (None, None) }
+  let ws = self.chat_place_workspace(station)
+  let key = chat_place_pref_key(station, th)
+  let loaded = match store::get_workspace_pref(self.db, ws, key) {
+    sql::SqlResult::Ok(Some(raw)) => parse_chat_place(raw)
+    _ => None
+  }
+  let pk = station + "\u{01}" + th.to_string()
+  if !self.chat_places.seen.contains(pk) {
+    self.note_chat_place(pk)
+    self.move_former_chat_place(station, ws, th, pk)
+  }
+  match loaded { Some((seq, off)) => (Some(seq), off); None => (None, None) }
 }
 
 fn chat_place_equal(
@@ -442,15 +427,13 @@ fn ClientCore::set_chat_place_mem(
   }
   let ws = self.chat_place_workspace(station)
   let dk = chat_place_pref_key(station, thread)
-  match seq_opt {
+  let result = match seq_opt {
     None => {
-      self.cache_chat_place_lru(pk, None)
-      let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
         store::delete_workspace_pref_in_burst(b, ws, dk)
       })
     }
     Some(seq) => {
-      self.cache_chat_place_lru(pk, Some((seq, eff_off)))
       let off_j = match eff_off {
         Some(off) => base_codec::json_num(off)
         None => base_codec::json_null()
@@ -461,11 +444,12 @@ fn ClientCore::set_chat_place_mem(
       ]
       let raw = base_codec::json_stringify(base_codec::json_obj(fields))
       // (a place in a chat only: committed with the account's deferred transaction, never a commit of its own)
-      let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
         store::put_workspace_pref_in_burst(b, ws, dk, raw)
       })
     }
   }
+  if result is sql::SqlResult::Ok(_) { self.note_chat_place(pk) }
 }
 
 /// Configure the cloud origin used by `auth.begin` (e.g. `"https://app.still.fail"`).
@@ -520,54 +504,26 @@ fn ClientCore::jobs_for_station(
   let out : Array[base_codec::Json] = []
   for i in 0..<open_list.length() {
     let j = open_list[i]
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(j.id)),
-      ("station", base_codec::json_str(station)),
-      ("state", base_codec::json_str(if j.open { "running" } else { "exited" })),
-      ("startedAt", base_codec::json_int64(0.to_int64())),
-    ]
-    match j.session {
-      Some(s) => if s.length() > 0 { fields.push(("session", base_codec::json_str(s))) }
-      None => ()
+    match ev.cached_job_json(j.id) {
+      Some(cached) => out.push(cached)
+      None => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(j.id)),
+          ("station", base_codec::json_str(station)),
+          ("state", base_codec::json_str(if j.open { "running" } else { "exited" })),
+          ("startedAt", base_codec::json_int64(0.to_int64())),
+        ]
+        match j.session {
+          Some(s) => if s.length() > 0 { fields.push(("session", base_codec::json_str(s))) }
+          None => ()
+        }
+        match j.chat {
+          Some(c) => fields.push(("chat", base_codec::json_str(c)))
+          None => ()
+        }
+        out.push(base_codec::json_obj(fields))
+      }
     }
-    match j.chat {
-      Some(c) => fields.push(("chat", base_codec::json_str(c)))
-      None => ()
-    }
-    out.push(base_codec::json_obj(fields))
   }
   (out, false)
-}
-
-fn ClientCore::open_jobs_json_list_for_scope(self : ClientCore, ws_scope : String) -> Array[base_codec::Json] {
-  if ws_scope.length() > 0 && !self.can_read_workspace(ws_scope) {
-    return []
-  }
-  let out : Array[base_codec::Json] = []
-  let collect_station = fn(st : String, st_ws : String) -> Unit {
-    if ws_scope.length() > 0 && st_ws != ws_scope {
-      return
-    }
-    if !self.can_read_station_key(st, "jobs:" + st) {
-      return
-    }
-    let (items, _) = self.jobs_for_station(st)
-    for i in 0..<items.length() {
-      out.push(items[i])
-    }
-  }
-  collect_station(self.station, self.events.workspace)
-  let eks = self.extra_events.keys()
-  for i in 0..<eks.length() {
-    let st = eks[i]
-    match self.extra_events.get(st) {
-      Some(ev) => collect_station(st, ev.workspace)
-      None => ()
-    }
-  }
-  out
-}
-
-fn ClientCore::open_jobs_json_list(self : ClientCore) -> Array[base_codec::Json] {
-  self.open_jobs_json_list_for_scope(self.workspace)
 }

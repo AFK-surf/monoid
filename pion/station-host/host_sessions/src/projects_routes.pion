@@ -23,9 +23,9 @@ fn pending_rename_op_ids(db : sql_db::Db, ws : String) -> Result[Array[String],s
   Ok(out)
 }
 
-fn tell_projects(events : MemberEvents, ws : String) -> Unit {
-  if ws == "" { events.tell("projects",base_codec::json_obj([]),base_codec::json_obj([]),Some("projects")) }
-  else { let d = base_codec::json_obj([("workspace",base_codec::json_str(ws))]); events.tell("projects",d,d,Some("projects\u{0}" + ws)) }
+fn tell_projects(events : Option[MemberEvents], ws : String, later~ : Option[EventsLater] = None) -> Unit {
+  if ws == "" { events_tell(events,later,"projects",base_codec::json_obj([]),base_codec::json_obj([]),Some("projects")) }
+  else { let d = base_codec::json_obj([("workspace",base_codec::json_str(ws))]); events_tell(events,later,"projects",d,d,Some("projects\u{0}" + ws)) }
 }
 
 // A JSON object body (`parseBody`), or the answer refusing it.
@@ -85,7 +85,7 @@ fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : St
     let keep = match pending_rename_op_ids(db,ws) { Ok(k) => k; Err(e) => return Some(said(500,e.message)) }
     return Some(match update_project_info(home,name,note,refs,!create_only && prop(b,"delete") is Bool(true),now.to_double(),Some(keep),create_only=create_only,icon=icon) {
       Ok((doc,_)) => {
-        tell_projects(events,ws)
+        tell_projects(Some(events),ws)
         if create_only {
           // (made: when it was written, what a later `DELETE … ifUpdatedAt` lets go of it only as)
           let fs : Array[(String,base_codec::Json)] = [("ok",base_codec::json_bool(true)),("created",base_codec::json_bool(true))]
@@ -152,7 +152,7 @@ fn delete_project_route(db : sql_db::Db, events : MemberEvents, home : String, w
     Some(fn() -> Result[Bool,String] { match has_local_project(db,ws,name,home_of) { Ok(used) => Ok(!used); Err(e) => Err(e.message) } })
   } else { None }
   match update_project_info(home,name,None,None,true,now.to_double(),Some(keep),if_updated_at=as_of,check_before_delete=check) {
-    Ok((doc,_)) => { tell_projects(events,ws); projects_answer(public_projects(doc)) }
+    Ok((doc,_)) => { tell_projects(Some(events),ws); projects_answer(public_projects(doc)) }
     Err(e) if e == PROJECT_NOT_EMPTY => reply(409,js_stringify(base_codec::json_obj([("error",base_codec::json_str("project " + name + " still has chats")),("code",base_codec::json_str("project_not_empty")),("notEmpty",base_codec::json_bool(true))])))
     Err(e) if e == PROJECT_MODIFIED => reply(409,js_stringify(base_codec::json_obj([("error",base_codec::json_str("project " + name + " was modified")),("code",base_codec::json_str("project_modified")),("modified",base_codec::json_bool(true))])))
     Err(e) => {
@@ -201,10 +201,10 @@ fn classify_thread(db : sql_db::Db, events : MemberEvents, home : String, ws : S
     let tags_text = fn(xs : Array[String]) -> Option[String] { if xs.length() == 0 { None } else { Some(base_codec::json_stringify(strs(xs))) } }
     let changed = next_project != cur_project || !cur_locked || tags_text(next_tags) != tags_text(cur_tags)
     if changed {
-      let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1, tags = ?2 WHERE id = ?3",[
+      let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1, tags = ?2 WHERE id = ?3",[
         match next_project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() },
         match tags_text(next_tags) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },tid,
-      ])?
+      ], tid)?
     }
     match t.first("SELECT * FROM threads WHERE id = ?1",[tid])? { Some(r) => Ok((r,changed)); None => Err(reject("unknown thread " + raw_thread)) }
   })
@@ -218,7 +218,7 @@ fn classify_thread(db : sql_db::Db, events : MemberEvents, home : String, ws : S
     Some(Some(p)) if p != "" => {
       let keep = match pending_rename_op_ids(db,ws) { Ok(k) => Some(k); Err(_) => None }
       match ensure_project_registered(home,p,now.to_double(),keep) {
-        Ok((_,true)) => tell_projects(events,ws)
+        Ok((_,true)) => tell_projects(Some(events),ws)
         Ok(_) => ()
         Err(e) => fs.push(("infoError",base_codec::json_str(e)))
       }

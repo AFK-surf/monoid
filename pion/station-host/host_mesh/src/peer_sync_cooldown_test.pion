@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
@@ -31,7 +32,8 @@ test "D280: the background sync methods are the list peer.ts keeps, and nothing 
   }
 }
 
-test "D280: after a sync's dial timed out, other syncs to the station end at once for 30 s, nothing dialed" {
+test "D280: after a sync's dial timed out, other syncs to the station end at once for 30 s, nothing dialed" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("d280-a"); let p = h.plane; let rq = ReplyQueue::new(16)
   let t = sc_time_out(h, rq, 1L, 1000L)
   let dials = pp_count_op(h.front, "connect")
@@ -51,7 +53,8 @@ test "D280: after a sync's dial timed out, other syncs to the station end at onc
   debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "the cooldown let go")
 }
 
-test "D280: requests people wait on still dial while the station cools down; their connection ends the cooldown" {
+test "D280: requests people wait on still dial while the station cools down; their connection ends the cooldown" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("d280-b"); let p = h.plane; let rq = ReplyQueue::new(16)
   let t = sc_time_out(h, rq, 1L, 1000L)
   let dials = pp_count_op(h.front, "connect")
@@ -73,7 +76,8 @@ test "D280: requests people wait on still dial while the station cools down; the
   debug_assert(pp_count_op(h.front, "connect") == dials + 1, "no new dial: the connection is kept")
 }
 
-test "D280: a station connecting to this one ends its cooldown" {
+test "D280: a station connecting to this one ends its cooldown" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("d280-c"); let p = h.plane; let rq = ReplyQueue::new(16)
   let t = sc_time_out(h, rq, 1L, 1000L)
   let dials = pp_count_op(h.front, "connect")
@@ -84,7 +88,8 @@ test "D280: a station connecting to this one ends its cooldown" {
   debug_assert(pp_count_op(h.front, "connect") == dials + 1, "dialed at once")
 }
 
-test "D280: a dial refused or failed, or a request cancelled, sets no cooldown" {
+test "D280: a dial refused or failed, or a request cancelled, sets no cooldown" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("d280-d"); let p = h.plane; let rq = ReplyQueue::new(16)
   sc_ask(p, rq, 1L, "ways.get", 1000L)
   let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "connection refused", ""), 1100L, PP_SECS)
@@ -103,7 +108,8 @@ test "D280: a dial refused or failed, or a request cancelled, sets no cooldown" 
   debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "no cooldown for a cancelled request")
 }
 
-test "D280: a moved chain's or a rig's bootstrap ask is never held by the cooldown" {
+test "D280: a moved chain's or a rig's bootstrap ask is never held by the cooldown" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("d280-e"); let p = h.plane; let rq = ReplyQueue::new(16)
   let t = sc_time_out(h, rq, 1L, 1000L)
   let head = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("lock.get"))])).to_bytes()
@@ -117,7 +123,8 @@ test "D280: a moved chain's or a rig's bootstrap ask is never held by the cooldo
   debug_assert(zz_replied(rq) == "err 3 " + NOT_CONNECTED_ERR, "told it at once")
 }
 
-test "D280: a legacy station's own dial timing out cools it down, its connection ends that" {
+test "D280: a legacy station's own dial timing out cools it down, its connection ends that" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("d280-legacy")
   let p = stream_test_plane(root, PP_PEER, true)
   p.net.endpoint = 1L

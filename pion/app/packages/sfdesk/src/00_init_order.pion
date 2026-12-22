@@ -99,7 +99,7 @@ let att_dismiss_bleed : Double = 1.0
 
 // origin: attention.mbt:748:1:31:31
 fn att_dismiss() -> ui::Style {
-  style_kept("att_dismiss", fn() { ui::css("px=S1_5 radius=Full").then(sf::bleed_y(att_dismiss_bleed)) })
+  style_kept("att_dismiss", fn() { ui::css("px=S1_5").then(ui::style(radius=sf::word_key_radius())).then(sf::bleed_y(att_dismiss_bleed)) })
 }
 
 // origin: attention.mbt:755:1:34:34
@@ -810,6 +810,7 @@ let jobs_own : JobsOwn = JobsOwn::{
   open: signals::signal("", same=fn(a, b) { a == b }),
   picked: signals::signal("", same=fn(a, b) { a == b }),
   output: signals::signal(false, same=fn(a, b) { a == b }),
+  config: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: jobs.mbt:65:1:33:33
@@ -918,7 +919,7 @@ fn job_actions() -> ui::Style {
 
 // origin: jobs.mbt:159:1:36:36
 fn job_action_style() -> ui::Style {
-  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=.Full, hovered=ui::patch(bg=.Hover)) })
+  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=sf::word_key_radius(), hovered=ui::patch(bg=.Hover)) })
 }
 
 // origin: jobs.mbt:171:1:40:40
@@ -1016,16 +1017,25 @@ fn jobs_tab_list_room() -> ui::Style {
 
 // origin: jobs.mbt:284:1:34:34
 fn job_detail_box() -> ui::Style {
-  style_kept("job_detail_box", fn() { ui::style(w=.Full, h=sf::grow, pl=.S3_5, bg=.Card) })
+  css_kept("w=Full h=Full pt=S3_5 px=S4")
 }
 
-// origin: jobs.mbt:302:1:36:36
-fn job_detail_alone() -> ui::Style {
-  css_kept("pt=S2_5 pr=S1_5")
+fn job_detail_top() -> ui::Style {
+  css_kept("w=Full pb=S2_5")
 }
 
-// origin: jobs.mbt:306:1:30:30
-let job_stop_side : Double = 28.0
+fn job_detail_meta() -> ui::Style {
+  style_kept("job_detail_meta", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+/// What it is for, 6 under its name; its pulse 8 under the line over it: as far in as its name.
+fn job_detail_summary_at() -> ui::Style {
+  style_kept("job_detail_summary_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+fn job_detail_pulse_at() -> ui::Style {
+  style_kept("job_detail_pulse_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S2) })
+}
 
 // origin: jobs.mbt:311:1:35:35
 fn job_detail_head() -> ui::Style {
@@ -1033,47 +1043,67 @@ fn job_detail_head() -> ui::Style {
 }
 
 // origin: jobs.mbt:315:1:39:39
-let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:319:1:40:40
-let job_detail_state : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:323:1:35:35
-fn job_detail_grow() -> ui::Style {
-  style_kept("job_detail_grow", fn() { ui::style(w=sf::grow) })
-}
+let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: jobs.mbt:327:1:37:37
 fn job_detail_choice() -> ui::Style {
-  css_kept("row")
+  css_kept("row w=Full pt=S3")
 }
 
 // origin: jobs.mbt:332:1:35:35
 fn job_detail_stop() -> ui::Style {
-  css_kept("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}")
+  style_kept("job_detail_stop", fn() {
+    // (its middle on its name's line, standing as tall as that line in the head: as far over and under it as it is taller)
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), bg=.A(.Danger, .Exact(job_stop_share)), hovered=ui::patch(bg=.A(.Danger, .Exact(job_stop_lit))), pressed=ui::patch(bg=.A(.Danger, .Exact(job_stop_pressed))), radius=sf::icon_key_radius()))
+  })
 }
+
+/// A schedule's keys before its stop (run now, pause or resume): 4 apart, each its stop's size, quiet till the pointer is
+/// on it (the window's faint ground), its mark muted then lit.
+fn job_detail_keys() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+fn job_detail_key() -> ui::Style {
+  style_kept("job_detail_key", fn() {
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), hovered=ui::patch(bg=.A(.Fg, .Exact(0.06))), pressed=ui::patch(bg=.A(.Fg, .Exact(0.10))), radius=sf::icon_key_radius()))
+  })
+}
+
+/// The stop's red ground at rest, under the pointer, pressed; its mark.
+let job_stop_share : Double = 0.08
+
+let job_stop_over : Double = 4.0
+
+let job_stop_lit : Double = 0.14
+
+let job_stop_pressed : Double = 0.2
+
+let job_stop_icon : Double = 14.0
 
 // origin: jobs.mbt:337:1:38:38
 fn job_detail_command() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S1_5")
+  css_kept("mt=S2_5")
 }
 
-// origin: jobs.mbt:341:1:41:41
-let job_command_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, wrap=false, max_lines=1)
+/// A watch's command in its second view, over its output: 10 under the hairline, 10 at its end.
+fn job_detail_config() -> ui::Style {
+  css_kept("mt=S2_5 mr=S2_5")
+}
 
 // origin: jobs.mbt:346:1:38:38
 fn job_detail_notices() -> ui::Style {
-  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2, pr=.S2_5) })
+  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S1_5) })
 }
 
 // origin: jobs.mbt:350:1:35:35
 fn job_detail_last() -> ui::Style {
-  css_kept("w=Full pb=S3")
+  css_kept("w=Full")
 }
 
 // origin: jobs.mbt:355:1:34:34
 fn job_output_box() -> ui::Style {
-  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, mt=.S1, mb=.S2) })
+  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2_5, pb=.S2, pr=.S2_5) })
 }
 
 // origin: jobs.mbt:359:1:40:40
@@ -1216,7 +1246,7 @@ let foot_glyph : Double = 18.0
 
 // origin: lists.mbt:184:1:29:29
 fn foot_band() -> ui::Style {
-  css_kept("row w=Full p=S2 gap=S1_5 align=ACenter")
+  css_kept("row w=Full px=S2 pt=S4 pb=S2 gap=S1_5 align=ACenter")
 }
 
 // origin: lists.mbt:261:1:34:34
@@ -1268,7 +1298,7 @@ fn todo_count() -> ui::Style {
 let todo_count_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
 
 // origin: lists.mbt:340:1:31:31
-let side_new_under : Double = 2.0
+let side_new_under : Double = 6.0
 
 // origin: lists.mbt:343:1:28:28
 let bar_band_in : Double = 6.0
@@ -1280,7 +1310,16 @@ let side_todo_around : Double = 10.0
 let open_jobs_all : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: open_jobs.mbt:17:1:50:50
-let open_jobs_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+let open_jobs_gone : sf::LiveMap[String, Int] = sf::LiveMap::new()
+
+// How many stops of open_jobs_gone's are done (each wakes what lets them go, a stop done after what lists it no longer
+// did never left behind), and how many 运行中 lists are open (what reads every job: none, none lets go of what only it
+// would).
+// monoid-process-global: open_jobs_gone's, which every window's lists share (a stop is the core's, not a window's)
+let open_jobs_settled : signals::Signal[Int] = signals::signal(0)
+
+// monoid-process-global: open_jobs_gone's, which every window's lists share
+let open_jobs_every_open : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: open_jobs.mbt:21:1:52:52
 let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
@@ -1289,7 +1328,7 @@ let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let open_jobs_shown : Int = 3
 
 // origin: open_jobs.mbt:227:1:32:32
-let open_jobs_pop_w : Double = 280.0
+let open_jobs_pop_w : Double = 360.0
 
 // origin: open_jobs.mbt:230:1:35:35
 let open_jobs_pop_most : Double = 420.0
@@ -1311,8 +1350,86 @@ fn open_job_row() -> ui::Style {
 
 // origin: open_jobs.mbt:254:1:38:38
 fn open_job_row_alone() -> ui::Style {
-  css_kept("row w=Full pl=S3 pr=S4 py=S1_25 gap=S2_5 radius=Inner align=AStart")
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 radius=Inner align=AStart")
 }
+
+// The 运行中 list alone (open_jobs_alone_node): one column of marks (a chat head's icon, the foot's icon), 16 wide, each in
+// its middle, 8 before the words; the words of heads and the foot on one line down, a chat's jobs' dots on it too, their
+// ends on another; the states' chips over it out to the panel's own padding, a hairline under them across the panel.
+let open_job_dot_alone : Double = 6.0
+
+fn open_job_mark_alone() -> ui::Style {
+  css_kept("w=S4 align=ACenter justify=JCenter")
+}
+
+fn open_jobs_kinds() -> ui::Style {
+  css_kept("w=Full pb=S1_5")
+}
+
+let open_jobs_head_icon : Double = 14.0
+
+fn open_job_name_alone() -> ui::Style {
+  style_kept("open_job_name_alone", fn() { ui::css("row gap=S1_5 align=ACenter").then(ui::style(w=sf::grow)) })
+}
+
+// A chat's head (open_chat_head_node): its title the ui's size, medium, the ink, the list's anchor over its jobs' names
+// (the ui's, regular); where it runs and what it is doing the meta's, muted (green at work, open_chat_state's ink).
+let open_chat_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, max_lines=1, w=.Cut)
+
+let open_chat_host : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+
+// (a station's name at most so wide on a chat's head, cut there: its title the head's to keep)
+let open_chat_host_most : Double = 120.0
+
+let open_chat_state : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+
+// A chat's head and its jobs' rows in the 运行中 list alone: open_job_row_alone's room. A head's corner concentric with
+// the panel's (a popover's, r_menu as the look has it) its padding in, and as tall as twice that corner at least (a
+// corner is never more than half a box's height): a head first in the list stands in the panel's top corners.
+fn open_chat_row() -> ui::Style {
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 align=AStart")
+}
+
+fn open_chat_head_row() -> ui::Style {
+  style_kept("open_chat_head_row", fn() {
+    let r = open_chat_head_corner()
+    ui::css("row w=Full px=S3 gap=S2 align=ACenter").then(ui::style(radius=.Exact(r)))
+  })
+}
+
+fn open_chat_head_corner() -> Double {
+  sf::small_panel_inner(sf::look_corner(sf::r_menu))
+}
+
+// (how tall a chat's head and a row of one line are: twice the head's corner, as least as a press needs)
+fn open_chat_head_h() -> Double {
+  sf::dmax(2.0 * open_chat_head_corner(), sf::theme().items.least)
+}
+
+// A job's dot under its chat's head: as wide as the dot, at the start of its column, where the head's title starts.
+fn open_job_dot_col() -> ui::Style {
+  css_kept("align=AStart justify=JCenter")
+}
+
+let open_jobs_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_rule_alone() -> ui::Style {
+  css_kept("w=Full px=S3 py=S1_5")
+}
+
+fn open_job_end_alone() -> ui::Style {
+  css_kept("row pl=S3 gap=S2 align=ACenter justify=JEnd")
+}
+
+let open_job_age : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_all_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter radius=Inner")
+}
+
+pub let open_jobs_chevron_in : Double = 3.0
+
+let open_jobs_all_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
 // origin: open_jobs.mbt:262:1:33:33
 fn open_job_mark() -> ui::Style {
@@ -1905,7 +2022,7 @@ let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
 let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: switcher.mbt:68:1:35:35
-let switcher_in : motion::Trans = motion::trans(fade=0.0, scale=0.97, oy=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
+let switcher_in : motion::Trans = motion::trans(fade=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
 
 // origin: switcher.mbt:72:1:35:35
 let switcher_ground_ms : Double = 120.0
@@ -1914,7 +2031,7 @@ let switcher_ground_ms : Double = 120.0
 let switcher_top_share : Double = 0.14
 
 // origin: switcher.mbt:188:1:32:32
-let switcher_most_h : Double = 480.0
+let switcher_most_h : Double = 504.0
 
 // origin: switcher.mbt:191:1:36:36
 let switcher_most_share : Double = 0.72
@@ -1932,18 +2049,18 @@ let switcher_w : Double = 560.0
 fn switcher_panel() -> ui::Style {
   style_kept("switcher_panel", fn() { switcher_surface
     .style()
-    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), clip=true)) })
+    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), pt=.S1, pb=.S0, clip=true)) })
 }
 
 // origin: switcher.mbt:213:1:30:30
 let switcher_side : Double = 16.0
 
 // origin: switcher.mbt:217:1:36:36
-let switcher_panel_rest : Double = 76.0
+let switcher_panel_rest : Double = 52.0
 
 // origin: switcher.mbt:222:1:39:39
 fn switcher_search_box() -> ui::Style {
-  css_kept("row w=Full h=S12 px=S3 align=ACenter")
+  css_kept("row w=Full h=S12 pl=S3 pr=S1 gap=S2_5 align=ACenter")
 }
 
 // origin: switcher.mbt:225:1:37:37

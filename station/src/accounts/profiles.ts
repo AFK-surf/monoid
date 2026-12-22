@@ -21,11 +21,11 @@ import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
-import { runtimeLabel } from "../agents/runtime.ts";
+import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
@@ -41,14 +41,18 @@ export type ProfileCheck = {
   /// The plan (lower case) its `models` were read under, where a subscription's allowance or login named one: an
   /// allowance naming another has them read again (accounts/index.ts `tierStale`).
   modelsPlan?: string;
+  /// Display names only. Sessions keep the exact ACP model ID.
+  acpModelNames?: Record<string, string>;
   /// runtime → model → reasoning levels, as the runtime reports them.
   modelEfforts?: Record<string, Record<string, string[]>>;
   /// runtime → model → its own reasoning level, where the runtime says one.
   modelEffortDefaults?: Record<string, Record<string, string>>;
+  modelEffortErrors?: Record<string, string>;
   /// Models with an Ultrafast tier in this account’s Codex app-server catalog.
   codexUltrafastModels?: string[];
-  /// ok: usable; login: needs a subscription sign-in; failed: the key or login was rejected; unknown.
+  /// ok: usable; login: needs a subscription sign-in; failed: see reason; unknown.
   state: string;
+  reason?: string;
   /// A Codex token was refused by the provider; a local login-status check alone cannot clear it.
   codexRevoked?: boolean;
   detail: string;
@@ -58,6 +62,8 @@ export type ProfileCheck = {
   fusion?: DevinFusion;
   /// When a time-limited subscription grant (such as Google AI Ultra's 7-day third-party OAuth) must be signed in again.
   reauthAt?: number;
+  /// Transient signal from `/api/oauth/profile` non-2xx restriction body; consumed and stripped by `Accounts.check`.
+  restricted?: string;
   checkedAt: number;
 };
 
@@ -158,6 +164,8 @@ export type Urls = {
   commandCode?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
+  /// Mistral's API (a Mistral Vibe profile's budget: vibe-quota.ts); `https://api.mistral.ai` when not given.
+  mistralApi?: string;
   /// Google OIDC UserInfo endpoint override for tests (`https://www.googleapis.com/oauth2/v2/userinfo` when not given).
   googleUserinfo?: string;
 };
@@ -198,6 +206,8 @@ function ownAccessKinds(runtime: Runtime): AccessKind[] {
   if (runtime === "devin") return ["subscription", "env"];
   // Kiro: a Kiro account signed in to, or its own variables (KIRO_API_KEY).
   if (runtime === "kiro") return ["subscription", "env"];
+  // Mistral Vibe: a Mistral account signed in to (OIDC), a Mistral API key, or its own variables.
+  if (runtime === "vibe") return ["subscription", "api-provider", "env"];
   return ["subscription", "opencode-go", "api-provider", "env"];
 }
 
@@ -279,7 +289,10 @@ export type CheckOptions = {
 export const claudeAuthStatus = (status: number | null): boolean => status === 401 || status === 403;
 
 /// `checkedAt`: stamped by whoever keeps it, on its clock (Accounts).
-const check = (state: string, detail: string, models: string[] | null): ProfileCheck => ({ state, detail, models, checkedAt: 0 });
+const check = (state: string, detail: string, models: string[] | null, reason = "transient"): ProfileCheck =>
+  ({ state, detail, models, checkedAt: 0, ...(state === "failed" ? { reason } : {}) });
+
+const httpFailure = (status: number) => status === 401 || status === 403 ? "auth" : "transient";
 
 async function get(url: string, headers: Record<string, string>): Promise<Response> {
   return profileFetch(url, { headers, signal: AbortSignal.timeout(15_000) });
@@ -296,11 +309,19 @@ const sorted = (list: string[]) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 :
 
 /// Runs a runtime's own status command, in `env` only; what it said and how it ended.
 /// `lookup`: environment used for shell PATH discovery when `env` overrides `HOME` (default `env`).
-async function statusOf(command: string, args: string[], env: Env, lookup: Env = env): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function statusOf(
+  command: string,
+  args: string[],
+  env: Env,
+  lookup: Env = env,
+  profile?: { id: string; share?: unknown } | string,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  env = await childEgressEnv(env, profile);
   env = await withShellCommand(command, env, lookup);
   const r = await platform.runnableSoon(command, args, env as NodeJS.ProcessEnv);
+  const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
-    execFile(r.file, r.args, { env: env as NodeJS.ProcessEnv, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
+    execFile(cgroup.program, cgroup.args, { env: cgroup.env, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === "ENOENT") return reject(new Error(`${command}: ${error.message}`));
       if (error && error.killed) return reject(new Error(`${command} ${args.join(" ")} timed out`));
       const code = error ? (typeof (error as any).code === "number" ? (error as any).code : null) : 0;
@@ -327,7 +348,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
   if (o.kind === "service") {
     const adapter = o.service !== undefined ? (o.services ?? DEFAULT_SERVICES).get(o.service) : undefined;
-    if (!adapter) return check("failed", t("station.profile.unknownProvider"), null);
+    if (!adapter) return check("failed", t("station.profile.unknownProvider"), null, "config");
     const profile: Profile = o.profile ?? {
       id: "",
       name: o.service ?? "",
@@ -346,40 +367,41 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const usage = await get(`${urls.opencode}/v1/usage`, { authorization: `Bearer ${o.key}` });
     // A sign-in refused is one to sign in again (the account's own key would not be).
     if (o.login === true && (usage.status === 401 || usage.status === 403)) return check("login", t("station.profile.consoleSignedOut"), null);
-    if (!usage.ok) return check("failed", t("station.profile.keyRefused", { provider: "OpenCode Go", status: usage.status }), null);
+    if (!usage.ok) return check("failed", t("station.profile.keyRefused", { provider: "OpenCode Go", status: usage.status }), null, httpFailure(usage.status));
     const response = await get(`${urls.opencode}/v1/models`, { authorization: `Bearer ${o.key}` });
-    if (!response.ok) return check("failed", t("station.profile.modelsUnreadable", { provider: "OpenCode Go", status: response.status }), null);
+    if (o.login === true && httpFailure(response.status) === "auth") return check("login", t("station.profile.consoleSignedOut"), null);
+    if (!response.ok) return check("failed", t("station.profile.modelsUnreadable", { provider: "OpenCode Go", status: response.status }), null, httpFailure(response.status));
     const models = sorted(await modelIds(response));
     return check("ok", t("station.profile.works", { n: models.length }), models);
   }
   if (o.kind === "anthropic-api") {
     const response = await get(`${urls.anthropic}/v1/models?limit=100`, { "x-api-key": o.key, "anthropic-version": "2023-06-01" });
-    if (!response.ok) return check("failed", t("station.profile.keyRefused", { provider: "Anthropic", status: response.status }), null);
+    if (!response.ok) return check("failed", t("station.profile.keyRefused", { provider: "Anthropic", status: response.status }), null, httpFailure(response.status));
     const models = await modelIds(response);
     return check("ok", t("station.profile.works", { n: models.length }), models);
   }
   if (o.kind === "api-provider") {
     const source = o.via.provider === undefined ? undefined : find(o.via.provider);
-    if (!source) return check("failed", t("station.profile.unknownProvider"), null);
+    if (!source) return check("failed", t("station.profile.unknownProvider"), null, "config");
     const at = endpoints(source, o.via.endpoint, o.via.protocol);
-    if (!at) return check("failed", t("station.profile.addressNeeded"), null);
+    if (!at) return check("failed", t("station.profile.addressNeeded"), null, "config");
     // A server the station starts for its sessions, not running now (no address given): nothing is asked of it, which
     // would start it and load its model for a check, and it is fine as it is.
     if (source.served && o.via.endpoint === undefined) return check("ok", t("station.profile.servedCold", { provider: source.name }), null);
     // Signed in to Kimi: a sign-in no longer renewed, or a token refused, is one to sign in again.
     if (o.login === true && o.key === "") return check("login", t("station.profile.kimiSignedOut"), null);
     if (source.id === "google-vertex") {
-      if (vertexAccount(o.key) === null) return check("failed", t("station.profile.vertexKeyInvalid"), null);
+      if (vertexAccount(o.key) === null) return check("failed", t("station.profile.vertexKeyInvalid"), null, "auth");
       return check("unknown", t("station.profile.vertexUnchecked"), null);
     }
     const done = await checkApi(source, at, o.key, lang, urls);
-    return o.login === true && done.state === "failed" ? check("login", t("station.profile.kimiSignedOut"), null) : done;
+    return o.login === true && done.reason === "auth" ? check("login", t("station.profile.kimiSignedOut"), null) : done;
   }
   // Signed in to the Google AI Ultra plan: its harness's own check says (ultra.ts); the plan lists no models, the
   // harness's catalog's are its.
   const ultra = ultraOf(o.runtime, { kind: o.kind, plan: (o.profile?.access as Json)?.plan });
   if (ultra !== undefined) {
-    const output = await statusOf(ultra.command, [...ultra.check.args], ultraEnv(ultra, o.home, o.env));
+    const output = await statusOf(ultra.command, [...ultra.check.args], ultraEnv(ultra, o.home, o.env), undefined, o.profile);
     const said = ultra.check.read(output);
     const text = `${output.stdout}${output.stderr}`.trim();
     // Not renewed, why not untold: what to do either way (check again later, else sign in again), then what it said.
@@ -387,7 +409,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       const head = t("station.profile.ultraRefreshFailed", { runtime: runtimeLabel(o.runtime!) });
       return check("failed", text === "" ? head : `${head}\n${text}`, null);
     }
-    if (said === "too_old") return check("failed", t("station.login.ultraTooOld", { runtime: runtimeLabel(o.runtime!), version: ultra.minVersion }), null);
+    if (said === "too_old") return check("failed", t("station.login.ultraTooOld", { runtime: runtimeLabel(o.runtime!), version: ultra.minVersion }), null, "config");
     if (said === "ok") {
       const acct = await resolveUltraAccount(ultra, o.home, { userinfoUrl: urls.googleUserinfo });
       const detail = [t("station.profile.signedIn"), acct.email ?? ""].filter((s) => s !== "").join(t("station.list.comma"));
@@ -410,7 +432,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       await takeBack(o.home);
       await fileCredentialsSoon(env as Record<string, string>);
     }
-    const output = await statusOf("claude", ["auth", "status"], env);
+    const output = await statusOf("claude", ["auth", "status"], env, env, o.profile);
     // Signed out, it says so and exits 1: its answer is still the JSON on stdout.
     if (output.code !== 0 && !(output.code === 1 && output.stdout.trimStart().startsWith("{"))) throw new Error(`Command failed: claude auth status\n${output.stderr}`);
     const status: Json = JSON.parse(output.stdout);
@@ -479,11 +501,12 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const detail = [t("station.profile.signedIn"), typeof status.email === "string" ? status.email : "", plan ?? ""].filter((s) => s !== "");
     const result = check("ok", detail.join(t("station.list.comma")), models);
     if (plan !== null) result.plan = plan;
+    if (typeof liveProfile?.restricted === "string" && liveProfile.restricted !== "") result.restricted = liveProfile.restricted;
     return result;
   }
   if (o.kind === "subscription" && o.runtime === "codex") {
     if (o.machine) await linkCodexAuthSoon(o.home, o.env);
-    const output = await statusOf("codex", ["login", "status"], { ...o.env, CODEX_HOME: o.home });
+    const output = await statusOf("codex", ["login", "status"], { ...o.env, CODEX_HOME: o.home }, undefined, o.profile);
     const text = `${output.stdout}${output.stderr}`.trim();
     if (text.toLowerCase().includes("not logged in")) return check("login", t("station.profile.signedOut"), null);
     if (output.code !== 0) throw new Error(`Command failed: codex login status\n${text}`);
@@ -494,7 +517,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   }
   if (o.kind === "subscription" && o.runtime === "grok") {
     // `grok models` says whether it is signed in, and the account's models (* the default, - the rest).
-    const output = await statusOf("grok", ["models"], { ...o.env, GROK_HOME: join(o.home, "grok"), GROK_DISABLE_AUTOUPDATER: "1" });
+    const output = await statusOf("grok", ["models"], { ...o.env, GROK_HOME: join(o.home, "grok"), GROK_DISABLE_AUTOUPDATER: "1" }, undefined, o.profile);
     const text = `${output.stdout}${output.stderr}`;
     if (/not authenticated|not logged in|sign in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
     if (output.code !== 0) throw new Error(`Command failed: grok models\n${text.trim()}`);
@@ -509,18 +532,18 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const cursor = urls.cursor ?? CURSOR;
     const me = await cursorMe(cursor, login.apiKey);
     if (me === null) return check("login", t("station.profile.cursorKeyRevoked"), null);
-    const models = await cursorModels(cursor, login.apiKey);
+    const models = await cursorModels(cursor, login.apiKey).catch(() => null);
     return check("ok", [t("station.profile.signedIn"), me.email ?? login.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models);
   }
   if (o.kind === "subscription" && o.runtime === "devin") {
     // `devin auth status` in the profile's data directory says whether it is signed in, and as whom; `devin models list`
     // the account's models, a family at its thinking levels each (agents/devin.ts devinCatalog).
     const env = { ...o.env, XDG_DATA_HOME: devinData(o.home) };
-    const status = await statusOf("devin", ["auth", "status"], env);
+    const status = await statusOf("devin", ["auth", "status"], env, env, o.profile);
     const text = `${status.stdout}${status.stderr}`;
     if (/not logged in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
     if (status.code !== 0) throw new Error(`Command failed: devin auth status\n${text.trim()}`);
-    const listed = await statusOf("devin", ["models", "list", "--format", "json"], env);
+    const listed = await statusOf("devin", ["models", "list", "--format", "json"], env, env, o.profile);
     let catalog: ReturnType<typeof devinCatalog> | null = null;
     try {
       catalog = devinCatalog(JSON.parse(listed.stdout));
@@ -562,7 +585,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   if (o.kind === "subscription" && o.runtime === "kiro") {
     const rawExplicitHome = (o.profile?.env as Record<string, unknown> | undefined)?.HOME;
     const explicitHome = typeof rawExplicitHome === "string" && rawExplicitHome !== "" ? rawExplicitHome : null;
-    const who = await readKiroAccount(o.home, o.env, { explicitHome, os: o.os });
+    const who = await readKiroAccount(o.home, o.env, { explicitHome, os: o.os, profile: o.profile });
     const text = `${who.stdout}${who.stderr}`;
     const parsed = who.parsed;
     if (!parsed.loggedIn) {
@@ -571,7 +594,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     }
     let models: string[] = [];
     try {
-      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], who.env, o.env);
+      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], who.env, o.env, o.profile);
       if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
@@ -580,11 +603,11 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // `fx doctor auth` asks the provider whether the profile's credential works, and says which model it runs.
     const env = fxEnv({ profile: o.profile ?? { id: "", home: o.home, runtime: "fx" }, route: "check", mcpUrl: "" });
     const provider = fxProvider(o.profile ?? { id: "", home: o.home, runtime: "fx" }, env);
-    const output = await statusOf("fx", ["doctor", "auth", "--json"], provider !== null ? { ...env, FX_PROVIDER: provider } : env, o.env);
+    const output = await statusOf("fx", ["doctor", "auth", "--json"], provider !== null ? { ...env, FX_PROVIDER: provider } : env, o.env, o.profile);
     const said = fxDoctor(output.stdout);
     if (said === null) throw new Error(`Command failed: fx doctor auth --json\n${`${output.stdout}${output.stderr}`.trim()}`);
-    if (said.auth === "missing") return check("failed", t("station.profile.fxNoKey", { detail: said.detail }), null);
-    if (!said.ok) return check("failed", t("station.profile.fxKeyRefused", { detail: said.detail }), null);
+    if (said.auth === "missing") return check("failed", t("station.profile.fxNoKey", { detail: said.detail }), null, "auth");
+    if (!said.ok) return check("failed", t("station.profile.fxKeyRefused", { detail: said.detail }), null, "auth");
     return check("ok", t("station.profile.signedIn"), null);
   }
   return check("unknown", t("station.profile.envUnchecked"), null);
@@ -628,10 +651,10 @@ async function kiroCliEnv(home: string, baseEnv: Env, o: { explicitHome?: string
 export async function readKiroAccount(
   home: string,
   baseEnv: Env,
-  o: { command?: string; explicitHome?: string | null; os?: string; method?: KiroMethod } = {},
+  o: { command?: string; explicitHome?: string | null; os?: string; method?: KiroMethod; profile?: { id: string; share?: unknown } } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string; env: Env; parsed: ReturnType<typeof kiroWhoami> }> {
   const env = await kiroCliEnv(home, baseEnv, o);
-  const who = await statusOf(o.command ?? "kiro-cli", ["whoami", "--format", "json"], env, baseEnv);
+  const who = await statusOf(o.command ?? "kiro-cli", ["whoami", "--format", "json"], env, baseEnv, o.profile);
   const parsed = kiroWhoami(who.stdout);
   if (parsed.loggedIn) {
     const method = o.method ?? parsed.method;
@@ -741,15 +764,53 @@ export function claudeProfilePlan(body: Json): { subscription?: string; tier?: s
   return { subscription, tier };
 }
 
-/// Live plan metadata from Anthropic's `/api/oauth/profile` (best-effort; returns null on 401/403 e.g. setup-token or error).
-export async function claudeProfile(urls: Urls, token: string, version: string | null = null): Promise<{ subscription?: string; tier?: string } | null> {
+/// Extracts a provider account-restriction message from a non-2xx `/api/oauth/profile` body (ignoring setup-token
+/// scope errors like `oauth_scope_insufficient` / `scope requirement`). Parses JSON within 4096 chars first so error
+/// payloads longer than 500 chars still extract a clean message before falling back to a 500-char plain-text slice.
+export function claudeProfileRestricted(body: string): string | null {
+  const jsonWindow = body.slice(0, 4096);
+  const rawSample = body.slice(0, 500);
+  const sampleLower = jsonWindow.toLowerCase();
+  if (sampleLower.includes("oauth_scope_insufficient") || sampleLower.includes("scope requirement")) return null;
+  let extracted = "";
+  try {
+    const parsed = JSON.parse(jsonWindow);
+    const err = parsed?.error;
+    const candidates = [
+      typeof err?.message === "string" ? err.message : "",
+      typeof err === "string" ? err : "",
+      typeof parsed?.detail === "string" ? parsed.detail : "",
+      typeof parsed?.message === "string" ? parsed.message : "",
+    ];
+    for (const c of candidates) {
+      if (c.trim() !== "") {
+        extracted = c;
+        break;
+      }
+    }
+  } catch {
+    // plain text body
+  }
+  const target = extracted !== "" ? extracted : rawSample;
+  if (!providerAccountRestricted(target)) return null;
+  const cleaned = target.replace(/^\s*API Error:\s*/i, "").replace(/\s+/g, " ").trim();
+  const capped = [...cleaned].slice(0, 200).join("");
+  return capped !== "" ? capped : null;
+}
+
+/// Live plan metadata from Anthropic's `/api/oauth/profile` (best-effort; returns `{ restricted }` when a non-2xx body
+/// explicitly reports an account restriction, or null on setup-token 403 / other errors).
+export async function claudeProfile(urls: Urls, token: string, version: string | null = null): Promise<{ subscription?: string; tier?: string; restricted?: string } | null> {
   try {
     const response = await get(`${urls.anthropic}/api/oauth/profile`, {
       authorization: `Bearer ${token}`,
       "anthropic-beta": "oauth-2025-04-20",
       ...claudeUserAgent(version),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const restricted = claudeProfileRestricted(await response.text().catch(() => ""));
+      return restricted !== null ? { restricted } : null;
+    }
     return claudeProfilePlan(await response.json());
   } catch {
     return null;
@@ -853,7 +914,7 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
     return check("ok", t("station.profile.decisionOnly", { provider: source.name }), null);
   }
   const base = at.chat ?? at.responses ?? (at.anthropic !== undefined ? `${at.anthropic}/v1` : undefined);
-  if (base === undefined) return check("failed", t("station.profile.addressNeeded"), null);
+  if (base === undefined) return check("failed", t("station.profile.addressNeeded"), null, "config");
   const anthropicOnly = at.chat === undefined && at.responses === undefined;
   const headers: Record<string, string> = {};
   if (key !== "") headers.authorization = `Bearer ${key}`;
@@ -877,18 +938,18 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     });
-    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
+    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null, "auth");
     if (probe.status >= 500) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
   // OpenRouter lists its models to anyone too: its key is read at `/key` (401 "User not found" for one revoked), or a
   // dead key passed every check and the pool sent chats to it again and again (checked 2026-12-02).
   if (source.id === "openrouter") {
     const probe = await get(`${listAt}/key`, headers);
-    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
+    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null, "auth");
     if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
   const response = await get(`${listAt}/models`, headers);
-  if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null);
+  if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
   if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   // A `:batch` entry (OpenRouter's) is served by the provider's Batch API alone, results within a day: refused on the
   // endpoints a runtime speaks ("cannot be used with the chat/completions endpoint", checked 2026-11-11).

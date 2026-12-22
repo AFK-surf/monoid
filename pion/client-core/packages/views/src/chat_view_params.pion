@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "sql"
 import "store"
 
@@ -245,14 +246,14 @@ fn chat_agent_raw_from_card(row_opt : Option[store::SessionAgentCard], key : Str
 }
 
 /// `chat_agent_raw_from_card` of each of `keys` in order (a key named twice twice), with up to 200 missing rows per statement.
-fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json) -> (Array[base_codec::Json], Array[Option[Array[base_codec::Json]]]) {
-  let rows = store::session_agent_cards_many(db, station, keys)
-  let raw : Array[base_codec::Json] = Array::with_capacity(keys.length())
+fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json, compact_jobs : Bool = false) -> (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) {
+  let rows = store::session_agent_cards_many(db, station, keys, compact_jobs=compact_jobs)
+  let raw : Array[session_state::RawSession] = Array::with_capacity(keys.length())
   let jobs : Array[Option[Array[base_codec::Json]]] = Array::with_capacity(keys.length())
   for key in keys {
     match chat_agent_raw_from_card(rows.get(key), key, row) {
       Some((ra, js)) => {
-        raw.push(ra)
+        raw.push(session_state::raw_session(ra))
         jobs.push(js)
       }
       None => ()
@@ -361,6 +362,7 @@ pub fn project_chat_by_params(
   compact : Bool,
   viewer_email : String,
   now_ms : Int64,
+  tag_changes : Array[TagChange] = [],
   rows : Int = 30,
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
   message_memo : Option[ChatMessages] = None,
@@ -382,8 +384,12 @@ pub fn project_chat_by_params(
   out_thread_read : Option[Array[Option[Int]]] = None,
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
+  active_chat : Option[Array[store::OpenChatRead]] = None,
   out_thread_chat : Option[Array[ThreadChatRead]] = None,
   moved_resolved : Bool = false,
+  answered : Option[(String, Int, Int) -> Bool] = None,
+  // (for a page going to the app typed: its agents' kept Markdown as JSON, unread, `project_chat`'s `raw_md_bus`)
+  raw_md_bus : Bool = false,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -447,7 +453,7 @@ pub fn project_chat_by_params(
           match chat_record_for_session_any(db, eff_station, sess) {
             Some(rec) => {
               let rec_j = parse_json_or_null(rec.json)
-              eff_archived = rec.archived != 0 || j_bool(rec_j, "archived")
+              eff_archived = rec.archived != 0 || json_is_archived(rec_j)
               if eff_meta.is_none() {
                 eff_meta = Some(rec_j)
               }
@@ -467,7 +473,11 @@ pub fn project_chat_by_params(
       Some(th) => {
         let generation = db.write_generation()
         let chat_gen = db.table_generation("chat")
-        match store::get_chat_by_thread(db, eff_station, th) {
+        let active = match active_chat {
+          Some(held) if !held.is_empty() => store::open_chat_record(db, eff_station, th, held)
+          _ => store::get_chat_by_thread(db, eff_station, th)
+        }
+        match active {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some(rec)) => {
             eff_archived = rec.archived != 0
@@ -512,6 +522,7 @@ pub fn project_chat_by_params(
         th,
         viewer_email,
         now_ms,
+        tag_changes~,
         rows=rows,
         page_entries=page_entries,
         message_memo=message_memo,
@@ -533,6 +544,8 @@ pub fn project_chat_by_params(
         out_chat_row=out_chat_row,
         held_thread=held_thread,
         out_thread=out_thread,
+        answered~,
+        raw_md_bus~,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
@@ -579,10 +592,10 @@ pub fn project_chat_by_params(
         }
         _ => ()
       }
-      let chat_agents_raw : Array[base_codec::Json] = []
-      let chat_agents_out : Array[base_codec::Json] = []
+      let chat_agents_raw : Array[session_state::RawSession] = []
+      let chat_agents_out : Array[ShownChatAgent] = []
       let row_connect = j_opt_str_any(chat_doc, "connect")
-      let cards = store::session_agent_cards_many(db, eff_station, agent_keys)
+      let cards = store::session_agent_cards_many(db, eff_station, agent_keys, compact_jobs=compact)
       for ki in 0..<agent_keys.length() {
         let ak = agent_keys[ki]
         let card = cards.get(ak)
@@ -600,12 +613,13 @@ pub fn project_chat_by_params(
         }
         match raw_opt {
           Some(ra) => {
-            chat_agents_raw.push(ra)
+            let raw = session_state::raw_session(ra)
+            chat_agents_raw.push(raw)
             let connect_hint = match j_opt_str_any(ra, "connect") {
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, now=now_ms.to_double()))
+            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -616,11 +630,12 @@ pub fn project_chat_by_params(
       }
       if chat_agents_out.length() == 0 && row_agents_raw.length() > 0 {
         for ai in 0..<row_agents_raw.length() {
-          chat_agents_raw.push(row_agents_raw[ai])
-          chat_agents_out.push(chat_agent_shown(row_agents_raw[ai], row_connect, reads, lang=lang, now=now_ms.to_double()))
+          let raw = session_state::raw_session(row_agents_raw[ai])
+          chat_agents_raw.push(raw)
+          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang))
         }
       }
-      eff_archived = eff_archived || j_bool(chat_doc, "archived")
+      eff_archived = eff_archived || json_is_archived(chat_doc)
       // Check optimistic `changing` archive and rename overlays for unchatted session/anchor (`views.ts:6238-6240`).
       let mut rename_ov : Option[String] = None
       match store::list_changing_for_station(db, eff_station) {
@@ -660,7 +675,7 @@ pub fn project_chat_by_params(
         ("title", base_codec::json_str(title)),
         ("cc", base_codec::json_arr([])),
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
-        ("agents", base_codec::json_arr(chat_agents_out)),
+        ("agents", base_codec::json_arr(shown_chat_agents_json(chat_agents_out))),
         ("messages", base_codec::json_arr([])),
         ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
         ("outbox", base_codec::json_arr([])),
@@ -674,8 +689,27 @@ pub fn project_chat_by_params(
         ("pending", base_codec::json_bool(match resolved_session { Some(s) => s.starts_with("new:"); None => false })),
         ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
       ]
+      push_chat_classified_shown(out, chat_doc, [], tag_changes, eff_station)
       let built = base_codec::json_obj(out)
       sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
+    }
+  }
+}
+
+fn push_chat_classified_shown(
+  out : Array[(String, base_codec::Json)],
+  classified : base_codec::Json,
+  overlay : Array[(String, base_codec::Json)],
+  tag_changes : Array[TagChange],
+  station : String,
+) -> Unit {
+  if tag_changes.length() == 0 {
+    push_chat_classified(out, classified, overlay)
+  } else {
+    let fields : Array[(String, base_codec::Json)] = []
+    push_chat_classified(fields, classified, overlay)
+    if shown_tags(base_codec::json_obj(fields), tag_changes, station) is base_codec::Json::Obj(shown) {
+      for pair in shown { out.push(pair) }
     }
   }
 }

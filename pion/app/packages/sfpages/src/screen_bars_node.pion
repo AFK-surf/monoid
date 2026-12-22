@@ -98,7 +98,7 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   let open = fn() {
     screen_panel_toggle(u, "center", fn() {
-      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done, on_window=pg.on_window) }, from=from, side=screen_panel_side(), focus=false)
+      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.leave, done, on_window=pg.on_window) }, from=from, side=screen_panel_side(), focus=false)
     })
   }
   // (pressed again while it waits: given up, nothing opened; up already: closed at once)
@@ -227,8 +227,16 @@ fn full_button_node(parent : view::View, pg : ScreenPage) -> Unit {
 ///|
 /// Its close as a round button in `parent`.
 fn close_button_node(parent : view::View, pg : ScreenPage) -> Unit {
-  let back = fn() { screen_close_goes_back(pg) }
-  screen_round_node(parent, pg, fn() { if back() { "chevron-left" } else { "close" } }, fn() { if back() { sf::t("common.back") } else { sf::t("android-misc.screen.close") } }, fn(_) { (pg.close)() }) |> ignore
+  let back = fn() { screen_close_goes_back(pg) && pg.s.open_said() }
+  screen_round_node(parent, pg, fn() { if back() { "chevron-left" } else { "close" } }, fn() { if back() { sf::t("common.back") } else { sf::t("android-misc.screen.close") } }, fn(_) {
+    if back() {
+      (pg.close)()
+    } else if screen_close_goes_back(pg) {
+      (pg.leave)()
+    } else {
+      (pg.close)()
+    }
+  }) |> ignore
 }
 
 ///|
@@ -329,7 +337,7 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
 }
 
 ///|
-/// Split a simulator's title ("ios-mbui-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
+/// Split a simulator's title ("ios-stillfail-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
 /// avoiding repeating `model` when it is already part of the name, and folding extra presence notes without duplicating the mode pill.
 fn sim_title_parts(pg : ScreenPage) -> (String, String) {
   let s = pg.s
@@ -428,11 +436,11 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let u = pg.u
   let narrow = fn() { view_narrow(p, u) }
   p.reacts(narrow, fn(n) { u.narrow_bar = n })
-  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone"; keep
+  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone" or "away"; keep
   // its bar in place while the panel slides shut instead of yanking 48px out from over the stage mid-slide)
   let closing_gone = fn() {
     match u.at {
-      Some(at) => at.until_gone && s.phase_now() == "gone"
+      Some(at) => at.until_gone && (s.phase_now() == "gone" || s.phase_now() == "away")
       Option::None => false
     }
   }
@@ -625,7 +633,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let sim_wide = fn() { pg.sim_wide(p) }
   let middle_shown = fn() { tabs_shown() || sim_wide() }
   let ink = fn() { sf::page_viewer_ink() }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   p.box(fn(room) {
     room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)
@@ -1406,8 +1414,9 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
     // (over the stage's foot while it is there: the picture's foot may be panned clear of it)
     u.keys_over.set(true)
     o.owns(fn() { u.keys_over.set(false) }) |> ignore
-    let beside = fn() { minimap_beside_keys(u, u.keys_cap) == Some(true) }
-    let over_row = fn() { minimap_beside_keys(u, u.keys_cap) == Some(false) }
+    let cap_ready = signals::signal(false, same=fn(a, b) { a == b })
+    let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(true) }
+    let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(false) }
     o.box(fn(place) {
       sf::style_node(place, fn() { if sides { screen_foot_center().then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
@@ -1420,6 +1429,7 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
           sf::style_node(cap, fn() { keys_capsule_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           cap.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           u.keys_cap = Some(cap)
+          cap_ready.set(true)
           floats_capsule_node(cap)
           keys_row_node(cap, pg)
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1526,7 +1536,12 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
     // the main solid button, as the web's primary (dark in the light theme, light in the dark one), not the accent
     // (whole, what says who drives cut short beside it)
     let button = sf::action_box_node(b, fn() { sf::t("android-misc.screen.takeOver") }, fn(_) { control_chosen(s, u, true) }, fn(v) {
-      sf::style_node(v, fn() { take_over_button() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      // (in the bar's group of keys in Comma's look as high as its keys, round as the group less its pad: the group as
+      // high as every key in it, each as far from its edges; its own 32 elsewhere)
+      sf::style_node(v, fn() {
+        if in_bar && sf::comma_look_now() { take_over_button().then(ui::style(h=.Fixed(sf::bar_key_side()))) } else { take_over_button() }
+      }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      if in_bar { sf::comma_concentric_node(v, loc="src/sfpages/screen_bars_node.pion@stillfail") }
       v.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       sf::hover_ground_node(v)
       sf::words_node(v, fn() { sf::t("android-misc.screen.takeOver") }, fn() { take_over_button_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore

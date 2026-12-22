@@ -87,7 +87,7 @@ fn suite_open_stuck_actor_live(w : World) -> Unit {
           proc::child_close(w, child)
           passed
         }
-        Err(e) => panic("spawn gated open-stuck-actor-live failed: " + e)
+        Err(e) => panic("spawn gated open-stuck-actor-live failed: " + e.to_string())
       }
       let out_text = match station_sys::read_file_strict(child_log) { Ok(b) => b.to_string(); Err(_) => "" }
       let _ = (station_jobs::sys_fs().remove_dir_all)(data)
@@ -178,7 +178,7 @@ fn suite_open_stuck_actor_live_inner(w : World, data : String) -> Unit {
     let mut t1_cold = false
     let t1_dl = clock_monotonic_us() + 3000000L
     while !t1_cold && clock_monotonic_us() < t1_dl {
-      let _ = rig.http(host_sessions::Command::ListChats)
+      rig.list_barrier()
       let mut found = false
       for item in rig.status_procs.snapshot() {
         if item.0 == key { found = true }
@@ -224,7 +224,7 @@ fn suite_open_stuck_actor_live_inner(w : World, data : String) -> Unit {
     let mut warm_cold = false
     let warm_dl = clock_monotonic_us() + 3000000L
     while !warm_cold && clock_monotonic_us() < warm_dl {
-      let _ = rig.http(host_sessions::Command::ListChats)
+      rig.list_barrier()
       let mut found = false
       for item in rig.status_procs.snapshot() {
         if item.0 == key { found = true }

@@ -1,7 +1,8 @@
 import "station_jobs"
 import "station_sys"
 
-test "remote and read-only job tails decode only the selected bytes and leave the log alone" {
+test "remote and read-only job tails decode only the selected bytes and leave the log alone" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("log-utf8")
   let path = dir + "/job.log"
   let bad = Bytes::new(5)
@@ -20,7 +21,8 @@ test "remote and read-only job tails decode only the selected bytes and leave th
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a 64 KiB tail can start inside a character and still contain a truncated line" {
+test "a 64 KiB tail can start inside a character and still contain a truncated line" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("log-boundary")
   let path = dir + "/job.log"
   let sb = StringBuilder::new()

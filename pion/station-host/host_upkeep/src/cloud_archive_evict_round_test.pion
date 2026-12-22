@@ -43,7 +43,8 @@ fn ca_round_last_evict(rig : CaRig) -> Option[Int64] {
   match station_store::cloud_last_evict_at(rig.db) { Ok(v) => v; Err(e) => panic(e.message) }
 }
 
-test "cloud archive: a round checks every conversation it lets go first, then lets them all go in one run, the copies told once" {
+test "cloud archive: a round checks every conversation it lets go first, then lets them all go in one run, the copies told once" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(4)
   let holder : Array[CloudArchive] = []
   let mut yields = 0
@@ -69,7 +70,8 @@ test "cloud archive: a round checks every conversation it lets go first, then le
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a conversation changed while the round checked the others stays" {
+test "cloud archive: a conversation changed while the round checked the others stays" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(6)
   let holder : Array[CloudArchive] = []
   let mut changed = false
@@ -104,7 +106,8 @@ test "cloud archive: a conversation changed while the round checked the others s
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a target pointed elsewhere or a stop while a round checks archives lets none go" {
+test "cloud archive: a target pointed elsewhere or a stop while a round checks archives lets none go" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(3)
   let prefix_now : Array[String] = []
   let holder : Array[CloudArchive] = []
@@ -141,7 +144,8 @@ test "cloud archive: a target pointed elsewhere or a stop while a round checks a
   ca_cleanup(rig2.root)
 }
 
-test "cloud archive: one conversation not held as it is, or refused by the store between two that go, holds back none of the others" {
+test "cloud archive: one conversation not held as it is, or refused by the store between two that go, holds back none of the others" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(4)
   // s1's transcript no longer what its archive holds; the store refuses s3's eviction, between s2 and s4.
   if !station_sys::write_file_atomic(transcripts[0], "{\"changed\":true}\n".to_bytes()) { panic("rewrite") }
@@ -168,7 +172,8 @@ test "cloud archive: one conversation not held as it is, or refused by the store
   ca_cleanup(rig2.root)
 }
 
-test "cloud archive: a transcript another conversation's session takes up while the round checks the others stays, and so does its conversation" {
+test "cloud archive: a transcript another conversation's session takes up while the round checks the others stays, and so does its conversation" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(3)
   let holder : Array[CloudArchive] = []
   let mut taken = false
@@ -185,7 +190,8 @@ test "cloud archive: a transcript another conversation's session takes up while 
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: another receipt sealed on the same target, or the conversation read, just before the round's transaction is refused there" {
+test "cloud archive: another receipt sealed on the same target, or the conversation read, just before the round's transaction is refused there" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(3)
   let mut commits = 0
   let cloud = rig.cloud(config_held=fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
@@ -217,7 +223,8 @@ test "cloud archive: a file is the one hashed only by its device, file, size and
   ca_round_must(!ca_same_kept(CloudKeptFile::{ path: "/f", dev: "1", ino: "0", size: "3", mtime: "4" }, Some(CloudKeptFile::{ path: "/f", dev: "1", ino: "0", size: "3", mtime: "4" })), "no file named is never the same")
 }
 
-test "cloud archive: a stop as a round lets go: those let go already are told and removed, the rest wait" {
+test "cloud archive: a stop as a round lets go: those let go already are told and removed, the rest wait" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(3)
   let told : Array[(Array[Int64], Array[String])] = []
   let cloud = rig.cloud(
@@ -233,7 +240,8 @@ test "cloud archive: a stop as a round lets go: those let go already are told an
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a round bounded at two of five due lets two go and the next round goes on from the third" {
+test "cloud archive: a round bounded at two of five due lets two go and the next round goes on from the third" (w : World) {
+  station_sys::set_world(w)
   let (rig, _) = ca_round_sealed(5)
   let mut told = 0
   let cloud = rig.cloud(evict_most=2, evict_every_ms=0L, on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { told = told + 1 })
@@ -248,7 +256,8 @@ test "cloud archive: a round bounded at two of five due lets two go and the next
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a file written again after its conversation was let go, before it was removed, stays" {
+test "cloud archive: a file written again after its conversation was let go, before it was removed, stays" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(2)
   let cloud = rig.cloud(on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit {
     if !station_sys::write_file_atomic(transcripts[0], "{\"type\":\"user\",\"text\":\"written again\"}\n".to_bytes()) { panic("rewrite") }
@@ -261,7 +270,8 @@ test "cloud archive: a file written again after its conversation was let go, bef
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a transcript another conversation's session takes up as its files are found is still checked by the round's transaction, which refuses it" {
+test "cloud archive: a transcript another conversation's session takes up as its files are found is still checked by the round's transaction, which refuses it" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(2)
   let mut taken = false
   let cloud = rig.cloud(on_locate=fn(sources : Array[locate::Source]) -> Unit {
@@ -281,7 +291,8 @@ test "cloud archive: a transcript another conversation's session takes up as its
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: the store refuses an eviction whose receipt was marked stale since, though its archive is the same" {
+test "cloud archive: the store refuses an eviction whose receipt was marked stale since, though its archive is the same" (w : World) {
+  station_sys::set_world(w)
   let (rig, _) = ca_round_sealed(2)
   let plan_of = fn(anchor : String) -> station_store::CloudEvictPlan {
     let conv = match station_store::cloud_conversation(rig.db, anchor) { Ok(c) => c; Err(e) => panic(e.message) }
@@ -300,6 +311,92 @@ test "cloud archive: the store refuses an eviction whose receipt was marked stal
   ca_round_must(station_store::cloud_evict(rig.db, stale, 1L) is Ok(false), "stale: refused")
   ca_round_must(!ca_round_thread_gone(rig, 1L), "s1 stays")
   ca_round_must(station_store::cloud_evict(rig.db, plan_of("s2"), 1L) is Ok(true), "the other, whole: let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact skips a busy writer only for a clean scope swept within a day" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let now = rig.now_ref[0]
+  let cloud = rig.cloud(is_stopping=fn() -> Bool { true })
+  let active = rig.cloud()
+  if let Err(e) = active.compact(rig.db, now, false) { panic(e) }
+  let reset = "UPDATE cloud_catalog_upkeep SET pending_legacy=0,pending_compaction=0,swept_at=" + now.to_string()
+  ca_le_exec(rig, reset)
+  let mut requests = 0
+  rig.bucket.on_request = fn(_ : String) -> Unit { requests += 1 }
+  let result = with_catalog_write_lock(cloud.targets(false)[0], "ws", CA_ORIGIN, fn() -> Bool { false }, fn() -> Result[Unit, String] {
+    cloud.compact(rig.db, now + CLOUD_DAY_MS - 1L, false)
+  })
+  if let Err(e) = result { panic(e) }
+  if let Err(e) = active.compact(rig.db, now, false) { panic(e) }
+  ca_round_must(requests == 0, "no S3 request")
+  for tc in [
+    ("", now, true), ("", now - 1L, false), ("", now + CLOUD_DAY_MS, false),
+    ("UPDATE cloud_catalog_upkeep SET pending_legacy=1", now, false),
+    ("UPDATE cloud_catalog_upkeep SET pending_compaction=1", now, false),
+    ("UPDATE cloud_catalog_upkeep SET swept_at=NULL", now, false),
+    ("DELETE FROM cloud_catalog_upkeep", now, false),
+  ] {
+    ca_le_exec(rig, reset)
+    if tc.0 != "" { ca_le_exec(rig, tc.0) }
+    let count = requests
+    if let Err(e) = active.compact(rig.db, tc.1, tc.2, workspace="ws") { panic(e) }
+    ca_round_must(requests > count, "must open catalog " + tc.0)
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "ready archive leaves before sealing starts even when the upload stops upkeep" (w : World) {
+  station_sys::set_world(w)
+  for stop in [true, false] {
+    let (rig, transcripts) = ca_round_sealed(1)
+    let (next, _, _) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+    let mut uploading = false
+    let mut gone_at_upload = false
+    let mut told = 0
+    let cloud = rig.cloud(
+      is_stopping=fn() -> Bool { stop && uploading },
+      on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { told += 1 },
+    )
+    if let Err(e) = cloud.compact(rig.db, rig.now_ref[0], false) { panic(e) }
+    rig.bucket.on_request = fn(method : String) -> Unit {
+      if method == "PUT" && !uploading {
+        uploading = true
+        gone_at_upload = station_sys::lstat_raw(transcripts[0]).is_none() && ca_round_thread_gone(rig, 1L)
+      }
+    }
+    let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    ca_round_must(gone_at_upload, "ready archive gone before first upload")
+    ca_round_must(done.evicted == 1 && told == 1, "one eviction and notification")
+    ca_round_must(stop || done.sealed == 1, "second conversation sealed")
+    ca_round_must(station_sys::lstat_raw(next).is_some(), "second conversation kept")
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}
+
+test "a read that cancels the first eviction leaves the round free to evict a new seal" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(1)
+  let (next, _, _) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let mut attempts = 0
+  let mut told = 0
+  let cloud = rig.cloud(
+    config_held=fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
+      attempts += 1
+      if attempts == 1 {
+        cb_run(rig.db, "UPDATE cloud_archives SET touched_at = " + rig.now_ref[0].to_string() + " WHERE conversation_key = 's1'")
+      }
+      f()
+    },
+    on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { told += 1 },
+  )
+  let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(attempts == 2 && told == 1 && done.sealed == 1 && done.evicted == 1, "only the second commit succeeded")
+  ca_round_must(station_sys::lstat_raw(transcripts[0]).is_some() && station_sys::lstat_raw(next).is_none(), "only the new seal went")
   rig.db.close()
   ca_cleanup(rig.root)
 }

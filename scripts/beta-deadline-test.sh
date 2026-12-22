@@ -15,7 +15,7 @@ fails=0
 expect() {
   local want=$1 at=$2 got
   shift 2
-  got=$(env -u JOB_END -u STILLFAIL_DELTAS_SECONDS MBUI_CACHE="$t" "$@" bash "$d/pion/app/scripts/beta.sh" deltas-deadline "$at")
+  got=$(env -u JOB_END -u STILLFAIL_DELTAS_SECONDS STILLFAIL_CACHE="$t" "$@" bash "$d/pion/app/scripts/beta.sh" deltas-deadline "$at")
   if [ "$got" != "$want" ]; then
     echo "beta-deadline-test: at $at with ${*:-nothing set}: $got s, not $want" >&2
     fails=$((fails + 1))
@@ -59,7 +59,7 @@ git -C "$repo" commit -qm base
 
 expect_ios_changed() {
   local want=$1 label=$2 before=$3 got
-  got=$(MBUI_CACHE="$t" bash "$repo/pion/app/scripts/beta.sh" changed ios "$before")
+  got=$(STILLFAIL_CACHE="$t" bash "$repo/pion/app/scripts/beta.sh" changed ios "$before")
   if [ "$got" != "$want" ]; then
     echo "beta-deadline-test: changed ios ($label): $got, not $want" >&2
     fails=$((fails + 1))

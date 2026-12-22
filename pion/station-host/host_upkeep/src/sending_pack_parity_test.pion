@@ -12,7 +12,7 @@ fn sp_tmp(tag : String) -> String {
 }
 
 fn sp_write(path : String, data : Bytes) -> String {
-  debug_assert(station_sys::write_file_atomic(path, data), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, data), "write " + path)
   crypto::sha256_hex(data)
 }
 
@@ -88,7 +88,8 @@ fn sp_receive_ro(there : String, req : base_codec::Json, ro : station_sys::ReadO
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-test "parity(sending-pack): 500 small files go in 1 zstd pack (<30% wire bytes), byte-for-byte, zero .tmp" {
+test "parity(sending-pack): 500 small files go in 1 zstd pack (<30% wire bytes), byte-for-byte, zero .tmp" (w : World) {
+  station_sys::set_world(w)
   let base = sp_tmp("500")
   let room = base + "/room"
   let scratch = base + "/scratch"
@@ -131,7 +132,8 @@ test "parity(sending-pack): 500 small files go in 1 zstd pack (<30% wire bytes),
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
 
-test "parity(sending-pack): non-strict aborts truncated/rewritten/gone files mid-pack and keeps neighbors; strict fails with WENT/CHANGED" {
+test "parity(sending-pack): non-strict aborts truncated/rewritten/gone files mid-pack and keeps neighbors; strict fails with WENT/CHANGED" (w : World) {
+  station_sys::set_world(w)
   let base = sp_tmp("mut")
   let room = base + "/room"
   let scratch = base + "/scratch"
@@ -191,7 +193,8 @@ test "parity(sending-pack): non-strict aborts truncated/rewritten/gone files mid
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
 
-test "parity(sending-pack): partial pack disconnect retries only what peer still lacks; legacy peer falls back to per-file put" {
+test "parity(sending-pack): partial pack disconnect retries only what peer still lacks; legacy peer falls back to per-file put" (w : World) {
+  station_sys::set_world(w)
   let base = sp_tmp("retry")
   let room = base + "/room"
   let scratch = base + "/scratch"
@@ -247,7 +250,8 @@ test "parity(sending-pack): partial pack disconnect retries only what peer still
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
 
-test "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <60%, arrives byte-for-byte" {
+test "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <60%, arrives byte-for-byte" (w : World) {
+  station_sys::set_world(w)
   let base = sp_tmp("40m")
   let room = base + "/room"
   let scratch = base + "/scratch"
@@ -310,7 +314,8 @@ test "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <6
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
 
-test "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks legacy json, and survives truncated tail line" {
+test "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks legacy json, and survives truncated tail line" (w : World) {
+  station_sys::set_world(w)
   let base = sp_tmp("jobslog")
   let mdir = base + "/move"
   debug_assert(station_sys::mkdir_p(mdir), "mkdir move")
@@ -331,7 +336,8 @@ test "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks leg
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
 
-test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 300 jobs and failed_outs_by_key indexes newest failure once" {
+test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 300 jobs and failed_outs_by_key indexes newest failure once" (w : World) {
+  station_sys::set_world(w)
   let job_json = fn(sess : String) -> base_codec::Json {
     base_codec::json_obj([
       ("session", base_codec::json_str(sess)),
@@ -354,7 +360,7 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
       sb.write_string(station_replica::KeptLog::new().set(m + "#dev", base_codec::json_stringify(base_codec::json_obj([("moved", job_json(m)), ("to", base_codec::json_str("B"))]))))
     }
     let log_path = mdir + "/jobs.log"
-    debug_assert(station_sys::write_file_atomic(log_path, sb.to_string().to_bytes()), "seed jobs.log")
+    debug_assert(station_sys::write_file_mode(log_path, sb.to_string().to_bytes()), "seed jobs.log")
     let sz0 = file_size(log_path)
     debug_assert(move_jobs_set_kept(base, "fresh#dev", job_json("fresh")).is_ok(), "set kept")
     let sz1 = file_size(log_path)
@@ -383,7 +389,7 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
       ("step", base_codec::json_str("done")),
       ("at", base_codec::json_int(100 + i)),
     ])
-    debug_assert(station_sys::write_file_atomic(odir + "/ho-" + i.to_string() + ".json", base_codec::json_stringify(rec).to_bytes()), "seed done record")
+    debug_assert(station_sys::write_file_mode(odir + "/ho-" + i.to_string() + ".json", base_codec::json_stringify(rec).to_bytes()), "seed done record")
   }
   let fail_old = base_codec::json_obj([
     ("id", base_codec::json_str("ho-target-1")),
@@ -416,10 +422,10 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
     ("error", base_codec::json_str("transient")),
     ("at", base_codec::json_int(400)),
   ])
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-1.json", base_codec::json_stringify(fail_old).to_bytes()), "fail_old")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-2.json", base_codec::json_stringify(fail_new).to_bytes()), "fail_new")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-1.json", base_codec::json_stringify(recovered_fail).to_bytes()), "recovered_fail")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-2.json", base_codec::json_stringify(recovered).to_bytes()), "recovered")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-target-1.json", base_codec::json_stringify(fail_old).to_bytes()), "fail_old")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-target-2.json", base_codec::json_stringify(fail_new).to_bytes()), "fail_new")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-ok-1.json", base_codec::json_stringify(recovered_fail).to_bytes()), "recovered_fail")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-ok-2.json", base_codec::json_stringify(recovered).to_bytes()), "recovered")
   let idx = LazyFailedOuts::new(hbase, "B")
   debug_assert(idx.scans == 0, "0 directory scans when no failure is queried")
   debug_assert(idx.get("target") == Some("peer unreachable"), "newest failure wins")
@@ -516,4 +522,44 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
   debug_assert(move_jobs_set_kept(dbase, "k#dev", job_json("k")).is_err(), "set_kept returns Err when jobs.log is a directory")
   debug_assert(station_sys::stat_raw_err(dbase + "/move/jobs.json").is_ok(), "jobs.json untouched when jobs.log is non-ENOENT")
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dbase.as_cstr(), -1, 30000)
+}
+
+test "parity(chat-handover-pause): staged hashes survive a pause, only new content crosses on the held pass" (w : World) {
+  station_sys::set_world(w)
+  let root = sp_tmp("pause")
+  let there = root + "/there"
+  debug_assert(station_sys::mkdir_p(there), "staging")
+  let entry = fn(name : String, text : String) -> PackEntry {
+    let path = root + "/" + name
+    PackEntry::{ path: path, size: text.length().to_int64(), hash: sp_write(path,text.to_bytes()) }
+  }
+  let keep = entry("keep","unchanged")
+  let change = entry("edit","old")
+  let gone = entry("delete","removed")
+  let mut paused = false
+  let mut sent = 0
+  let ask = fn(req : base_codec::Json, _raw : Option[String]) -> Result[base_codec::Json,String] {
+    debug_assert(!paused && jstr(req,"method") == "handover.lacking","only ask for missing content while running")
+    Ok(sp_lacking(there,strs(jget(req,"hashes")),true))
+  }
+  let put = fn(req : base_codec::Json, ro : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    debug_assert(!paused,"no upload while paused")
+    sent = sent + 1
+    sp_receive_ro(there,req,ro,root)
+  }
+  debug_assert(send_pack_batch(root,[keep,change,gone],false,ask,put,"").is_ok(),"first pass")
+  paused = true
+  let edited = entry("edit","updated")
+  let added = entry("added","created")
+  let _ = station_sys::unlink(gone.path)
+  debug_assert(sent == 1 && crypto::sha256_hex(sp_read(there + "/" + keep.hash)) == keep.hash,"verified staged content retained")
+  paused = false
+  let final_files = [keep,edited,added]
+  debug_assert(send_pack_batch(root,final_files,true,ask,put,"").is_ok(),"held pass")
+  debug_assert(sent == 2 && !sp_has_tmp(there),"one delta pack")
+  for e in final_files {
+    debug_assert(crypto::sha256_hex(sp_read(there + "/" + e.hash)) == e.hash,"received digest")
+  }
+  debug_assert(send_pack_batch(root,final_files,true,ask,put,"").is_ok() && sent == 2,"no re-upload")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), root.as_cstr(), -1, 30000)
 }

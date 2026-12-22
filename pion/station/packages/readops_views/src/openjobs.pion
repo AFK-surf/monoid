@@ -1110,9 +1110,30 @@ pub fn open_jobs(
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   let viewer = readops_core::json_val_or_null(args, "viewer")
-  let up = match up_jobs(db, viewer, signals) {
+  let running = match up_jobs(db, viewer, signals) {
     Ok(rs) => rs
     Err(e) => return Err(e)
+  }
+  // Both station hosts use this reader. Paused schedules have no process and do not belong in
+  // session_up_job_rows (also used for process upkeep). Merge them before the same visibility check.
+  let paused = match db.all("SELECT * FROM jobs INDEXED BY jobs_schedule_paused WHERE kind = 'schedule' AND state = 'paused' ORDER BY started_at DESC, rowid", []) {
+    Ok(rows) => rows
+    Err(e) if e.message.contains("no such index: jobs_schedule_paused") || e.message.contains("no such column: kind") => []
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  let up = if paused.is_empty() { running } else {
+    let rows : Array[Map[String, base_codec::Json]] = []
+    let mut i = 0
+    for job in paused {
+      let at = readops_core::num(readops_core::field(job, "started_at"))
+      while i < running.length() && readops_core::num(readops_core::field(running[i], "started_at")) >= at {
+        rows.push(running[i])
+        i += 1
+      }
+      rows.push(job)
+    }
+    while i < running.length() { rows.push(running[i]); i += 1 }
+    rows
   }
   let up_keys : Array[String] = []
   for i in 0..<up.length() {

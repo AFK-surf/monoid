@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // The read lane against the sessions actor's own reads (contract v3 §1), on the real actor, a store on disk and real
@@ -112,6 +113,109 @@ fn eqv_norm(s : String) -> String {
 // A store's own directory read as `DATA` before times and ids are read as one: the directory may hold a run of digits
 // `eqv_norm` takes for a time (the clock it was named by read 17…), and once read as `T` it is no longer found whole.
 fn eqv_clean(s : String, data : String) -> String { eqv_norm(s.replace(data, "DATA")) }
+
+// The two overviews sample free space at different times on the same volume. Check the raw byte counts
+// before eqv_norm can mistake a count for a timestamp. Keep the total and every other byte.
+fn eqv_slack_disk(body : String) -> Option[String] {
+  let prefix = "\"disk\":{\"freeBytes\":"
+  let parts = body.split(prefix)
+  if parts.length() != 2 { return None }
+  let rest = parts[1]
+  let comma = rest.index_of(",")
+  let end = rest.index_of("}")
+  if comma < 1 || end <= comma { return None }
+  let total_key = ",\"totalBytes\":"
+  let total_field = rest.slice(comma, end)
+  if !total_field.starts_with(total_key) { return None }
+  let free = match sql_db::parse_int64_strict(rest.slice(0, comma)) { Some(n) => n; None => return None }
+  let total = match sql_db::parse_int64_strict(total_field.slice(total_key.length(), total_field.length())) { Some(n) => n; None => return None }
+  if free < 0L || free > total { return None }
+  Some(parts[0] + prefix + "FREE" + rest.slice(comma, rest.length()))
+}
+
+// Replaces `"key":<non-neg-int>` inside `s` starting at `from`, once, keeping every other byte.
+fn eqv_replace_nonneg_int(s : String, from : Int, key : String, tag : String) -> Option[String] {
+  let needle = "\"" + key + "\":"
+  let tail = s.slice(from, s.length())
+  let parts = tail.split(needle)
+  if parts.length() != 2 { return None }
+  let rest = parts[1]
+  let mut end = 0
+  while end < rest.length() && rest.code_unit_at(end) != 44 && rest.code_unit_at(end) != 125 {
+    end += 1
+  }
+  if end < 1 || end >= rest.length() { return None }
+  let raw = rest.slice(0, end)
+  match sql_db::parse_int64_strict(raw) {
+    Some(n) if n >= 0L => Some(s.slice(0, from) + parts[0] + needle + tag + rest.slice(end, rest.length()))
+    _ => None
+  }
+}
+
+// Replaces `"actorReadPrints":[...]` inside `s` starting at `from`, once, after checking every item is an object with
+// `fp` (string), `text` (string) and `calls` (non-negative integer). Keeps every other byte.
+fn eqv_replace_read_prints(s : String, from : Int) -> Option[String] {
+  let needle = "\"actorReadPrints\":"
+  let tail = s.slice(from, s.length())
+  let parts = tail.split(needle)
+  if parts.length() != 2 { return None }
+  let rest = parts[1]
+  if !rest.starts_with("[") { return None }
+  let mut depth = 0
+  let mut in_str = false
+  let mut esc = false
+  let mut end = -1
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if in_str {
+      if esc { esc = false } else if c == 92 { esc = true } else if c == 34 { in_str = false }
+    } else if c == 34 {
+      in_str = true
+    } else if c == 91 {
+      depth += 1
+    } else if c == 93 {
+      depth -= 1
+      if depth == 0 { end = i + 1; break }
+    }
+  }
+  if end < 2 { return None }
+  let arr_raw = rest.slice(0, end)
+  let items = match base_codec::json_parse(arr_raw) {
+    Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  for item in items {
+    match item {
+      base_codec::Json::Obj(_) => ()
+      _ => return None
+    }
+    match base_codec::json_get(item, "fp") { Some(base_codec::Json::Str(_)) => (); _ => return None }
+    match base_codec::json_get(item, "text") { Some(base_codec::Json::Str(_)) => (); _ => return None }
+    match base_codec::json_get(item, "calls") {
+      Some(base_codec::Json::Num(v, raw)) => {
+        if raw != "" {
+          match sql_db::parse_int64_strict(raw) { Some(n) if n >= 0L => (); _ => return None }
+        } else if v < 0.0 || v != v.to_int64().to_double() {
+          return None
+        }
+      }
+      _ => return None
+    }
+  }
+  Some(s.slice(0, from) + parts[0] + needle + "P" + rest.slice(end, rest.length()))
+}
+
+// `GET /status` reports the sessions actor's own meter (`readLane`): routes kept on the actor (`eqv_actor_reads`, e.g.
+// `/scheduling/replay-samples`) may hit or miss a per-connection cache depending on startup roster timing, moving only
+// `actorReads`, `actorWrites` and `actorReadPrints`. Check their shape and normalize only those three fields, keeping
+// `actorGate`, `actorGateMost`, `actorLost`, `actorGatePrints`, `fast`, `slow`, `handles` and every other byte intact.
+fn eqv_status_actor_meter(body : String) -> Option[String] {
+  let rl = body.index_of("\"readLane\":{")
+  if rl < 0 { return None }
+  let s1 = eqv_replace_nonneg_int(body, rl, "actorReads", "R")?
+  let s2 = eqv_replace_nonneg_int(s1, rl, "actorWrites", "W")?
+  eqv_replace_read_prints(s2, rl)
+}
 
 // An event stream's ids begin with what its station drew as it started (`id: 7278430a.18`): read as one.
 fn eqv_event_ids(s : String) -> String {
@@ -242,6 +346,7 @@ fn eqv_gate_sqls() -> Array[String] {
   [
     "SELECT ws FROM sessions WHERE key=?1",
     "SELECT session FROM thread_sessions WHERE thread=?1",
+    "SELECT DISTINCT author FROM letters WHERE thread=?1",
     "SELECT 1 FROM threads WHERE id=?1",
     "SELECT session_key FROM jobs WHERE id=?1",
     "SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'",
@@ -316,6 +421,8 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
   mrl_seed(data, now_ms - (now_ms % 86400000L))?
   // (the read indexes made as the station's store opens, as host_main's schema makes them)
   let idx = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // The Slack writes need a ready overview. No background builder runs in this fixture.
+  if let Err(e) = station_store::install_session_counts(idx) { idx.close(); return Err(e.message) }
   let made = host_sessions::read_indexes(idx)
   // (the session list, its bindings and each session's chats (the cc index) built, as the station's builder has them
   // before members read: what a read brings on itself races the actor's and the builder's writes on the lane and not
@@ -336,6 +443,11 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
   }
   idx.close()
   if let Err(e) = built { return Err(name + ": read indexes: " + e) }
+  match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
+    Ok(true) => ()
+    Ok(false) => return Err(name + ": session counts are not ready")
+    Err(e) => return Err(name + ": session counts: " + e)
+  }
   host_sessions::set_read_lane_inline(data, inline)
   let admin_box = w7b_pub_box()?
   let events_box = w7b_pub_box()?
@@ -380,6 +492,8 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           None => 0
         }
       }
+      let slack_writes = ["DELETE /me/slack/x1", "DELETE /me/slack/x1 again", "PUT /me/slack/x1", "PUT /me/slack/x1 again"]
+      let answered : Array[String] = []
       // Asks once and takes what the plane is told until its answer (a stream: its end, or its first part where it
       // goes on), standing in for the door: each wish for more is given room at once.
       let ask_as = fn(viewer : host_mesh::Viewer, method : String, path : String, headers : String, body : String, label : String) -> Unit {
@@ -399,7 +513,22 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
         while !done && clock_monotonic_us() < deadline {
           match plane.input.recv_timeout(200L) {
             Ok(Some(m)) => {
-              let k = eqv_event_ids(eqv_unhandled(eqv_kind(m, t, data)))
+              let kind = match m {
+                host_mesh::PlaneMessage::Told(id, status, _, body) if id == t && status == 200 && slack_writes.contains(label) => {
+                  match eqv_slack_disk(body) {
+                    Some(clean) => { answered.push(label); "told 200 " + eqv_clean(clean, data) }
+                    None => { wrong.push(name + " " + label + ": invalid disk byte counts"); eqv_kind(m, t, data) }
+                  }
+                }
+                host_mesh::PlaneMessage::Told(id, status, _, body) if id == t && status == 200 && path == "/status" => {
+                  match eqv_status_actor_meter(body) {
+                    Some(clean) => "told 200 " + eqv_clean(clean, data)
+                    None => { wrong.push(name + " " + label + ": invalid readLane actor meter"); eqv_kind(m, t, data) }
+                  }
+                }
+                _ => eqv_kind(m, t, data)
+              }
+              let k = eqv_event_ids(eqv_unhandled(kind))
               // (the plane asked for rosters or registered startup watches (Watch, WatchRostersLatch,
               // WatchMemberAuthority, WatchSaid) at its own time: no ask's doing)
               if k != "roster" && k != "rosters" && k != "watch" { seen.push(k) }
@@ -414,7 +543,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
             _ => ()
           }
         }
-        if !done { seen.push("no answer") }
+        if !done { seen.push("no answer"); wrong.push(name + " " + label + ": no answer") }
         let q = path.index_of("?")
         let bare = if q >= 0 { path.slice(0, q) } else { path }
         let segs = bare.split("/")
@@ -460,7 +589,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
             _ => ()
           }
         }
-        if !bdone { seen.push("no barrier") }
+        if !bdone { seen.push("no barrier"); wrong.push(name + " " + label + ": no barrier") }
         let after = match eqv_digest(seen_store, chk, data) { Ok(d) => d; Err(e) => { seen.push("digest: " + e); digest } }
         let ends_after = ends_now()
         let took = if ends_after != ends { " | ends+" + (ends_after - ends).to_string() } else { "" }
@@ -508,7 +637,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       let c1 = eqv_actor_counts(data)
       if c1.0 != c0.0 || c1.1 != c0.1 || c1.2 != c0.2 { wrong.push(name + ": the barrier ran statements on the actor's connection") }
       // A member of another workspace: told the session, thread or job is none for them, as before the lane.
-      let stranger = host_mesh::Viewer::{ sub: "u9", email: "kai@example.com", name: "Kai", role: "member", workspace: "ws9", device: "d9", home: false, lock_base: None, lock_proof: None }
+      let stranger = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u9", email: "kai@example.com", name: "Kai", role: "member", workspace: "ws9", device: "d9", home: false, lock_base: None, lock_proof: None }
       for path in ["/sessions/s1", "/sessions/s1/transcript", "/threads/2/entries", "/threads/1", "/jobs/j1", "/jobs/j1/log"] {
         ask_as(stranger, "GET", path, hdrs, "", "unseen GET " + path)
       }
@@ -538,6 +667,9 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       // (the members' event stream last: opened, then a write it is told of)
       ask("GET", "/events", hdrs, "", "GET /events")
       ask("PUT", "/threads/1/keep", hdrs, "{}", "PUT /threads/1/keep with /events open")
+      for label in slack_writes {
+        if !answered.contains(label) { wrong.push(name + " " + label + ": expected HTTP 200") }
+      }
       chk.close()
       Ok(lines.join("\n"))
     })()
@@ -556,6 +688,41 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
 
 // The store's directory is read as `DATA` whole whatever digits it holds, and the times and ids beside it still as one.
 fn eqv_clean_check(base : String) -> Result[Unit, String] {
+  let disk = "{\"disk\":{\"freeBytes\":"
+  let suffix = ",\"totalBytes\":8},\"other\":3}"
+  for value in ["0", "8"] {
+    if eqv_slack_disk(disk + value + suffix).unwrap_or("") != disk + "FREE" + suffix { return Err("disk normalization changed other bytes") }
+  }
+  for value in ["-1", "9", "1.5", "\"3\""] {
+    if eqv_slack_disk(disk + value + suffix).is_some() { return Err("accepted invalid freeBytes: " + value) }
+  }
+  if eqv_slack_disk("{\"disk\":{\"totalBytes\":8}}").is_some() { return Err("accepted missing freeBytes") }
+  let st_head = "{\"ok\":true,\"readLane\":{\"fast\":{\"held\":0},\"slow\":{\"held\":0},\"actorGate\":2,\"actorGateMost\":1,\"actorReads\":"
+  let st_mid1 = ",\"actorWrites\":"
+  let st_mid2 = ",\"actorLost\":0,\"actorReadPrints\":"
+  let st_tail = ",\"actorGatePrints\":[\"abcd\"]},\"handles\":{\"fd\":3}}"
+  let st_want = st_head + "R" + st_mid1 + "W" + st_mid2 + "P" + st_tail
+  for prints in ["[]", "[{\"fp\":\"267d13f9\",\"text\":\"SELECT epoch, policy_hash, json FROM scheduling_policy WHERE ws=?\",\"calls\":1},{\"fp\":\"deadbeef\",\"text\":\"SELECT \\\"a[0]\\\" FROM t\",\"calls\":0}]"] {
+    let body = st_head + "7" + st_mid1 + "1" + st_mid2 + prints + st_tail
+    if eqv_status_actor_meter(body).unwrap_or("") != st_want { return Err("status actor meter normalization changed other bytes") }
+  }
+  for bad in [
+    st_head + "-1" + st_mid1 + "1" + st_mid2 + "[]" + st_tail,
+    st_head + "1.5" + st_mid1 + "1" + st_mid2 + "[]" + st_tail,
+    st_head + "\"7\"" + st_mid1 + "1" + st_mid2 + "[]" + st_tail,
+    st_head + "7" + st_mid1 + "-2" + st_mid2 + "[]" + st_tail,
+    st_head + "7" + st_mid1 + "2.5" + st_mid2 + "[]" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "{}" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "[1]" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "[{\"text\":\"x\",\"calls\":1}]" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "[{\"fp\":\"a\",\"text\":1,\"calls\":1}]" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "[{\"fp\":\"a\",\"text\":\"x\",\"calls\":-1}]" + st_tail,
+    st_head + "7" + st_mid1 + "1" + st_mid2 + "[{\"fp\":\"a\",\"text\":\"x\",\"calls\":1.5}]" + st_tail,
+    "{\"ok\":true,\"readLane\":{\"actorReads\":1,\"actorWrites\":0}}",
+    "{\"ok\":true}",
+  ] {
+    if eqv_status_actor_meter(bad).is_some() { return Err("accepted invalid status actor meter: " + bad) }
+  }
   for data in ["/tmp/t_1733839131/host_connects_int_6925_1733839131/read-lane-equiv-inline", "/tmp/t_1797218014492/host_connects_int_6925_1797218014492/read-lane-equiv-lane"] {
     let body = "{\"path\":\"" + data + "/agent/MEMORY.md\",\"at\":1797218014492,\"s\":1733839131,\"id\":\"0f8e2c1a-1b2c-4d5e-8f90-a1b2c3d4e5f6\"}"
     let want = "told 200 {\"path\":\"DATA/agent/MEMORY.md\",\"at\":T,\"s\":T,\"id\":\"U\"}"
@@ -636,7 +803,7 @@ fn test_member_read_lane_equivalence(w : World, base : String) -> Result[Unit, S
   }
   if diffs.length() > 0 { return Err("the read lane answers otherwise than the actor did (" + out + "/read-lane-equiv-*.txt):\n  " + diffs.join("\n  ")) }
   // (what a member's read ran on the actor's connection: the gate alone, within its bound, but where it stays)
-  if wrong.length() > 0 { return Err("the actor's connection served members' reads otherwise than allowed:\n  " + wrong.join("\n  ")) }
+  if wrong.length() > 0 { return Err("member request or actor read check failed:\n  " + wrong.join("\n  ")) }
   for l in after {
     if !l.starts_with("unseen GET ") { continue }
     match eqv_unseen_said(l) { Some(e) => return Err(e); None => () }

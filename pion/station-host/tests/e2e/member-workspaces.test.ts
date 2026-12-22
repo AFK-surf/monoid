@@ -182,8 +182,8 @@ test("the agents' door and the station's own: git_identity, session_usage, chat_
     assert.ok(!self.error && JSON.parse(self.text).session === key, self.text);
     const lead = said(await tool(station.door, row.token, "chat_configure", { chat: "self", for: "me" }));
     assert.deepEqual([lead.error, lead.text], [true, "cannot lead your own chat"]);
-    const mixed = said(await tool(station.door, row.token, "chat_configure", { model: "x", project: "y" }));
-    assert.ok(mixed.error && mixed.text.startsWith("project/tags cannot be combined"), mixed.text);
+    const mixed = said(await tool(station.door, row.token, "chat_configure", { model: "x", tags: ["y"] }));
+    assert.ok(mixed.error && mixed.text.startsWith("tags cannot be combined"), mixed.text);
 
     // A job's words and its screen: told the agent apart from the chat, the screen through the #jobs program's queue.
     const started = said(await tool(station.door, row.token, "job_start", { name: "ci", command: "sleep 600", watch: true }));

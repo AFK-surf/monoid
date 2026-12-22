@@ -54,8 +54,11 @@ pub fn LoginPageLife::asked_url(self : LoginPageLife) -> String {
 }
 
 fn LoginPageLife::note_asked(self : LoginPageLife, url : String) -> Unit {
-  let _ = self.asked.lock()
-  self.asked.set(url)
+  let prev = self.asked.lock()
+  // Sticky OAuth callback capture: never overwrite a recorded code=/error= callback URL with a non-callback request.
+  if prev == "" || !pool_callback_has_params(prev) || pool_callback_has_params(url) {
+    self.asked.set(url)
+  }
   self.asked.unlock()
 }
 
@@ -264,6 +267,14 @@ pub struct LoginPageAsk {
   /// A local account's own sign-in: opened in its own Chrome on `<home>/.stillfail-browser-profile`
   /// (chrome_account.pion); false: the station's browser (a machine login, a borrowed copy).
   pub own : Bool
+  /// Optional egress proxy URL or transparent `pool-netns` egress IP/DNS and browser environment carried on a pool sign-in directive.
+  pub egress_source_ip : Option[String]
+  pub egress_dns : Option[String]
+  pub egress_proxy_url : Option[String]
+  pub egress_timezone : Option[String]
+  pub egress_lang : Option[String]
+  pub egress_expected_ip : Option[String]
+  pub egress_strict : Bool
 }
 
 struct ChromeLoginTab {
@@ -328,16 +339,17 @@ fn ChromeHost::take_closed_login_tab(self : ChromeHost, key : String) -> Option[
 
 fn ChromeHost::drop_login_tab(self : ChromeHost, w : World, key : String, home : String) -> Unit {
   let tab = match self.take_closed_login_tab(key) { Some(tab) => tab; None => return }
+  self.views.forget_screen("browser:"+tab.target)
   if let Some(chrome) = self.running() {
     let params = base_codec::json_obj([input_word("browserContextId",tab.context)])
     if home != "" {
       if let Ok(doc) = chrome_cdp_call(w,chrome,"Storage.getCookies",params) {
         let passkeys : Array[base_codec::Json] = []
-        let records = tab.passkeys.lock()
-        for id in records.keys() {
-          if let Ok(key) = base_codec::json_parse(records[id]) { passkeys.push(key) }
-        }
-        tab.passkeys.unlock()
+        tab.passkeys.with_lock(fn(records) {
+          for id in records.keys() {
+            if let Ok(key) = base_codec::json_parse(records[id]) { passkeys.push(key) }
+          }
+        })
         let state = ChromeLoginState::{cookies:chrome_login_cookies(login_rows(doc,"cookies")),passkeys}
         state.save(home)
       }
@@ -353,10 +365,16 @@ fn ChromeHost::sweep_login_tabs(self : ChromeHost, w : World) -> Unit {
     tab.life.home_at_end.unlock()
     if let Some(home) = home { self.drop_login_tab(w,key,home) }
   }
+  for id in self.pool_browsers.keys() {
+    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+  }
 }
 
 fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPageAsk) -> Result[String,String] {
   if ask.own { return self.account_login_page(w,s,ask) }
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+    return Err(refused)
+  }
   self.sweep_login_tabs(w)
   if host_runtime::cancelled(ask.life.stop) { return Err("the sign-in has ended") }
   if valid_http_url(ask.url).is_none() { return Err("the sign-in did not give a browser URL") }
@@ -367,8 +385,8 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
       return Ok("browser:"+tab_string(data,"active"))
     }
     let browser = PoolBrowserHandle::new()?
-    if let Some(old) = self.pool_browser { old.end("replaced") }
-    self.pool_browser = Some(browser)
+    if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+    self.pool_browsers.set(ask.id,browser)
     let _ = ask.life.pool.lock()
     ask.life.pool.set(Some(browser))
     ask.life.pool.unlock()
@@ -376,8 +394,9 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let ws = chrome.ws
     spawn(s,fn() -> Unit { run_pool_chrome(w,ws,ask,browser,ready) })
     return match ready.recv_timeout(30000L) {
-      Ok(Some(result)) => result
-      _ => { browser.end("error"); Err("the sign-in browser did not answer") }
+      Ok(Some(Ok(screen))) => Ok(screen)
+      Ok(Some(Err(e))) => { browser.end("error"); let _ = self.pool_browsers.remove(ask.id); Err(e) }
+      _ => { browser.end("error"); let _ = self.pool_browsers.remove(ask.id); Err("the sign-in browser did not answer") }
     }
   }
   if let Some(tab) = self.login_tabs.get(ask.id) {
@@ -400,9 +419,9 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let target = tab_string(page,"targetId")
     if !valid_chrome_target(target) { return Err("Chrome did not open the sign-in page") }
     let passkeys : Mutex[Map[String,String]] = Mutex::new(Map::new())
-    let records = passkeys.lock()
-    for kept in kept.passkeys { records.set(tab_string(kept,"credentialId"),base_codec::json_stringify(kept)) }
-    passkeys.unlock()
+    passkeys.with_lock(fn(records) {
+      for kept in kept.passkeys { records.set(tab_string(kept,"credentialId"),base_codec::json_stringify(kept)) }
+    })
     let ready : Channel[Result[Unit,String]] = Channel::new(1)
     let stop = host_runtime::CancelToken::new()
     let url = ask.url
@@ -429,7 +448,7 @@ fn ChromeHost::login_tab_view(self : ChromeHost, w : World, process : ChromeProc
     if let Ok(rows) = chrome_tabs(w,process,tab.context) {
       for row in rows {
         if tab_string(row,"targetId") != id { continue }
-        return Some(BrowserViewOpen::{ws:process.ws,stop:tab.stop,target:id,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(tab.workspace),passkeys:Some(tab.passkeys),frame_port:0})
+        return Some(BrowserViewOpen::{ws:process.ws,stop:tab.stop,target:id,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(tab.workspace),passkeys:Some(tab.passkeys),target_meta:Some(self.target_meta),frame_port:0})
       }
     }
   }
@@ -474,7 +493,7 @@ fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String,
     // sibling is closed alone)
     return match self.account_tab_of(w,target,workspace) {
       Some((acct,tid,_)) if tid == acct.target => { acct.ended = true; Ok(()) }
-      Some((acct,tid,_)) => { let _ = chrome_cdp_call(w,acct.process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tid)]))?; Ok(()) }
+      Some((acct,tid,_)) => { let _ = chrome_cdp_call(w,acct.process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tid)]))?; self.views.forget_screen("browser:"+target); Ok(()) }
       None => Err("This screen is no longer on this station")
     }
   }
@@ -488,6 +507,7 @@ fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String,
   if let Some(process) = self.running() {
     if self.find_login_tab_target(w,process,target,workspace).is_some() {
       let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target)]))?
+      self.views.forget_screen("browser:"+target)
       return Ok(())
     }
   }

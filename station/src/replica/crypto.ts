@@ -184,40 +184,57 @@ export async function* sfb1OpenStream(
   chunks: AsyncIterable<Buffer>,
 ): AsyncIterable<Buffer> {
   if (key.length !== 32) throw new Error("SFB1 key must be 32 bytes");
-  let buf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let salt: Buffer | null = null;
   let index = 0;
   let sawFinal = false;
+  let flags: number | null = null;
+  let needed = SFB1_HEADER_LEN;
+  let partial: Buffer | null = null;
+  let filled = 0;
 
   for await (const chunk of chunks) {
     if (chunk.length === 0) continue;
     if (sawFinal) throw new Error("trailing bytes after final SFB1 frame");
-    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+    let offset = 0;
+    while (offset < chunk.length) {
+      // Read one header or sealed payload. Copy only split fields, each into one buffer.
+      let field: Buffer;
+      if (partial === null && chunk.length - offset >= needed) {
+        field = chunk.subarray(offset, offset + needed);
+        offset += needed;
+      } else {
+        partial ??= Buffer.allocUnsafe(needed);
+        const count = Math.min(needed - filled, chunk.length - offset);
+        chunk.copy(partial, filled, offset, offset + count);
+        filled += count;
+        offset += count;
+        if (filled < needed) break;
+        field = partial;
+        partial = null;
+        filled = 0;
+      }
 
-    if (salt === null) {
-      if (buf.length < SFB1_HEADER_LEN) continue;
-      if (!buf.subarray(0, 4).equals(SFB1_MAGIC)) throw new Error("invalid SFB1 magic");
-      salt = Buffer.from(buf.subarray(4, SFB1_HEADER_LEN));
-      buf = buf.subarray(SFB1_HEADER_LEN);
-    }
-
-    while (buf.length >= SFB1_FRAME_HEADER_LEN) {
-      if (sawFinal) throw new Error("trailing bytes after final SFB1 frame");
-      const plainLen = buf.readUInt32BE(0);
-      const flags = buf[4]!;
-      if (flags !== FLAG_MORE && flags !== FLAG_FINAL) throw new Error(`invalid SFB1 frame flags: ${flags}`);
-      if (plainLen > FRAME_PLAIN_MAX) throw new Error(`SFB1 frame too large: ${plainLen}`);
-      const frameTotal = SFB1_FRAME_HEADER_LEN + plainLen + SFB1_TAG_LEN;
-      if (buf.length < frameTotal) break;
-      const isFinal = flags === FLAG_FINAL;
-      const plain = openFrame(key, salt, ctx, index++, buf.subarray(SFB1_FRAME_HEADER_LEN, frameTotal), isFinal);
-      buf = buf.subarray(frameTotal);
-      if (isFinal) sawFinal = true;
-      if (plain.length > 0) yield plain;
+      if (salt === null) {
+        if (!field.subarray(0, 4).equals(SFB1_MAGIC)) throw new Error("invalid SFB1 magic");
+        salt = Buffer.from(field.subarray(4));
+        needed = SFB1_FRAME_HEADER_LEN;
+      } else if (flags === null) {
+        // As before, a partial header after the final frame counts as truncation at EOF.
+        if (sawFinal) throw new Error("trailing bytes after final SFB1 frame");
+        const plainLen = field.readUInt32BE(0);
+        flags = field[4]!;
+        if (flags !== FLAG_MORE && flags !== FLAG_FINAL) throw new Error(`invalid SFB1 frame flags: ${flags}`);
+        if (plainLen > FRAME_PLAIN_MAX) throw new Error(`SFB1 frame too large: ${plainLen}`);
+        needed = plainLen + SFB1_TAG_LEN;
+      } else {
+        sawFinal = flags === FLAG_FINAL;
+        const plain = openFrame(key, salt, ctx, index++, field, sawFinal);
+        flags = null;
+        needed = SFB1_FRAME_HEADER_LEN;
+        if (plain.length > 0) yield plain;
+      }
     }
   }
 
-  if (salt === null || !sawFinal || buf.length > 0) {
-    throw new Error("truncated SFB1 stream");
-  }
+  if (!sawFinal || filled > 0) throw new Error("truncated SFB1 stream");
 }

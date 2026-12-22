@@ -61,6 +61,7 @@ def _populate_web_src(src: Path) -> None:
     (src / "ghostty-vt.wasm").write_bytes(b"\x00asm-vt")
     (src / "pion_wasm_rt.mjs").write_text("export const rt = 1;\n", encoding="utf-8")
     (src / "host.js").write_text("export const host = 1;\n", encoding="utf-8")
+    (src / "host_webgpu.js").write_text("export const hostWebgpu = 1;\n", encoding="utf-8")
     (src / "app.js").write_text("console.log('app');\n", encoding="utf-8")
 
 

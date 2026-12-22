@@ -44,7 +44,7 @@ fn chat_many_id_before(a : String, b : String) -> Bool {
 }
 
 /// Whether the row `(ord, id)` comes before `(was_ord, was_id)` in `ORDER BY ord, id`.
-fn chat_many_before(ord : Double, id : String, was_ord : Double, was_id : String) -> Bool {
+pub fn chat_many_before(ord : Double, id : String, was_ord : Double, was_id : String) -> Bool {
   if ord != was_ord { return ord < was_ord }
   chat_many_id_before(id, was_id)
 }

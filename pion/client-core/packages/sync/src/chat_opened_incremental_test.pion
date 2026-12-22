@@ -56,6 +56,7 @@ fn oi_parent(items : Array[base_codec::Json], id : String = "parent-0") -> base_
 
 /// An account of 400 sub-chats on `ws/a` (every tenth archived), 20 moves of other chats kept, and the list of them.
 fn oi_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -119,7 +120,8 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   let from = s.ran.length()
   let first = core.chat_opened(CO_ST, oi_parent(items), "zh")
   oi_must(first.length() == OI_N, "all shown")
-  oi_must(co_ran(s, from, "WITH RECURSIVE opened_path(") == 1, "moved walked once, by key")
+  // (its station held whole in one statement of at most 65 rows, none of its chats walked by key)
+  oi_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 0, "moved read once, by station")
   oi_must(co_ran(s, from, store::sql_moved_all_bounded()) == 0, "moved never read whole")
   // (another list, of the same `moved`: none of it read)
   let half : Array[base_codec::Json] = []
@@ -134,7 +136,8 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   }
   let from3 = s.ran.length()
   let moved = core.chat_opened(CO_ST, oi_parent(items), "zh")
-  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move walks moved again once")
+  // (its station read whole again; the one moved, whose walk reaches a station not held, walked by key)
+  oi_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move reads moved again once")
   let mut seen = false
   for item in moved {
     if j_str(item, "session") == "sub-3" {
@@ -146,9 +149,9 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   oi_must(oi_text(moved) == oi_cold(core, oi_parent(items)), "as made cold")
   // (the account's state let go of: nothing held of moved)
   let _ = core.chat_opened(CO_ST, oi_parent(items), "zh")
-  oi_must(core.moved_cache.valid, "held")
+  oi_must(core.moved_cache.guard_.is_valid(), "held")
   core.clear_account_scoped_runtime_state()
-  oi_must(!core.moved_cache.valid && core.moved_cache.resolved.length() == 0, "let go of with the account")
+  oi_must(!core.moved_cache.guard_.is_valid() && core.moved_cache.resolved.length() == 0 && core.moved_cache.stations.length() == 0, "let go of with the account")
   // (a handle held read-only asks the walk as before)
   core.db.set_read_only(true)
   let from4 = s.ran.length()
@@ -163,13 +166,14 @@ test "chat_opened_incremental: one sub-chat archived reads that one alone; anoth
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, items) = oi_open(rt, s, "acct-oi-archived")
   let parent = oi_parent(items)
-  let first = core.chat_opened(CO_ST, parent, "zh")
+  // A second read keeps opened_meta even after the parent and move caches are cleared.
   let cold_from = s.ran.length()
   let cold_steps_from = s.ran_steps.length()
-  oi_must(oi_text(first) == oi_cold(core, parent), "as made cold")
+  let first = core.chat_opened(CO_ST, parent, "zh")
   let mut cold_steps = 0L
   for i in cold_steps_from..<s.ran_steps.length() { cold_steps += s.ran_steps[i] }
   oi_must(s.ran.length() > cold_from, "a cold list reads")
+  oi_must(oi_text(first) == oi_cold(core, parent), "as made cold")
   // (archived sub-9 renamed on its station: the archived row written told by its id and session)
   match core.events.apply_snapshot(base_codec::json_arr([oi_sub(9, "归档了 9", true)])) {
     sql::SqlResult::Err(e) => panic("archive: " + e.to_string())
@@ -271,8 +275,8 @@ test "chat_opened_incremental: a title or led changed in place reads nothing; on
   more.push(oi_item(OI_N, "新的", false))
   let from3 = s.ran.length()
   let fourth = core.chat_opened(CO_ST, oi_parent(more), "zh")
-  // (the one appended never asked: its walk alone, by key, never the whole table)
-  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0 && co_ran(s, from3, "FROM workspace") == 0, "appended: its walk alone, no workspace")
+  // (the one appended never asked: of its station held whole, nothing asked of moved, never the whole table)
+  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 0 && co_ran(s, from3, store::sql_moved_station_snapshots()) == 0 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0 && co_ran(s, from3, "FROM workspace") == 0, "appended: nothing of moved, no workspace")
   oi_must(s.ran.length() - from3 <= 4 && co_ran(s, from3, store::sql_chat_named_many()) <= 1, "appended: one target read: " + oi_ran(s, from3))
   oi_must(fourth.length() == OI_N + 1, "appended shown")
   oi_must(oi_text(fourth) == oi_cold(core, oi_parent(more)), "appended: as made cold")

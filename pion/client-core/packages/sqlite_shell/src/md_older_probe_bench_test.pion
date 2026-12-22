@@ -107,6 +107,7 @@ test "md older readings bench (MD_OLDER_BENCH=1): 40 keys preloaded, steady, upg
     return
   }
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mob")
   let db = match store::open_account_db(s.sh, "mob") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

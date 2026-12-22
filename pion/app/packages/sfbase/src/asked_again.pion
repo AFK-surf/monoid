@@ -20,7 +20,7 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
     }
   }, same=fn(a, b) {
     match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y) || x == y
+      (Some(x), Some(y)) => settings::json_same(x, y)
       (None, None) => true
       _ => false
     }
@@ -50,8 +50,9 @@ pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Optio
 }
 
 ///|
-/// The station at `address` as the workspace in view's marks show it (station_marks): what it last was while their rows
-/// are asked again (no value, or only a kept one, and no error), read as it changes.
+/// The station at `address` as its workspace's marks show it (station_marks, falling back to the workspace in view for
+/// an address without a workspace): what it last was while their rows are asked again (no value, or only a kept one,
+/// and no error), read as it changes.
 pub fn station_mark_held(src : Source, address : String) -> signals::Computed[Option[Station]] {
   station_mark_at_held(src, address, fn() { Option::None })
 }
@@ -79,9 +80,14 @@ fn station_mark_at_held(src : Source, original : String, chat_row : () -> Option
       None => ""
     }
     let address = if station == "" { original } else { station }
-    let w = match workspace_in_view(src).0 {
-      Some(w) => w.id
-      Option::None => ""
+    let ws = if address.contains("/") { settings::workspace_of(address) } else { "" }
+    let w = if ws != "" {
+      ws
+    } else {
+      match workspace_in_view(src).0 {
+        Some(w) => w.id
+        Option::None => ""
+      }
     }
     let found = collections::arr_iter(station_marks(src, w)).find_first(fn(s) { s.address == address })
     // A destination known to the core can be absent from the workspace's station list.

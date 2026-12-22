@@ -175,9 +175,13 @@ test("signing out ends the session at the cloud and forgets the account", async 
   auth.resetForTests();
   await auth.loadAccounts();
   answer = () => json({ ok: true });
+  const tab = new MemoryStorage();
+  Object.assign(globalThis, { sessionStorage: tab });
   await auth.signOut("op");
   assert.deepEqual(calls.map((c) => [c.url.replace("https://admin.example.test", ""), c.headers.authorization, c.body]), [["/v1/auth/logout", "Bearer r1", { all: false }]]);
   assert.deepEqual(stored(idb).map((a: { sub: string }) => a.sub), ["two"]);
+  assert.equal(tab.getItem("stillfail.selectAccount"), "1", "the next sign-in in this tab asks which account");
+  delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
 });
 
 // ── lists read again ──────────────────────────────────────────────────────
@@ -1306,6 +1310,7 @@ test("what is not the cloud's answer (a page, a body cut off, not JSON, a write'
     () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"a"')); c.error(new Error("reset")); } }), { status: 200 }),
   ]) {
     store.resetStoreForTests();
+    store.setAgainForTests([0, 0]);
     calls = [];
     answer = bad;
     await assert.rejects(() => store.probe("op"), (e: { code?: string }) => e.code === "invalid_response" || e.code === "network");
@@ -1322,6 +1327,7 @@ test("what is not the cloud's answer (a page, a body cut off, not JSON, a write'
   }
   // Whole JSON, but not what the page goes on with (a workspace's id): not taken for made.
   store.resetStoreForTests();
+  store.setAgainForTests([0, 0]);
   calls = [];
   answer = (c) => (c.method === "POST" ? json({ ok: true }) : json({ workspaces: [] }));
   const shown = store.show("op", "workspaces");
@@ -1330,6 +1336,45 @@ test("what is not the cloud's answer (a page, a body cut off, not JSON, a write'
   await store.settledForTests();
   assert.equal(calls.filter(to("/v1/admin/workspaces")).filter((c) => c.method === "GET").length, 2, "read again");
   shown();
+});
+
+test("a workspace made with provision_key is not taken for made without its key whole (a cloud from before ignores the field)", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const input = { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64, provision_key: true };
+  const made = { id: "01WS", joined: [], added: ["lin@example.com"] };
+  const key = { id: "pk_01KEY", prefix: "sfpk_EXAMPLEe", name: "Auto-provisioning", expires_at: null, key: "sfpk_EXAMPLEexampleEXAMPLEexampleEXAMPLEexample0" };
+  for (const bad of [made, { ...made, provision_key: null }, { ...made, provision_key: { ...key, key: "sfa_EXAMPLEexample" } }, { ...made, provision_key: { ...key, key: "sfpk_" } }, { ...made, provision_key: { ...key, id: "" } }]) {
+    store.resetStoreForTests();
+    store.setAgainForTests([0, 0]);
+    calls = [];
+    answer = (c) => (c.method === "POST" ? json(bad) : json({ workspaces: [] }));
+    await assert.rejects(() => api.admin.createWorkspace("op", input), (e: { code?: string }) => e.code === "invalid_response", JSON.stringify(bad));
+    assert.deepEqual(calls.find((c) => c.method === "POST")?.body, input, "the switch is sent");
+  }
+  store.resetStoreForTests();
+  answer = (c) => (c.method === "POST" ? json({ ...made, provision_key: key }) : json({ workspaces: [] }));
+  assert.equal((await api.admin.createWorkspace("op", input)).provision_key?.key, key.key);
+  // Without the switch, an answer without a key is made as before.
+  answer = (c) => (c.method === "POST" ? json(made) : json({ workspaces: [] }));
+  assert.equal((await api.admin.createWorkspace("op", { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64 })).id, "01WS");
+  await store.settledForTests();
+});
+
+test("a workspace made with operator provisioning sends the switch, and one without sends none", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const made = { id: "01WS", joined: [], added: ["lin@example.com"] };
+  const base = { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64 };
+  for (const input of [{ ...base, operator_provision: true }, base]) {
+    store.resetStoreForTests();
+    store.setAgainForTests([0, 0]);
+    calls = [];
+    answer = (c) => (c.method === "POST" ? json(made) : json({ workspaces: [] }));
+    assert.equal((await api.admin.createWorkspace("op", input)).id, "01WS");
+    assert.deepEqual(calls.find((c) => c.method === "POST")?.body, input);
+  }
+  await store.settledForTests();
 });
 
 test("a write answers once a read begun after it is done, not the one under way as it was told", async () => {
@@ -1700,6 +1745,7 @@ test("a core worker of a build from before is told once this build is newer; whe
 test("limited, /v1/admin/me says 404 and /v1/me says the operator: yes; a list refused meanwhile is read again", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);
+  store.setAgainForTests([0, 0]);
   // (the cloud says 404 on /v1/admin/* to a call it limited: cloud/src/api.ts)
   let limited = true;
   answer = (c) => {
@@ -1720,6 +1766,7 @@ test("limited, /v1/admin/me says 404 and /v1/me says the operator: yes; a list r
 
   // And /v1/me said 429 itself: what it is, never no.
   const again = await signedIn(idb, [account()]);
+  again.store.setAgainForTests([0, 0]);
   answer = (c) => (to("/v1/me")(c) ? json({ error: "rate_limited" }, 429) : json({ error: "not_found" }, 404));
   const failed = again.store.reprobe("op");
   await failed;

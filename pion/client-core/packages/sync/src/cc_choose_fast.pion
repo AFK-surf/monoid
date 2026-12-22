@@ -14,8 +14,6 @@ struct ChooseOvIndex {
   fast_said : Map[String, Bool]
   /// The ids of profiles that run fast (`fast: true`).
   fast_on : Map[String, Bool]
-  /// `modelSpeeds` of the overview.
-  speeds : Bool
   /// Each subscription's id: the keys of the models its reported lists name.
   uf_listed : Map[String, Map[String, Bool]]
   /// Each subscription's id one of which reports no list (the default list holds for it).
@@ -30,11 +28,12 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
     by_id: Map::new(),
     fast_said: Map::new(),
     fast_on: Map::new(),
-    speeds: present::cj_true(overview, "modelSpeeds"),
     uf_listed: Map::new(),
     uf_default: Map::new(),
     uf_default_of: Map::new(),
   }
+  // A model name the subscriptions' lists share is made a key once.
+  let model_keys : Map[String, String] = Map::new()
   let ps = present::cj_arr(overview, "profiles")
   for i in 0..<ps.length() {
     let p = ps[i]
@@ -54,7 +53,7 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
       }
       None => ()
     }
-    if !ix.speeds || cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
+    if cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
       continue
     }
     match present::cj_get(present::cj_at(p, "check"), "codexUltrafastModels") {
@@ -69,7 +68,15 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
         }
         let ms = present::ch_strings(xs)
         for j in 0..<ms.length() {
-          keys.set(present::model_key(ms[j]), true)
+          let k = match model_keys.get(ms[j]) {
+            Some(k) => k
+            None => {
+              let k = present::model_key(ms[j])
+              model_keys.set(ms[j], k)
+              k
+            }
+          }
+          keys.set(k, true)
         }
       }
       _ => ix.uf_default.set(id, true)
@@ -86,22 +93,26 @@ fn ChooseOvIndex::profile(self : ChooseOvIndex, id : String) -> base_codec::Json
   }
 }
 
-/// Whether a subscription of id `pid` reports Ultrafast for `model` (`ultrafastModel` of its list).
-fn ChooseOvIndex::uf_of(self : ChooseOvIndex, pid : String, model : Option[String]) -> Bool {
-  let m = match model {
-    Some(x) => x
-    None => return false
-  }
+/// Whether a subscription of id `pid` reports Ultrafast for `model` with precomputed `model_key`.
+fn ChooseOvIndex::uf_of_key(self : ChooseOvIndex, pid : String, m : String, m_key : String) -> Bool {
   let listed = self.uf_listed.get(pid)
   let default = self.uf_default.contains(pid)
   if listed.is_none() && !default {
     return false
   }
   match listed {
-    Some(keys) => if keys.contains(present::model_key(m)) { return true }
+    Some(keys) => if keys.contains(m_key) { return true }
     None => ()
   }
   default && self.uf_default_for(m)
+}
+
+/// Whether a subscription of id `pid` reports Ultrafast for `model` (`ultrafastModel` of its list).
+fn ChooseOvIndex::uf_of(self : ChooseOvIndex, pid : String, model : Option[String]) -> Bool {
+  match model {
+    Some(x) => self.uf_of_key(pid, x, present::model_key(x))
+    None => false
+  }
 }
 
 /// The default list's answer for model `m`: `present::offers_ultrafast` of one subscription reporting none.
@@ -112,7 +123,6 @@ fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
   }
   let one = base_codec::json_obj([("id", base_codec::json_str("p"))])
   let ov = base_codec::json_obj([
-    ("modelSpeeds", base_codec::json_bool(true)),
     ("profiles", base_codec::json_arr([present::cj_with(one, "access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])),
   ])
   let b = present::offers_ultrafast(ov, Some(m), [one])
@@ -122,14 +132,19 @@ fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
 
 /// `present::offers_ultrafast(overview, model, accounts, allowed)` of the overview indexed.
 fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !self.speeds || accounts.length() == 0 || model.is_none() {
+  let m = match model {
+    Some(x) => x
+    None => return false
+  }
+  if accounts.length() == 0 {
     return false
   }
+  let m_key = present::model_key(m)
   let allowed_set : Option[Map[String, Bool]] = match allowed {
     Some(a) => {
-      let m : Map[String, Bool] = Map::new()
-      for k in 0..<a.length() { m.set(a[k], true) }
-      Some(m)
+      let set : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { set.set(a[k], true) }
+      Some(set)
     }
     None => None
   }
@@ -138,8 +153,8 @@ fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accoun
       Some(x) => x
       None => continue
     }
-    match allowed_set { Some(m) => if !m.contains(id) { continue }; None => () }
-    if self.uf_of(id, model) {
+    match allowed_set { Some(set) => if !set.contains(id) { continue }; None => () }
+    if self.uf_of_key(id, m, m_key) {
       return true
     }
   }
@@ -148,7 +163,7 @@ fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accoun
 
 /// Ultrafast for model `id` among `candidates` as the accounts `asked` pick them (`ultrafastOfferedFor`).
 fn ChooseOvIndex::uf_offered_for(self : ChooseOvIndex, candidates : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> Bool {
-  if candidates.length() == 0 || !self.speeds {
+  if candidates.length() == 0 {
     return false
   }
   let (sp, sps, _) = present::resolve_accounts(candidates, asked, multi)
@@ -166,6 +181,7 @@ fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json]
   if codex.length() == 0 {
     return (false, false, true)
   }
+  let m_key = present::model_key(id)
   let picked = self.uf_offered_for(codex, id, asked, multi)
   let can = picked || self.uf_offers(Some(id), codex)
   if !picked {
@@ -174,7 +190,7 @@ fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json]
   // (each account alone: one that offers none for it falls back; one without an id is asked as `""`)
   for a in 0..<codex.length() {
     let off = match cj_string(codex[a], "id") {
-      Some(aid) => self.uf_of(aid, Some(id))
+      Some(aid) => self.uf_of_key(aid, id, m_key)
       None => self.uf_offers(Some(id), codex, allowed=Some([""]))
     }
     if !off {
@@ -190,15 +206,19 @@ struct ChooseLikedMade {
   keys : Array[String]
 }
 
-/// Whether two lists hold the very same objects, one for one.
-fn choose_same_objects(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
-  if a.length() != b.length() {
-    return false
+fn ClientCore::choose_ov_index_cached(self : ClientCore, station : String, overview : base_codec::Json) -> ChooseOvIndex {
+  let cache = self.overview_cache.ov_index_cache
+  match cache.get(station) {
+    Some(kept) if physical_equal(kept.0, overview) => return kept.1
+    _ => ()
   }
-  for i in 0..<a.length() {
-    if !physical_equal(a[i], b[i]) {
-      return false
-    }
-  }
-  true
+  let ix = choose_ov_index(overview)
+  if cache.length() >= 64 { cache.clear() }
+  cache.set(station, (overview, ix))
+  ix
+}
+
+fn pick_option_sig(opt : base_codec::Json, uf : Bool, can_uf : Bool, can_fb : Bool) -> String {
+  let bits = (if uf { 4 } else { 0 }) + (if can_uf { 2 } else { 0 }) + (if can_fb { 1 } else { 0 })
+  bits.to_string() + pick_choices_key(opt)
 }

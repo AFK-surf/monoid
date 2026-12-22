@@ -62,7 +62,8 @@ test "an icon as kept: a glyph or an emoji trimmed, a link, data, a control char
   for g in ["glyph:","glyph:rocket:","glyph:rocket:Blue","glyph:rocket:blue:x","glyph:ro cket","glyph:rocket_1"] { icon_refused(base_codec::json_str(g),"glyph:<name>") }
 }
 
-test "PROJECTS.jsonl with icons: set beside a prompt, the prompt edited, cleared, renamed and merged, byte for byte as Node" {
+test "PROJECTS.jsonl with icons: set beside a prompt, the prompt edited, cleared, renamed and merged, byte for byte as Node" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("projects-icon")
   let s = fn(t : String) -> Option[base_codec::Json] { Some(base_codec::json_str(t)) }
   let check = fn(i : Int) { let (step,file,said) = ICON_STEPS[i]; projects_said_lenient(home,step,file,said) }
@@ -95,7 +96,8 @@ fn projects_said_lenient(home : String, step : String, file : String, said : Str
   }
 }
 
-test "PUT and POST /projects/info with an icon: the prompt kept, the icon kept, cleared, refused, a folder made with one, as Node answers" {
+test "PUT and POST /projects/info with an icon: the prompt kept, the icon kept, cleared, refused, a folder made with one, as Node answers" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("projects-icon-routes")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
@@ -114,13 +116,14 @@ test "PUT and POST /projects/info with an icon: the prompt kept, the icon kept, 
   db.close()
 }
 
-test "an icon is never told agents: a folder with only an icon has no prompt, one with a note says the note alone" {
+test "an icon is never told agents: a folder with only an icon has no prompt, one with a note says the note alone" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("projects-icon-prompt")
   done("bare",update_project_info(home,"Bare",None,None,false,1000.0,None,icon=Some(base_codec::json_str("glyph:rocket:blue"))))
-  debug_assert(!has_folder_prompts(projects_read_best(home)),"an icon alone is no prompt")
+  let bare = match projects_read_best(home).get("Bare") { Some(e) => e; None => panic("missing icon") }
+  debug_assert(folder_instructions("Bare",bare.text("note").unwrap_or(""),bare.refs()) == "","icon alone")
   done("ops",update_project_info(home,"Ops",Some(base_codec::json_str("Deploy with care.")),None,false,1100.0,None,icon=Some(base_codec::json_str("🚀"))))
   let doc = projects_read_best(home)
-  debug_assert(has_folder_prompts(doc),"a note is")
   let e = match doc.get("Ops") { Some(e) => e; None => panic("kept") }
   debug_assert(e.text("icon") == Some("🚀"),"the icon kept")
   let text = folder_instructions("Ops",e.text("note").unwrap_or(""),e.refs())

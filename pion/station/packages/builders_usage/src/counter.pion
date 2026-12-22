@@ -83,6 +83,8 @@ pub struct Counter {
   mut preloaded : Map[String, Bool]
   // The most positions kept between passes (`FILES_KEPT_MOST`; `release_files`).
   pub mut files_kept_most : Int
+  // How long each write transaction holds the writer's lock, and what runs between two it split (`TxPace`).
+  pub mut pace : TxPace
 }
 
 /// The most transcripts' positions kept between passes (`files`): each is the store's (`usage_files`), read again by
@@ -127,6 +129,7 @@ pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : 
     preload: Map::new(),
     preloaded: Map::new(),
     files_kept_most: FILES_KEPT_MOST,
+    pace: TxPace::new(),
   }
 }
 
@@ -297,7 +300,7 @@ fn Counter::flush(self : Counter) -> Result[Int, String] {
     let (w, _, _) = pending[i]
     writes.push(w)
   }
-  let recorded = match record_all(self.db, self.schema, writes) {
+  let recorded = match record_all_paced(self.db, self.schema, writes, self.pace) {
     Ok(r) => r
     Err(e) => {
       self.files = None
@@ -501,56 +504,9 @@ fn Counter::timed_again(
     Err(e) => return Err(e)
   }
   let saved_speed = kept_speed_for(runtime, state.speed)
-  let mut earliest = pos_inf()
-  let total = if timed.length() > 1 { timed.length() } else { 1 }
-  let mut i = 0
-  while i < total {
-    let end = if i + WRITE_BATCH < timed.length() { i + WRITE_BATCH } else { timed.length() }
-    let is_last = i + WRITE_BATCH >= timed.length()
-    let batch_start = i
-    let batch_res = self.db.tx_err(
-      fn(tx_db : sql_db::Db) -> Result[Double, String] {
-        let mut batch_earliest = pos_inf()
-        for j in batch_start..<end {
-          let (id, at, gen_ms) = timed[j]
-          let changed = match tx_db.run(
-            "UPDATE usage SET gen_ms = ?2, gen_output = CASE WHEN ?2 > 0 THEN output ELSE 0 END WHERE id = ?1 AND gen_ms < ?2",
-            [base_codec::json_str(id), base_codec::json_num(gen_ms)],
-          ) {
-            Ok(n) => n
-            Err(e) => return Err(e.message)
-          }
-          if changed > 0 && at < batch_earliest {
-            batch_earliest = at
-          }
-        }
-        if is_last {
-          match tx_db.run(
-            "UPDATE usage_files SET speed = ?1 WHERE (path = ?2 OR path = ?3) AND offset = ?4",
-            [
-              base_codec::json_str(saved_speed),
-              base_codec::json_str(path),
-              base_codec::json_str(was_path),
-              base_codec::json_num(upto),
-            ],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-        }
-        Ok(batch_earliest)
-      },
-      fn(e : sql_db::SqlError) -> String { e.message },
-    )
-    match batch_res {
-      Ok(be) => {
-        if be < earliest {
-          earliest = be
-        }
-      }
-      Err(e) => return Err(e)
-    }
-    i = i + WRITE_BATCH
+  let earliest = match record_timed(self.db, timed, saved_speed, path, was_path, upto, self.pace) {
+    Ok(e) => e
+    Err(e) => return Err(e)
   }
   if earliest != pos_inf() {
     if !host_shim::str_arr_contains(self.counted, session) {
@@ -1326,7 +1282,7 @@ pub fn run_usage_counter(db_path : String, sep : String) -> Int {
       return 1
     }
   }
-  match db.exec("PRAGMA synchronous = NORMAL") {
+  match db.set_synchronous_normal() {
     Ok(_) => ()
     Err(e) => {
       let _ = host_shim::write_stderr_line(e.message)

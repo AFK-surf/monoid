@@ -176,7 +176,8 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, w
       q.box(fn(rule) {
         rule
         .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
-        .width(.Is(Some(1.0)), loc="src/sfdesk/window_side.pion@stillfail")
+        // (in Comma's look a surface's hairline, RightSidebar's border-l-[0.5px])
+        .width(.Is(Some(sf::surface_edge_w())), loc="src/sfdesk/window_side.pion@stillfail")
         .points(.Is(false))
         .ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/window_side.pion@stillfail")
         |> ignore

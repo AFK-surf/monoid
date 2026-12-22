@@ -12,7 +12,7 @@
 #                                                          services run)
 #   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner,
 #                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job,
-#                      and what bin/stillfail and bin/stillfail.cmd run),
+#                      and what bin/stillfail and bin/stillfail.cmd run), stillfail-updater, mar,
 #                      package.json, pion-rules/rules.wasm}
 #                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
 #                                                          macOS app for what macOS grants §4;
@@ -20,6 +20,7 @@
 #                                                          and agent-desktop.exe: its apps'
 #                                                          accessibility trees, which the Helper carries on macOS)
 #   stillfail/NODE_VERSION                                (the version of the Node it runs on: .node-version's)
+#   stillfail/APP_DOOR                                    (it answers the app beside it on its local port: scripts/app-station.ts)
 #   stillfail/VERSION, BUILD, BUILT_AT                    (the commit; commits in its history; commit Unix ms timestamp)
 # On darwin-arm64 the native parts are signed when $STILLFAIL_SIGN_STATION is set (the station release job).
 # Its Node is the station's own: the agents' PATH never has it (a runtime installed with it would land there).
@@ -48,21 +49,32 @@ if [ -n "${STILLFAIL_BUILD:-}" ]; then
 else
   build=$(git -C "$root" rev-list --count HEAD)
 fi
-native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
-win=; case "$platform" in win32-*) win=1 ;; esac
-x=; [ -z "$win" ] || x=.exe
-launcher="$(native launcher)"
-mesh="$(native mesh)"
-runner="$(native runner)"
-rescue="$(native rescue)"
-cli="$(native cli)"
-mar="$(native mar)"
-helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
-# The multi-call Pion binary (`stillfail-station-pion`, also serving `stillfail-pion` reader/builder/mesh-front modes).
-station_pion="$(native station-pion)"
-screen=; [ -z "$win" ] || screen="$(native screen)"
-screen_linux=; case "$platform" in linux-*) screen_linux="$(native screen-linux)" ;; esac
-tree=; [ -z "$win" ] || tree="$(native agent-desktop)"
+# Resolve all parts against one Git listing. Read whole lines (including spaces and Windows backslashes).
+win=; x=; helper=; screen=; screen_linux=; tree=
+set -- launcher mesh runner rescue cli updater mar station-pion
+case "$platform" in
+  darwin-arm64) set -- "$@" helper ;;
+  linux-*) set -- "$@" screen-linux ;;
+  win32-*) win=1; x=.exe; set -- "$@" screen agent-desktop ;;
+esac
+files=$(node "$root/scripts/native.ts" files "$platform" "$@")
+{
+  IFS= read -r launcher
+  IFS= read -r mesh
+  IFS= read -r runner
+  IFS= read -r rescue
+  IFS= read -r cli
+  IFS= read -r updater
+  IFS= read -r mar
+  IFS= read -r station_pion
+  case "$platform" in
+    darwin-arm64) IFS= read -r helper ;;
+    linux-*) IFS= read -r screen_linux ;;
+    win32-*) IFS= read -r screen; IFS= read -r tree ;;
+  esac
+} <<EOF
+$files
+EOF
 # The build's output is the complete set of station files for this release, not a previous build's leftover workers.
 if [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
   rm -rf "$root/station/dist"
@@ -85,7 +97,7 @@ cp "$mesh" "$runner" "$app/station/"
 [ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
 cp "$rescue" "$app/rescue/stillfail-rescue$x"
 cp "$station_pion" "$app/station/"
-cp "$cli" "$mar" "$app/station/"
+cp "$cli" "$updater" "$mar" "$app/station/"
 # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
 # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
 [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
@@ -105,11 +117,11 @@ if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
     "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
     "$app/rescue/stillfail-rescue" fail.still.rescue \
     "$app/station/stillfail-station-pion" fail.still.station-pion "$app/station/stillfail-cli" fail.still.cli \
-    "$app/station/mar" fail.still.mar \
+    "$app/station/stillfail-updater" fail.still.updater "$app/station/mar" fail.still.mar \
     "$hm/agent-desktop" fail.still.agent-desktop "$hm/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper \
     "$app/station/still.fail Helper.app" fail.still.helper >&2 ||
     { echo "::warning::the station's native parts were not signed (.github/sign-station.sh): ad hoc" >&2
-      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
+      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$updater" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
       rm -rf "$app/station/still.fail Helper.app"; cp -R "$helper" "$app/station/"; }
 fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here
@@ -123,5 +135,7 @@ printf '{"type":"module"}\n' > "$app/station/package.json"
 cp "$root/.node-version" "$app/NODE_VERSION"
 git -C "$root" rev-parse HEAD > "$app/VERSION"
 printf '%s\n' "$build" > "$app/BUILD"
+# (its local door for an app beside it, pion/station-host/host_main/src/local_door.pion: an app carries only one that has it)
+echo 1 > "$app/APP_DOOR"
 printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
 [ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2

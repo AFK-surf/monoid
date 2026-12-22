@@ -129,8 +129,53 @@ fn wc_settled(f : PfFix) -> Unit {
   pf_must(f.sess.core.maint_pending() == 0, "nothing kept up left: " + f.sess.core.maint_pending().to_string())
 }
 
-test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
+extern "C" fn wc_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn wc_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn wc_rmdir(path : Ptr) -> Int = "rmdir"
+extern "C" fn wc_getenv(key : Ptr) -> Ptr = "getenv"
+extern "C" fn wc_strlen(text : Ptr) -> Int64 = "strlen"
+
+fn wc_open_file() -> (PfFix, String) {
+  let tmp = wc_getenv("TMPDIR".as_cstr())
+  let root = if ptr_is_null(tmp) || wc_strlen(tmp) == 0L { "/tmp" } else { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()).to_string() }
+  let template = (root + "/core-wal-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(wc_mkdtemp(bytes_data_ptr(template))) { panic("cannot make WAL directory") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let f = pf_open(1, wal_path=Some(dir + "/account.db"))
+  if f.sess.core.db.exec("PRAGMA synchronous = NORMAL") is sql::SqlResult::Err(e) { panic(e.message) }
+  (f, dir)
+}
+
+fn wc_remove_file(dir : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let path = dir + "/account.db" + suffix
+    let _ = wc_unlink(path.as_cstr())
+    let _ = path.length()
+  }
+  pf_must(wc_rmdir(dir.as_cstr()) == 0, "remove the empty WAL directory")
+}
+
+test "a memory database keeps the writes owed without a checkpoint retry timer" {
   let f = pf_open(1)
+  wc_settled(f)
+  let db = f.sess.core.db
+  pf_must(db.wal_checkpoint(WC_CKPT) is sql::WalCheckpoint::NonWal, "SQLite returned 0, -1, -1")
+  wc_write(f, 128)
+  let owed = db.wal_dirty_writes()
+  let bytes = db.wal_dirty_bytes()
+  let start = f.s.ran.length()
+  wc_hide(9230)
+  wc_idle(f, 200)
+  pf_must(wc_ckpts(f, start) == 1 && f.sess.wal_ckpt_fiber.is_none(), "one attempt")
+  pf_must(f.sess.core.wal_checkpoint_turn(f.h.rt.now(), true, false).is_none(), "no retry timer")
+  wc_idle(f, 5000)
+  pf_must(wc_ckpts(f, start) == 1, "no spin")
+  pf_must(owed >= 128L && db.wal_dirty_writes() == owed && db.wal_dirty_bytes() == bytes, "no frames returned")
+  pf_close(f, "no WAL")
+}
+
+test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
+  let (f, dir) = wc_open_file()
   wc_settled(f)
   wc_write(f, 128)
   pf_must(f.sess.core.db.wal_dirty_writes() >= 128L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
@@ -153,10 +198,11 @@ test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake
   wc_idle(f, 60000)
   pf_must(wc_ckpts(f, start) == 2, "none more: " + wc_ckpts(f, start).to_string())
   pf_close(f, "hidden, then quiet")
+  wc_remove_file(dir)
 }
 
 test "shown: the wake's quiet checkpoint alone, once enough is owed and the app said nothing for a while, never twice" {
-  let f = pf_open(1)
+  let (f, dir) = wc_open_file()
   wc_show(9241)
   wc_settled(f)
   let start = f.s.ran.length()
@@ -174,6 +220,7 @@ test "shown: the wake's quiet checkpoint alone, once enough is owed and the app 
   wc_idle(f, 120000)
   pf_must(wc_ckpts(f, start) == 1, "nothing owed, none more: " + wc_ckpts(f, start).to_string())
   pf_close(f, "shown quiet checkpoint")
+  wc_remove_file(dir)
 }
 
 test "small writes and the cooldown do not start a hide timer" {

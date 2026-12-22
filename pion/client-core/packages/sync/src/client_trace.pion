@@ -294,6 +294,8 @@ fn client_error_type_of(e : effect::EffectError) -> Option[String] {
         "station_offline"
       } else if text == "hub_rst:4" {
         "workspace_locked"
+      } else if text == "hub_rst:5" {
+        "forbidden"
       } else if text == "hub_rst:6" {
         "unsupported"
       } else if text.starts_with("lock_unconfirmed:") || text.starts_with(LINK_UNCONFIRMED) {
@@ -335,7 +337,7 @@ fn client_allowed_error_type(code : String) -> Bool {
 /// (`link.pion`'s `connection closed: …`).
 fn client_allowed_mesh_cause(cause : String) -> Bool {
   match cause {
-    "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
+    "leaf_wake" | "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
     "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" |
     "timeout_onto" | "timeout_dial" | "timeout_hello" | "timeout_frozen" |
     "all_off" | "no_answer" | "closed" | "unreached" | "cut" | "refused" => true
@@ -356,6 +358,27 @@ fn client_mesh_cause_of(e : effect::EffectError) -> Option[String] {
   }
 }
 
+// Check the source again at export, even when mesh_asker already made a route template.
+fn client_sanitize_mesh_asker(asker : String) -> Option[String] {
+  match asker {
+    "again" | "p2p" | "admit" | "screen" => return Some(asker)
+    _ => ()
+  }
+  let split = asker.index_of(" ")
+  if split <= 0 { return None }
+  let verb = asker.slice(0, split)
+  match verb {
+    "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "SOCKET" => ()
+    _ => return None
+  }
+  let rest = asker.slice(split + 1, asker.length())
+  if !rest.starts_with("/") { return None }
+  for cp in ref_code_points(rest) {
+    if ref_is_space(cp.0) || cp.0 == 0x85 { return None }
+  }
+  Some(verb + " " + client_trace_route(rest))
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -372,6 +395,12 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
         },
         own_fn: fn(key, value) {
           match key {
+            "asker" => if value is mesh::SpanValue::Str(raw) {
+              match client_sanitize_mesh_asker(raw) {
+                Some(safe) => s.put("stillfail.asker", base_codec::json_str(safe))
+                None => ()
+              }
+            }
             "station" => if value is mesh::SpanValue::Str(peer) {
               s.put("stillfail.station", base_codec::json_str(send_station_id(peer)))
             }
@@ -385,7 +414,7 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
               s.put("stillfail.cause", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
-            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             "current" | "rebound" | "hedged" | "cancelled" =>
             if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
@@ -557,6 +586,19 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
   }
   self.client_reports.enabled = true
   if base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off")) {
+    self.stop_client_reporting()
+  }
+}
+
+/// A new account uses the device's trace clock and consent. Its spans stay with its own account.
+pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
+  if !other.client_reports.enabled {
+    return
+  }
+  self.client_reports.enabled = true
+  self.client_reports.trace_clock = other.client_reports.trace_clock
+  self.client_reports.on = other.client_reports.on
+  if other.client_reports.on == Some(false) {
     self.stop_client_reporting()
   }
 }

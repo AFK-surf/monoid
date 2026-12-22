@@ -1,0 +1,19 @@
+// Multi-runtime provider profiles keep their primary runtime (for example, Dsh for a Google API key)
+// while `profile_runtimes(p)` includes Agy. Model matching and disabledModels gating must follow
+// `profile_runtimes(p)`, matching `station/src/sessions/config.ts`.
+
+test "Google API provider with primary runtime Dsh matches Agy effort variants" {
+  let base = Profile::{
+    ..Profile::default("google-api", Some(RuntimeKind::Dsh), "/homes/google-api"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("google"),
+    models: ["gemini-4-neon"],
+  }
+  let rts = profile_runtimes(base)
+  expect(rts.contains(RuntimeKind::Agy), "google api-provider runtimes include agy")
+  expect(profile_serves_model(base, Some("gemini-4-neon-high")), "serves agy effort variant")
+
+  let disabled = Profile::{ ..base, disabled_models: ["gemini-4-neon"] }
+  expect(profile_model_disabled_for(disabled, "", "gemini-4-neon-high"), "disables agy effort variant when base is disabled")
+  expect(!profile_serves_model(disabled, Some("gemini-4-neon-high")), "does not serve disabled agy effort variant")
+}

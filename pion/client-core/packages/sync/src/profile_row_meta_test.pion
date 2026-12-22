@@ -1,4 +1,4 @@
-// `profile_row` as the accounts' rows keep it (`kept_rows.pion`, its making version 10), on real SQLite: what a read
+// `profile_row` as the accounts' rows keep it (`kept_rows.pion`, its making version 12), on real SQLite: what a read
 // of them asks first (the rows' digest, the revision of the profiles' part they were made of, what the list reads of
 // that part beside them) stands before the rows' text, so a read whose memo holds every station's rows asks none of
 // their pages, none of the profiles' part and none of the overview; a database of the rows as made before is emptied
@@ -74,7 +74,7 @@ test "profile_row keeps the digest, revision and meta before the rows, and an ol
   let made = prm_parts(db, "w1", memo)
   prm_must(prm_count(db, "SELECT count(*) FROM profile_row r JOIN station_part_profiles p ON p.address = r.address WHERE r.profiled_rev = p.profiled_rev AND r.meta IS NOT NULL AND length(r.profiled) = 64") == 3, "each row kept with its part's revision, meta and digest")
   // (the meta is what the statement reads of the part: each field as `->` reads it, none where it says none)
-  prm_must(prm_count(db, "SELECT count(*) FROM profile_row r JOIN station_part_profiles p ON p.address = r.address WHERE r.meta IS json_object('sharing',p.profiled->'$.sharing','shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh','machineLogins',p.profiled->'$.machineLogins')") == 3, "the meta as the part says it")
+  prm_must(prm_count(db, "SELECT count(*) FROM profile_row r JOIN station_part_profiles p ON p.address = r.address WHERE r.meta IS json_object('sharing',p.profiled->'$.sharing','shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh','machineLogins',p.profiled->'$.machineLogins','profileMode',p.profiled->'$.profileMode')") == 3, "the meta as the part says it")
   // (a station's accounts written: its row dropped by the trigger, the others kept)
   sci_run(db, "UPDATE station SET json = ? WHERE address = 'w1/s1'", params=[base_codec::json_str(prm_overview("w1", 1, 5))])
   prm_must(prm_count(db, "SELECT count(*) FROM profile_row") == 2 && prm_count(db, "SELECT count(*) FROM profile_row WHERE address = 'w1/s1'") == 0, "the written station's row dropped")
@@ -90,7 +90,7 @@ test "profile_row keeps the digest, revision and meta before the rows, and an ol
   let older = sci_open(s, "prm-made")
   prm_must(prm_count(older, "SELECT count(*) FROM pragma_table_info('profile_row') WHERE name = 'meta'") == 1, "made again with its meta")
   prm_must(prm_count(older, "SELECT count(*) FROM profile_row") == 0, "nothing of the older rows kept")
-  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '10'") == 1, "its making version")
+  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '12'") == 1, "its making version")
   prm_must(prm_parts(older, "w1", views::ProfilePartsMemo::new()) == again, "read as before")
   older.close()
   s.dispose()

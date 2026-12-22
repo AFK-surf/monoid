@@ -19,7 +19,7 @@ function wire(s: Station): Frame[] {
 }
 
 function retired(log: string, pid: number) {
-  return log.split("\n").filter(line => new RegExp(`\\b(?:Node|station) ${pid} handed over and `).test(line));
+  return log.split("\n").filter(line => new RegExp(`\\b(?:Node|Pion|station) ${pid} handed over and `).test(line));
 }
 
 function assertRetired(log: string, pid: number) {
@@ -37,6 +37,7 @@ function assertRetired(log: string, pid: number) {
 test("steady: retirement requires the old PID, a clean exit and a complete settle measurement", () => {
   const ok = "station: stop step step=sessions settle ms=1999\nNode 42 handed over and exited with 0\n";
   assert.equal(assertRetired(ok, 42), 1999);
+  assert.equal(assertRetired(ok + "Pion 43 handed over and exited with 0\n", 43), 1999);
   for (const bad of [ok.replace("42", "24"), ok.replace("with 0", "with 1"), ok.replace("1999", "2000"),
     ok.replace("ms=1999", ""), ok.split("\n")[1]!, ok + "still stopping after 20 s\n"]) {
     assert.throws(() => assertRetired(bad, 42), assert.AssertionError);

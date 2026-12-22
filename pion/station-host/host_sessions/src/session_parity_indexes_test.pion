@@ -121,7 +121,8 @@ fn si_test_job(session : String) -> station_jobs::JobRecord {
   }
 }
 
-test "parity(session-page): page_origin resolves product origin, safe-mode lock origins, custom clouds, and session_page_link" {
+test "parity(session-page): page_origin resolves product origin, safe-mode lock origins, custom clouds, and session_page_link" (w : World) {
+  station_sys::set_world(w)
   debug_assert(page_origin("https://app.still.fail") == "https://app.still.fail", "still.fail")
   debug_assert(page_origin("https://app.youdid.wtf") == "https://app.still.fail", "youdid.wtf -> still.fail")
   debug_assert(page_origin("https://app.monoid.build") == "https://app.monoid.build", "monoid.build")
@@ -391,7 +392,8 @@ test "parity(session-up-jobs-index): bounded 64-bit backfill, rollback, and inco
   db.close()
 }
 
-test "parity(session-usage-tool): session_usage_tool isolates this session, attributes each person accurately, and sums to total within 1e-9" {
+test "parity(session-usage-tool): session_usage_tool isolates this session, attributes each person accurately, and sums to total within 1e-9" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("session-usage-tool-parity")
   let db = match sql_db::Db::create(data + "/stillfail.db") {
     Ok(d) => d

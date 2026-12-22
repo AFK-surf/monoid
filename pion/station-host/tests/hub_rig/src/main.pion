@@ -1,8 +1,10 @@
 import "base_codec"
 import "sql_db"
+import "sqlite_ffi"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn setup_offline_shims(w : World) -> String {
   let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
@@ -125,6 +127,8 @@ fn parse_shard_spec(spec : String) -> Result[(Int, Int), String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
+  rig_assert(sqlite_ffi::disable_memstatus() == 0, "configure SQLite before the first open")
   // (every rig's fresh store after the first of a `now_ms` given what the steps made of it: station_store fresh_schema.pion)
   let _ = station_store::keep_fresh_schemas_in_tests()
   let args = world_args(w)
@@ -246,8 +250,6 @@ fn hub_rig_suites() -> Array[(String, (World) -> Unit)] {
     ("conversation-review-fixes", suite_conversation_review_fixes),
     ("default-visibility", suite_default_visibility),
     ("manual-archive-mention", suite_manual_archive_mention),
-    ("wave3-legacy-decision-session-dropped", suite_wave3_legacy_decision_session_dropped),
-    ("wave3-legacy-decision-session-store", suite_wave3_legacy_decision_session_store),
     ("wave3-chat-share-index", suite_wave3_chat_share_index),
     ("wave3-actor-card-state-reader", suite_wave3_actor_card_state_reader),
     ("wave3-many-threads-bounded", suite_wave3_many_threads_bounded),
@@ -315,7 +317,6 @@ fn hub_rig_suites() -> Array[(String, (World) -> Unit)] {
     ("wave6-reclaim-storage", suite_wave6_reclaim_storage),
     ("wave6-repo-branch-cleanup", suite_wave6_repo_branch_cleanup),
     ("wave6-resources-watch-follower", suite_wave6_resources_watch_follower),
-    ("wave6-review-pending-card-reader", suite_wave6_review_pending_card_reader),
     ("wave6-clone-excl-race", suite_wave6_clone_excl_race),
     ("wave6-context-lower-cap", suite_wave6_context_lower_cap),
     ("wave6-agent-start-errors-steer", suite_wave6_agent_start_errors_steer),

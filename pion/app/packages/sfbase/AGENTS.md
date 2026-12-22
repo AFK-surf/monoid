@@ -5,7 +5,7 @@
   checked before its module is audited or compiled: one of another version stops in place with its words, no memory
   held, and its module is not asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of
   the view's major this app speaks) and `capabilities`, fields a view built before may ignore.
-- The `.mbui` vocabulary a view is promised is `viz_mbui_contract.pion`'s, frozen by `plugin_view_api_test.pion`, and
+- The `.mbui` vocabulary a view is promised is `viz_widget_contract.pion`'s, frozen by `plugin_view_api_test.pion`, and
   `viz_render_node` dispatches by it (each arm a type's first name): a type or key it draws is never taken away or
   redrawn otherwise while its API version is spoken; one added is added to the vocabulary in the same change. A node this app cannot draw as asked (`minApi`, `requires`, an unknown
   `type`) goes to its `fallback` or nothing, never failing the tree around it; a node asking none of these is drawn as
@@ -24,3 +24,17 @@
   `station: "builtin"`: never a provider run or a request made here, nor a provider's name or endpoint known here beyond
   its id). What it hears goes into the draft as an input method's words and is put in only as it ends with a
   commit, never sent; nothing of the audio is kept once handed on.
+- With nobody signed in a desktop opens this device's own space (`local_space.pion`, the core's `local_space.pion`), never
+  the sign-in page, wherever its host has a station to run (`local_door`). What the person reads there names no station,
+  Profile, preset or workspace. The door's token goes to the core alone (`local.open`): never log it, show it or keep it.
+  A station the person stopped or took away is not started again by itself, and one that keeps ending is tried
+  `local_starts_most` times, then left to them.
+- The station the app runs (`pion/app/native/station_own.h`; Windows' twin in `stillfail_station_win.c`, changed with it)
+  is a child of the app, never a login service: only 添加这台 Mac makes one. This machine's own chats go to a workspace
+  only where it is their person's alone, with no station yet and nobody invited (`local_join_due`), and by that join
+  alone, on the cloud's word (`alone`), never one made by hand; beside colleagues they stay
+  here. Joined, the app runs it still as it opens (`local_own_joined`), or this computer reads offline.
+  Joined so unasked, it is asked about before the first other person is let in, by every way in (`settings`
+  `add_people_after_carried`): nobody joins, and no link is made, until its person said whether it goes, in a step
+  of its own that asks nothing else; the cloud holds them to it for one that came meanwhile (`stations_changed`). One a person took out of a
+  workspace never joins it by itself again, however late the asking: the cloud keeps which (`stations_taken_out`).

@@ -7,6 +7,7 @@ import "base_codec"
 import "core_bus"
 import "protocol"
 import "store"
+import "views"
 
 fn rtch_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -25,6 +26,22 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
     match f.kind {
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(v)) => views.push(v)
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chats(_)) => other.write_string("l")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::JobLog(_)) => other.write_string("j")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultUses(_)) => other.write_string("u")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultItems(_)) => other.write_string("i")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Drive(_)) => other.write_string("f")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => other.write_string("w")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(_)) => other.write_string("r")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WsRecords(_)) => other.write_string("r")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationRecords(_)) => other.write_string("s")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notices(_)) => other.write_string("n")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(_)) => other.write_string("m")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatThings(_)) => other.write_string("g")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatLetters(_)) => other.write_string("t")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Changelog(_)) | core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ConnectCandidates(_)) => other.write_string("c")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Search(_)) | core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatSearch(_)) => other.write_string("f")
       core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
       core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
       core_bus::CoreFrameKind::Same(_) => other.write_string("s")
@@ -156,4 +173,16 @@ test "runtime: with typed views off a chat goes as JSON as before" {
   guard sess.runtime_subs.get(41L) is Some(sub) else { panic("no subscription") }
   rtch_must(sub.chat_memo.length() == 0 && sub.last_typed_chat is None, "nothing read typed")
   core_bus::disable()
+}
+
+test "kept Markdown drops raw text when the origin changes a link" {
+  let (sess, _) = rtch_session(Harness::new())
+  let md = sess.core.md_store
+  let text = "a link"
+  let raw = "[[\"a\",[],{\"href\":\"https://example.org/x\",\"to\":{\"chat\":true}}]]"
+  md.put_prepared(store::md_key(text), raw, "t:7", 100L)
+  let (tree, stale) = views::md_of_kept(md, text, 7, 100L)
+  rtch_must(!stale && md.trees().raw_if_same(text, tree) == Some(raw), "unmodified")
+  let changed = views::md_for_origin(tree, "https://custom.example")
+  rtch_must(!physical_equal(tree, changed) && md.trees().raw_if_same(text, changed).is_none(), "rewritten")
 }

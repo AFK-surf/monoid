@@ -8,9 +8,13 @@ import {
   CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALL_IN_RANGE, CALLS_READ, DIRTY_PLAN_READ, DIRTY_READ, KEPT_RANGE_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
   dirtyCache, installUsageCache, keptFrom, moveUsageCache, usageCacheStep, writeSession, CACHE_STEP_SESSIONS,
 } from "./reference/backfill/usage-cache.ts";
-import { readCacheBuckets } from "../src/store/profile-hours.ts";
+import { CACHE_RAW_READ } from "../src/store/usage-cache.ts";
+import { cacheBucketOf, readCacheBuckets, readProfileHours, readSpendHours, spendHourOf, SPEND_HOURS_READ, SPEND_HOURS_RAW_READ } from "../src/store/profile-hours.ts";
 import { QUARTER_MS, installUsage15m } from "../src/store/usage-15m.ts";
 import { key as modelKey } from "../../shared/shapes/model-key.ts";
+import { Store } from "../src/store/store.ts";
+import { hasCompactUsage } from "../src/store/usage-compact.ts";
+import type { UsageCall, UsageFor } from "../src/store/usage.ts";
 
 type Call = {
   id: string; at: number; session: string; profile: string; runtime: string; model: string; subagent: number; fast: number;
@@ -617,12 +621,19 @@ test("the reader's builder steps it as usageCacheStep does, and reads it as read
   const NOW = 400 * 3_600_000;
   const made = (name: string) => {
     const d = db(join(dir, `${name}.db`));
-    d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
-    for (let i = 0; i < 400; i++) {
-      put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
-        model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
-        runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
-        cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+    d.exec("BEGIN");
+    try {
+      d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
+      for (let i = 0; i < 400; i++) {
+        put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
+          model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
+          runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
+          cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+      }
+      d.exec("COMMIT");
+    } catch (e) {
+      try { d.exec("ROLLBACK"); } catch {}
+      throw e;
     }
     installUsageCache(d, NOW);
     return d;
@@ -740,19 +751,43 @@ test("any order of writes, changes, removals and steps, before and after a letti
   };
   let seed = 11;
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  type SerializableDb = DatabaseSync & { serialize?(): Uint8Array; deserialize?(bytes: Uint8Array): void };
+  const makeSnap = (runtime: string): Uint8Array | null => {
+    const t = db() as SerializableDb;
+    try {
+      if (typeof t.serialize !== "function" || typeof t.deserialize !== "function") return null;
+      t.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+      installUsageCache(t, 0);
+      for (const c of base(runtime)) put(t, c);
+      return t.serialize();
+    } finally {
+      t.close();
+    }
+  };
   for (const runtime of ["claude", "agy"]) {
     const all = ops(runtime);
+    const snap = makeSnap(runtime);
     for (let t = 0; t < 60; t++) {
       // (a few of the changes, in an order, then the same in another, and all of them at once before any step)
       const picked = all.filter(() => rand() < 0.45);
       const shuffled = [...picked].sort(() => rand() - 0.5);
       const run = (order: Op[], steps: boolean) => {
-        const d = db();
-        d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
-        installUsageCache(d, 0);
-        for (const c of base(runtime)) put(d, c);
-        for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
-        return outcome(d);
+        let d: DatabaseSync;
+        if (snap !== null) {
+          d = new DatabaseSync(":memory:");
+          (d as SerializableDb).deserialize!(snap);
+        } else {
+          d = db();
+          d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+          installUsageCache(d, 0);
+          for (const c of base(runtime)) put(d, c);
+        }
+        try {
+          for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
+          return outcome(d);
+        } finally {
+          d.close();
+        }
       };
       const want = run(picked, false);
       const a = run(picked, true);
@@ -1004,4 +1039,57 @@ test("the reader's builder handles NULL fields, multi-bucket switching, and inte
     mb.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("streamed cache and spend match SQLite grouping and binary order across the epoch", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  d.exec(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_cache_15m SELECT scope, q, 's'||i, p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 FROM data;
+    WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data;`);
+  for (const sql of [CACHE_RAW_READ, SPEND_HOURS_RAW_READ]) {
+    const plan = d.prepare("EXPLAIN QUERY PLAN " + sql).all(-8);
+    assert.doesNotMatch(JSON.stringify(plan), /TEMP B-TREE|LIST SUBQUERY/);
+  }
+  const spend = d.prepare(SPEND_HOURS_READ).all(-8).map(spendHourOf);
+  assert.ok(spend.length > 0);
+  assert.equal(JSON.stringify(readSpendHours(d, -8)), JSON.stringify(spend));
+  assert.equal(JSON.stringify(readProfileHours(d, { spendFromHour: -2 })), JSON.stringify({ spend }));
+  for (const sessions of [[], ["s1", "s4"]]) {
+    for (const s of sessions) d.prepare("INSERT INTO usage_cache_dirty(session) VALUES (?)").run(s);
+    for (const hours of [true, false]) {
+      const expected = d.prepare(hours ? CACHE_HOURS_READ : CACHE_QUARTERS_READ).all(-8, JSON.stringify(sessions)).map(cacheBucketOf);
+      assert.equal(JSON.stringify(readCacheBuckets(d, hours, -8)), JSON.stringify(expected));
+    }
+  }
+  put(d, call({ id: "replacement", session: "s1", at: 0, profile: "pa", model: "模型" }));
+  const pending = [true, false].map((hours) => JSON.stringify(readCacheBuckets(d, hours, -8)));
+  writeSession(d, "s1", 0);
+  writeSession(d, "s4", 0);
+  assert.deepEqual(pending, [CACHE_HOURS_READ, CACHE_QUARTERS_READ].map((sql) =>
+    JSON.stringify(d.prepare(sql).all(-8, "[]").map(cacheBucketOf))));
+  d.close();
+});
+
+test("a call grown on a store without compact contexts leaves its session's note as it is (no INSERT, so no usage_cache_dirty_replace)", () => {
+  const store = Store.open(":memory:");
+  assert.equal(hasCompactUsage(store.db), false, "a store with no compact contexts");
+  store.insertSession({ key: "s", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w/s", token: "s", ws: null, createdAt: 0, lastActiveAt: 0 });
+  const of: UsageFor = { turn: null, person: "p", thread: null, profile: "cc" };
+  const c = (id: string, at: number, output: number, genMs = 0): UsageCall => ({ id, at, model: "m", subagent: false, fast: false,
+    input: 10, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output, calls: 1, context: 20_000, window: 200_000, genMs });
+  const rec = (calls: UsageCall[]) => store.recordUsage("/s", { session: "s", offset: calls.length, model: "m" }, "claude", calls.map((x) => [x, of]));
+  const note = () => store.db.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() as { since_at: number | null; rev: number } | undefined;
+  rec([c("a", 5_000_000, 1)]);
+  store.db.prepare("DELETE FROM usage_cache_dirty").run();
+  // (grown with nothing noted: no note)
+  rec([c("a", 5_000_000, 3, 100)]);
+  assert.equal(note(), undefined, "a call grown notes nothing");
+  // (a new call notes its time; the first grown after it leaves the note as it is)
+  rec([c("a", 5_000_000, 3, 100), c("b", 6_000_000, 1)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 });
+  rec([c("a", 5_000_000, 9, 400), c("b", 6_000_000, 4)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 }, "grown calls leave since_at and rev as they were");
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'a'").get() }, { output: 9, gen_ms: 400, gen_output: 9 });
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'b'").get() }, { output: 4, gen_ms: 0, gen_output: 0 });
+  store.close();
 });

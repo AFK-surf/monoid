@@ -603,15 +603,13 @@ test("Cursor, DeepSeek Harness, Devin, Grok Build, Antigravity CLI and Codex ses
   const devinOptions = options("devin", { kind: "subscription" }, { model: "swe-2" });
   mkdirSync(join(devinData(devinOptions.profile.home), "devin"), { recursive: true });
   writeFileSync(join(devinData(devinOptions.profile.home), "devin", "credentials.toml"), `windsurf_api_key = "devin-k1"\n`);
-  const agyFastResetOptions = options("agy", { kind: "subscription" });
-  agyFastResetOptions.profile = { ...agyFastResetOptions.profile, agyFastReset: true };
   const opened: [{ open: (o: OpenOptions, e: () => void) => Promise<{ dispose: () => Promise<void> }> }, OpenOptions, RegExp][] = [
     [cursor, cursorOptions, /no Cursor session/],
     [dsh, options("dsh", { kind: "opencode-go", key: "k1" }, { model: "m1" }), /no dsh session/],
     [devin, devinOptions, /no Devin session/],
     [grok, options("grok", { kind: "subscription" }, { model: "grok-4.7" }), /no Grok Build session/],
     [agy, options("agy", { kind: "api-provider", provider: "google", key: "gemini-key" }), /no Antigravity conversation/],
-    [agy, agyFastResetOptions, /no Antigravity conversation/],
+    [agy, options("agy", { kind: "subscription" }), /no Antigravity conversation/],
     [codex, options("codex", { kind: "opencode-go", key: "k2" }), /./],
   ];
   try {

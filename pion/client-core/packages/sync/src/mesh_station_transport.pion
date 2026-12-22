@@ -22,6 +22,7 @@ pub struct MeshStationConfig {
   pub off : Option[Array[String]]
   pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
   pub on_admission : Option[(MeshAdmission) -> Unit]
+  pub on_station_removed : Option[() -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
   // where the mesh keeps this device's key and what it learnt (`mesh::shell_store` where none is given): the host's
@@ -49,6 +50,7 @@ pub fn MeshStationConfig::new(
   theirs : Option[Array[String]] = None,
   off : Option[Array[String]] = None,
   on_admission : Option[(MeshAdmission) -> Unit] = None,
+  on_station_removed : Option[() -> Unit] = None,
   get_cred_epoch : Option[() -> Int64] = None,
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
   store : Option[mesh::Store] = None,
@@ -70,6 +72,7 @@ pub fn MeshStationConfig::new(
     off: off,
     get_credential_k: get_credential_k,
     on_admission: on_admission,
+    on_station_removed: on_station_removed,
     get_cred_epoch: get_cred_epoch,
     on_admitted_epoch: on_admitted_epoch,
     store: store,
@@ -139,6 +142,7 @@ pub struct MeshStationTransport {
   gate : effect::Semaphore
   mut mesh_inst : Option[mesh::Mesh]
   mut active_link : Option[mesh::Link]
+  mut removed_watch_uid : Int
   mut last_admission : Option[MeshAdmission]
   mut admitted_cred_epoch : Int64
   mut live_link_admitted_epoch : Int64
@@ -158,7 +162,7 @@ pub struct MeshStationTransport {
   /// The station's own relays and the ways turned off for it as they are now (`set_ways`): what it is dialled with.
   mut theirs : Option[Array[String]]
   mut off : Option[Array[String]]
-  /// Reached another way meanwhile (a Hub, `HubWrappedStation::sync_on_demand`): its link kept only while used, let go
+  /// Reached another way meanwhile (a Hub, `Transport::sync_on_demand`): its link kept only while used, let go
   /// of idle by the mesh (`mesh::Mesh::set_on_demand`), told the mesh as it comes up too.
   mut on_demand : Bool
   mut trace_reports : Option[ClientReports]
@@ -167,6 +171,7 @@ pub struct MeshStationTransport {
   /// The `/events` stream asked on its link now (`mesh_station_hedge.pion`): its number, and the link its head came on.
   mut events_asked : Int
   mut events_on : Option[(Int, Option[mesh::Link])]
+  mut events_serving : Option[mesh::Link]
   /// The dial under way that whoever asks for the link meanwhile joins (`mesh_station_connect.pion`).
   mut pending_connect : Option[PendingConnect]
 }
@@ -184,6 +189,7 @@ pub fn MeshStationTransport::new(
     gate: effect::Semaphore::new(1),
     mesh_inst: None,
     active_link: None,
+    removed_watch_uid: -1,
     last_admission: None,
     admitted_cred_epoch: 0L,
     live_link_admitted_epoch: 0L,
@@ -207,6 +213,7 @@ pub fn MeshStationTransport::new(
     idempotent: false,
     events_asked: 0,
     events_on: None,
+    events_serving: None,
     pending_connect: None,
   }
 }

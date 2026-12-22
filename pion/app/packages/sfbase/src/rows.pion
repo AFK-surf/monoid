@@ -9,7 +9,7 @@ import "view"
 
 // The chats' list as both frames read it (the phone's Home, the desktop's sidebar): the core's `chats` view of a
 // workspace by its filter, the filter chosen, a row's name and tone, its agents by their mark, the days as last shown
-// and held while a finger is on the list; a chat to open once it is listed (MBUI_OPEN_CHAT).
+// and held while a finger is on the list; a chat to open once it is listed (STILLFAIL_OPEN_CHAT).
 
 ///|
 /// The chats of workspace `scope` in list `filter` (all, mine, watching) as the core's view says them, worked out once
@@ -19,7 +19,7 @@ pub fn chats_of(src : Source, scope_ : String, filter : String) -> (Option[Chats
 }
 
 ///|
-/// The chats of workspace `scope` matching `q` (filter + optional groupBy="project" + optional project/tag filter).
+/// The chats of workspace `scope` matching `q` (filter + optional Arc grouping + unread filter).
 pub fn chats_of_query(src : Source, scope_ : String, q : ListQuery) -> (Option[ChatsView], Option[String]) {
   let (params, said) = chats_asked_said_query(scope_, q)
   let (read, topic) = chats_read.read_said(src, params, said)
@@ -59,7 +59,7 @@ pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[
 /// scrolled near its foot (chats_grow), so that more of its rows come as the rows added, never the list whole again as
 /// another topic (a `limit` of 50 more each time was, 2026-11-11).
 fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if (filter == "mine") { codec::Json::True } else { codec::Json::False }))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if filter == "mine" || workspace_chats_mine_only(scope_) { codec::Json::True } else { codec::Json::False }))])
   if filter == "watching" {
     params.set("watching", codec::Json::True)
   }
@@ -71,16 +71,11 @@ fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[Str
 
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
-/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped: `"project"`, or `"arc"`).
+/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped as the Arc sidebar: `"arc"`).
 pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, codec::Json] {
   let params = chats_params(scope_, q.filter)
   if query_grouped(q) {
     params.set("groupBy", codec::Json::String(q.group_by))
-  }
-  match q.project {
-    ProjectFilter::All => ()
-    .Unclassified => params.set("unclassified", codec::Json::True)
-    .Named(name) => params.set("project", codec::Json::String(name))
   }
   match q.tag {
     Some(t) if t != "" => params.set("tag", codec::Json::String(t))
@@ -95,14 +90,9 @@ pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::Ordere
 ///|
 /// Stable cache key for `chats_asked_kept` (bounded to 64 entries).
 pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
-  let pf = match q.project {
-    ProjectFilter::All => ""
-    .Unclassified => "u"
-    .Named(n) => "p:" + n
-  }
-  let tf = q.tag.unwrap_or("")
   let uf = if q.unread { "\u{1}r" } else { "" }
-  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf
+  let mf = if workspace_chats_mine_only(scope_) { "\u{1}m" } else { "" }
+  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + q.tag.unwrap_or("") + uf + mf
 }
 
 ///|
@@ -236,27 +226,18 @@ pub fn chats_window_asked_query(scope_ : String, q : ListQuery) -> Int {
 }
 
 ///|
-/// A chat list's key among windows_asked: its workspace, filter, groupBy, project, unclassified, and tag as asked.
+/// A chat list's key among windows_asked: its workspace, filter, groupBy, tag and unread as asked.
 fn list_window_key(p : collections::OrderedMap[String, codec::Json]) -> String {
   let on = fn(k : String) { if collections::ordered_map_get_mapkey(p, k) is Some(codec::Json::True) { "1" } else { "0" } }
   let j = Some(codec::Json::Object(p))
-  let proj = match collections::ordered_map_get_mapkey(p, "project") {
-    Some(codec::Json::String(s)) => "p:" + s
-    _ => ""
-  }
   settings::text(j, "scope") +
   "\u{1}" +
   on("mine") +
   on("watching") +
   on("hidden") +
-  on("unclassified") +
   on("unread") +
   "\u{1}" +
-  settings::text(j, "groupBy") +
-  "\u{1}" +
-  proj +
-  "\u{1}" +
-  settings::text(j, "tag")
+  settings::text(j, "groupBy") + "\u{1}" + settings::text(j, "tag")
 }
 
 ///|
@@ -272,7 +253,7 @@ pub fn chats_told_before(name : String, topic : codec::Json) -> Array[(String, c
   }
   guard name == "chats" && topic is codec::Json::Object(t) else { return [] }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "project", "unclassified", "tag"] {
+  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "tag"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
       Option::None => ()
@@ -349,7 +330,7 @@ pub let GROUP_EXPAND_STEP : Int = 20
 /// them not shown, pressed to show more: the group told it shows a step more (GROUP_EXPAND_STEP) and the list's window as
 /// many more than all it holds (`total_held`), or what it was told already, so that the groups after it keep the rows
 /// they show (the core pages the window group by group, `views.ts` `GroupPaging`). Asked once for each step.
-pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int) -> Unit {
+pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int, retry? : Bool) -> Unit {
   if more <= 0 || gkey == "" {
     return
   }
@@ -357,7 +338,7 @@ pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gk
   let key = list_window_key(params)
   let gk = key + "\u{2}" + gkey
   let group_rows = group_loaded + GROUP_EXPAND_STEP
-  if group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
+  if !retry.unwrap_or(false) && group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
     return
   }
   group_windows_asked.set(gk, group_rows)
@@ -483,8 +464,8 @@ pub fn chat_windows_reset() -> Unit {
 struct ChatsRead {
   view : ChatsView
   read : Array[(codec::Json, ChatItem)]
-  /// Its rows as handed typed, each with what was made of it (chats_view_from_typed), where it came so.
-  typed : Array[(core_bus::TypedChatItem, ChatItem)]
+  /// Its rows as handed typed, each with what was made of it (chats_view_from_typed_memo), where it came so.
+  typed : Array[TypedRowMemo]
   /// The value it was made of where it came typed (none: of JSON).
   from_val : Option[codec::Json]
 }
@@ -501,7 +482,7 @@ fn chats_read_work(v : codec::Json, was : Option[ChatsRead]) -> ChatsRead {
   // (handed typed, its rows read on the core's thread: made of those, never of JSON)
   match chats_typed_of(v) {
     Some(snap) => {
-      let (view, typed) = chats_view_from_typed(snap, match was {
+      let (view, typed) = chats_view_from_typed_memo(snap, match was {
         Some(w) => w.typed
         Option::None => chats_typed_last.v
       })
@@ -564,7 +545,9 @@ fn chat_row_key(r : codec::Json) -> String {
 ///|
 /// The list's filter in workspace `ws` chosen (`all`, `mine`, `watching`, `hidden`): kept here at once, and in the prefs
 /// (the core's `listFilter`, by workspace).
-pub fn set_filter_of(src : Source, ws : String, f : String) -> Unit {
+pub fn set_filter_of(src : Source, ws : String, f0 : String) -> Unit {
+  // (a workspace whose lists are the person's own alone has no list of every chat: `all` is its `mine`)
+  let f = if f0 == "all" && workspace_chats_mine_only(ws) { "mine" } else { f0 }
   if filter_of(src, ws) == f {
     return
   }
@@ -595,12 +578,19 @@ pub fn filter_of(src : Source, ws : String) -> String {
   if f == "mine" || f == "watching" || f == "hidden" {
     f
   } else {
-    "all"
+    filter_base(ws)
   }
 }
 
 ///|
-/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (MBUI_OPEN_CHAT, for scripted
+/// Where workspace `ws`'s list stands with nothing narrowed: `all`, or `mine` where its operator made its lists the
+/// person's own chats alone (`workspace_chats_mine_only`).
+pub fn filter_base(ws : String) -> String {
+  if workspace_chats_mine_only(ws) { "mine" } else { "all" }
+}
+
+///|
+/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (STILLFAIL_OPEN_CHAT, for scripted
 /// runs): "" none.
 // moved to 00_init_order.pion: open_titled
 
@@ -769,7 +759,7 @@ fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections:
 /// Whether a group the core lists may show with no rows: one whose chats it shows none of (all stopped, or past its
 /// share), or a folder with no chat (`kind: "project"`, `chatCount: 0`: the core's `with_folders`).
 fn group_stands_empty(d : ChatDay) -> Bool {
-  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "project")
+  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "folder")
 }
 
 ///|
@@ -1181,7 +1171,7 @@ pub fn row_name(item : ChatItem) -> String {
 ///|
 /// What leads a row's second line (the core's `stateLead`): done and offered to archive (`settled`), the archive box in
 /// the check's place. Its title goes no lighter than the muted grey and still reads, so the mark
-/// says it (mbui ui/contrast.mbt).
+/// says it (Invar's ui/contrast.pion).
 pub fn row_lead(item : ChatItem) -> String {
   if item.settled && item.state_lead == "done" {
     "archive"
@@ -1326,6 +1316,14 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 /// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
 pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
   ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })
+}
+
+///|
+/// The `longJobs` topic of every job of workspace `ws`, however long each has been up, watches and jobs waiting for room
+/// too (`every`): what 后台任务 lists, and what the sidebar foot's 运行中 list shows while it is open, so a chat's
+/// 全部停止 stops all of it and its foot counts what 后台任务 does.
+pub fn long_jobs_every_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

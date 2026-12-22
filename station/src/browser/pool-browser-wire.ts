@@ -17,6 +17,7 @@ export const PoolBrowserKind = {
 
 export type PoolBrowserEnd = "done" | "cancelled" | "replaced" | "tab_closed" | "not_pool" | "error";
 export type PoolBrowserFit = { width: number; height: number; scale: number };
+export type PoolBrowserViewOptions = { h264?: boolean };
 export type PoolBrowserTab = { id: string; host: string; title: string; primary: boolean };
 export type PoolBrowserTabs = { active: string; tabs: PoolBrowserTab[] };
 export type PoolBrowserNav = "back" | "forward" | "reload";

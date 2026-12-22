@@ -9,7 +9,8 @@
 //   holds (Claude Code's /limit-reset), asked as the installed Claude Code asks them: claude-reset.ts;
 // - Antigravity CLI (Google account): `agy -p /usage --output-format json` in the profile's Antigravity home (Gemini
 //   and Claude / GPT 5-hour and weekly windows): agy-quota.ts;
-// - MiniMax Token Plan and GLM Coding Plan (China): provider usage endpoints.
+// - MiniMax Token Plan, GLM Coding Plan (China), and Command Code: provider usage endpoints.
+// - Mistral Vibe (a Mistral sign-in, or a Mistral API key): its Vibe Code budget at /v1/billing/budget: vibe-quota.ts.
 // - Other API providers use the generic allowance status.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -23,12 +24,13 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
 import { unanswered } from "../ops/unanswered.ts";
 import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
+import { vibeKeyProfile, vibeQuota } from "./vibe-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { ultraOf } from "./ultra.ts";
@@ -422,6 +424,10 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "zai-coding-cn") {
         return await planQuota(urls.glmCodingCnQuota ?? "https://open.bigmodel.cn/api/monitor/usage/quota/limit", key, glmCodingWindows, lang);
       }
+      if (provider === "command-code") {
+        return await commandCodeQuota(urls.commandCode, key, lang);
+      }
+      if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));
@@ -433,6 +439,7 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
     // Nor does the Devin CLI say its account's quota to a program (only its own /usage shows it).
     if (kind === "subscription" && profile.runtime === "devin") return quota("unsupported", [], tr(lang, "station.quota.devinUnsupported"));
     if (kind === "subscription" && profile.runtime === "kiro") return await kiroQuota(profile, env, urls, lang);
+    if (kind === "subscription" && profile.runtime === "vibe") return await vibeQuota(profile, urls, lang);
     if (kind === "subscription" && profile.runtime === "agy") return await agyQuota(profile.home, { ...env, ...(isObject(profile.env) ? profile.env : {}) }, urls, lang, "agy", profile.directQuota === true);
     if (kind === "subscription" && profile.runtime === "copilot") return await copilotQuota(profile, lang);
     if (kind === "subscription" && profile.runtime === "claude") {
@@ -499,7 +506,7 @@ export function copilotQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQ
 async function copilotQuota(profile: Profile, lang: Lang): Promise<ProfileQuota> {
   const token = await copilotToken(profile);
   if (token === undefined) return quota("unsupported", [], tr(lang, "station.profile.signedOut"));
-  const answer = await fetch("https://api.github.com/copilot_internal/user", {
+  const answer = await profileFetch("https://api.github.com/copilot_internal/user", {
     headers: { authorization: `token ${token}`, accept: "application/json", "user-agent": "stillfail-station" },
   });
   if (!answer.ok) return refused("GitHub Copilot", answer, lang);
@@ -548,6 +555,123 @@ function glmCodingWindows(body: unknown): QuotaWindow[] {
     windows.push({ label: windowLabel(minutes, "限额"), kind: windowKind(minutes, "limit"), usedPercent: percent(entry.percentage), resetsAt: at(entry.nextResetTime), minutes });
   }
   return windows.sort((a, b) => (a.minutes ?? 0) - (b.minutes ?? 0));
+}
+
+const COMMAND_CODE_PLANS: readonly { prefix: string; name: string; monthlyCredits: number }[] = [
+  { prefix: "individual-provider", name: "Provider", monthlyCredits: 15 },
+  { prefix: "individual-pro-v1", name: "Pro", monthlyCredits: 80 },
+  { prefix: "individual-go-v1", name: "Go", monthlyCredits: 10 },
+  { prefix: "individual-ultra", name: "Ultra", monthlyCredits: 300 },
+  { prefix: "individual-goat", name: "GOAT", monthlyCredits: 70 },
+  { prefix: "individual-pro", name: "Pro", monthlyCredits: 30 },
+  { prefix: "individual-max", name: "Max", monthlyCredits: 150 },
+  { prefix: "individual-go", name: "Go", monthlyCredits: 10 },
+  { prefix: "teams-pro", name: "Teams Pro", monthlyCredits: 40 },
+];
+
+export function commandCodeApiBase(override: string | undefined): string {
+  const raw = (override ?? "https://api.commandcode.ai").trim().replace(/\/+$/, "");
+  if (raw.endsWith("/provider/v1")) return raw.slice(0, -"/provider/v1".length);
+  if (raw.endsWith("/provider")) return raw.slice(0, -"/provider".length);
+  return raw;
+}
+
+function commandCodePlan(planId: string): { name: string; monthlyCredits: number } | null {
+  const norm = planId.toLowerCase().replace(/_/g, "-");
+  for (const p of COMMAND_CODE_PLANS) {
+    if (norm.startsWith(p.prefix)) return { name: p.name, monthlyCredits: p.monthlyCredits };
+  }
+  return null;
+}
+
+const finiteNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/// Parses Command Code `/v1/billing/credits` and `/v1/billing/subscriptions` answers into a `ProfileQuota`.
+export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang = stationLang()): ProfileQuota {
+  const sub = isObject(subBody?.data) ? subBody.data : null;
+  const credits = isObject(creditsBody?.credits) ? creditsBody.credits : null;
+  const rawPlanId =
+    typeof sub?.planId === "string" && sub.planId.trim() !== ""
+      ? sub.planId.trim()
+      : typeof credits?.planId === "string" && credits.planId.trim() !== ""
+        ? credits.planId.trim()
+        : "";
+  const planInfo = rawPlanId !== "" ? commandCodePlan(rawPlanId) : null;
+  const planName = planInfo?.name ?? rawPlanId;
+
+  const windows: QuotaWindow[] = [];
+  const wl = isObject(creditsBody?.windowLimits) ? creditsBody.windowLimits : null;
+  if (wl !== null && wl.limited !== false) {
+    for (const [field, label, kind, minutes] of [
+      ["fiveHour", windowLabel(300, "5h"), "rolling", 300],
+      ["weekly", windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES],
+    ] as const) {
+      const w = wl[field];
+      if (!isObject(w)) continue;
+      const cap = finiteNum(w.cap);
+      const used = finiteNum(w.used);
+      if (cap === null || cap <= 0 || used === null) continue;
+      windows.push({ label, kind, usedPercent: percent((Math.max(0, used) / cap) * 100), resetsAt: at(w.resetAt), minutes });
+    }
+  }
+
+  const monthlyRemaining = finiteNum(credits?.monthlyCredits);
+  if (sub?.status === "active" && planInfo !== null && monthlyRemaining !== null) {
+    const rem = Math.max(0, monthlyRemaining);
+    const total = Math.max(planInfo.monthlyCredits, rem);
+    const used = Math.max(0, total - rem);
+    const start = at(sub.currentPeriodStart);
+    const end = at(sub.currentPeriodEnd);
+    const minutes = start !== null && end !== null && end > start ? Math.trunc((end - start) / 60_000) : 30 * DAY_MINUTES;
+    windows.push({ label: windowLabel(30 * DAY_MINUTES, "monthly"), kind: "monthly", usedPercent: percent((used / total) * 100), resetsAt: end, minutes });
+  }
+
+  const purchased = Math.max(0, finiteNum(credits?.purchasedCredits) ?? 0);
+  const free = Math.max(0, finiteNum(credits?.freeCredits) ?? 0);
+  const extra = purchased + free;
+
+  if (windows.length === 0 && extra <= 0) {
+    return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+  }
+  const q = quota("ok", windows, null);
+  if (planName !== "") q.plan = planName;
+  if (extra > 0) {
+    q.credits = { hasCredits: true, unlimited: false, balance: `$${extra.toFixed(2)}` };
+  }
+  return q;
+}
+
+/// Command Code's allowance: `/v1/whoami?limits=1` for org id, then `/v1/billing/credits` and `/v1/billing/subscriptions`,
+/// as the `command-code` CLI's `/usage` reads them.
+async function commandCodeQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = commandCodeApiBase(override);
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const whoamiRes = await get(`${base}/v1/whoami?limits=1`, headers);
+  if (!whoamiRes.ok) return refused("Command Code ", whoamiRes, lang);
+  let orgId: string | null = null;
+  try {
+    const whoami: Json = await whoamiRes.json();
+    if (typeof whoami?.org?.id === "string" && whoami.org.id.trim() !== "") orgId = whoami.org.id.trim();
+  } catch {}
+  const qs = orgId !== null ? `?orgId=${encodeURIComponent(orgId)}` : "";
+  const [creditsRes, subRes] = await Promise.all([
+    get(`${base}/v1/billing/credits${qs}`, headers),
+    get(`${base}/v1/billing/subscriptions${qs}`, headers).catch(() => null),
+  ]);
+  if (!creditsRes.ok) return refused("Command Code ", creditsRes, lang);
+  let creditsBody: Json;
+  try {
+    creditsBody = await creditsRes.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  let subBody: Json = null;
+  if (subRes?.ok) {
+    try {
+      subBody = await subRes.json();
+    } catch {}
+  }
+  return commandCodeQuotaOf(creditsBody, subBody, lang);
 }
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a
@@ -625,9 +749,11 @@ export function grokQuotaOf(said: Json, lang: Lang = stationLang()): ProfileQuot
 
 /// Asks a Grok Build started for it (ACP over stdio) for its billing: initialize, then `x.ai/billing`.
 async function grokBilling(env: Env): Promise<Json> {
+  env = await childEgressEnv(env);
   const r = await platform.runnableSoon("grok", ["agent", "--no-leader", "stdio"], env as NodeJS.ProcessEnv);
+  const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(r.file, r.args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
+    const child = spawn(cgroup.program, cgroup.args, { env: cgroup.env, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
     let buffer = "";
     let stderr = "";
     let over = false;

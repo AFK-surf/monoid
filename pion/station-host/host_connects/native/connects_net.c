@@ -70,6 +70,45 @@ char *hc_http_request_hdr_proxy(const char *method, const char *url, const char 
   return answer(&rs, ok, out_status, out_len);
 }
 
+// A request with an explicit local source IP bind (and optional DNS server); never falls back to proxy or default NIC.
+char *hc_http_request_hdr_bound(const char *method, const char *url, const char *headers_nl, const char *body,
+                                int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                const char *want_hdr, const char *local_addr, const char *dns_server,
+                                int32_t *out_status, int32_t *out_len, char *out_hdr, int32_t out_hdr_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_hdr && out_hdr_cap > 0) out_hdr[0] = '\0';
+  if (!url || !url[0] || !local_addr || !local_addr[0]) return NULL;
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .direct = 1,
+    .local_addr = local_addr,
+    .dns_server = (dns_server && dns_server[0]) ? dns_server : NULL,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  size_t wlen = (want_hdr && want_hdr[0]) ? strlen(want_hdr) : 0;
+  if (ok && wlen > 0 && out_hdr && out_hdr_cap > 1) {
+    for (const char *p = rs.head; p && *p;) {
+      const char *e = strchr(p, '\n');
+      size_t l = e ? (size_t)(e - p) : strlen(p);
+      if (l > wlen + 1 && strncasecmp(p, want_hdr, wlen) == 0 && p[wlen] == ':') {
+        const char *v = p + wlen + 1, *end = p + l;
+        while (v < end && (*v == ' ' || *v == '\t')) ++v;
+        while (end > v && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) --end;
+        size_t n = (size_t)(end - v) < (size_t)out_hdr_cap - 1 ? (size_t)(end - v) : (size_t)out_hdr_cap - 1;
+        memcpy(out_hdr, v, n);
+        out_hdr[n] = '\0';
+      }
+      if (!e) break;
+      p = e + 1;
+    }
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
 // A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
 // `want_hdr` (if non-empty) names a response header (case-insensitive, without ':') copied into `out_hdr`.
 char *hc_http_request_hdr(const char *method, const char *url, const char *headers_nl, const char *body,
@@ -371,7 +410,7 @@ static int is_loopback_ws(const char *url) {
 }
 
 int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeout_ms, int32_t *out_status,
-                         char *out_err, int32_t out_err_cap) {
+                         char *out_err, int32_t out_err_cap, int32_t cancel_fd) {
   if (out_status) *out_status = 0;
   if (out_err && out_err_cap > 0) out_err[0] = '\0';
   if (!url) return 0;
@@ -408,7 +447,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
   hn_puts(&j, "]}");
   if (j.oom) { hn_buf_free(&j); return 0; }
   int status;
-  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, -1, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
+  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, cancel_fd, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
   hn_buf_free(&j);
   if (!c) return 0;
   const char *err = hn_error(c);
@@ -441,7 +480,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
 }
 
 int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
-  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0);
+  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0, -1);
 }
 
 // opcode 1 sends text, 2 binary, 9 a ping; 0 when the frame is on its way.

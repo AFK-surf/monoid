@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 
@@ -5,7 +6,8 @@ fn switch_run_of(model : String) -> base_codec::Json {
   base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str(model)), ("effort", base_codec::json_null()), ("speed", base_codec::json_null()), ("fast", base_codec::json_null()), ("context", base_codec::json_null())])
 }
 
-test "a person's change of a chat's run while a turn runs stops that turn, kept to go on on the new run" {
+test "a person's change of a chat's run while a turn runs stops that turn, kept to go on on the new run" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("switch-now"))
   let key = "chat:c1"
@@ -26,7 +28,8 @@ test "a person's change of a chat's run while a turn runs stops that turn, kept 
   db.close()
 }
 
-test "a change of speed counts as model-speed.ts reads it, and a compaction under way is left to finish" {
+test "a change of speed counts as model-speed.ts reads it, and a compaction under way is left to finish" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("switch-now-speed"))
   let key = "chat:c1"
@@ -42,7 +45,8 @@ test "a change of speed counts as model-speed.ts reads it, and a compaction unde
   db.close()
 }
 
-test "a person's stop after a change of the run lets the change go" {
+test "a person's stop after a change of the run lets the change go" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("switch-now-stop")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -84,6 +88,7 @@ fn switch_end_case(mode : String, handing : Bool) -> Unit {
     debug_assert(stop_session_at(db, owner, key, waiting_jobs(dir), 200L, fn() -> Result[Unit,(Int,String)] { Ok(()) }).is_ok(), "stop overrides switch")
   }
   let box = input.sessions
+  let interrupt = mode == "stop" || mode == "interrupted" || mode == "cancelled"
   if mode == "declared" || mode == "undeclared" {
     debug_assert(box.send(Request::Ended(key, turn, None, TurnFailKind::Other)), "natural end")
   } else if mode != "open" {
@@ -92,7 +97,6 @@ fn switch_end_case(mode : String, handing : Bool) -> Unit {
     if inherited { codex_restore_interrupt(followed.interrupts, turn, input.stop, false, true, mode == "pending") }
     let status = if mode == "interrupted" { "interrupted" } else { "completed" }
     let lines : Array[String] = []
-    let interrupt = mode == "stop" || mode == "interrupted" || mode == "cancelled"
     if interrupt { lines.push("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\"}}}") }
     lines.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\",\"status\":\"" + status + "\"}}}")
     let script = ScriptedIo::new(lines, fn(_ : String) -> Option[String] { None })
@@ -119,8 +123,18 @@ fn switch_end_case(mode : String, handing : Bool) -> Unit {
   } else {
     let mut finished = false
     let mut go_on = false
-    match box.receive() {
-      Some(Ended(k, t, error, kind)) => {
+    if interrupt {
+      match box.try_recv() {
+        Ok(Some(LiveEvent(k, payload))) => {
+          let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(e) => panic(e) }
+          let ev = prop(parsed, "event")
+          debug_assert(k == key && field(parsed, "type") == "step" && field(ev, "kind") == "phase" && field(ev, "phase") == "requesting", "turn/started emits requesting phase live event before Ended: " + payload)
+        }
+        _ => panic("expected requesting phase LiveEvent from turn/started: " + mode)
+      }
+    }
+    match box.try_recv() {
+      Ok(Some(Ended(k, t, error, kind))) => {
         debug_assert(k == key && t == turn, "the same turn")
         debug_assert(error == (if mode == "interrupted" { Some("agent stopped") } else { None }), "server outcome: " + mode)
         let _ = actor_handle_ended_with(None, None, engine, db, owner, k, t, error, dir, 300L, 300L, fail_kind=kind,
@@ -150,27 +164,32 @@ fn switch_end_case(mode : String, handing : Bool) -> Unit {
   engine.close()
 }
 
-test "switch end: a declared success finishes normally with its waiting timer" {
+test "switch end: a declared success finishes normally with its waiting timer" (w : World) {
+  station_sys::set_world(w)
   switch_end_case("declared", false)
 }
 
-test "switch end: handover settles a declared success before recovery" {
+test "switch end: handover settles a declared success before recovery" (w : World) {
+  station_sys::set_world(w)
   switch_end_case("declared", true)
 }
 
-test "switch end: a Codex completion can win before or after the interrupt" {
+test "switch end: a Codex completion can win before or after the interrupt" (w : World) {
+  station_sys::set_world(w)
   for mode in ["early", "cancelled", "sent", "pending"] {
     switch_end_case(mode, false)
     switch_end_case(mode, true)
   }
 }
 
-test "switch end: a person's stop wins even if Codex reports completed" {
+test "switch end: a person's stop wins even if Codex reports completed" (w : World) {
+  station_sys::set_world(w)
   switch_end_case("stop", false)
   switch_end_case("stop", true)
 }
 
-test "switch end: an interrupted or undeclared turn still resumes, as does one without an end" {
+test "switch end: an interrupted or undeclared turn still resumes, as does one without an end" (w : World) {
+  station_sys::set_world(w)
   for mode in ["interrupted", "undeclared"] {
     switch_end_case(mode, false)
     switch_end_case(mode, true)

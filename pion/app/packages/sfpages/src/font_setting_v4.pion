@@ -448,7 +448,7 @@ fn font_slot_trigger_node(parent : view::View, ctx : FontPageCtx, role_idx : Int
         if is_open() { (1.0, sf::theme().p.accent_text) } else if (ctx.wide)() { (0.5, sf::theme().p.line) } else { (0.0, 0L) }
       }), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       btn.box(fn(col) {
-        col.grow(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").gap(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
+        col.grow(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").gap(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
         sf::words_node(col, script_label, fn() { fp_v8_slot_tag }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
         sf::words_node(col, fn() { ctx.slot_button_label(role_key, is_cjk).0 }, fn() {
           if ctx.slot_button_label(role_key, is_cjk).1 { fp_v8_slot_val_busy } else { fp_v8_slot_val }
@@ -769,7 +769,7 @@ fn font_advanced_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
         }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       }, loc="src/sfpages/font_setting_v4.pion@stillfail")
     }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
-    sec.show(at_once=true, fn() { advanced_open.get() }, fn(card) {
+    sf::fold_part_node(sec, fn() { advanced_open.get() }, fn(card) {
       font_advanced_card_node(card, ctx)
     }, loc="src/sfpages/font_setting_v4.pion@stillfail")
   }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore

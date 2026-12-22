@@ -3,11 +3,16 @@
 // sessions actor's connection (`total_changes`, `PRAGMA data_version`: its own writes and every other connection's, as
 // Node's `usageDbSig`) and the same `asOf`. A hit answers 304 where the asker holds it, else what was answered, with no
 // read dispatched; the read lane keeps each answer it reads (`LaneAfter::Workload`). At most `WORKLOAD_KEPT_MOST`, the
-// one kept longest ago going first.
+// one kept longest ago going first, and their bodies at most `WORKLOAD_KEPT_MAX_BYTES` in all (one past it alone is not
+// kept). The change counter only grows, so what was kept of a store (the key's part up to its first NUL) as of another
+// counter behind the one it is asked or kept as of is never answered again: it goes then, and one read as of a
+// counter behind what its store has kept (a read that ended after a newer one) is not kept.
 
+import "host_runtime"
 import "sql_db"
 
 let WORKLOAD_KEPT_MOST : Int = 32
+let WORKLOAD_KEPT_MAX_BYTES : Int = 8388608
 
 struct WorkloadKept {
   etag : String
@@ -20,9 +25,21 @@ struct WorkloadKept {
 struct WorkloadKeptBook {
   kept : Map[String, WorkloadKept]
   mut next : Int64
+  mut total_bytes : Int
+  // (the process's book: its bytes told to `stillfail heap`; None in a test's own book)
+  told_bytes : Option[host_runtime::Told]
 }
 
-let WORKLOAD_KEPT : Mutex[WorkloadKeptBook] = Mutex::new(WorkloadKeptBook::{ kept: Map::new(), next: 0L })
+fn WorkloadKeptBook::new(told : Bool) -> WorkloadKeptBook {
+  WorkloadKeptBook::{
+    kept: Map::new(),
+    next: 0L,
+    total_bytes: 0,
+    told_bytes: if told { Some(host_runtime::Told::new(host_runtime::Live::WorkloadCacheBytes)) } else { None },
+  }
+}
+
+let WORKLOAD_KEPT : Mutex[WorkloadKeptBook] = Mutex::new(WorkloadKeptBook::new(true))
 
 /// The store's change counter as the sessions actor's connection sees it (None: not read).
 fn workload_db_sig(db : sql_db::Db) -> Option[String] {
@@ -32,34 +49,124 @@ fn workload_db_sig(db : sql_db::Db) -> Option[String] {
   }
 }
 
+// The store a key is of: its part up to and with its first NUL (None: a key naming none).
+fn workload_store_of(key : String) -> Option[String] {
+  let at = key.index_of("\u{0}")
+  if at < 0 { None } else { Some(key.slice(0, at + 1)) }
+}
+
+fn WorkloadKeptBook::drop_key(self : WorkloadKeptBook, key : String) -> Unit {
+  match self.kept.get(key) {
+    Some(e) => {
+      self.total_bytes -= e.body.length()
+      self.kept.remove(key)
+    }
+    None => ()
+  }
+}
+
+// A counter's two parts (`workload_db_sig`); None: not one.
+fn workload_sig_parts(sig : String) -> Option[(Int64, Int64)] {
+  let at = sig.index_of(":")
+  if at < 0 { return None }
+  match (sql_db::parse_int64_strict(sig.slice(0, at)), sql_db::parse_int64_strict(sig.slice(at + 1, sig.length()))) {
+    (Some(a), Some(b)) => Some((a, b))
+    _ => None
+  }
+}
+
+// Whether what was kept as of `old` is behind `now`: both parts only grow, so it is never answered again. (One asking
+// as of an older counter lets nothing newer go.)
+fn workload_sig_behind(old : String, now : String) -> Bool {
+  if old == now { return false }
+  match (workload_sig_parts(old), workload_sig_parts(now)) {
+    (Some((a0, b0)), Some((a1, b1))) => a0 <= a1 && b0 <= b1
+    _ => true
+  }
+}
+
+// Lets go of what was kept of `key`'s store as of a counter behind `sig`: it is never answered again.
+fn WorkloadKeptBook::drop_stale(self : WorkloadKeptBook, key : String, sig : String) -> Unit {
+  let store = match workload_store_of(key) { Some(p) => p; None => return }
+  let gone : Array[String] = []
+  for k in self.kept.keys() {
+    match self.kept.get(k) {
+      Some(e) if k.starts_with(store) && workload_sig_behind(e.sig, sig) => gone.push(k)
+      _ => ()
+    }
+  }
+  for k in gone { self.drop_key(k) }
+}
+
+// Whether something of `key`'s store is kept as of a counter `sig` is behind: an answer read before it, kept after it,
+// would never be answered again, so it is not kept over it.
+fn WorkloadKeptBook::has_newer_sig(self : WorkloadKeptBook, key : String, sig : String) -> Bool {
+  let store = match workload_store_of(key) { Some(p) => p; None => return false }
+  for k in self.kept.keys() {
+    match self.kept.get(k) {
+      Some(e) if k.starts_with(store) && workload_sig_behind(sig, e.sig) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn WorkloadKeptBook::tell(self : WorkloadKeptBook) -> Unit {
+  match self.told_bytes { Some(t) => t.set(self.total_bytes); None => () }
+}
+
 /// What was answered of `key` as of `sig` and `as_of`, if it is still that.
-fn workload_kept_get(key : String, sig : String, as_of : Int64) -> Option[(String, String)] {
-  let book = WORKLOAD_KEPT.lock()
-  let out = match book.kept.get(key) {
+fn WorkloadKeptBook::get(self : WorkloadKeptBook, key : String, sig : String, as_of : Int64) -> Option[(String, String)] {
+  self.drop_stale(key, sig)
+  let out = match self.kept.get(key) {
     Some(k) if k.sig == sig && k.as_of == as_of => Some((own_str(k.etag), own_str(k.body)))
     _ => None
   }
-  WORKLOAD_KEPT.unlock()
+  self.tell()
   out
 }
 
-/// An answer of `key` read as of `sig` and `as_of` kept, the one kept longest ago let go of past the most.
-fn workload_kept_put(key : String, sig : String, as_of : Int64, etag : String, body : String) -> Unit {
-  let book = WORKLOAD_KEPT.lock()
-  if !book.kept.contains(key) && book.kept.length() >= WORKLOAD_KEPT_MOST {
-    let mut oldest : Option[(String, Int64)] = None
-    for k in book.kept.keys() {
-      match book.kept.get(k) {
-        Some(e) => match oldest {
-          Some((_, at)) if at <= e.at => ()
-          _ => oldest = Some((k, e.at))
-        }
-        None => ()
-      }
-    }
-    match oldest { Some((k, _)) => book.kept.remove(k); None => () }
+/// An answer of `key` read as of `sig` and `as_of` kept, the ones kept longest ago let go of past the most or the
+/// bytes; one past the bytes alone is not kept, nor one read as of a counter behind what its store has kept.
+fn WorkloadKeptBook::put(self : WorkloadKeptBook, key : String, sig : String, as_of : Int64, etag : String, body : String) -> Unit {
+  self.drop_stale(key, sig)
+  if self.has_newer_sig(key, sig) {
+    self.tell()
+    return
   }
-  book.next += 1L
-  book.kept.set(own_str(key), WorkloadKept::{ etag: own_str(etag), sig: own_str(sig), as_of: as_of, body: own_str(body), at: book.next })
-  WORKLOAD_KEPT.unlock()
+  self.drop_key(key)
+  let size = body.length()
+  if size <= WORKLOAD_KEPT_MAX_BYTES {
+    while self.kept.length() > 0 && (self.kept.length() >= WORKLOAD_KEPT_MOST || self.total_bytes + size > WORKLOAD_KEPT_MAX_BYTES) {
+      let mut oldest : Option[(String, Int64)] = None
+      for k in self.kept.keys() {
+        match self.kept.get(k) {
+          Some(e) => match oldest {
+            Some((_, at)) if at <= e.at => ()
+            _ => oldest = Some((k, e.at))
+          }
+          None => ()
+        }
+      }
+      match oldest { Some((k, _)) => self.drop_key(k); None => break }
+    }
+    self.next += 1L
+    self.kept.set(own_str(key), WorkloadKept::{ etag: own_str(etag), sig: own_str(sig), as_of: as_of, body: own_str(body), at: self.next })
+    self.total_bytes += size
+  }
+  self.tell()
+}
+
+fn workload_kept_get(key : String, sig : String, as_of : Int64) -> Option[(String, String)] {
+  let out = WORKLOAD_KEPT.with_lock(fn(book) {
+    let out = book.get(key, sig, as_of)
+    out
+  })
+  out
+}
+
+fn workload_kept_put(key : String, sig : String, as_of : Int64, etag : String, body : String) -> Unit {
+  WORKLOAD_KEPT.with_lock(fn(book) {
+    book.put(key, sig, as_of, etag, body)
+  })
 }

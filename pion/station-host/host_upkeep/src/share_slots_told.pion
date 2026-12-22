@@ -28,6 +28,10 @@ fn Sharing::clear_hosted_slots_for_share(self : Sharing, now : Int64, id : Strin
   for k in self.slots.last_told.keys() { if k.starts_with(prefix) { told.push(k) } }
   for k in told { let _ = self.slots.last_told.remove(k) }
   let _ = self.slots.counted.remove(id)
-  for ak in affected { self.broadcast_slots_for_account(now, ak, "") }
-  if affected.length() > 0 { self.wake_slot_freed() }
+  if affected.length() > 0 {
+    let idx = self.build_slot_index()
+    idx.count_remote(self.slots, now)
+    for ak in affected { self.broadcast_slots_for_account(idx, ak, "") }
+    self.wake_slot_freed()
+  }
 }

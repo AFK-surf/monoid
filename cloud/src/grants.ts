@@ -17,7 +17,9 @@ import {
   encodeBase64Url,
 } from "../../shared/pq-sig.ts";
 import { nowSeconds } from "./auth";
+import { fail } from "./directory/types";
 import type { Env } from "./env";
+import { hubIdentityOrigin } from "./hub-identity";
 
 export const MEMBER_TTL_SEC = 30 * 24 * 60 * 60;
 export const CREDENTIAL_ISSUER = "stillfail-cloud";
@@ -116,13 +118,19 @@ export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
   return { keys };
 }
 
+/**
+ * A member's credential, for MEMBER_TTL_SEC; or until `maxExpiresAt` (seconds) where that is sooner: a member let into an
+ * org's workspace only by rules that end holds none past the last of them (directory/orgs.ts `credentialLimit`).
+ */
 export async function signCredential(
   env: Env,
   claims: MemberClaims,
   alg: GrantAlg = "EdDSA",
+  maxExpiresAt?: number,
 ): Promise<{ credential: string; issued_at: number; expires_at: number }> {
   const now = nowSeconds();
-  const expires = now + MEMBER_TTL_SEC;
+  const expires = maxExpiresAt !== undefined ? Math.min(now + MEMBER_TTL_SEC, maxExpiresAt) : now + MEMBER_TTL_SEC;
+  if (expires <= now) fail(403, "forbidden");
   const { sub, ...rest } = claims;
   if (alg === GRANT_MLDSA87_ALG) {
     const credential = signMldsa87Jwt(env, "stillfail-member+jwt", {
@@ -204,7 +212,12 @@ export async function verifyKeySignature(publicHex: string, signatureHex: string
 
 export const HUB_JWT_TYPE = "monoid-hub+jwt";
 export const HUB_JWT_TTL_SEC = 12 * 60 * 60;
+export const HUB_ORG_JWT_TTL_SEC = 30 * 60;
 export const HUB_WS_PATH = "/v1/hub/ws";
+export const HUB_KICK_JWT_TYPE = "monoid-hub-kick+jwt";
+export const HUB_KICK_PATH = "/v1/hub/kick";
+export const HUB_KICK_TTL_SEC = 60;
+export const HUB_KICK_MAX_BODY_BYTES = 16 * 1024;
 
 export interface HubJwtClaims {
   role: "station" | "client";
@@ -213,8 +226,27 @@ export interface HubJwtClaims {
   readOnly?: boolean;
   workspaces: string[];
   admin_workspaces?: string[];
+  /** Enterprise org workspaces included in `workspaces`. Empty/omitted for pure personal tokens. */
+  org_workspaces?: string[];
+  /** Snapshot issued-at timestamp (integer seconds) fixed when reading authorization state. */
+  iat?: number;
   /** Lowercase 64-hex SHA-256 of the holder's raw 2592-byte ML-DSA-87 public key. */
   pk_sha256: string;
+}
+
+export interface HubKickClaims {
+  aud: string;
+  /** Real account ID (matching client.account), never a `cli-` short ID. */
+  sub: string;
+  workspace: string;
+  /** Lowercase 64-hex pk_sha256 or explicit "*". */
+  device: string;
+  /** Revocation cutoff timestamp (integer seconds). */
+  cutoff: number;
+  /** Optional issued-at override (integer seconds; defaults to `Math.max(nowSeconds(), cutoff)`). */
+  iat?: number;
+  /** Optional 128-bit unpadded base64url jti override (for deterministic test vectors). */
+  jti?: string;
 }
 
 function b64urlEncode(bytes: Uint8Array): string {
@@ -277,31 +309,122 @@ export function normalizeHubUrl(raw: unknown, _allowInsecure = false): string | 
   return parsed.toString();
 }
 
-/** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub+jwt` (zero Ed25519/ECC/RSA). */
-export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: string): { token: string; expires_at: number } {
+/** Derives the canonical Hub kick HTTP(S) endpoint URL (`POST /v1/hub/kick`) from a configured Hub URL.
+ * Same host and port, no query, no hash, no userinfo; `ws:` -> `http:` allowed on loopback only when `allowInsecure` is true. */
+export function hubKickUrl(hubUrl: string, allowInsecure = false): string | null {
+  const origin = hubIdentityOrigin(hubUrl, allowInsecure);
+  return origin ? `${origin}${HUB_KICK_PATH}` : null;
+}
+
+/** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub+jwt` (zero Ed25519/ECC/RSA).
+ * `maxExpiresAt` (seconds): sooner than its TTL where an org workspace it names lets its member in only until then.
+ * For mixed personal + org tokens, `exp` remains `iat + HUB_JWT_TTL_SEC` while `org_exp` is capped to `min(iat + HUB_ORG_JWT_TTL_SEC, maxExpiresAt)`. */
+export function signHubJwtWithSeed(
+  seedB64: string,
+  claims: HubJwtClaims,
+  kid?: string,
+  maxExpiresAt?: number,
+): { token: string; expires_at: number; org_workspaces?: string[]; org_exp?: number } {
   const kp = hubKeyPairFromSeed(seedB64);
-  const now = nowSeconds();
-  const exp = now + HUB_JWT_TTL_SEC;
-  const enc = new TextEncoder();
-  const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE, ...(kid ? { kid } : {}) })));
-  const body = b64urlEncode(
-    enc.encode(
-      JSON.stringify({
-        iss: CREDENTIAL_ISSUER,
-        role: claims.role,
-        sub: claims.sub,
-        ...(claims.account !== undefined ? { account: claims.account } : {}),
-        ...(claims.readOnly !== undefined ? { readOnly: claims.readOnly } : {}),
-        workspaces: claims.workspaces,
-        ...(claims.admin_workspaces !== undefined ? { admin_workspaces: claims.admin_workspaces } : {}),
-        pk_sha256: claims.pk_sha256,
-        iat: now,
-        exp,
-      }),
-    ),
-  );
-  const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
-  return { token: `${head}.${body}.${b64urlEncode(sig)}`, expires_at: exp };
+  try {
+    const iat = claims.iat ?? nowSeconds();
+    if (!Number.isSafeInteger(iat)) fail(400, "invalid_request");
+    const orgWorkspaces = claims.org_workspaces && claims.org_workspaces.length > 0
+      ? [...new Set(claims.org_workspaces)]
+      : [];
+    let exp: number;
+    let orgExp: number | undefined;
+    if (orgWorkspaces.length > 0) {
+      orgExp = maxExpiresAt !== undefined ? Math.min(iat + HUB_ORG_JWT_TTL_SEC, maxExpiresAt) : iat + HUB_ORG_JWT_TTL_SEC;
+      if (orgExp <= iat) fail(403, "forbidden");
+      const orgSet = new Set(orgWorkspaces);
+      const allOrg = claims.workspaces.length > 0 && claims.workspaces.every((ws) => orgSet.has(ws));
+      exp = allOrg ? orgExp : iat + HUB_JWT_TTL_SEC;
+    } else {
+      exp = maxExpiresAt !== undefined ? Math.min(iat + HUB_JWT_TTL_SEC, maxExpiresAt) : iat + HUB_JWT_TTL_SEC;
+      if (exp <= iat) fail(403, "forbidden");
+    }
+    const enc = new TextEncoder();
+    const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE, ...(kid ? { kid } : {}) })));
+    const body = b64urlEncode(
+      enc.encode(
+        JSON.stringify({
+          iss: CREDENTIAL_ISSUER,
+          role: claims.role,
+          sub: claims.sub,
+          ...(claims.account !== undefined ? { account: claims.account } : {}),
+          ...(claims.readOnly !== undefined ? { readOnly: claims.readOnly } : {}),
+          workspaces: claims.workspaces,
+          ...(claims.admin_workspaces !== undefined ? { admin_workspaces: claims.admin_workspaces } : {}),
+          ...(orgWorkspaces.length > 0 ? { org_workspaces: orgWorkspaces, org_exp: orgExp } : {}),
+          pk_sha256: claims.pk_sha256,
+          iat,
+          exp,
+        }),
+      ),
+    );
+    const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
+    return {
+      token: `${head}.${body}.${b64urlEncode(sig)}`,
+      expires_at: exp,
+      ...(orgWorkspaces.length > 0 ? { org_workspaces: orgWorkspaces, org_exp: orgExp } : {}),
+    };
+  } finally {
+    kp.secretKey.fill(0);
+  }
+}
+
+/** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub-kick+jwt` compact JWS (Contract A v1). */
+export function signHubKickJwtWithSeed(
+  seedB64: string,
+  claims: HubKickClaims,
+  kid: string,
+): { token: string; iat: number; exp: number; jti: string } {
+  if (!kid || typeof kid !== "string") throw new Error("hub kick kid required");
+  if (!claims.aud || typeof claims.aud !== "string") throw new Error("hub kick aud required");
+  if (!claims.sub || typeof claims.sub !== "string" || claims.sub.startsWith("cli-")) {
+    throw new Error("hub kick sub must be an account ID, not a cli- short ID");
+  }
+  if (!claims.workspace || typeof claims.workspace !== "string") throw new Error("hub kick workspace required");
+  if (claims.device !== "*" && !validKeyHex(claims.device)) {
+    throw new Error("hub kick device must be '*' or 64-char lowercase hex");
+  }
+  if (!Number.isSafeInteger(claims.cutoff)) throw new Error("hub kick cutoff must be an integer");
+  const iat = claims.iat ?? Math.max(nowSeconds(), claims.cutoff);
+  if (!Number.isSafeInteger(iat)) throw new Error("hub kick iat must be an integer");
+  if (claims.cutoff > iat) throw new Error("hub kick cutoff must be <= iat");
+  const exp = iat + HUB_KICK_TTL_SEC;
+  const jti = claims.jti ?? b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(jti)) throw new Error("hub kick jti must be unpadded base64url");
+
+  const kp = hubKeyPairFromSeed(seedB64);
+  try {
+    const enc = new TextEncoder();
+    const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_KICK_JWT_TYPE, kid })));
+    const body = b64urlEncode(
+      enc.encode(
+        JSON.stringify({
+          iss: CREDENTIAL_ISSUER,
+          aud: claims.aud,
+          sub: claims.sub,
+          workspace: claims.workspace,
+          device: claims.device,
+          cutoff: claims.cutoff,
+          iat,
+          exp,
+          jti,
+        }),
+      ),
+    );
+    const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
+    const token = `${head}.${body}.${b64urlEncode(sig)}`;
+    if (enc.encode(token).byteLength > HUB_KICK_MAX_BODY_BYTES) {
+      throw new Error("hub kick token exceeds 16 KiB limit");
+    }
+    return { token, iat, exp, jti };
+  } finally {
+    kp.secretKey.fill(0);
+  }
 }
 
 /**

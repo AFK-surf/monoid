@@ -252,3 +252,42 @@ test "every notice and card flag uses its last value" {
     }
   }
 }
+
+test "kept Markdown counts decoded bytes and compares by value" {
+  for s in [
+    "[]", "{}", "[[1,32],[33,48]]", "[ -42, -0, 0.125, 1e+4, 9007199254740992 ]",
+    " [\n  { \"x\\t\" : \"中文 \\u001b\\u4e2d\\uD83D\\uDE00\" }\t] ",
+    "[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\",\"\\u007f\\u0080\\u07ff\\u0800\"]",
+  ] {
+    let (v, n) = from_base_sized(tch_parse(s))
+    let raw = BusJson::RawJson(s, raw_json_bus_len(s))
+    tch_must(bus_json_len(raw) == n && bus_json_len(v) == n, "raw bytes " + s)
+    tch_must(bus_json_equal(v, raw) && bus_json_equal(raw, v), "mixed " + s)
+  }
+  let a = BusJson::RawJson("[1]", 3)
+  tch_must(bus_json_equal(a, BusJson::RawJson("[ 1 ]", 3)), "whitespace")
+  tch_must(!bus_json_equal(a, BusJson::RawJson("[2]", 3)), "different")
+}
+
+test "kept Markdown reads the same slices and station links as the full scan" {
+  for s in [
+    "[]", "[[\"p\",[]],[\"hr\"],[\"pre\"],[\"h\"],[\"quote\"]]",
+    "[[\"quote\",[[\"p\"],[\"list\"],[\"quote\"],[\"table\"]]], [\"table\",[1,2,3,4,5]], [\"list\",[1,2,3,4]]]",
+    "[[\"unknown\",[[\"a\",[],{\"to\":{\"station\":\"a\"}}]]]]",
+    "[[\"quote\",[[\"p\",[],{\"attr\":{\"\\u0074o\":{\"station\":\"x\"}}}]]]]",
+    "[[\"a\",[],{\"to\":{\"station\":\"\"}}],[\"unknown\",null,{\"to\":false}]]",
+  ] {
+    let tree = tch_parse(s)
+    guard tree is base_codec::Json::Arr(nodes) else { panic("tree") }
+    let scan = MdScan::{ looking: true, bytes: 0, pieces: 0 }
+    let _ = scan.nodes(nodes, false)
+    tch_must(scan.pieces == md_count_pieces(nodes, false), "pieces " + s)
+    tch_must(!scan.looking == md_has_station_link(tree), "station " + s)
+    let m = base_codec::json_obj([("text", base_codec::json_str("text")), ("authorKind", base_codec::json_str("agent")), ("md", tree)])
+    let find = fn(_text : String, _tree : base_codec::Json) -> Option[String] { Some(s) }
+    let raw = read_msg(m, None, md_raw=Some(find))
+    scan_same(raw, typed_chat_msg(m))
+    guard raw.raw is BusJson::Obj(fs) else { panic("message") }
+    tch_must(fs[2].1 is BusJson::RawJson(_, _), "raw array")
+  }
+}

@@ -283,14 +283,14 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const [silent] = settings.hooks.PreToolUse;
     assert.equal(settings.hooks.PreToolUse.length, 1);
     assert.equal(silent.matcher, [...SPEAKS, "slack_api"].map((tool) => `mcp__stillfail__${tool}`).join("|"));
-    assert.equal(silent.matcher, "mcp__stillfail__chat_post|mcp__stillfail__chat_state|mcp__stillfail__session_send|mcp__stillfail__chat_create|mcp__stillfail__chat_leave|mcp__stillfail__chat_archive|mcp__stillfail__chat_configure|mcp__stillfail__project_manage|mcp__stillfail__slack_api");
+    assert.equal(silent.matcher, "mcp__stillfail__chat_post|mcp__stillfail__chat_state|mcp__stillfail__session_send|mcp__stillfail__chat_create|mcp__stillfail__chat_leave|mcp__stillfail__chat_archive|mcp__stillfail__chat_configure|mcp__stillfail__slack_api");
     // One command, the hook's file by the station's Node, told the Slack methods that write as one quoted word, and
     // given up on (the call let through) after seconds, not Claude Code's ten minutes.
     assert.deepEqual(silent.hooks, [{ type: "command", command: hookCommand(SUBAGENT_HOOK, SLACK_SPOKEN.join(",")), timeout: 10 }]);
     assert.equal(silent.hooks[0].command, `'${process.execPath}' '${SUBAGENT_HOOK}' '${SLACK_SPOKEN.join(",")}' 2>/dev/null || true`);
     assert.match(silent.hooks[0].command, /' 'chat\.postMessage,chat\.postEphemeral,[A-Za-z.,]+,assistant\.threads\.,chat\.startStream,chat\.appendStream,chat\.stopStream' 2>/);
-    // No settings file of the machine, the project or the working directory turns the hook off (a subagent wrote one).
-    assert.equal(settings.disableAllHooks, false);
+    // Never silently override an operator's `disableAllHooks` setting.
+    assert.equal("disableAllHooks" in settings, false);
     const [compacted] = settings.hooks.SessionStart;
     assert.equal(compacted.matcher, "compact");
     assert.ok(compacted.hooks[0].command.includes(REPO_RULES_HOOK), compacted.hooks[0].command);
@@ -338,8 +338,8 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     assert.ok(!started.argv.includes("--append-system-prompt-file") && !started.argv.includes("--append-system-prompt") && !started.argv.includes("--disallowedTools"));
     const settings = JSON.parse(started.argv[started.argv.indexOf("--settings") + 1]);
-    assert.deepEqual(Object.keys(settings), ["disableAllHooks", "hooks"]);
-    assert.equal(settings.disableAllHooks, false);
+    assert.deepEqual(Object.keys(settings), ["hooks"]);
+    assert.equal("disableAllHooks" in settings, false);
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
     assert.equal(settings.enableArtifact, undefined);
     assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);

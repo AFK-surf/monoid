@@ -2,6 +2,7 @@
 // (haiku-tier when available). Runs in an isolated text-only session or direct chat-completions call so it never
 // touches the chat agent's running turn, waiting state, or files.
 import { randomUUID } from "node:crypto";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
@@ -434,10 +435,11 @@ export async function askCandidate(hub: Hub, candidate: Candidate, what: string,
     };
     let opened: AgentSession | null = null;
     try {
+      const profileWithEgress = await withPoolEgressProfile(profile);
       opened = await driver.open(
         {
           key: runtime === "codex" ? row.key : `${row.key}-${what}-${id}`,
-          profile,
+          profile: profileWithEgress,
           cwd: row.cwd ?? row.workspace,
           model,
           effort: "low",

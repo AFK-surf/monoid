@@ -352,6 +352,42 @@ pub fn ids_json(ids : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(ids)))
 }
 
+/// `ids_json` of `keys` as the set an `IN (SELECT value FROM json_each(?))` list made: each key once, in SQLite
+/// BINARY order (String order is UTF-8 byte order), for statements that drive their join from json_each.
+pub fn key_set_json(keys : Array[String]) -> base_codec::Json {
+  let sorted : Array[String] = []
+  for k in keys {
+    sorted.push(k)
+  }
+  sorted.sort()
+  let js : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    if i == 0 || sorted[i] != sorted[i - 1] {
+      js.push(base_codec::json_str(sorted[i]))
+    }
+  }
+  ids_json(js)
+}
+
+/// Chat ids as the set an `IN (SELECT value FROM json_each(?))` list of them made, for statements that drive their
+/// join from json_each: each id once (by `id_key`, the first of it kept), in SQLite's order of the values (integers
+/// ascending), so the rows such a join gives come in the order of the integer primary keys the `IN` list sought.
+pub fn id_set(ids : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let seen : Map[String, Bool] = Map::new()
+  let once : Array[base_codec::Json] = []
+  for id in ids {
+    let k = id_key(id)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      once.push(id)
+    }
+  }
+  if once.length() < 2 {
+    return once
+  }
+  stable_sort(once, fn(a : base_codec::Json, b : base_codec::Json) -> Int { time_row_cmp(a, 0L, b, 0L) })
+}
+
 pub fn col(r : Map[String, base_codec::Json], name : String) -> Option[base_codec::Json] {
   r.get(name)
 }
@@ -408,13 +444,21 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
     _ => ()
   }
   match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) => {
+    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) => {
       let tail = match str_rev_find_byte(pid, 58) {
         Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
         None => pid
       }
       for i in 0..<slack.length() {
         if slack[i] == tail {
+          return true
+        }
+      }
+      false
+    }
+    Some(base_codec::Json::Str("cloud")) if pid != "" && !pid.contains("@") => {
+      for i in 0..<slack.length() {
+        if slack[i] == pid {
           return true
         }
       }

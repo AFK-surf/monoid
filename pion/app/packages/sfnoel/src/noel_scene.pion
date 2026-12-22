@@ -1,0 +1,1422 @@
+// Native Invar GPU renderer for the Monoid Christmas ("Noel") Easter egg.
+// Consumes a live `ui::FrameSnapshot` (owned by caller) and renders the full multi-pass
+// frost -> shatter -> 3D tiered hex-tile tree -> spiral garland -> Monoid face star ->
+// interactive hanging ornaments -> return-to-work melt sequence into a single reusable
+// `ui::ShaderTarget` using pre-allocated mesh/vertex scratch buffers.
+
+import "dmath"
+import "hostapi"
+import "ui"
+
+let noel_ng : Int = 700
+let noel_nsnow : Int = 900
+let noel_max_orn : Int = 120
+let noel_max_dim : Int = 1600
+
+pub struct NoelScene {
+  snap : ui::FrameSnapshot
+  ox : Double
+  oy : Double
+  orig_x : Double
+  orig_y : Double
+  asp : Double
+  rw : Int
+  rh : Int
+  bg_sh : ui::CustomShader
+  ice_sh : ui::CustomShader
+  atlas_sh : ui::CustomShader
+  bloom_down_sh : ui::CustomShader
+  bloom_blur_sh : ui::CustomShader
+  comp_sh : ui::CustomShader
+  scene_tgt : ui::ShaderTarget
+  ice_tgt : ui::ShaderTarget
+  atlas_tgt : ui::ShaderTarget
+  bloom_a : ui::ShaderTarget
+  bloom_b : ui::ShaderTarget
+  out_tgt : ui::ShaderTarget
+  cells : Array[NoelCell]
+  garland : Array[NoelGarlandPt]
+  snow_seeds : FixedArray[Double]
+  ornaments : Array[NoelOrnament]
+  hex_rx : FixedArray[Double]
+  hex_ry : FixedArray[Double]
+  verts : FixedArray[Float]
+  indices : FixedArray[Int]
+  cmds : FixedArray[Float]
+  max_verts : Int
+  max_indices : Int
+  max_cmds : Int
+  sort_idx : FixedArray[Int]
+  sort_z : FixedArray[Double]
+  pose_buf : FixedArray[Double]
+  u_bg : Array[Double]
+  u_ice : Array[Double]
+  u_bloom : Array[Double]
+  u_comp : Array[Double]
+  ins1 : Array[Int]
+  ins2 : Array[Int]
+  mut ice_baked : Bool
+  mut last_t : Double
+  mut disposed : Bool
+}
+
+fn noel_orn_color(idx : Int) -> (Double, Double, Double) {
+  let m = idx % 5
+  if m == 0 {
+    (1.0, 0.22, 0.16)
+  } else if m == 1 {
+    (1.0, 0.72, 0.28)
+  } else if m == 2 {
+    (0.24, 0.80, 1.0)
+  } else if m == 3 {
+    (1.0, 0.89, 0.64)
+  } else {
+    (1.0, 0.96, 0.92)
+  }
+}
+
+fn noel_orn_ring_color(idx : Int) -> (Double, Double, Double) {
+  let m = idx % 5
+  if m == 0 {
+    (1.0, 0.08, 0.04)
+  } else if m == 1 {
+    (1.0, 0.53, 0.09)
+  } else if m == 2 {
+    (0.08, 0.65, 1.0)
+  } else if m == 3 {
+    (1.0, 0.82, 0.45)
+  } else {
+    (1.0, 0.95, 0.90)
+  }
+}
+
+fn noel_compile_or_none(src : String) -> Option[ui::CustomShader] {
+  match ui::CustomShader::compile_portable(src) {
+    Ok(sh) => Some(sh)
+    Err(_) => None
+  }
+}
+
+pub fn NoelScene::new(snap : ui::FrameSnapshot, ox : Double, oy : Double) -> Option[NoelScene] {
+  if !snap.is_live() {
+    return None
+  }
+  let (pw, ph) = snap.phys_size()
+  if pw <= 0 || ph <= 0 {
+    return None
+  }
+  let asp = pw.to_double() / ph.to_double()
+  if !noel_asp_supported(asp) {
+    return None
+  }
+  let (rw, rh) = if pw >= ph {
+    if pw > noel_max_dim {
+      let nh = dmath::floor(noel_max_dim.to_double() / asp + 0.5).to_int()
+      (noel_max_dim, if nh > 1 { nh } else { 1 })
+    } else {
+      (pw, ph)
+    }
+  } else if ph > noel_max_dim {
+    let nw = dmath::floor(noel_max_dim.to_double() * asp + 0.5).to_int()
+    (if nw > 1 { nw } else { 1 }, noel_max_dim)
+  } else {
+    (pw, ph)
+  }
+  let bw = if rw / 4 > 1 { rw / 4 } else { 1 }
+  let bh = if rh / 4 > 1 { rh / 4 } else { 1 }
+
+  let bg_sh = match noel_compile_or_none(noel_bg_shader_src()) {
+    Some(s) => s
+    None => return None
+  }
+  let ice_sh = match noel_compile_or_none(noel_ice_shader_src()) {
+    Some(s) => s
+    None => {
+      bg_sh.destroy()
+      return None
+    }
+  }
+  let atlas_sh = match noel_compile_or_none(noel_atlas_shader_src()) {
+    Some(s) => s
+    None => {
+      bg_sh.destroy()
+      ice_sh.destroy()
+      return None
+    }
+  }
+  let bloom_down_sh = match noel_compile_or_none(noel_bloom_down_shader_src()) {
+    Some(s) => s
+    None => {
+      bg_sh.destroy()
+      ice_sh.destroy()
+      atlas_sh.destroy()
+      return None
+    }
+  }
+  let bloom_blur_sh = match noel_compile_or_none(noel_bloom_blur_shader_src()) {
+    Some(s) => s
+    None => {
+      bg_sh.destroy()
+      ice_sh.destroy()
+      atlas_sh.destroy()
+      bloom_down_sh.destroy()
+      return None
+    }
+  }
+  let comp_sh = match noel_compile_or_none(noel_comp_shader_src()) {
+    Some(s) => s
+    None => {
+      bg_sh.destroy()
+      ice_sh.destroy()
+      atlas_sh.destroy()
+      bloom_down_sh.destroy()
+      bloom_blur_sh.destroy()
+      return None
+    }
+  }
+
+  let scene_tgt = ui::ShaderTarget::new(rw, rh)
+  let ice_tgt = ui::ShaderTarget::new(rw, rh)
+  let atlas_tgt = ui::ShaderTarget::new(256, 256)
+  let bloom_a = ui::ShaderTarget::new(bw, bh)
+  let bloom_b = ui::ShaderTarget::new(bw, bh)
+  let out_tgt = ui::ShaderTarget::new(rw, rh)
+
+  let ok_targets = scene_tgt.is_alive() &&
+  ice_tgt.is_alive() &&
+  atlas_tgt.is_alive() &&
+  bloom_a.is_alive() &&
+  bloom_b.is_alive() &&
+  out_tgt.is_alive()
+  let ok_atlas = if ok_targets { atlas_sh.run(atlas_tgt, uniforms=[], inputs=[]) } else { false }
+  if !ok_targets || !ok_atlas {
+    bg_sh.destroy()
+    ice_sh.destroy()
+    atlas_sh.destroy()
+    bloom_down_sh.destroy()
+    bloom_blur_sh.destroy()
+    comp_sh.destroy()
+    scene_tgt.destroy()
+    ice_tgt.destroy()
+    atlas_tgt.destroy()
+    bloom_a.destroy()
+    bloom_b.destroy()
+    out_tgt.destroy()
+    return None
+  }
+
+  let safe_ox = noel_clamp(ox, 0.0, 1.0)
+  let safe_oy = noel_clamp(oy, 0.0, 1.0)
+  let (orig_x, orig_y) = noel_to_plane(safe_ox, safe_oy, asp)
+  let cells = noel_build_cells(asp, orig_x, orig_y)
+  let n_cells = cells.length()
+  let garland = noel_build_garland(noel_ng)
+  let snow_seeds = noel_build_snow(noel_nsnow)
+
+  let hex_rx = FixedArray::make(6, 0.0)
+  let hex_ry = FixedArray::make(6, 0.0)
+  let mut k = 0
+  while k < 6 {
+    let ang = noel_pi / 6.0 + k.to_double() * (noel_pi / 3.0)
+    hex_rx[k] = dmath::cos(ang)
+    hex_ry[k] = dmath::sin(ang)
+    k = k + 1
+  }
+
+  let max_verts = n_cells * 7 + (noel_ng + noel_nsnow + noel_max_orn * 2 + 32) * 4
+  let max_indices = n_cells * 18 + (noel_ng + noel_nsnow + noel_max_orn * 2 + 32) * 6
+  let max_cmds = n_cells * 2 + noel_max_orn * 2 + 48
+
+  let u_bg : Array[Double] = []
+  let mut i = 0
+  while i < 28 {
+    u_bg.push(0.0)
+    i = i + 1
+  }
+  let u_ice : Array[Double] = [orig_x, orig_y, asp, 0.0]
+  let u_bloom : Array[Double] = [0.0, 0.0, 0.0, 0.0]
+  let u_comp : Array[Double] = []
+  i = 0
+  while i < 32 {
+    u_comp.push(0.0)
+    i = i + 1
+  }
+
+  Some(
+    NoelScene::{
+      snap,
+      ox: safe_ox,
+      oy: safe_oy,
+      orig_x,
+      orig_y,
+      asp,
+      rw,
+      rh,
+      bg_sh,
+      ice_sh,
+      atlas_sh,
+      bloom_down_sh,
+      bloom_blur_sh,
+      comp_sh,
+      scene_tgt,
+      ice_tgt,
+      atlas_tgt,
+      bloom_a,
+      bloom_b,
+      out_tgt,
+      cells,
+      garland,
+      snow_seeds,
+      ornaments: [],
+      hex_rx,
+      hex_ry,
+      verts: FixedArray::make(max_verts * hostapi::mesh_vert_stride, Float::from_double(0.0)),
+      indices: FixedArray::make(max_indices, 0),
+      cmds: FixedArray::make(max_cmds * hostapi::mesh_cmd_stride, Float::from_double(0.0)),
+      max_verts,
+      max_indices,
+      max_cmds,
+      sort_idx: FixedArray::make(if n_cells > 0 { n_cells } else { 1 }, 0),
+      sort_z: FixedArray::make(if n_cells > 0 { n_cells } else { 1 }, 0.0),
+      pose_buf: FixedArray::make(if n_cells > 0 { n_cells * 9 } else { 9 }, 0.0),
+      u_bg,
+      u_ice,
+      u_bloom,
+      u_comp,
+      ins1: [0],
+      ins2: [0, 0],
+      ice_baked: false,
+      last_t: 23.0,
+      disposed: false,
+    },
+  )
+}
+
+pub fn NoelScene::dispose(self : NoelScene) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.disposed = true
+  self.bg_sh.destroy()
+  self.ice_sh.destroy()
+  self.atlas_sh.destroy()
+  self.bloom_down_sh.destroy()
+  self.bloom_blur_sh.destroy()
+  self.comp_sh.destroy()
+  self.scene_tgt.destroy()
+  self.ice_tgt.destroy()
+  self.atlas_tgt.destroy()
+  self.bloom_a.destroy()
+  self.bloom_b.destroy()
+  self.out_tgt.destroy()
+}
+
+pub fn NoelScene::hang(
+  self : NoelScene,
+  x : Double,
+  y : Double,
+  yaw : Double,
+  pitch : Double,
+  now : Double,
+) -> Unit {
+  if self.disposed || self.ornaments.length() >= noel_max_orn {
+    return
+  }
+  let nx = noel_clamp(x, 0.0, 1.0)
+  let ny = noel_clamp(y, 0.0, 1.0)
+  let a = now + noel_t_enter
+  let t_ref = if self.last_t >= 14.2 && self.last_t <= noel_t_dive0 { self.last_t } else { 23.0 }
+  let cam = noel_cam_at(t_ref, a, yaw, pitch, self.asp)
+  let (dx, dy, dz) = noel_ray_dir(cam, nx, ny)
+  let (tx, ty, tz) = noel_tree_hit(cam, dx, dy, dz)
+  let col_idx = self.ornaments.length()
+  self.ornaments.push(
+    NoelOrnament::{
+      a0: a,
+      fx: cam.ex + dx * 2.0,
+      fy: cam.ey + dy * 2.0,
+      fz: cam.ez + dz * 2.0,
+      tx,
+      ty,
+      tz,
+      col_idx,
+    },
+  )
+}
+
+fn noel_push_vert(
+  verts : FixedArray[Float],
+  vi : Int,
+  ndc_x : Double,
+  ndc_y : Double,
+  u : Double,
+  v : Double,
+) -> Unit {
+  let b = vi * 4
+  verts[b + 0] = Float::from_double(ndc_x)
+  verts[b + 1] = Float::from_double(-ndc_y)
+  verts[b + 2] = Float::from_double(u)
+  verts[b + 3] = Float::from_double(v)
+}
+
+fn noel_push_quad(
+  verts : FixedArray[Float],
+  indices : FixedArray[Int],
+  nv : Int,
+  ni : Int,
+  cx : Double,
+  cy : Double,
+  rx : Double,
+  ry : Double,
+  u0 : Double,
+  v0 : Double,
+  u1 : Double,
+  v1 : Double,
+) -> (Int, Int) {
+  noel_push_vert(verts, nv + 0, cx - rx, cy + ry, u0, v0)
+  noel_push_vert(verts, nv + 1, cx + rx, cy + ry, u1, v0)
+  noel_push_vert(verts, nv + 2, cx + rx, cy - ry, u1, v1)
+  noel_push_vert(verts, nv + 3, cx - rx, cy - ry, u0, v1)
+  indices[ni + 0] = 0
+  indices[ni + 1] = 1
+  indices[ni + 2] = 2
+  indices[ni + 3] = 0
+  indices[ni + 4] = 2
+  indices[ni + 5] = 3
+  (nv + 4, ni + 6)
+}
+
+fn noel_push_quad_rel(
+  verts : FixedArray[Float],
+  indices : FixedArray[Int],
+  nv : Int,
+  ni : Int,
+  base_v : Int,
+  cx : Double,
+  cy : Double,
+  rx : Double,
+  ry : Double,
+  u0 : Double,
+  v0 : Double,
+  u1 : Double,
+  v1 : Double,
+) -> (Int, Int) {
+  let rel = nv - base_v
+  noel_push_vert(verts, nv + 0, cx - rx, cy + ry, u0, v0)
+  noel_push_vert(verts, nv + 1, cx + rx, cy + ry, u1, v0)
+  noel_push_vert(verts, nv + 2, cx + rx, cy - ry, u1, v1)
+  noel_push_vert(verts, nv + 3, cx - rx, cy - ry, u0, v1)
+  indices[ni + 0] = rel + 0
+  indices[ni + 1] = rel + 1
+  indices[ni + 2] = rel + 2
+  indices[ni + 3] = rel + 0
+  indices[ni + 4] = rel + 2
+  indices[ni + 5] = rel + 3
+  (nv + 4, ni + 6)
+}
+
+pub fn NoelScene::draw(
+  self : NoelScene,
+  t : Double,
+  yaw : Double,
+  pitch : Double,
+  now : Double,
+) -> Option[ui::ShaderTarget] {
+  if self.disposed || !self.snap.is_live() || !self.out_tgt.is_alive() {
+    return None
+  }
+  let snap_tid = self.snap.texture_id()
+  if snap_tid <= 0 {
+    return None
+  }
+  self.last_t = t
+  let s = t
+  let a = now + noel_t_enter
+  let cam = noel_cam_at(s, a, yaw, pitch, self.asp)
+  let night = noel_sm(8.8, 10.8, s) * (1.0 - noel_sm(noel_t_burst, noel_t_melt0, s))
+  let fh = noel_fold_h(s)
+  let frost_x = noel_clamp((s - noel_t_frost0) / (noel_t_frost1 - noel_t_frost0), 0.0, 1.0)
+  let frost_span = dmath::sqrt(4.0 * self.asp * self.asp + 4.0) + 0.9
+  let frost_max_r = if frost_span > 4.7 { frost_span } else { 4.7 }
+  let frost_r = frost_max_r * (0.7 * frost_x * frost_x * (3.0 - 2.0 * frost_x) + 0.3 * frost_x)
+  let melt = noel_clamp((s - noel_t_melt0) / (noel_t_melt1 - noel_t_melt0), 0.0, 1.0)
+  let plane_vis = s < noel_plane_hide_t || s > noel_t_burst
+
+  // Bake full-frost refracted snapshot once when tiles begin to detach.
+  if !self.ice_baked && s >= noel_t_shatter - 0.2 {
+    self.u_ice[0] = self.orig_x
+    self.u_ice[1] = self.orig_y
+    self.u_ice[2] = self.asp
+    self.u_ice[3] = a
+    self.ins1[0] = snap_tid
+    if !self.ice_sh.run(self.ice_tgt, uniforms=self.u_ice, inputs=self.ins1) {
+      return None
+    }
+    self.ice_baked = true
+  }
+
+  // Compute ornament landing pulse & latest ornament ring for star reaction.
+  let mut pulse = 0.0
+  let mut ring2_x = 0.0
+  let mut ring2_y = 0.0
+  let mut ring2_r = 0.0
+  let mut ring2_a = 0.0
+  let mut ring2_cr = 1.0
+  let mut ring2_cg = 0.8
+  let mut ring2_cb = 0.5
+  let mut oi = 0
+  while oi < self.ornaments.length() {
+    let o = self.ornaments[oi]
+    let la = a - o.a0
+    if la >= 0.55 {
+      let lf = la - 0.55
+      pulse = pulse + dmath::exp(-lf * 3.0)
+      if lf < 0.8 {
+        let (ok, nx, ny, depth) = noel_project(cam, o.tx, o.ty, o.tz)
+        if ok {
+          let world_r = 0.15 + lf * 0.9
+          let rad_y = world_r / (2.0 * depth * cam.tan_h)
+          ring2_x = nx * 0.5 + 0.5
+          ring2_y = 0.5 - ny * 0.5
+          ring2_r = rad_y
+          ring2_a = (1.0 - lf / 0.8) * 1.2
+          let (rc, gc, bc) = noel_orn_ring_color(o.col_idx)
+          ring2_cr = rc
+          ring2_cg = gc
+          ring2_cb = bc
+        }
+      }
+    }
+    oi = oi + 1
+  }
+
+  // Compute Monoid face star position, scale, intensity, and blink.
+  let mut star_x = 0.0
+  let mut star_y = noel_star_y
+  let mut star_z = noel_tz
+  let mut star_k = 0.0
+  let mut star_sc = 1.0
+  let mut star_inten = 1.0
+  let mut star_alpha = 0.0
+  let mut star_blink = 1.0
+  if s >= noel_t_fold1 && s < noel_t_burst {
+    let sa = noel_clamp((s - noel_t_fold1) / 0.7, 0.0, 1.0)
+    let am1 = sa - 1.0
+    let back = 1.0 + 2.2 * am1 * am1 * am1 + 1.2 * am1 * am1
+    let p_cap = if pulse < 2.0 { pulse } else { 2.0 }
+    star_sc = (if sa >= 1.0 { 1.0 } else { back }) * (1.0 + 0.12 * p_cap + 0.03 * dmath::sin(a * 2.1))
+    star_inten = 1.0 + noel_ss(noel_t_imp, 28.2, s) * 0.28
+    if s >= noel_t_dive0 {
+      let ds = noel_clamp((s - noel_t_dive0) / (noel_t_burst - noel_t_dive0), 0.0, 1.0)
+      let de = ds * ds * (3.0 - 2.0 * ds)
+      let home = noel_cam_at(noel_t_dive0, a, yaw, pitch, self.asp)
+      let ddx = 0.0 - home.ex
+      let ddy = noel_star_y - home.ey
+      let ddz = noel_tz - home.ez
+      let z0 = ddx * home.fx + ddy * home.fy + ddz * home.fz
+      let y0 = (ddx * home.ux + ddy * home.uy + ddz * home.uz) / (z0 * home.tan_h)
+      let depth = noel_mix(z0, noel_d0, de)
+      let extent = depth * cam.tan_h
+      let sx_dive = de * self.orig_x - 0.22 * dmath::sin(noel_pi * de)
+      let sy_dive = noel_mix(y0, self.orig_y, de)
+      star_x = cam.ex + cam.fx * depth + cam.rx * (sx_dive * extent) + cam.ux * (sy_dive * extent)
+      star_y = cam.ey + cam.fy * depth + cam.ry * (sx_dive * extent) + cam.uy * (sy_dive * extent)
+      star_z = cam.ez + cam.fz * depth + cam.rz * (sx_dive * extent) + cam.uz * (sy_dive * extent)
+      star_sc = star_sc * (extent / (z0 * home.tan_h)) * (1.0 - 0.52 * de)
+    }
+    let blink_cycle = noel_mod(a, 4.6)
+    star_blink = if blink_cycle > 4.45 || (s > 26.95 && s < 27.15) { 0.08 } else { 1.0 }
+    star_k = noel_clamp(sa * 1.5, 0.0, 1.0) * star_inten
+    star_alpha = noel_clamp(sa * 2.0, 0.0, 1.0)
+  }
+
+  // Pass 1: Background (Sky + Aurora + Stars + Snow Ground + Intact Frosted UI Plane)
+  let ground_glow = (0.25 + 0.75 * fh + 0.6 * star_k) * night
+  self.u_bg[0] = cam.ex
+  self.u_bg[1] = cam.ey
+  self.u_bg[2] = cam.ez
+  self.u_bg[3] = cam.tan_h
+  self.u_bg[4] = cam.rx
+  self.u_bg[5] = cam.ry
+  self.u_bg[6] = cam.rz
+  self.u_bg[7] = cam.asp
+  self.u_bg[8] = cam.ux
+  self.u_bg[9] = cam.uy
+  self.u_bg[10] = cam.uz
+  self.u_bg[11] = night
+  self.u_bg[12] = cam.fx
+  self.u_bg[13] = cam.fy
+  self.u_bg[14] = cam.fz
+  self.u_bg[15] = ground_glow
+  self.u_bg[16] = self.orig_x
+  self.u_bg[17] = self.orig_y
+  self.u_bg[18] = noel_hr
+  self.u_bg[19] = self.asp
+  self.u_bg[20] = s
+  self.u_bg[21] = a
+  self.u_bg[22] = frost_r
+  self.u_bg[23] = melt
+  self.u_bg[24] = noel_gy
+  self.u_bg[25] = noel_tz
+  self.u_bg[26] = if plane_vis { 1.0 } else { 0.0 }
+  self.u_bg[27] = 0.0
+  self.ins1[0] = snap_tid
+  if !self.bg_sh.run(self.scene_tgt, uniforms=self.u_bg, inputs=self.ins1) {
+    return None
+  }
+
+  // Pass 2: 3D Mesh Batch (Back Garland -> Back Ornaments -> Sorted Hex Tiles -> Front Garland -> Front Ornaments -> Snow -> Glows)
+  let mut nv = 0
+  let mut ni = 0
+  let mut nc = 0
+  let atlas_tid = self.atlas_tgt.texture_id()
+  let ice_tid = if self.ice_baked { self.ice_tgt.texture_id() } else { snap_tid }
+  let gar_a = (if s >= noel_t_fold0 { 1.0 } else { 0.0 }) * (1.0 - noel_ss(27.0, 27.5, s))
+  let cam_ax_x = cam.ex
+  let cam_ax_z = cam.ez - noel_tz
+
+  // 2a. Back-of-tree garland (occluded by hex tiles)
+  if gar_a > 0.001 && nc < self.max_cmds {
+    let base_v = nv
+    let base_i = ni
+    let mut gi = 0
+    while gi < self.garland.length() {
+      let g = self.garland[gi]
+      if g.u > fh {
+        break
+      }
+      if g.x * cam_ax_x + (g.z - noel_tz) * cam_ax_z < 0.0 {
+        let (ok, nx, ny, depth) = noel_project(cam, g.x, g.y, g.z)
+        if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+          let head = dmath::exp(-(fh - g.u) * 60.0)
+          let sz = 0.032 + 0.045 * head
+          let ry = sz / (depth * cam.tan_h)
+          let rx = ry / cam.asp
+          let (nv2, ni2) = noel_push_quad_rel(self.verts, self.indices, nv, ni, base_v, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+          nv = nv2
+          ni = ni2
+        }
+      }
+      gi = gi + 1
+    }
+    if ni > base_i {
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        base_i,
+        ni - base_i,
+        base_v,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        gar_a * 0.72,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=1.0,
+        tint_g=0.66,
+        tint_b=0.32,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+  }
+
+  // 2b. Back-of-tree ornaments
+  oi = 0
+  while oi < self.ornaments.length() && nc < self.max_cmds {
+    let o = self.ornaments[oi]
+    let la = a - o.a0
+    if la >= 0.0 {
+      let mut ox_w = o.tx
+      let mut oy_w = o.ty
+      let mut oz_w = o.tz
+      let mut sz = 0.165
+      let mut alive_o = true
+      if la < 0.55 {
+        let os = la / 0.55
+        let om = 1.0 - os
+        let oe = 1.0 - om * om * om
+        ox_w = noel_mix(o.fx, o.tx, oe)
+        oy_w = noel_mix(o.fy, o.ty, oe) + dmath::sin(noel_pi * os) * 0.25
+        oz_w = noel_mix(o.fz, o.tz, oe)
+        sz = sz * noel_mix(0.5, 1.0, oe)
+      } else {
+        oy_w = o.ty + dmath::sin(la * 1.7 + oi.to_double()) * 0.012
+      }
+      if s > noel_t_imp + 0.15 {
+        let is_t = noel_clamp((s - noel_t_imp - 0.15) / 0.8, 0.0, 1.0)
+        if is_t >= 1.0 {
+          alive_o = false
+        } else {
+          let ie = is_t * is_t
+          ox_w = noel_mix(ox_w, star_x, ie)
+          oy_w = noel_mix(oy_w, star_y, ie)
+          oz_w = noel_mix(oz_w, star_z, ie)
+          sz = sz * (1.0 - ie * 0.85)
+        }
+      }
+      if alive_o && ox_w * cam_ax_x + (oz_w - noel_tz) * cam_ax_z < 0.0 {
+        let (ok, nx, ny, depth) = noel_project(cam, ox_w, oy_w, oz_w)
+        if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+          let ry = sz / (depth * cam.tan_h)
+          let rx = ry / cam.asp
+          let (cr, cg, cb) = noel_orn_color(o.col_idx)
+          let base_v = nv
+          let base_i = ni
+          let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx, ry, 0.508, 0.008, 0.992, 0.492)
+          nv = nv2
+          ni = ni2
+          hostapi::mesh_write_cmd(
+            self.cmds,
+            nc,
+            base_i,
+            6,
+            base_v,
+            atlas_tid,
+            0,
+            hostapi::mesh_blend_premul,
+            hostapi::mesh_mode_normal,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            tint_r=cr,
+            tint_g=cg,
+            tint_b=cb,
+          )
+          |> ignore
+          nc = nc + 1
+        }
+      }
+    }
+    oi = oi + 1
+  }
+
+  // 2c. 3D-projected hex tiles (back-to-front painter's sort)
+  if s >= noel_t_shatter - 0.1 && s < 31.2 {
+    let fh_eff = if s >= noel_t_fold0 { fh } else { -1.0 }
+    let n_cells = self.cells.length()
+    let mut vis_n = 0
+    let mut ci = 0
+    while ci < n_cells {
+      let cell = self.cells[ci]
+      let pose = noel_eval_tile_pose(cell, s, self.orig_x, self.orig_y, star_x, star_y, star_z, fh_eff)
+      if pose.visible {
+        let dx = pose.px - cam.ex
+        let dy = pose.py - cam.ey
+        let dz = pose.pz - cam.ez
+        let depth = dx * cam.fx + dy * cam.fy + dz * cam.fz
+        if depth > 0.12 {
+          let pb = ci * 9
+          self.pose_buf[pb + 0] = pose.px
+          self.pose_buf[pb + 1] = pose.py
+          self.pose_buf[pb + 2] = pose.pz
+          self.pose_buf[pb + 3] = pose.yaw
+          self.pose_buf[pb + 4] = pose.pitch
+          self.pose_buf[pb + 5] = pose.roll
+          self.pose_buf[pb + 6] = pose.scl
+          self.pose_buf[pb + 7] = pose.lit
+          self.pose_buf[pb + 8] = pose.flash
+          self.sort_z[ci] = depth
+          self.sort_idx[vis_n] = ci
+          vis_n = vis_n + 1
+        }
+      }
+      ci = ci + 1
+    }
+    if vis_n > 1 {
+      noel_sort_desc(self.sort_idx, self.sort_z, vis_n)
+    }
+    let star_k_night = star_k * night
+    let inv_2asp = 1.0 / (2.0 * self.asp)
+    let mut si = 0
+    while si < vis_n && nc + 2 <= self.max_cmds && nv + 7 <= self.max_verts && ni + 18 <= self.max_indices {
+      let idx = self.sort_idx[si]
+      let cell = self.cells[idx]
+      let pb = idx * 9
+      let px = self.pose_buf[pb + 0]
+      let py = self.pose_buf[pb + 1]
+      let pz = self.pose_buf[pb + 2]
+      let tyaw = self.pose_buf[pb + 3]
+      let tpit = self.pose_buf[pb + 4]
+      let trol = self.pose_buf[pb + 5]
+      let scl = self.pose_buf[pb + 6]
+      let lit = self.pose_buf[pb + 7]
+      let flash = self.pose_buf[pb + 8]
+      let (c0x, c0y, c0z, c1x, c1y, c1z, nx_w, ny_w, nz_w) = noel_rot_basis(tyaw, tpit, trol)
+      let (vx_n, vy_n, vz_n) = noel_v3_norm(cam.ex - px, cam.ey - py, cam.ez - pz)
+      let ndotv = nx_w * vx_n + ny_w * vy_n + nz_w * vz_n
+      let is_front = ndotv >= 0.0
+      let (ok_c, c_ndc_x, c_ndc_y, _) = noel_project(cam, px, py, pz)
+      if ok_c && c_ndc_x.abs() < 1.35 && c_ndc_y.abs() < 1.35 {
+        let rad = noel_hr * 0.985 * scl
+        let base_v = nv
+        let base_i = ni
+        let cu = noel_clamp(cell.cx * inv_2asp + 0.5, 0.0, 1.0)
+        let cv = noel_clamp(0.5 - cell.cy * 0.5, 0.0, 1.0)
+        noel_push_vert(self.verts, nv, c_ndc_x, c_ndc_y, cu, cv)
+        let mut all_ok = true
+        let mut vi_k = 0
+        while vi_k < 6 {
+          let lx = self.hex_rx[vi_k] * rad
+          let ly = self.hex_ry[vi_k] * rad
+          let wx = px + c0x * lx + c1x * ly
+          let wy = py + c0y * lx + c1y * ly
+          let wz = pz + c0z * lx + c1z * ly
+          let (ok_v, v_ndc_x, v_ndc_y, _) = noel_project(cam, wx, wy, wz)
+          if !ok_v {
+            all_ok = false
+            break
+          }
+          let vu = noel_clamp((cell.cx + self.hex_rx[vi_k] * noel_hr * 0.985) * inv_2asp + 0.5, 0.0, 1.0)
+          let vv = noel_clamp(0.5 - (cell.cy + self.hex_ry[vi_k] * noel_hr * 0.985) * 0.5, 0.0, 1.0)
+          noel_push_vert(self.verts, nv + 1 + vi_k, v_ndc_x, v_ndc_y, vu, vv)
+          vi_k = vi_k + 1
+        }
+        if all_ok {
+          let mut ti = 0
+          while ti < 6 {
+            let next_v = if ti == 5 { 1 } else { ti + 2 }
+            self.indices[ni + ti * 3 + 0] = 0
+            self.indices[ni + ti * 3 + 1] = ti + 1
+            self.indices[ni + ti * 3 + 2] = next_v
+            ti = ti + 1
+          }
+          nv = nv + 7
+          ni = ni + 18
+
+          // Compute sRGB-calibrated tile tint & additive lighting (fresnel, specular, warm fold, flash, twinkle).
+          let vrand = cell.h3
+          let shade = 0.35 + vrand * 0.85
+          let shade_srgb = dmath::pow(shade, 0.4545)
+          let tr_base = if is_front {
+            noel_mix(1.0, 0.27 * shade_srgb, night)
+          } else {
+            noel_mix(0.45, 0.24 + 0.16 * shade_srgb, night)
+          }
+          let tg_base = if is_front {
+            noel_mix(1.0, 0.46 * shade_srgb, night)
+          } else {
+            noel_mix(0.58, 0.44 + 0.14 * shade_srgb, night)
+          }
+          let tb_base = if is_front {
+            noel_mix(1.0, 0.50 * shade_srgb, night)
+          } else {
+            noel_mix(0.72, 0.54 + 0.14 * shade_srgb, night)
+          }
+          let tile_tex = if is_front { ice_tid } else { 0 }
+          hostapi::mesh_write_cmd(
+            self.cmds,
+            nc,
+            base_i,
+            18,
+            base_v,
+            tile_tex,
+            0,
+            hostapi::mesh_blend_premul,
+            hostapi::mesh_mode_normal,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            tint_r=tr_base,
+            tint_g=tg_base,
+            tint_b=tb_base,
+          )
+          |> ignore
+          nc = nc + 1
+
+          // Additive lighting pass reusing the exact same 7 vertices and 18 indices!
+          let abs_nv = ndotv.abs()
+          let om_nv = 1.0 - noel_clamp(abs_nv, 0.0, 1.0)
+          let fres = om_nv * om_nv * om_nv * 0.28 * night
+          let (lx_s, ly_s, lz_s) = noel_v3_norm(star_x - px, star_y - py, star_z - pz)
+          let (hx_s, hy_s, hz_s) = noel_v3_norm(lx_s + vx_n, ly_s + vy_n, lz_s + vz_n)
+          let ndoth = nx_w * hx_s + ny_w * hy_s + nz_w * hz_s
+          let spec = if ndoth > 0.0 && star_k_night > 0.001 {
+            dmath::pow(ndoth, 32.0) * star_k_night * 0.45
+          } else {
+            0.0
+          }
+          let warm_k = lit * (0.04 + 0.16 * (0.12 + vrand * vrand * vrand * 1.1)) * night + flash * 0.72
+          let tw = if vrand >= 0.955 {
+            (0.55 + 0.45 * dmath::sin(a * 3.1 + vrand * 90.0)) * lit * night
+          } else {
+            0.0
+          }
+          let add_r = 0.40 * fres + 1.0 * spec + 1.0 * warm_k + (if vrand >= 0.987 { 0.75 } else { 1.0 }) * tw * 0.95
+          let add_g = 0.68 * fres + 0.80 * spec + 0.56 * warm_k + (if vrand >= 0.987 { 0.92 } else { 0.68 }) * tw * 0.95
+          let add_b = 1.0 * fres + 0.60 * spec + 0.24 * warm_k + (if vrand >= 0.987 { 1.0 } else { 0.30 }) * tw * 0.95
+          let add_e = add_r + add_g + add_b
+          if add_e > 0.06 {
+            hostapi::mesh_write_cmd(
+              self.cmds,
+              nc,
+              base_i,
+              18,
+              base_v,
+              0,
+              0,
+              hostapi::mesh_blend_add,
+              hostapi::mesh_mode_normal,
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              1.0,
+              tint_r=noel_clamp(add_r, 0.0, 1.0),
+              tint_g=noel_clamp(add_g, 0.0, 1.0),
+              tint_b=noel_clamp(add_b, 0.0, 1.0),
+            )
+            |> ignore
+            nc = nc + 1
+          }
+        }
+      }
+      si = si + 1
+    }
+  }
+
+  // 2d. Front-of-tree garland + glowing leading head
+  if gar_a > 0.001 && nc + 2 <= self.max_cmds {
+    let base_v = nv
+    let base_i = ni
+    let mut gi = 0
+    while gi < self.garland.length() {
+      let g = self.garland[gi]
+      if g.u > fh {
+        break
+      }
+      if g.x * cam_ax_x + (g.z - noel_tz) * cam_ax_z >= 0.0 {
+        let (ok, nx, ny, depth) = noel_project(cam, g.x, g.y, g.z)
+        if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+          let head = dmath::exp(-(fh - g.u) * 60.0)
+          let sz = 0.032 + 0.045 * head
+          let ry = sz / (depth * cam.tan_h)
+          let rx = ry / cam.asp
+          let (nv2, ni2) = noel_push_quad_rel(self.verts, self.indices, nv, ni, base_v, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+          nv = nv2
+          ni = ni2
+        }
+      }
+      gi = gi + 1
+    }
+    if ni > base_i {
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        base_i,
+        ni - base_i,
+        base_v,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        gar_a * 0.92,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=1.0,
+        tint_g=0.72,
+        tint_b=0.38,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+    // Bright traveling head twinkle star during fold
+    if s < noel_t_fold1 + 0.15 && nc + 2 <= self.max_cmds {
+      let hi_raw = dmath::floor(fh * (noel_ng - 1).to_double()).to_int()
+      let hi = if hi_raw < 0 { 0 } else if hi_raw >= self.garland.length() { self.garland.length() - 1 } else { hi_raw }
+      let hg = self.garland[hi]
+      let (ok, nx, ny, depth) = noel_project(cam, hg.x, hg.y, hg.z)
+      if ok && nv + 8 <= self.max_verts && ni + 12 <= self.max_indices {
+        let ry1 = 0.30 / (depth * cam.tan_h)
+        let rx1 = ry1 / cam.asp
+        let bv1 = nv
+        let bi1 = ni
+        let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx1, ry1, 0.508, 0.508, 0.992, 0.992)
+        nv = nv2
+        ni = ni2
+        hostapi::mesh_write_cmd(
+          self.cmds,
+          nc,
+          bi1,
+          6,
+          bv1,
+          atlas_tid,
+          0,
+          hostapi::mesh_blend_add,
+          hostapi::mesh_mode_normal,
+          gar_a,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          tint_r=1.0,
+          tint_g=0.84,
+          tint_b=0.62,
+        )
+        |> ignore
+        nc = nc + 1
+        let ry2 = 0.55 / (depth * cam.tan_h)
+        let rx2 = ry2 / cam.asp
+        let bv2 = nv
+        let bi2 = ni
+        let (nv3, ni3) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx2, ry2, 0.008, 0.008, 0.492, 0.492)
+        nv = nv3
+        ni = ni3
+        hostapi::mesh_write_cmd(
+          self.cmds,
+          nc,
+          bi2,
+          6,
+          bv2,
+          atlas_tid,
+          0,
+          hostapi::mesh_blend_add,
+          hostapi::mesh_mode_normal,
+          gar_a * 0.35,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          tint_r=1.0,
+          tint_g=0.75,
+          tint_b=0.45,
+        )
+        |> ignore
+        nc = nc + 1
+      }
+    }
+  }
+
+  // 2e. Front-of-tree ornaments
+  oi = 0
+  while oi < self.ornaments.length() && nc < self.max_cmds {
+    let o = self.ornaments[oi]
+    let la = a - o.a0
+    if la >= 0.0 {
+      let mut ox_w = o.tx
+      let mut oy_w = o.ty
+      let mut oz_w = o.tz
+      let mut sz = 0.165
+      let mut alive_o = true
+      if la < 0.55 {
+        let os = la / 0.55
+        let om = 1.0 - os
+        let oe = 1.0 - om * om * om
+        ox_w = noel_mix(o.fx, o.tx, oe)
+        oy_w = noel_mix(o.fy, o.ty, oe) + dmath::sin(noel_pi * os) * 0.25
+        oz_w = noel_mix(o.fz, o.tz, oe)
+        sz = sz * noel_mix(0.5, 1.0, oe)
+      } else {
+        oy_w = o.ty + dmath::sin(la * 1.7 + oi.to_double()) * 0.012
+      }
+      if s > noel_t_imp + 0.15 {
+        let is_t = noel_clamp((s - noel_t_imp - 0.15) / 0.8, 0.0, 1.0)
+        if is_t >= 1.0 {
+          alive_o = false
+        } else {
+          let ie = is_t * is_t
+          ox_w = noel_mix(ox_w, star_x, ie)
+          oy_w = noel_mix(oy_w, star_y, ie)
+          oz_w = noel_mix(oz_w, star_z, ie)
+          sz = sz * (1.0 - ie * 0.85)
+        }
+      }
+      if alive_o && ox_w * cam_ax_x + (oz_w - noel_tz) * cam_ax_z >= 0.0 {
+        let (ok, nx, ny, depth) = noel_project(cam, ox_w, oy_w, oz_w)
+        if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+          let ry = sz / (depth * cam.tan_h)
+          let rx = ry / cam.asp
+          let (cr, cg, cb) = noel_orn_color(o.col_idx)
+          let base_v = nv
+          let base_i = ni
+          let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx, ry, 0.508, 0.008, 0.992, 0.492)
+          nv = nv2
+          ni = ni2
+          hostapi::mesh_write_cmd(
+            self.cmds,
+            nc,
+            base_i,
+            6,
+            base_v,
+            atlas_tid,
+            0,
+            hostapi::mesh_blend_premul,
+            hostapi::mesh_mode_normal,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            tint_r=cr,
+            tint_g=cg,
+            tint_b=cb,
+          )
+          |> ignore
+          nc = nc + 1
+        }
+      }
+    }
+    oi = oi + 1
+  }
+
+  // 2f. 3D Depth-of-Field falling snow (2 batched additive commands: crisp + bokeh)
+  let snow_a = (0.55 * noel_sm(3.5, 6.0, s) + 0.45 * noel_sm(8.8, 10.5, s)) *
+  (1.0 - 0.8 * noel_sm(29.0, 31.0, s)) *
+  (1.0 - noel_ss(32.0, 36.0, s))
+  if snow_a > 0.002 && nc + 2 <= self.max_cmds {
+    let snow_eff = snow_a * noel_mix(0.60, 0.50, night)
+    let focus_inv = 1.0 / (if cam.focus > 0.1 { cam.focus } else { 1.0 })
+    // Crisp in-focus snow batch
+    let bv_sharp = nv
+    let bi_sharp = ni
+    let mut sn_i = 0
+    while sn_i < noel_nsnow {
+      let sb = sn_i * 4
+      let sx0 = self.snow_seeds[sb + 0]
+      let sy0 = self.snow_seeds[sb + 1]
+      let sz0 = self.snow_seeds[sb + 2]
+      let sw0 = self.snow_seeds[sb + 3]
+      let mut spx = sx0 * 15.0 + dmath::sin(a * 0.6 + sw0 * 40.0) * 0.35 + a * 0.06
+      let mut spy = sy0 * 10.0 - a * (0.22 + sw0 * 0.30)
+      let mut spz = sz0 * 15.0 + dmath::cos(a * 0.45 + sy0 * 30.0) * 0.30
+      spx = noel_mod(spx, 15.0) - 7.5
+      spy = noel_mod(spy, 10.0) - 5.0
+      spz = noel_mod(spz, 15.0) - 7.5 - 1.5
+      let (ok, nx, ny, depth) = noel_project(cam, spx, spy, spz)
+      if ok && depth > 0.8 && nx.abs() < 1.15 && ny.abs() < 1.15 && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+        let base_r = (0.008 + 0.015 * sw0) / (depth * cam.tan_h)
+        let coc = 0.045 * (focus_inv - 1.0 / depth).abs()
+        let ry = noel_clamp(if base_r > coc { base_r } else { coc }, 0.0025, 0.045)
+        if ry <= 0.013 {
+          let rx = ry / cam.asp
+          let (nv2, ni2) = noel_push_quad_rel(self.verts, self.indices, nv, ni, bv_sharp, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+          nv = nv2
+          ni = ni2
+        }
+      }
+      sn_i = sn_i + 1
+    }
+    if ni > bi_sharp {
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        bi_sharp,
+        ni - bi_sharp,
+        bv_sharp,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        snow_eff * 0.78,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=0.88,
+        tint_g=0.94,
+        tint_b=1.0,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+    // Out-of-focus soft bokeh snow batch
+    let bv_bokeh = nv
+    let bi_bokeh = ni
+    sn_i = 0
+    while sn_i < noel_nsnow {
+      let sb = sn_i * 4
+      let sx0 = self.snow_seeds[sb + 0]
+      let sy0 = self.snow_seeds[sb + 1]
+      let sz0 = self.snow_seeds[sb + 2]
+      let sw0 = self.snow_seeds[sb + 3]
+      let mut spx = sx0 * 15.0 + dmath::sin(a * 0.6 + sw0 * 40.0) * 0.35 + a * 0.06
+      let mut spy = sy0 * 10.0 - a * (0.22 + sw0 * 0.30)
+      let mut spz = sz0 * 15.0 + dmath::cos(a * 0.45 + sy0 * 30.0) * 0.30
+      spx = noel_mod(spx, 15.0) - 7.5
+      spy = noel_mod(spy, 10.0) - 5.0
+      spz = noel_mod(spz, 15.0) - 7.5 - 1.5
+      let (ok, nx, ny, depth) = noel_project(cam, spx, spy, spz)
+      if ok && depth > 0.8 && nx.abs() < 1.15 && ny.abs() < 1.15 && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+        let base_r = (0.008 + 0.015 * sw0) / (depth * cam.tan_h)
+        let coc = 0.045 * (focus_inv - 1.0 / depth).abs()
+        let ry = noel_clamp(if base_r > coc { base_r } else { coc }, 0.0025, 0.045)
+        if ry > 0.013 {
+          let rx = ry / cam.asp
+          let (nv2, ni2) = noel_push_quad_rel(self.verts, self.indices, nv, ni, bv_bokeh, nx, ny, rx, ry, 0.008, 0.508, 0.492, 0.992)
+          nv = nv2
+          ni = ni2
+        }
+      }
+      sn_i = sn_i + 1
+    }
+    if ni > bi_bokeh {
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        bi_bokeh,
+        ni - bi_bokeh,
+        bv_bokeh,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        snow_eff * 0.28,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=0.88,
+        tint_g=0.94,
+        tint_b=1.0,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+  }
+
+  // 2g. Enter / Burst core flashes & soft star ambient halo
+  if s >= noel_t_enter && s < noel_t_enter + 1.2 && nc < self.max_cmds {
+    let e = (s - noel_t_enter) / 1.2
+    let (ok, nx, ny, depth) = noel_project(cam, self.orig_x, self.orig_y, 0.02)
+    if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+      let ry = (0.10 + 0.35 * e) / (depth * cam.tan_h)
+      let rx = ry / cam.asp
+      let bv = nv
+      let bi = ni
+      let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+      nv = nv2
+      ni = ni2
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        bi,
+        6,
+        bv,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        (1.0 - e) * 0.9,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=0.65,
+        tint_g=0.88,
+        tint_b=1.0,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+  }
+  if s >= noel_t_burst && s < noel_t_burst + 0.9 && nc < self.max_cmds {
+    let e = (s - noel_t_burst) / 0.9
+    let (ok, nx, ny, depth) = noel_project(cam, self.orig_x, self.orig_y, 0.0)
+    if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+      let ry = (0.4 + 0.9 * e) / (depth * cam.tan_h)
+      let rx = ry / cam.asp
+      let bv = nv
+      let bi = ni
+      let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+      nv = nv2
+      ni = ni2
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        bi,
+        6,
+        bv,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        (1.0 - e) * 0.9,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=1.0,
+        tint_g=0.75,
+        tint_b=0.55,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+  }
+  if star_alpha > 0.001 && nc < self.max_cmds {
+    let (ok, nx, ny, depth) = noel_project(cam, star_x, star_y, star_z)
+    if ok && nv + 4 <= self.max_verts && ni + 6 <= self.max_indices {
+      let ry = (2.2 * star_sc) / (depth * cam.tan_h)
+      let rx = ry / cam.asp
+      let bv = nv
+      let bi = ni
+      let (nv2, ni2) = noel_push_quad(self.verts, self.indices, nv, ni, nx, ny, rx, ry, 0.008, 0.008, 0.492, 0.492)
+      nv = nv2
+      ni = ni2
+      hostapi::mesh_write_cmd(
+        self.cmds,
+        nc,
+        bi,
+        6,
+        bv,
+        atlas_tid,
+        0,
+        hostapi::mesh_blend_add,
+        hostapi::mesh_mode_normal,
+        0.16 * star_alpha * star_inten,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        tint_r=1.0,
+        tint_g=0.68,
+        tint_b=0.44,
+      )
+      |> ignore
+      nc = nc + 1
+    }
+  }
+
+  if nc > 0 {
+    if !self.scene_tgt.draw_mesh_batch(false, self.verts, nv, self.indices, ni, self.cmds, nc) {
+      return None
+    }
+  }
+
+  // Pass 3: Bloom (1/4-res bright extract + tent blur)
+  let bloom_k = (0.3 * noel_sm(3.3, 4.5, s) + 0.7 * noel_sm(8.6, 10.5, s)) * (1.0 - noel_sm(30.5, 33.5, s))
+  let scene_tid = self.scene_tgt.texture_id()
+  let bloom_on = bloom_k > 0.001
+  if bloom_on {
+    self.u_bloom[0] = 1.0 / self.rw.to_double()
+    self.u_bloom[1] = 1.0 / self.rh.to_double()
+    self.u_bloom[2] = 0.56
+    self.u_bloom[3] = 0.0
+    self.ins1[0] = scene_tid
+    if !self.bloom_down_sh.run(self.bloom_a, uniforms=self.u_bloom, inputs=self.ins1) {
+      return None
+    }
+    self.u_bloom[0] = 1.0 / self.bloom_a.width().to_double()
+    self.u_bloom[1] = 1.0 / self.bloom_a.height().to_double()
+    self.ins1[0] = self.bloom_a.texture_id()
+    if !self.bloom_blur_sh.run(self.bloom_b, uniforms=self.u_bloom, inputs=self.ins1) {
+      return None
+    }
+  }
+
+  // Pass 4: Composite (Bloom + Anamorphic Streak + Analytical Monoid Face Star + Halo Rings + ACES + Vignette + Grain)
+  let tm = noel_sm(8.6, 10.6, s) * (1.0 - noel_sm(29.2, 31.0, s))
+  let vig_frost = 0.35 * noel_ss(3.3, 6.0, s) * (1.0 - noel_ss(30.0, 32.0, s))
+  let vig = if tm > vig_frost { tm } else { vig_frost }
+
+  let mut star_uv_x = 0.5
+  let mut star_uv_y = 0.2
+  let mut star_rad_y = 0.0
+  let mut star_vis_a = 0.0
+  if star_alpha > 0.001 {
+    let (ok, nx, ny, depth) = noel_project(cam, star_x, star_y, star_z)
+    if ok {
+      star_uv_x = nx * 0.5 + 0.5
+      star_uv_y = 0.5 - ny * 0.5
+      star_rad_y = (0.73 * star_sc) / (2.0 * depth * cam.tan_h)
+      star_vis_a = star_alpha
+    }
+  }
+
+  // Primary expanding ring: star birth halo (FOLD1..FOLD1+1.4), enter pulse, or return burst
+  let mut ring1_x = 0.5
+  let mut ring1_y = 0.5
+  let mut ring1_r = 0.0
+  let mut ring1_a = 0.0
+  let mut ring1_cr = 1.0
+  let mut ring1_cg = 0.75
+  let mut ring1_cb = 0.55
+  if s >= noel_t_fold1 && s < noel_t_fold1 + 1.4 {
+    let e = noel_clamp((s - noel_t_fold1) / 1.4, 0.0, 1.0)
+    let om = 1.0 - e
+    let world_r = 0.3 + 4.2 * (1.0 - om * om * om)
+    let (ok, nx, ny, depth) = noel_project(cam, 0.0, noel_star_y, noel_tz)
+    if ok {
+      ring1_x = nx * 0.5 + 0.5
+      ring1_y = 0.5 - ny * 0.5
+      ring1_r = world_r / (2.0 * depth * cam.tan_h)
+      ring1_a = (1.0 - e) * 0.72
+      ring1_cr = 1.0
+      ring1_cg = 0.75
+      ring1_cb = 0.55
+    }
+  } else if s >= noel_t_enter && s < noel_t_enter + 1.2 {
+    let e = (s - noel_t_enter) / 1.2
+    let (ok, nx, ny, depth) = noel_project(cam, self.orig_x, self.orig_y, 0.02)
+    if ok {
+      ring1_x = nx * 0.5 + 0.5
+      ring1_y = 0.5 - ny * 0.5
+      ring1_r = (0.05 + 0.5 * e) / (2.0 * depth * cam.tan_h)
+      ring1_a = 1.0 - e
+      ring1_cr = 0.70
+      ring1_cg = 0.90
+      ring1_cb = 1.0
+    }
+  } else if s >= noel_t_burst && s < noel_t_burst + 0.9 {
+    let e = (s - noel_t_burst) / 0.9
+    let (ok, nx, ny, depth) = noel_project(cam, self.orig_x, self.orig_y, 0.0)
+    if ok {
+      ring1_x = nx * 0.5 + 0.5
+      ring1_y = 0.5 - ny * 0.5
+      ring1_r = (0.2 + 2.4 * e) / (2.0 * depth * cam.tan_h)
+      ring1_a = (1.0 - e) * 1.2
+      ring1_cr = 1.0
+      ring1_cg = 0.85
+      ring1_cb = 0.70
+    }
+  }
+
+  self.u_comp[0] = if bloom_on { 0.28 * bloom_k } else { 0.0 }
+  self.u_comp[1] = if bloom_on { 0.08 * tm } else { 0.0 }
+  self.u_comp[2] = tm
+  self.u_comp[3] = vig
+  self.u_comp[4] = tm
+  self.u_comp[5] = tm * 0.19
+  self.u_comp[6] = noel_fract(a * 7.13)
+  self.u_comp[7] = 0.82
+  self.u_comp[8] = star_uv_x
+  self.u_comp[9] = star_uv_y
+  self.u_comp[10] = star_rad_y
+  self.u_comp[11] = star_vis_a
+  self.u_comp[12] = star_blink
+  self.u_comp[13] = star_inten
+  self.u_comp[14] = self.asp
+  self.u_comp[15] = 0.0
+  self.u_comp[16] = ring1_x
+  self.u_comp[17] = ring1_y
+  self.u_comp[18] = ring1_r
+  self.u_comp[19] = ring1_a
+  self.u_comp[20] = ring1_cr
+  self.u_comp[21] = ring1_cg
+  self.u_comp[22] = ring1_cb
+  self.u_comp[23] = 0.0
+  self.u_comp[24] = ring2_x
+  self.u_comp[25] = ring2_y
+  self.u_comp[26] = ring2_r
+  self.u_comp[27] = ring2_a
+  self.u_comp[28] = ring2_cr
+  self.u_comp[29] = ring2_cg
+  self.u_comp[30] = ring2_cb
+  self.u_comp[31] = 0.0
+
+  self.ins2[0] = scene_tid
+  self.ins2[1] = if bloom_on { self.bloom_b.texture_id() } else { scene_tid }
+  if !self.comp_sh.run(self.out_tgt, uniforms=self.u_comp, inputs=self.ins2) {
+    return None
+  }
+  Some(self.out_tgt)
+}

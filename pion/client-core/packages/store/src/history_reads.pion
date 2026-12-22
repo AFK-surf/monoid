@@ -272,13 +272,14 @@ pub let HISTORY_COUNTED_MOST : Int = 512
 
 /// `history_entries_batch`'s statement where `entry_span` is whole (`ENTRY_SPAN_READY`): each thread's `thread.last`,
 /// its held entries' count, lowest and highest read of `entry_span` by its key (a bound let go of looked up by the log's
-/// key alone), `cnt` -1 where `max_n > 512` or `min_n < 0` as `sql_history_entries_batch_scan` says it, and whether its
+/// key alone), `cnt` -1 where `min_n < 0`, or `max_n > 512` with a hole between its bounds (a count kept unbroken from
+/// 1 or more says it has none, so a long chat held whole is never looked through a window at a time), and whether its
 /// chat is let go to the cloud archive (`HISTORY_CLOUD_EVICTED`): no count of any thread's numbers, each id evaluated
 /// once in a materialized CTE (`sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
 pub fn sql_history_entries_batch() -> String {
   let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
   let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
-  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND (s.hi <= 512 OR (s.lo >= 1 AND s.ecnt = s.hi - s.lo + 1)) THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
 }
 
 /// `history_entries_batch`'s statement till `entry_span` is whole (being filled, or a database that may not be written):
@@ -299,7 +300,8 @@ pub fn sql_history_entries_batch_for(db : sql::Sql) -> String {
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order
 /// (`entriesFillBatch`). `cnt` is -1 for a thread past `HISTORY_COUNTED_MOST` (its holes looked for a window at a
-/// time: `history_entry_numbers_window_desc`), so a 60,000-entry chat costs a few steps, not a walk of its numbers.
+/// time: `history_entry_numbers_window_desc`), so a 60,000-entry chat costs a few steps, not a walk of its numbers; of
+/// `entry_span`, one held unbroken from 1 or more is counted whatever its length, since its count proves it has no hole.
 /// Uses `sqlite_autoindex_thread_1` for `thread`, `entry_n` for `entry`, `ORDER BY k.rowid` with zero temp B-tree.
 /// Propagates SQL errors to callers instead of returning an empty array.
 pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[EntryFillSummary]] {
@@ -308,6 +310,21 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
   }
   rows_typed(db, sql_history_entries_batch_for(db), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> EntryFillSummary {
     EntryFillSummary::{ id: r.col_int(0), last: r.col_int(1), cnt: r.col_int(2), min_n: r.col_int(3), max_n: r.col_int(4), cloud_evicted: r.col_int(5) == 1 }
+  })
+}
+
+/// The ready batch without the thread lookup when the caller already holds every position.
+pub fn sql_history_entry_spans_batch() -> String {
+  let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
+  let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND (s.hi <= 512 OR (s.lo >= 1 AND s.ecnt = s.hi - s.lo + 1)) THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
+}
+
+/// Read (id, count, low, high) in input order. The caller has verified ENTRY_SPAN_READY.
+pub fn history_entry_spans_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[(Int, Int, Int, Int)]] {
+  if ids.length() == 0 { return sql::SqlResult::Ok([]) }
+  rows_typed(db, sql_history_entry_spans_batch(), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> (Int, Int, Int, Int) {
+    (r.col_int(0), r.col_int(1), r.col_int(2), r.col_int(3))
   })
 }
 
@@ -510,41 +527,88 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
   if keys.length() == 0 {
     return out
   }
-  let marks : Array[String] = []
-  let params = [base_codec::json_str(st)]
-  for k in keys {
-    marks.push("?")
-    params.push(base_codec::json_str(k))
-  }
   let has_sd = has_session_detail(db)
   let join = if has_sd { " LEFT JOIN session_detail d ON d.station = s.station AND d.key = s.key" } else { "" }
-  let detail_expr = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
-  let q = "SELECT s.key, s.summary, " + detail_expr + " IS NOT NULL, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' THEN json_array_length(" + detail_expr + ", '$.turns') ELSE 0 END, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' AND json_array_length(" + detail_expr + ", '$.turns') > 0 THEN json_quote(json_extract(" + detail_expr + ", '$.turns[#-1]')) END FROM session s" + join + " WHERE s.station = ? AND +s.listed = 1 AND s.key IN (" + marks.join(", ") + ") ORDER BY s.ord, s.rowid"
-  match db.query_each(q, typed_params(params), fn(r : sql::SqlRow) -> Bool {
-    let summary = match r.col_opt_text(1) {
-      Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
-      None => None
+  // Both key and detail are NOT NULL. The key alone is in the covering index.
+  let held = if has_sd { "s.detail IS NOT NULL OR d.key IS NOT NULL" } else { "s.detail IS NOT NULL" }
+  let from = " FROM session s" + join + " WHERE s.station = ? AND +s.listed = 1 AND s.key IN ("
+  let params = [sql::SqlParam::Text(st)]
+  let marks : Array[String] = []
+  for k in keys {
+    marks.push("?")
+    params.push(sql::SqlParam::Text(k))
+  }
+  let q = "SELECT s.key, s.summary, " + held + ", s.ord, s.rowid" + from + marks.join(", ") + ")"
+  let order : Array[(Double, Int64, Int, Bool)] = []
+  let checks : Map[String, (Int, String, base_codec::Json)] = Map::new()
+  let args = [sql::SqlParam::Text(st)]
+  let slots : Array[String] = []
+  let sessions = db.table_generation("session")
+  let details = db.table_generation("session_detail")
+  match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    let i = out.length()
+    // Only the requested keys (32 per group) need ordering. Keep SQLite on the primary key.
+    let rank = (r.col_double(3), r.col_int64(4), i, r.col_is_null(3))
+    order.push(rank)
+    let mut j = i
+    while j > 0 {
+      let prev = order[j - 1]
+      if prev.3 != rank.3 {
+        if prev.3 { break }
+      } else if prev.0 < rank.0 || (prev.0 == rank.0 && prev.1 <= rank.1) { break }
+      order[j] = prev
+      j -= 1
     }
-    let held = r.col_int(2) == 1
-    let record = match r.col_opt_text(4) {
-      Some(t) => match base_codec::json_parse(t) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Null) => None
-        base_codec::JsonParseResult::Ok(v) => Some(v)
-        _ => None
+    order[j] = rank
+    out.push((key, true))
+    if r.col_int(2) == 0 { return true }
+    let text = r.col_text(1)
+    if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(summary) {
+      if summary_counted(Some(summary)) {
+        out[i] = (key, false)
+      } else if base_codec::json_get(summary, "turns") is Some(base_codec::Json::Num(_, _)) {
+        checks.set(key, (i, text, summary))
+        args.push(sql::SqlParam::Text(key))
+        slots.push("?")
       }
-      None => None
     }
-    out.push((r.col_text(0), !held || (!summary_counted(summary) && !same_turn_end(r.col_int(3), record, summary))))
     true
   }) {
-    sql::SqlResult::Ok(_) => out
-    // (a read that failed part way says none, as before)
-    sql::SqlResult::Err(_) => []
+    sql::SqlResult::Err(_) => return []
+    sql::SqlResult::Ok(_) => ()
   }
+  if slots.length() > 0 && sessions == db.table_generation("session") && details == db.table_generation("session_detail") {
+    let detail = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
+    // OFFSET keeps SQLite from flattening the subquery and reading the full detail twice.
+    // The arrow keeps a string such as "[1]" quoted. Non-arrays have no last element.
+    let raw = "SELECT s.key, s.summary, " + detail + " -> '$.turns' AS turns" + from + slots.join(", ") + ") AND (" + held + ") LIMIT -1 OFFSET 0"
+    let tail = "SELECT key, summary, coalesce(json_array_length(turns), 0), json_quote(json_extract(turns, '$[#-1]')) FROM (" + raw + ")"
+    match db.query_each(tail, args, fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      if checks.get(key) is Some((i, text, summary)) {
+        if r.col_opt_text(1) != Some(text) { return true }
+        let record = match base_codec::json_parse(r.col_text(3)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Null) => None
+          base_codec::JsonParseResult::Ok(v) => Some(v)
+          _ => None
+        }
+        out[i] = (key, !same_turn_end(r.col_int(2), record, Some(summary)))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(_) => return []
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let sorted : Array[(String, Bool)] = []
+  for item in order { sorted.push(out[item.2]) }
+  sorted
 }
 
 /// A thread goes at least to `n` (`raiseLast`): its summary's `last` raised where it said less.
 pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> Unit {
+  thread_settle_soon(db)
   let before = db.table_generation("thread")
   let result = db.run_typed("UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", [
     sql::SqlParam::Int(n),

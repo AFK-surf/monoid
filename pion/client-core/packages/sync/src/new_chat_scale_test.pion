@@ -186,7 +186,7 @@ fn ns_page_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : proto
   ch_must(present::cj_true(page, "autoStation") && ch_s(page, "presetModel") == "true", "the bound page: " + ch_s(page, "autoStation"))
   ch_must(ch_s(page, "autoPoolCount") == expect_pool.to_string(), "every station in the pool: " + ch_s(page, "autoPoolCount"))
   ch_must(ch_text(page, ["model", "model"]) == "gpt-6-sol", "its model: " + base_codec::json_stringify(ch_at(page, ["model"])))
-  let full = pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+  let full = overview_reads(dbs, start)
   let slim = pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
   (us, full + slim, slim, core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs, core.overview_cache.model_slim_bytes - slim_bytes)
 }
@@ -271,7 +271,7 @@ test "newchat: a station is decided once a page whether it runs the bound model,
 
 /// The overview reads asked from `start` on, whole or cut (`store::STATION_MODEL_OVERVIEW_SQL`).
 fn ns_station_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
-  pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?") +
+  overview_reads(dbs, start) +
   pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
 }
 
@@ -345,26 +345,27 @@ test "model_overviews: read-only db auto-clears cache, observes external updates
   let ov1 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s1) == 1, "read-only first read queries SQLite")
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only auto-clears and never populates model_overviews")
-  ch_must(present::cj_true(ov1, "claudeTui"), "initial claudeTui=true")
+  ch_must(present::cj_true(ov1, "schedulingEnforced"), "initial schedulingEnforced=true")
 
+  let full = owf_outside_sql(core.db, addr)
   // External SQLite write (bypassing this handle's write_generation) must be observed on next read.
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(core.db.id)),
-    ("sql", base_codec::json_str("UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
+    ("sql", base_codec::json_str("UPDATE station SET json = json_set('" + full + "', '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
   ])
   ch_must(dbs.sh.ask("sql.exec", args) is shell::AskResult::Ok(_), "external sql.exec update")
   let s2 = dbs.ran.length()
   let ov2 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s2) == 1, "read-only second read re-queries SQLite")
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only still keeps model_overviews empty")
-  ch_must(present::cj_false(ov2, "claudeTui"), "read-only observes external update")
+  ch_must(present::cj_false(ov2, "schedulingEnforced"), "read-only observes external update")
 
   // Switching back to writable must still observe the external update and re-populate model_overviews cleanly.
   core.db.set_read_only(false)
   let s3 = dbs.ran.length()
   let ov3 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s3) == 1, "writable switch-back re-reads after read-only reset")
-  ch_must(present::cj_false(ov3, "claudeTui"), "writable switch-back sees external update")
+  ch_must(present::cj_false(ov3, "schedulingEnforced"), "writable switch-back sees external update")
   ch_must(core.overview_cache.model_overviews.length() == 1, "writable switch-back caches fresh overview")
   dbs.dispose()
 }
@@ -434,14 +435,14 @@ test "model_overviews: direct UPDATE station outside rows_account_step triggers 
   // Direct UPDATE on station without rows_account_step advances rows_tables(), triggering reset_borrow().
   mt_run(
     core.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(pcs_address(1))],
+    "UPDATE station SET json = json_set(?, '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(core.db, pcs_address(1)), base_codec::json_str(pcs_address(1))],
   )
   let s1 = dbs.ran.length()
   let ov1 = core.choose_model_overview_or_null(pcs_address(1))
   let _ = core.choose_model_overview_or_null(pcs_address(2))
   let _ = core.choose_model_overview_or_null(pcs_address(3))
-  ch_must(present::cj_false(ov1, "claudeTui"), "direct UPDATE observed on st1")
+  ch_must(present::cj_false(ov1, "schedulingEnforced"), "direct UPDATE observed on st1")
   ch_must(ns_station_reads(dbs, s1) == 3, "unaccounted station table bump resets all 3 cached entries")
   dbs.dispose()
 }
@@ -486,7 +487,7 @@ test "model_overviews: transient SqlResult::Err never caches None and recovers o
   // Clear fault: retry succeeds and populates model_overviews.
   sim.fail_sql_contains = ""
   let recovered = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_true(recovered, "claudeTui"), "retry after transient SQL error succeeds")
+  ch_must(present::cj_arr(recovered, "profiles").length() == 3, "retry after transient SQL error succeeds")
   ch_must(core.overview_cache.model_overviews.contains(addr), "successful retry populates model_overviews")
 }
 
@@ -596,17 +597,17 @@ test "model_overviews: db.id swap isolates cached entries across databases" {
   let addr = pcs_address(1)
   mt_run(
     other.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(addr)],
+    "UPDATE station SET json = json_set(?, '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(other.db, addr), base_codec::json_str(addr)],
   )
   let ov1 = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_true(ov1, "claudeTui"), "db1 has claudeTui=true")
+  ch_must(present::cj_true(ov1, "schedulingEnforced"), "db1 has schedulingEnforced=true")
   ch_must(core.overview_cache.model_overviews.contains(addr), "db1 entry cached")
 
   // Swap core.db to a different database handle (different db.id).
   core.db = other.db
   let ov2 = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_false(ov2, "claudeTui"), "db.id swap invalidates model_overviews and reads db2")
+  ch_must(present::cj_false(ov2, "schedulingEnforced"), "db.id swap invalidates model_overviews and reads db2")
   dbs1.dispose()
   dbs2.dispose()
 }

@@ -55,9 +55,9 @@ pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
 fn PluginTools::hear(self : PluginTools, op : Int, req : proto::Json) -> Unit {
   match self.heard {
     Some(h) => {
-      let xs = h.lock()
-      xs.push((op, proto::json_text(req)))
-      h.unlock()
+      h.with_lock(fn(xs) {
+        xs.push((op, proto::json_text(req)))
+      })
     }
     None => ()
   }
@@ -344,7 +344,7 @@ fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
 
 fn is_connect_effect(e : proto::Effect) -> Bool {
   match e {
-    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) => true
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) => true
     _ => false
   }
 }

@@ -10,7 +10,7 @@ import "station_sys"
 
 extern "C" fn host_set_env(name : Ptr, value : Ptr, set : Int) -> Int
 
-test "self-memory 30s cadence trims idle process pages without stopping exporter or evicting warm" {
+test "self-memory 30s cadence trims idle process pages without stopping exporter or evicting warm" (w : World) {
   let exporter = ExporterHandle::new(true)
   exporter.pid.store(4242)
   let total = 16L * host_upkeep::SELF_MEM_GIB
@@ -30,7 +30,7 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
           None,
           "normal",
           fn() -> Int {
-            let (rel, _) = trim_exporter_idle(exporter)
+            let (rel, _) = trim_exporter_idle(w, exporter)
             rel.to_int()
           },
           evict_warm=Some(fn() -> Int {
@@ -44,7 +44,7 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
       },
       fn() -> Unit {
         process_trims = process_trims + 1
-        trim_process_idle()
+        trim_process_idle(w)
       },
     )
     tick = tick + 1
@@ -60,26 +60,26 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
   debug_assert(cmd_empty, "no Trim or Stop command sent to exporter")
 }
 
-test "host_tune_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux glibc" {
-  debug_assert(host_tune_allocator(0) == 0, "zero arena_max is no-op")
-  debug_assert(host_tune_allocator(-1) == 0, "negative arena_max is no-op")
+test "os::tune_c_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux glibc" (w : World) {
+  debug_assert(!os::tune_c_allocator(w, arena_max=0).arena_max_set, "zero arena_max is no-op")
+  debug_assert(!os::tune_c_allocator(w, arena_max=-1).arena_max_set, "negative arena_max is no-op")
   let orig = station_sys::env_get("MALLOC_ARENA_MAX")
   debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "4".as_cstr(), 1) == 0, "set MALLOC_ARENA_MAX=4")
-  debug_assert(host_tune_allocator(2) == 0, "non-empty MALLOC_ARENA_MAX prevents override")
+  debug_assert(!os::tune_c_allocator(w, arena_max=2).arena_max_set, "non-empty MALLOC_ARENA_MAX prevents override")
   debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_ARENA_MAX")
-  let tuned_unset = host_tune_allocator(2)
+  let tuned_unset = os::tune_c_allocator(w, arena_max=2)
   debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 1) == 0, "set empty MALLOC_ARENA_MAX")
-  let tuned_empty = host_tune_allocator(2)
+  let tuned_empty = os::tune_c_allocator(w, arena_max=2)
   let _ = match orig {
     Some(v) => host_set_env("MALLOC_ARENA_MAX".as_cstr(), v.as_cstr(), 1)
     None => host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0)
   }
+  debug_assert(!tuned_unset.mmap_threshold_set && !tuned_unset.trim_threshold_set, "thresholds untouched when not given")
   if station_sys::os_name() == "linux" {
-    debug_assert(tuned_unset == 1, "unset MALLOC_ARENA_MAX tunes Linux glibc")
-    debug_assert(tuned_empty == 1, "empty MALLOC_ARENA_MAX tunes Linux glibc")
+    debug_assert(tuned_unset.arena_max_set, "unset MALLOC_ARENA_MAX tunes Linux glibc")
+    debug_assert(tuned_empty.arena_max_set, "empty MALLOC_ARENA_MAX tunes Linux glibc")
   } else {
-    debug_assert(tuned_unset >= 0, "non-Linux returns non-negative for unset env")
-    debug_assert(tuned_empty >= 0, "non-Linux returns non-negative for empty env")
+    debug_assert(!tuned_unset.arena_max_set && !tuned_empty.arena_max_set, "glibc only: nothing set elsewhere")
   }
 }
 
@@ -92,15 +92,18 @@ fn restore_env(name : String, orig : Option[String]) -> Unit {
   }
 }
 
-test "host_pin_malloc_thresholds respects bounds and explicit MALLOC_*_THRESHOLD_" {
+test "os::tune_c_allocator's thresholds respect bounds and explicit MALLOC_*_THRESHOLD_" (w : World) {
   // (in this process only calls that set nothing: a threshold set here would stop glibc raising it for every test)
-  debug_assert(host_pin_malloc_thresholds(0, 0) == 0, "zero thresholds are a no-op")
-  debug_assert(host_pin_malloc_thresholds(-1, -1) == 0, "negative thresholds are a no-op")
+  let zero = os::tune_c_allocator(w, mmap_threshold=0, trim_threshold=0)
+  debug_assert(!zero.mmap_threshold_set && !zero.trim_threshold_set, "zero thresholds are a no-op")
+  let negative = os::tune_c_allocator(w, mmap_threshold=-1, trim_threshold=-1)
+  debug_assert(!negative.mmap_threshold_set && !negative.trim_threshold_set, "negative thresholds are a no-op")
   let orig_mmap = station_sys::env_get("MALLOC_MMAP_THRESHOLD_")
   let orig_trim = station_sys::env_get("MALLOC_TRIM_THRESHOLD_")
   debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_MMAP_THRESHOLD_")
   debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_TRIM_THRESHOLD_")
-  debug_assert(host_pin_malloc_thresholds(131072, 131072) == 0, "both set: neither overridden")
+  let given = os::tune_c_allocator(w, mmap_threshold=131072, trim_threshold=131072)
+  debug_assert(!given.mmap_threshold_set && !given.trim_threshold_set, "both set: neither overridden")
   // The rest in a child each, which sets them where they are not given.
   let mmap_only = host_malloc_threshold_probe(131072, 131072, 1)
   debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_MMAP_THRESHOLD_")
@@ -124,9 +127,29 @@ test "host_pin_malloc_thresholds respects bounds and explicit MALLOC_*_THRESHOLD
   }
 }
 
-test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" {
+extern "C" fn test_c_malloc(n : Int64) -> Ptr = "malloc"
+extern "C" fn test_c_free(p : Ptr) -> Unit = "free"
+
+test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" (w : World) {
+  // Trim the parent's glibc arena and drain any internal >= 512 KiB free chunks left by earlier tests in the same
+  // batch so the forked child's 512 KiB allocation is served from mmap under the pinned 128 KiB threshold instead of
+  // reusing a warm parent arena hole.
+  trim_process_idle(w)
   let drifted = host_malloc_threshold_probe(0, 0, 0)
+  let held : Array[Ptr] = []
+  if station_sys::os_name() == "linux" {
+    for _ in 0..<16 {
+      let p = test_c_malloc(524288L)
+      held.push(p)
+    }
+  }
   let pinned = host_malloc_threshold_probe(131072, 131072, 1)
+  for p in held {
+    test_c_free(p)
+  }
+  if held.length() > 0 {
+    trim_process_idle(w)
+  }
   if station_sys::os_name() != "linux" || drifted < 0 {
     debug_assert(pinned < 0, "no glibc to look at: the probe says so alike")
   } else {
@@ -141,8 +164,8 @@ test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, 
 extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 fn test_read_allocator_stats() -> os::AllocatorStats {
-  let buf = ptr_alloc(104L)
-  test_pion_rt_allocator_stats(buf, 13)
+  let buf = ptr_alloc(112L)
+  test_pion_rt_allocator_stats(buf, 14)
   let st = os::AllocatorStats::{
     slab_mapped_pages: ptr_read_i64(buf, 0L),
     slab_chunk_bytes: ptr_read_i64(buf, 8L),
@@ -157,12 +180,13 @@ fn test_read_allocator_stats() -> os::AllocatorStats {
     med_live_bytes: ptr_read_i64(buf, 80L),
     large_live_bytes: ptr_read_i64(buf, 88L),
     large_cached_bytes: ptr_read_i64(buf, 96L),
+    trim_pending_threads: ptr_read_i64(buf, 104L),
   }
   ptr_free(buf)
   st
 }
 
-test "allocator stats are valid and trim_process_idle advances trim_epoch" {
+test "allocator stats are valid and trim_process_idle advances trim_epoch" (w : World) {
   let before = test_read_allocator_stats()
   debug_assert(before.slab_mapped_pages >= 0L, "slab_mapped_pages non-negative")
   debug_assert(before.slab_chunk_bytes >= 0L, "slab_chunk_bytes non-negative")
@@ -177,7 +201,7 @@ test "allocator stats are valid and trim_process_idle advances trim_epoch" {
   debug_assert(before.med_live_bytes >= 0L, "med_live_bytes non-negative")
   debug_assert(before.large_live_bytes >= 0L, "large_live_bytes non-negative")
   debug_assert(before.large_cached_bytes >= 0L, "large_cached_bytes non-negative")
-  trim_process_idle()
+  trim_process_idle(w)
   let after = test_read_allocator_stats()
   debug_assert(after.trim_epoch == before.trim_epoch + 1L, "trim_process_idle increments trim_epoch by 1")
 }
@@ -189,12 +213,12 @@ fn test_stats_holding_large() -> (os::AllocatorStats, Int) {
   (test_read_allocator_stats(), xs.length())
 }
 
-test "a block over 256 KiB counts as large while held, then as cached, and a trim unmaps the cache" {
-  trim_process_idle()
+test "a block over 256 KiB counts as large while held, then as cached, and a trim unmaps the cache" (w : World) {
+  trim_process_idle(w)
   let before = test_read_allocator_stats()
   let (held, n) = test_stats_holding_large()
   let freed = test_read_allocator_stats()
-  trim_process_idle()
+  trim_process_idle(w)
   let trimmed = test_read_allocator_stats()
   debug_assert(n == 140000, "held")
   let os_name = station_sys::os_name()
@@ -215,8 +239,8 @@ extern "C" fn test_pion_rt_allocator_slab_classes(out : Ptr, max_classes : Int) 
 
 fn test_read_slab_classes() -> Array[os::SlabClassStats] {
   let out : Array[os::SlabClassStats] = []
-  let buf = ptr_alloc(640L)
-  let n = test_pion_rt_allocator_slab_classes(buf, 16)
+  let buf = ptr_alloc(720L)
+  let n = test_pion_rt_allocator_slab_classes(buf, 18)
   for i in 0..<n {
     let o = (i * 40).to_int64()
     out.push(os::SlabClassStats::{
@@ -231,8 +255,8 @@ fn test_read_slab_classes() -> Array[os::SlabClassStats] {
   out
 }
 
-test "after a trim the slab classes line up 32..1024 and sum to the allocator's live counts" {
-  trim_process_idle()
+test "after a trim the slab classes line up 32..2048 and sum to the allocator's live counts" (w : World) {
+  trim_process_idle(w)
   let before = test_read_allocator_stats()
   let classes = test_read_slab_classes()
   let after = test_read_allocator_stats()
@@ -240,8 +264,8 @@ test "after a trim the slab classes line up 32..1024 and sum to the allocator's 
     // (no slab allocator here: none said)
     debug_assert(classes.length() == 0, "no slab, no classes: " + classes.length().to_string())
   } else {
-    debug_assert(classes.length() == 16, "16 classes: " + classes.length().to_string())
-    debug_assert(classes[0].class_bytes == 32L && classes[15].class_bytes == 1024L, "from 32 to 1024 bytes")
+    debug_assert(classes.length() == 18, "18 classes: " + classes.length().to_string())
+    debug_assert(classes[0].class_bytes == 32L && classes[17].class_bytes == 2048L, "from 32 to 2048 bytes")
     let mut objects = 0L
     let mut bytes = 0L
     for k in 0..<classes.length() {
@@ -261,8 +285,9 @@ test "after a trim the slab classes line up 32..1024 and sum to the allocator's 
   }
 }
 
-test "heap_request_at writes all 13 allocator fields and the slab classes in pion-heap.json" {
-  let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
+test "heap_request_at writes all 14 allocator fields and the slab classes in pion-heap.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-mem-alloc-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["heap.request", "heap.answer"] {
     let _ = station_sys::unlink(dir + "/" + f)
@@ -292,6 +317,7 @@ test "heap_request_at writes all 13 allocator fields and the slab classes in pio
     med_live_bytes: 196608L,
     large_live_bytes: 2113536L,
     large_cached_bytes: 1064960L,
+    trim_pending_threads: 4L,
   }
   let ok = heap_request_at(
     dir,
@@ -341,6 +367,7 @@ test "heap_request_at writes all 13 allocator fields and the slab classes in pio
   debug_assert(station_common::json_int64_field(alloc_obj, "medLiveBytes") == Some(196608L), "medLiveBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "largeLiveBytes") == Some(2113536L), "largeLiveBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "largeCachedBytes") == Some(1064960L), "largeCachedBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "trimPendingThreads") == Some(4L), "trimPendingThreads")
   let classes = match base_codec::json_get(body, "slabClasses") {
     Some(Arr(xs)) => xs
     _ => panic("missing slabClasses array")

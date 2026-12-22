@@ -60,7 +60,8 @@ test "parity(accounts-cursor): check_cursor_subscription_core parses /v1/models 
   debug_assert(field(rev_chk, "state") == "login", "revoked cursor key returns login")
 }
 
-test "parity(accounts-kimi): Claude Code profile_env, keyFile, and cleared login re-auth check" {
+test "parity(accounts-kimi): Claude Code profile_env, keyFile, and cleared login re-auth check" (w : World) {
+  station_sys::set_world(w)
   let home = station_sys::tmpdir() + "/sf-kimi-check-" + station_sys::random_hex(6).unwrap_or("0")
   let kprof = station_drivers::Profile::{
     ..station_drivers::Profile::default("kimi-code", None, home),

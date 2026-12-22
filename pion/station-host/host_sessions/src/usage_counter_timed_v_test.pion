@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_usage"
 import "host_native"
 import "sql_db"
+import "host_shim"
 
 // `usage_counter.timed_v` keeps that a startup pass (`timeFrom`) looked back for untimed transcripts once: a restart
 // after it reads no turn, no untimed lookup and no Antigravity session for it, while what ran since is still read.
@@ -58,7 +59,8 @@ fn tv_timed_v(db : sql_db::Db) -> Int64 {
   mb2_i64(db, "SELECT timed_v AS n FROM usage_counter WHERE id = 1")
 }
 
-test "usage_counter_timed_v: the store keeps usage_counter as Node makes it until a startup pass looked back" {
+test "usage_counter_timed_v: the store keeps usage_counter as Node makes it until a startup pass looked back" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("timed-v-schema")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L
@@ -74,7 +76,8 @@ test "usage_counter_timed_v: the store keeps usage_counter as Node makes it unti
   uc_rm_rf(data)
 }
 
-test "usage_counter_timed_v: a restart after the startup pass looked back reads no turn for timing, and still reads what ran since" {
+test "usage_counter_timed_v: a restart after the startup pass looked back reads no turn for timing, and still reads what ran since" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("timed-v-restart")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L

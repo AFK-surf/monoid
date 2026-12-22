@@ -4,7 +4,7 @@
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
-import { pageLife } from "../mbui/page-life.ts";
+import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
@@ -12,8 +12,6 @@ import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/device-topics.ts";
 
 /** What a UI can subscribe to (`Topic` in client/core-ts/src/protocol.ts). */
 export type Topic =
-  | { topic: "decisionForm"; station: string; form: string }
-  | { topic: "policyForm"; station: string; form: string }
   | { topic: "agentEnvForm"; station: string; form: string }
   | { topic: "profileFlow"; station: string; form: string }
   | { topic: "connectFlow"; station: string; form: string }
@@ -241,6 +239,7 @@ const PROTECTED_READ_CALLS = new Set([
   "vault.openItem",
   "vault.export",
   "vault.setup",
+  "org.createProvisionKey",
   "workspace.createProvisionKey",
   "workspace.enroll",
   "station.file",

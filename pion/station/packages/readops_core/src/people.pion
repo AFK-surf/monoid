@@ -66,7 +66,7 @@ pub struct Known {
   mut cached_places : Option[Map[String, Place]]
   books : Map[String, js_json::JValue]
   book_indexes : Map[String, Map[String, js_json::JValue]]
-  mut cached_config : Option[(Array[(String, String)], Bool)]
+  mut cached_config : Option[Array[(String, String)]]
   mut has_runtime_sessions_ordered : Option[Bool]
   pub original_runtimes : Map[String, base_codec::Json]
 }
@@ -402,21 +402,16 @@ fn Known::book_entry(self : Known, platform : String, key : String) -> Result[Op
   Ok(idx.get(key))
 }
 
-pub fn Known::config(self : Known) -> Result[(Array[(String, String)], Bool), ReadError] {
+pub fn Known::config(self : Known) -> Result[Array[(String, String)], ReadError] {
   match self.cached_config {
     Some(c) => return Ok(c)
     None => ()
   }
   let connects : Array[(String, String)] = []
-  let mut reviews = false
   match read_text(self.client, join_path(self.sep, self.data, "config.json"), false) {
     Ok(Some(t)) => {
       match js_json::parse(t) {
         Ok(raw) => {
-          reviews = match jget(jget(jget(Some(raw), "automaticDecisions"), "completion"), "enabled") {
-            Some(js_json::JValue::Bool(true)) => true
-            _ => false
-          }
           let is_non_null = match raw {
             js_json::JValue::Null => false
             _ => true
@@ -451,9 +446,8 @@ pub fn Known::config(self : Known) -> Result[(Array[(String, String)], Bool), Re
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  let c = (connects, reviews)
-  self.cached_config = Some(c)
-  Ok(c)
+  self.cached_config = Some(connects)
+  Ok(connects)
 }
 
 pub fn Known::place(self : Known, connect : String) -> Result[Option[Place], ReadError] {
@@ -857,6 +851,31 @@ pub fn Known::author_names_preloaded(
   }
 }
 
+/// `author_names_preloaded` with its sessions as briefs (`sessions`, shared: keys added to it later are seen too); an
+/// author not in it is read as `session_of` reads one.
+pub fn Known::author_names_sessions_brief(
+  self : Known,
+  db : sql_db::Db,
+  surface : base_codec::Json,
+  members : Array[Map[String, base_codec::Json]],
+  sessions : Map[String, SessionBrief],
+) -> Names {
+  Names::{
+    known: self,
+    db: db,
+    surface: surface,
+    members: members,
+    sessions: None,
+    brief_members: None,
+    brief_sessions: Some(sessions),
+    last_key: "",
+    last_name: None,
+    last_pic: None,
+    names: None,
+    pictures: None,
+  }
+}
+
 pub fn Known::author_names_brief(
   self : Known,
   db : sql_db::Db,
@@ -1043,7 +1062,7 @@ pub fn Names::name(
       }
       _ => sess_connect
     }
-    let (connects, _) = match self.known.config() {
+    let connects = match self.known.config() {
       Ok(c) => c
       Err(e) => return Err(e)
     }

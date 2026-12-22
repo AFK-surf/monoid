@@ -25,7 +25,8 @@ fn check_queue_range(notices : Array[base_codec::Json], start : Int, count : Int
   }
 }
 
-test "cloud notifier skips disk until due and retries a failed read without consuming the head" {
+test "cloud notifier skips disk until due and retries a failed read without consuming the head" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("cloud-notify")
   let db = su_open_db(":memory:")
   let q = CloudNotifier::new(0L)

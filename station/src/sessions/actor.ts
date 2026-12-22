@@ -18,14 +18,17 @@ import { contextDefaultOf, contextOfRun } from "./context-cap.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, isolatedSessionInstructions, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
+import type { GardenPromptInfo } from "../garden/index.ts";
 import { platform } from "../platform/index.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
 import { unreadableDirAsync, unreadableDirCode } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, reasonOf, render, unitsCut } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
@@ -116,7 +119,7 @@ export type SessionStore = {
   toldNotes(key: string): number | null;
   setToldNotes(key: string, n: number): void;
   startTurnFor(id: string, key: string, kind: string, by: TurnFor): void;
-  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null): void;
+  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null, runs?: { bind?: (string | { id: string; at?: number })[] } | null): void;
   declareTurn(id: string, declared: string | null, wait: number | null): void;
   /// The turns a restart cut off, ended as aborted (store.ts `endCutOff`; optional: none ended without it).
   endCutOff?(key: string): number;
@@ -201,7 +204,7 @@ export type SessionDeps = {
   /// at `startedAt`: clears what it says is over of that account's limits.
   turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
-  refillsAt?(key: string): number;
+  refillsAt?(key: string): number | { cappedUntil: number };
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);
   /// `force`: refused on it again in the same turn, its login taken as over; `reason`: the failure text (FB-68).
   recheck?(profile: string, force?: boolean, reason?: string): Promise<void>;
@@ -242,18 +245,18 @@ export type SessionDeps = {
   moveOn?(): boolean;
   /// Whether workspace project classification is active on this station (on by default since 2026-12-04; tests may opt out).
   projectsOn?(): boolean;
+  autoProject?(key: string): boolean;
   /// The workspace of a session that says none of its own.
   homeWorkspace?(): string | null;
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
   starterEmail?(key: string): Promise<string | null>;
   /// Per-member Git commit identity resolved for a member email (null: use station default).
   gitIdentity?(person: string, key?: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
-  /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
-  untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
+  /// Workspace Monoid Garden binding info for session `key` (null when disconnected or rig).
+  gardenFor?(key: string): GardenPromptInfo | null;
+  untoldTags?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   /// What the agent of session `key` is told of its chat's folder as its process opens (projects/folder.ts), "" for none.
   folderInstructions?(key: string): Promise<string>;
-  /// The `<folder-context-changed>` head of the next message where its folder or that folder's prompt changed.
-  untoldFolder?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   maxNudges(): number;
   /// The chat session `key` last heard from (its address), when it has no title and nobody is at work in it.
   untitled?(key: string): string | null;
@@ -331,6 +334,8 @@ export type Snapshot = {
   deferredEnd?: { lost: boolean; unheard?: boolean; recorded: string | null } | null;
   workingFor: Working[];
   notices: string[];
+  /// The job run each notice carries, "" none (optional: none carried, or a station from before does not say).
+  noticeRuns?: string[];
   waitingMs: number | null;
   waitingSeconds: number;
   /// Remaining mid-turn wait when an in-flight turn declared waiting without ending yet (optional: a station from before does not say).
@@ -342,16 +347,8 @@ export type Snapshot = {
   silentWaitingMs?: number | null;
   progressRemindedMs?: number | null;
   nudges: number;
-  /// Consecutive silent-stall reopens without tool progress (optional: a station from before does not say).
-  stallRetries?: number;
-  /// Total silent-stall reopens across the current prompt chain (optional: a station from before does not say).
-  stallReopens?: number;
-  /// `stallRetries` at the start of the current turn for confirmed `loadReplay` rollback (optional: a station from before does not say).
-  turnStallRetriesStart?: number;
-  /// Original prompt text of the current turn for zero-output stall resends (optional: a station from before does not say).
+  /// Original prompt text of the current turn for retry and failover (optional: a station from before does not say).
   turnText?: string;
-  /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
-  turnHadOutput?: boolean;
   stopRequested: boolean;
   /// Resume on the new settings after this turn ends.
   switchAfter?: string;
@@ -552,6 +549,8 @@ export type Opened = {
   resumeLost: boolean;
   readBackTold: boolean;
   stoppedNote: string | null;
+  /// normalized `(real, station)` MCP server mounts passed into `openOptions` at launch time
+  mcpMounts?: string[];
 };
 
 /// Opening a runtime session given up (`OpenHow.signal`).
@@ -636,7 +635,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (await folderBlock(deps, key));
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null) + await folderBlock(deps, key);
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -648,9 +647,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const generation = how.generation();
     let agent: AgentSession;
     // (its signal the driver's too: one opening again after a failure gives up with it, AgyDriver.begin)
-    const open = (options: OpenOptions) => {
-      if (how.signal?.aborted) return Promise.reject(abortedBy(how.signal));
-      const withSignal = how.signal === undefined ? options : { ...options, signal: how.signal };
+    const open = async (options: OpenOptions) => {
+      if (how.signal?.aborted) throw abortedBy(how.signal);
+      const profileWithEgress = await withPoolEgressProfile(options.profile);
+      const withSignal = how.signal === undefined
+        ? { ...options, profile: profileWithEgress }
+        : { ...options, profile: profileWithEgress, signal: how.signal };
       return unlessAborted(driver.open(withSignal, how.listener(generation)), how.signal);
     };
     // Recorded before it may be left, so the history reads on from it.
@@ -706,7 +708,14 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
       if (row.runtimeSessionId || wasCleared) deps.live?.moved?.(key);
     }
     if (stopped.length > 0) told.stoppedNote = backgroundStopped(stopped, resumable);
-    return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
+    return {
+      ...told,
+      session: agent,
+      generation,
+      identity: { runtime, model: row.model ?? null, effort: row.effort ?? null },
+      profile: profile.id,
+      ...(base.mcpServers !== undefined ? { mcpMounts: normalizeMcpMounts(base.mcpServers) } : {}),
+    };
   } catch (error) {
     deps.releaseClaim?.(key);
     if ((error instanceof RenewRefused || error instanceof ShareNotLent || error instanceof ModelUnsupportedError) && error.profileId === null) error.profileId = profile.id;
@@ -740,7 +749,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm) + (await folderBlock(deps, key))) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -759,8 +768,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        const folder = await folderBlock(deps, key);
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + folder + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null) + await folderBlock(deps, key) + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -884,33 +892,17 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 /// was sent then, so it has not heard: store.ts closeCard), and what marks those told once it has been handed.
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
-  const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
-  // (its folder's prompt where it changed, after the workspace's projects: projects/folder.ts)
-  const folder = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldFolder ? await deps.untoldFolder(key).catch(() => null) : null;
-  const withProjects = (rest: string, told: () => void): [string, () => void] => {
-    let text = rest;
-    let all = told;
-    if (folder !== null) {
-      if (folder.text !== "") text = text === "" ? folder.text : `${folder.text}\n\n${text}`;
-      const before = all;
-      all = () => (before(), folder.markTold());
-    }
-    if (projects !== null) {
-      text = text === "" ? projects.text : `${projects.text}\n\n${text}`;
-      const before = all;
-      all = () => (before(), projects.markTold());
-    }
-    return [text, all];
-  };
-  // (its chat moved here from a station retired: said once, before the rest)
+  const delta = !deps.commaMemory?.(key) && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true)
+    && deps.untoldTags ? await deps.untoldTags(key).catch(() => null) : null;
+  // A steady turn with no new tags needs no policy lookup.
+  const tags = delta && (deps.autoProject?.(key) ?? true) ? delta : null;
   const moved = store.untoldMovedNote?.(key) ?? null;
-  if (moved !== null) {
-    const [rest, told] = await choicesWith(deps, key, now, text);
-    return withProjects(rest === "" ? moved : `${moved}\n\n${rest}`, () => (told(), store.markMovedNoteTold?.(key)));
-  }
   const [rest, told] = await choicesWith(deps, key, now, text);
-  return withProjects(rest, told);
+  return [[tags?.text, moved, rest].filter(Boolean).join("\n\n"), () => {
+    told();
+    if (moved !== null) store.markMovedNoteTold?.(key);
+    tags?.markTold();
+  }];
 }
 
 async function choicesWith(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
@@ -998,7 +990,7 @@ async function folderBlock(deps: Pick<SessionDeps, "folderInstructions">, key: s
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "folderInstructions">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "gardenFor" | "folderInstructions" | "autoProject">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -1020,19 +1012,19 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   if (row.runtime === "mar" && /^plugin:/i.test(String(row.createdBy ?? row.created_by ?? "").trim())) throw new Error("MAR cannot run an external plugin session");
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
-  const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
+  const gitIdentity = deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
   // (its folder's prompt after the station's instructions and memory, before its preset's: projects/folder.ts)
   // (a session continued from a terminal keeps the system prompt it began with, but for its folder's prompt: told it
   // nowhere else, its first look at its folder taken as told)
   const folder = isolated ? "" : await folderBlock(deps, row.key);
-  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + folder + (preset ? presetInstructions(preset) : "");
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(row.key), deps.gardenFor?.(row.key) ?? null) + folder + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
-    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault))),
+    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault), model ?? (typeof profile.model === "string" ? profile.model : undefined))),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).

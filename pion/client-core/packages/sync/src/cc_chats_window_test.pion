@@ -143,12 +143,12 @@ test "7G-4 chats.window: the list's first 50 untold; told 70 it grows, told 40 i
   w7_must(core.take_device_touched().length() == 0 && core.take_chat_windows().is_none(), "the same told: nothing")
   // another list (mine, hidden, a project, grouped): its own window, untold 50
   w7_must(core.chats_window_for(w7_list([("mine", base_codec::json_bool(true))])) == 50, "mine its own")
-  w7_must(core.chats_window_for(w7_list([("groupBy", base_codec::json_str("project"))])) == 50, "grouped its own")
-  let _ = w7_window(core, 8, ",\"groupBy\":\"project\"", 60)
-  w7_must(core.chats_window_for(w7_list([("groupBy", base_codec::json_str("project"))])) == 60, "grouped told 60")
+  w7_must(core.chats_window_for(w7_list([("groupBy", base_codec::json_str("arc"))])) == 50, "grouped its own")
+  let _ = w7_window(core, 8, ",\"groupBy\":\"arc\"", 60)
+  w7_must(core.chats_window_for(w7_list([("groupBy", base_codec::json_str("arc"))])) == 60, "grouped told 60")
   w7_must(core.chats_window_for(w7_list([])) == 70, "by time still 70")
-  // `groupBy` time is the list by time; mine false, watching false the same list
-  w7_must(core.chats_window_for(w7_list([("groupBy", base_codec::json_str("time")), ("mine", base_codec::json_bool(false))])) == 70, "said or left to defaults: one list")
+  // mine false, watching false: the same list as left to defaults
+  w7_must(core.chats_window_for(w7_list([("mine", base_codec::json_bool(false)), ("watching", base_codec::json_bool(false))])) == 70, "said or left to defaults: one list")
   let _ = w7_window(core, 9, ",\"project\":\"ops\",\"tag\":\"bug\",\"unread\":true,\"unclassified\":true,\"hidden\":true,\"watching\":true,\"mine\":true", 55)
   w7_must(core.chats_window_for(w7_list([
     ("mine", base_codec::json_bool(true)), ("watching", base_codec::json_bool(true)), ("hidden", base_codec::json_bool(true)),
@@ -198,6 +198,8 @@ test "7G-4 chats.window refused as calls.ts refuses it; the first slice's {stati
   w7_must(w7_code(w7_window(core, 4, "", -1)) == "invalid_params", "rows below 0")
   w7_must(w7_code(w7_call(core, 5, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"rows\":1.5}")) == "invalid_params", "rows not whole")
   w7_must(w7_code(w7_window(core, 6, ",\"groupBy\":\"week\"", 10)) == "invalid_params", "a groupBy not known")
+  w7_must(w7_code(w7_window(core, 61, ",\"groupBy\":\"project\"", 10)) == "invalid_params", "groupBy project retired")
+  w7_must(w7_code(w7_window(core, 62, ",\"groupBy\":\"time\"", 10)) == "invalid_params", "groupBy time retired")
   w7_must(w7_code(w7_window(core, 7, ",\"mine\":\"yes\"", 10)) == "invalid_params", "mine not a boolean")
   w7_must(w7_code(w7_window(core, 8, ",\"project\":3", 10)) == "invalid_params", "project not a string")
   w7_must(core.chats_windows.rows.keys().length() == 0, "nothing kept of a refusal")

@@ -6,7 +6,8 @@ import "host_shim"
 import "readops_core"
 import "readops_usage"
 
-test "usage daily requests isolate window, language, representation and pages" {
+test "usage daily requests isolate window, language, representation and pages" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("usage-daily")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)

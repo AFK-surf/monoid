@@ -50,6 +50,7 @@ fn zero_allocator_stats() -> os::AllocatorStats {
     med_live_bytes: 0L,
     large_live_bytes: 0L,
     large_cached_bytes: 0L,
+    trim_pending_threads: 0L,
   }
 }
 
@@ -72,6 +73,7 @@ fn heap_request_at(
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
+  if station_sys::lstat_raw(req).is_none() { return false }
   let claimed = req + "." + pid_str
   if !station_sys::rename(req, claimed) { return false }
   let _ = station_sys::unlink(claimed)
@@ -112,6 +114,8 @@ fn heap_request_at(
   + alloc.large_live_bytes.to_string()
   + ",\"largeCachedBytes\":"
   + alloc.large_cached_bytes.to_string()
+  + ",\"trimPendingThreads\":"
+  + alloc.trim_pending_threads.to_string()
   + "}"
   let classes_sb = StringBuilder()
   classes_sb.write_string("[")
@@ -198,7 +202,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     getpid(),
     fn() -> Int64 { clock_now_ms(w) },
     boot,
-    fn() -> (Int64, Int) { (host_rss_bytes(), host_open_fds()) },
+    fn() -> (Int64, Int) { (host_rss_bytes(w), host_open_fds()) },
     log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) },
     sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
     memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
@@ -300,5 +304,5 @@ fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver :
     json::field("warm",json::JsonValue::JInt(warm_keys.length().to_int64())),
     json::field("total",json::JsonValue::JInt(all_keys.length().to_int64())),
   ])
-  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("waiting",json::JsonValue::JInt(waiting_rows.length().to_int64()))]))
+  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("stationName",field_value(state,"name")),json::field("waiting",json::JsonValue::JInt(waiting_rows.length().to_int64()))]))
 }

@@ -149,7 +149,7 @@ test "parity(host-info): HostSampleFlight shares simultaneous in-flight GET /hos
   // 3. Top-level production MemberHostJob path (`run_member_host_request` -> `HOST_SAMPLE_FLIGHT`):
   //    While an in-flight GET /host request is sampling, a simultaneous caller joins the same
   //    HOST_SAMPLE_FLIGHT and receives the exact shared JSON payload; a cancelled request returns 503.
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u-host",
     email: "lin@example.com",
     name: "Lin",

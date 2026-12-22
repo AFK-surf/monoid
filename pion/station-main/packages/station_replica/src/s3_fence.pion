@@ -27,7 +27,7 @@ pub struct FenceState {
 
 pub struct S3Fence {
   pub base : String
-  client : S3Client
+  sink : ReplicaSink
   key : Bytes
   ws : String
   origin : String
@@ -49,16 +49,20 @@ fn fence_result[T](r : Result[T, String]) -> Result[T, S3ErrorKind] {
 
 /// Supply a fresh random SFB1 salt on each call (host_upkeep ca_nonce).
 pub fn S3Fence::new(client : S3Client, ws : String, origin : String, nonce : () -> Result[Bytes, String]) -> Result[S3Fence, S3ErrorKind] {
-  let t = client.target
-  if !is_workspace(ws) || !is_station(origin) || !is_hex64(t.encryption_key) { return Err(fence_invalid()) }
-  let key = match crypto::hex_to_bytes(t.encryption_key) {
+  S3Fence::from_sink(client.to_sink(), ws, origin, nonce)
+}
+
+/// Construct an `S3Fence` over any `ReplicaSink` (BYO S3/R2 or Cloud Broker).
+pub fn S3Fence::from_sink(sink : ReplicaSink, ws : String, origin : String, nonce : () -> Result[Bytes, String]) -> Result[S3Fence, S3ErrorKind] {
+  if !is_workspace(ws) || !is_station(origin) || !is_hex64(sink.encryption_key) { return Err(fence_invalid()) }
+  let key = match crypto::hex_to_bytes(sink.encryption_key) {
     Some(data) => data
     None => return Err(fence_invalid())
   }
-  let base = cloud_archive_base(key, t.prefix, ws, origin)
-  let binding = crypto::sha256_hex((t.bucket + "\n" + base).to_bytes())
-  let source = crypto::sha256_hex((t.endpoint + "\n" + binding).to_bytes())
-  Ok(S3Fence::{ nonce: nonce, source: source, base: base, client: client, key: key, ws: ws, origin: origin, binding: binding })
+  let base = cloud_archive_base(key, sink.prefix, ws, origin)
+  let binding = crypto::sha256_hex((sink.bucket + "\n" + base).to_bytes())
+  let source = crypto::sha256_hex((sink.endpoint + "\n" + binding).to_bytes())
+  Ok(S3Fence::{ nonce: nonce, source: source, base: base, sink: sink, key: key, ws: ws, origin: origin, binding: binding })
 }
 
 pub fn S3Fence::session_tag(self : S3Fence, key : String, created_at : Int64) -> Result[String, S3ErrorKind] {
@@ -113,28 +117,34 @@ fn valid_pin(p : FencePin) -> Bool {
   (p.ledger is None || is_hex64(p.ledger.unwrap_or("")))
 }
 
-/// Apply pages idempotently, newest first. Persist the pin only after replay and cache invalidation succeed.
-pub fn S3Fence::read(
-  self : S3Fence,
-  pin : Option[FencePin],
-  apply : (Array[S3Tombstone]) -> Result[Unit, String],
-) -> Result[Option[FenceState], S3ErrorKind] {
-  let obj = match self.client.get_versioned(self.base + "/fence.enc", 4096) {
-    Ok(v) => v
-    Err(NotFound) if pin is None => return Ok(None)
-    Err(e) => return Err(e)
-  }
+fn S3Fence::parse_fence_object(self : S3Fence, obj : S3Range) -> Result[(FencePin, Option[String], String), S3ErrorKind] {
   let fields = fence_result(sfb1_open(self.key, self.ctx("fence"), obj.body))?.to_string().split(" ")
   if fields.length() != 6 || fields[0] != "F1" { return Err(fence_invalid()) }
   let current = FencePin::{
     owner: fields[1],
     epoch: fence_num(fields[2])?,
     revision: fence_num(fields[3])?,
+    // Always hash the sealed fence.enc ciphertext bytes, never the F1 plaintext.
     hash: crypto::sha256_hex(obj.body),
     ledger: fence_hash(fields[5])?,
   }
   if !valid_pin(current) { return Err(fence_invalid()) }
   let root = fence_hash(fields[4])?
+  Ok((current, root, obj.etag))
+}
+
+/// Apply pages idempotently, newest first. Persist the pin only after replay and cache invalidation succeed.
+pub fn S3Fence::read(
+  self : S3Fence,
+  pin : Option[FencePin],
+  apply : (Array[S3Tombstone]) -> Result[Unit, String],
+) -> Result[Option[FenceState], S3ErrorKind] {
+  let obj = match (self.sink.get_versioned)(self.base + "/fence.enc", 4096) {
+    Ok(v) => v
+    Err(NotFound) if pin is None => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  let (current, root, etag) = self.parse_fence_object(obj)?
   let mut stop : Option[String] = None
   let mut floor_epoch = 1L
   let mut floor_revision = 0L
@@ -158,7 +168,7 @@ pub fn S3Fence::read(
       Some(v) => v
       None => return Err(fence_invalid())
     }
-    let page = self.client.get_versioned(self.base + "/" + hash + "/tombstones.enc", 65536)?
+    let page = (self.sink.get_versioned)(self.base + "/" + hash + "/tombstones.enc", 65536)?
     if crypto::sha256_hex(page.body) != hash { return Err(fence_invalid()) }
     let lines = fence_result(sfb1_open(self.key, self.ctx("tombstones"), page.body))?.to_string().split("\n")
     if lines.length() < 2 || lines.length() > 513 { return Err(fence_invalid()) }
@@ -176,21 +186,12 @@ pub fn S3Fence::read(
     for i in 1..<lines.length() { events.push(fence_event(lines[i])?) }
     fence_result(apply(events))?
   }
-  Ok(Some(FenceState::{ pin: current, root: root, etag: obj.etag, binding: self.source }))
-}
-
-// Only 412 shows that the target checked the condition. A race (409) proves nothing.
-fn S3Client::refused(self : S3Client, key : String, body : Bytes, tag : Option[String]) -> Result[Bool, S3ErrorKind] {
-  match self.put_conditional(key, body, tag) {
-    Err(HttpError(412, _)) => Ok(true)
-    Err(e) => Err(e)
-    Ok(_) => Ok(false)
-  }
+  Ok(Some(FenceState::{ pin: current, root: root, etag: etag, binding: self.source }))
 }
 
 fn S3Fence::probe_conditions(self : S3Fence) -> Result[Unit, S3ErrorKind] {
-  let client = self.client
-  if client.conditions_checked.get(self.binding) is Some(true) { return Ok(()) }
+  let sink = self.sink
+  if sink.conditions_checked.get(self.binding) is Some(true) { return Ok(()) }
   let tag = fn(part : String) -> String {
     crypto::hmac_sha256_hex(self.key, ("probe/v1/" + part + "/" + self.binding).to_bytes())
   }
@@ -199,8 +200,8 @@ fn S3Fence::probe_conditions(self : S3Fence) -> Result[Unit, S3ErrorKind] {
   let alternate = tag("1")
   let body = first.to_bytes()
   // Check the marker before any writes. A target can ignore even the first precondition.
-  let (etag, changed) = match client.get_versioned(key, 4096) {
-    Err(NotFound) => (client.put_conditional(key, body, None)?, alternate)
+  let (etag, changed) = match (sink.get_versioned)(key, 4096) {
+    Err(NotFound) => ((sink.put_conditional)(key, body, None)?, alternate)
     Err(e) => return Err(e)
     Ok(obj) => {
       let marker = obj.body.to_string()
@@ -208,21 +209,19 @@ fn S3Fence::probe_conditions(self : S3Fence) -> Result[Unit, S3ErrorKind] {
       (strong_tag(obj.etag)?, if marker == first { alternate } else { first })
     }
   }
-  let _ = client.verify_conditions(key, body, changed.to_bytes(), etag)?
-  client.conditions_checked.set(self.binding, true)
+  let _ = verify_conditions_with(sink.put_conditional, key, body, changed.to_bytes(), etag)?
+  sink.conditions_checked.set(self.binding, true)
   Ok(())
 }
 
 fn S3Client::verify_conditions(self : S3Client, key : String, body : Bytes, changed : Bytes, etag : String) -> Result[String, S3ErrorKind] {
-  if !self.refused(key, body, None)? {
-    return Err(S3ErrorKind::ProtocolError("S3 ignored If-None-Match"))
-  }
-  // Replace the marker and try the old tag. A constant ETag cannot fence a stale writer.
-  let current = self.put_conditional(key, changed, Some(etag))?
-  if current == etag || !self.refused(key, body, Some(etag))? {
-    return Err(S3ErrorKind::ProtocolError("S3 ignored If-Match"))
-  }
-  Ok(current)
+  verify_conditions_with(
+    fn(k : String, b : Bytes, t : Option[String]) -> Result[String, S3ErrorKind] { self.put_conditional(k, b, t) },
+    key,
+    body,
+    changed,
+    etag,
+  )
 }
 
 pub fn S3Fence::claim(self : S3Fence, owner : String) -> Result[FenceState, S3ErrorKind] {
@@ -261,6 +260,51 @@ pub fn S3Fence::commit(
   self.publish(Some(previous), owner, previous.pin.epoch, root, events)
 }
 
+/// Reconciles an ambiguous fence publish (lost response / 504) by reading back `fence.enc`
+/// and verifying domain, strong ETag, all 5 `FencePin` fields (with ciphertext hash), and `root`.
+pub fn S3Fence::reconcile_publish(
+  self : S3Fence,
+  previous : Option[FenceState],
+  expected_pin : FencePin,
+  expected_root : Option[String],
+  fallback_err : S3ErrorKind,
+) -> Result[FenceState, S3ErrorKind] {
+  let obj = match (self.sink.get_versioned)(self.base + "/fence.enc", 4096) {
+    Ok(v) => v
+    Err(_) => return Err(fallback_err)
+  }
+  let (found_pin, found_root, raw_etag) = match self.parse_fence_object(obj) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let etag = strong_tag(raw_etag)?
+  if same_fence_pin(found_pin, expected_pin) && same_opt_str(found_root, expected_root) {
+    return Ok(FenceState::{ pin: found_pin, root: found_root, etag: etag, binding: self.source })
+  }
+  match previous {
+    Some(old) if same_fence_pin(found_pin, old.pin) && same_opt_str(found_root, old.root) && etag == old.etag => return Err(fallback_err)
+    _ => ()
+  }
+  Err(S3ErrorKind::HttpError(412, "Fence publish resolved to another version"))
+}
+
+/// Deletes retired non-fence objects guarded by the current fence's domain, strong ETag,
+/// 5-tuple `FencePin`, and independent `root`.
+pub fn S3Fence::delete_retired(self : S3Fence, state : FenceState, keys : Array[String]) -> Result[S3DeleteResult, S3ErrorKind] {
+  if state.binding != self.source {
+    return Err(fence_invalid())
+  }
+  let req = FenceDeleteRequest::{
+    domain: self.source,
+    base: self.base,
+    keys: keys,
+    etag: strong_tag(state.etag)?,
+    pin: state.pin,
+    root: state.root,
+  }
+  (self.sink.delete_retired)(req)
+}
+
 fn S3Fence::publish(
   self : S3Fence,
   previous : Option[FenceState],
@@ -273,12 +317,19 @@ fn S3Fence::publish(
   let mut revision = epoch
   let mut ledger : Option[String] = None
   let mut condition : Option[String] = None
+  let mut expected_pin : Option[FencePin] = None
+  let mut expected_root : Option[String] = None
   match previous {
     Some(old) => {
-      if old.binding != self.source || old.pin.revision >= s3_safe_int { return Err(fence_invalid()) }
+      if old.binding != self.source || old.pin.revision >= s3_safe_int || !valid_pin(old.pin) ||
+      (old.root is Some(_) && !is_hex64(old.root.unwrap_or(""))) {
+        return Err(fence_invalid())
+      }
       condition = Some(strong_tag(old.etag)?)
       revision = old.pin.revision + 1L
       ledger = old.pin.ledger
+      expected_pin = Some(old.pin)
+      expected_root = old.root
     }
     None => ()
   }
@@ -290,12 +341,36 @@ fn S3Fence::publish(
   if events.length() > 0 {
     let sealed = self.seal("tombstones", page.to_string())?
     let hash = crypto::sha256_hex(sealed)
-    let _ = self.client.put_conditional(self.base + "/" + hash + "/tombstones.enc", sealed, None)?
+    let _ = (self.sink.put_conditional)(self.base + "/" + hash + "/tombstones.enc", sealed, None)?
     ledger = Some(hash)
   }
   let wire = "F1 " + owner + " " + counter + " " + root.unwrap_or("-") + " " + ledger.unwrap_or("-")
   let body = self.seal("fence", wire)?
-  let etag = self.client.put_conditional(self.base + "/fence.enc", body, condition)?
-  let pin = FencePin::{ owner: owner, epoch: epoch, revision: revision, hash: crypto::sha256_hex(body), ledger: ledger }
+  let body_hash = crypto::sha256_hex(body)
+  let pin = FencePin::{ owner: owner, epoch: epoch, revision: revision, hash: body_hash, ledger: ledger }
+  let req = FencePublishRequest::{
+    domain: self.source,
+    base: self.base,
+    key: self.base + "/fence.enc",
+    body: body,
+    body_sha256: body_hash,
+    if_match: condition,
+    expected_pin: expected_pin,
+    expected_root: expected_root,
+    next_pin: pin,
+    next_root: root,
+  }
+  let etag = match (self.sink.publish_fence)(req) {
+    Ok(tag) => strong_tag(tag)?
+    Err(S3ErrorKind::Offline) => match self.sink.kind {
+      ReplicaSinkKind::CloudBroker => return self.reconcile_publish(previous, pin, root, S3ErrorKind::Offline)
+      ReplicaSinkKind::ByoS3 => return Err(S3ErrorKind::Offline)
+    }
+    Err(S3ErrorKind::HttpError(504, msg)) => match self.sink.kind {
+      ReplicaSinkKind::CloudBroker => return self.reconcile_publish(previous, pin, root, S3ErrorKind::HttpError(504, msg))
+      ReplicaSinkKind::ByoS3 => return Err(S3ErrorKind::HttpError(504, msg))
+    }
+    Err(e) => return Err(e)
+  }
   Ok(FenceState::{ pin: pin, root: root, etag: etag, binding: self.source })
 }

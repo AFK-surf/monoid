@@ -21,14 +21,22 @@ import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
+import { parseCloudGarden } from "../garden/index.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
+
+/// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership.
+export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string };
+
+export function cloudGardenOf(raw: unknown): CloudGarden | null {
+  return parseCloudGarden(raw);
+}
 
 /// A workspace the station is in besides its home one: what it is called there, the other
 /// stations there and what that workspace takes back.
 /// `locked`: that workspace is in security mode, as the control plane says (its lock is pinned here before any of its
 /// members is taken).
-export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf };
+export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf; garden?: CloudGarden };
 
 /// A workspace's own relays and the ways its members' devices do not take to its stations (`lan`, `tailnet`, `direct`,
 /// a relay's URL), as still.fail cloud kept them before the stations did: what a station takes as its first of them
@@ -47,6 +55,31 @@ export function cloudHubOf(raw: unknown): CloudHub | null {
   const workspaces = [...new Set(obj.workspaces.filter((w): w is string => typeof w === "string" && w.trim() !== ""))];
   if (workspaces.length === 0) return null;
   return { url, workspaces };
+}
+
+/// Organization policy summary announced by still.fail cloud in the station's `state` frame.
+export type CloudOrg = {
+  id: string;
+  name: string;
+  managed: true;
+  mode: "agent" | "compute" | "";
+  allow_external_xshare?: boolean;
+  workspaces?: string[];
+};
+
+export function cloudOrgOf(raw: unknown): CloudOrg | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.managed !== true) return null;
+  const id = typeof obj.id === "string" ? obj.id : "";
+  const name = typeof obj.name === "string" ? obj.name : "";
+  const mode = obj.mode === "agent" || obj.mode === "compute" ? obj.mode : "";
+  const out: CloudOrg = { id, name, managed: true, mode };
+  if (typeof obj.allow_external_xshare === "boolean") out.allow_external_xshare = obj.allow_external_xshare;
+  if (Array.isArray(obj.workspaces)) {
+    out.workspaces = obj.workspaces.filter((w): w is string => typeof w === "string" && w.length > 0);
+  }
+  return out;
 }
 
 /// A rig of a workspace (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's
@@ -116,6 +149,10 @@ export type CloudState = {
   full_pending?: Record<string, { at: number }>;
   /// Monoid Hub endpoint & allowed workspaces pushed by still.fail cloud (admin-managed; absent when off).
   hub?: CloudHub;
+  /// Home workspace's Monoid Garden binding (full stations only; absent on rigs or when disconnected).
+  garden?: CloudGarden;
+  /// Organization ownership & mode pushed by still.fail cloud (absent on standalone/personal stations).
+  org?: CloudOrg;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -494,6 +531,9 @@ export function readState(data: string): CloudState | null {
   const hub = cloudHubOf(raw.hub);
   if (hub !== null) state.hub = hub;
   else delete state.hub;
+  const org = cloudOrgOf(raw.org);
+  if (org !== null) state.org = org;
+  else delete state.org;
   if (typeof raw.workspace_emoji === "string" && raw.workspace_emoji !== "") state.workspace_emoji = raw.workspace_emoji;
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
@@ -516,6 +556,9 @@ export function readState(data: string): CloudState | null {
   const rig = rigSelfOf(raw.rig);
   if (rig !== null) state.rig = rig;
   else delete state.rig;
+  const garden = state.rig === undefined ? cloudGardenOf(raw.garden) : null;
+  if (garden !== null) state.garden = garden;
+  else delete state.garden;
   const at = (v: any) => Number.isSafeInteger(v?.at);
   const rigPending: Record<string, RigSelf & { at: number }> = {};
   const legacyPending = rigSelfOf(raw.rig_pending);
@@ -601,6 +644,8 @@ function stateText(s: CloudState): string {
   if (s.rig_due !== undefined && s.rig_due.length > 0) out.rig_due = s.rig_due;
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
+  if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
+  if (s.org !== undefined && cloudOrgOf(s.org) !== null) out.org = s.org;
   return JSON.stringify(out, null, 2);
 }
 
@@ -621,6 +666,7 @@ export function joinedOf(raw: unknown): Joined[] {
           ...(Array.isArray(j.rigs) && j.rigs.length > 0 ? { rigs: rigsOf(j.rigs) } : {}),
           ...(waysSaidOf(j.ways) !== null ? { ways: waysSaidOf(j.ways)! } : {}),
           ...(rigSelfOf(j.rig) !== null ? { rig: rigSelfOf(j.rig)! } : {}),
+          ...(rigSelfOf(j.rig) === null && j.access !== "oneway" && cloudGardenOf(j.garden) !== null ? { garden: cloudGardenOf(j.garden)! } : {}),
         }]
       : [],
   );
@@ -668,6 +714,8 @@ export class Cloud {
   /// Runs a device tool request that came over the presence socket (mesh/tools.ts `presenceTools`), while the mesh
   /// is up; null before it.
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;
+  /// Runs an allowlisted org_rpc request that came over the presence socket (accounts/org-rpc.ts), while the mesh is up.
+  orgRpcCalls: ((frame: { method: string; params?: unknown; actor?: unknown }) => Promise<{ status: number; body: unknown }>) | null = null;
   /// The workspace's lock, once pinned (null: none, the control plane is trusted as before). Its state null: lock.json
   /// is broken, nobody is admitted.
   lock: KeptLock | null;
@@ -1867,6 +1915,16 @@ export class Cloud {
     if (s === null || !s.workspace || this.removed()) return null;
     if (ws === s.workspace) return s.rig ?? null;
     return (s.joined ?? []).find((j) => j.workspace === ws)?.rig ?? null;
+  }
+
+  /// Active Monoid Garden binding for full workspace `ws` (defaults to home); null for rigs or when disconnected.
+  gardenFor(ws?: string | null): CloudGarden | null {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed()) return null;
+    const target = ws ?? s.workspace;
+    if (target === s.workspace) return s.rig === undefined ? (s.garden ?? null) : null;
+    const j = (s.joined ?? []).find((m) => m.workspace === target);
+    return j !== undefined && j.rig === undefined ? (j.garden ?? null) : null;
   }
 
   /// Whether this machine is in at least one workspace and every workspace it is in is tasks-only (rig).

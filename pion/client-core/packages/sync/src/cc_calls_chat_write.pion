@@ -55,8 +55,7 @@ fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[prot
   if !self.can_read_station(station) {
     return Some(self.gate_err())
   }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(station) {
     return Some(ClientCore::pending_confirm_err(lang=self.lang))
   }
   None
@@ -329,8 +328,10 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     }
   }
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
+  let cache = SendTargetCache::new(station, thread)
   let cc = self.cc_of_send(station, thread)
-  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(thread), Some(session))), uploads)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(thread), Some(session), cache=Some(cache))), uploads)
+  let eff_restore = match restore { Some(s) => Some(s); None => self.local_outbox.restore_target(station, Some(thread), Some(session), cache=Some(cache)) }
   match self.local_outbox.send_message(
     self.rt,
     thread,
@@ -344,12 +345,13 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     client=client,
     cc=cc,
     extra=as_file,
-    restore=match restore { Some(s) => Some(s); None => self.local_outbox.restore_target(station, Some(thread), Some(session)) },
+    restore=eff_restore,
     on_kept=fn() -> Unit { self.start_send_trace(station, idem, Some(thread), Some(session)) },
+    thread_read=cache.thread_read,
   ) {
     sql::SqlResult::Ok(_) => {
       // (a chat answered by session, a notice's window or a new chat's: kept in 待处理 as handled)
-      self.inbox_auto_keep_chat(station, thread, only_if_marked=true)
+      self.inbox_auto_keep_chat(station, thread, only_if_marked=true, cache=Some(cache))
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("id", base_codec::json_str(idem)),
         ("station", base_codec::json_str(station)),
@@ -534,7 +536,8 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let asked = match self.row_asked_card(station, th, seq) {
+  let cache = SendTargetCache::new(station, th)
+  let asked = match self.row_asked_card(station, th, seq, cache=Some(cache)) {
     Ok(Some(d)) => d
     Ok(None) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.already_answered"))))
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
@@ -565,7 +568,8 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
   let cc = self.cc_of_send(station, th)
-  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(th), None)), uploads)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(th), None, cache=Some(cache))), uploads)
+  let restore = self.local_outbox.restore_target(station, Some(th), None, cache=Some(cache))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -579,11 +583,13 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     client=self.message_client(None),
     cc=cc,
     extra=as_file,
-    restore=self.local_outbox.restore_target(station, Some(th), None),
+    restore=restore,
     on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
+    answers=seq,
+    thread_read=cache.thread_read,
   ) {
     sql::SqlResult::Ok(_) => {
-      self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()))
+      self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()), cache=Some(cache))
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(station)),
         ("queued", base_codec::json_bool(true)),

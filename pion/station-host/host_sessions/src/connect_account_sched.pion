@@ -72,22 +72,82 @@ fn listed_of(profiles : base_codec::Json) -> Array[String] {
 // for its account. A table that cannot be read counts none: admission is never held back by it.
 fn connect_pending_starts(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[String, Int]) {
   let by_prof : Map[String, Int] = Map::new()
-  match station_store::has_any_pending_db(db) { Ok(false) => return (0, by_prof); _ => () }
-  let joins = " d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.delivered_at IS NULL"
+  // Count only far enough to choose a plan. A failed count must not hide the other table.
+  let messages = if db.has_schema("index", "deliveries_pending").unwrap_or(false) { " INDEXED BY deliveries_pending" } else { "" }
+  let letters = if db.has_schema("index", "letter_deliveries_pending").unwrap_or(false) { " INDEXED BY letter_deliveries_pending" } else { "" }
+  let counts = "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM deliveries" + messages + " WHERE delivered_at IS NULL LIMIT 65)) AS d_n," +
+  "(SELECT COUNT(*) FROM (SELECT 1 FROM letter_deliveries" + letters + " WHERE delivered_at IS NULL LIMIT 65)) AS l_n"
+  let (dn, ln) = match db.first(counts, []) {
+    Ok(Some(r)) => (int_column(r, "d_n"), int_column(r, "l_n"))
+    _ => (65L, 65L)
+  }
+  if dn == 0L && ln == 0L { return (0, by_prof) }
   let seen : Map[String, Bool] = Map::new()
   let mut total = 0
-  for table in ["deliveries", "letter_deliveries"] {
-    let rows = match db.all("SELECT DISTINCT s.key AS key,COALESCE(s.runtime,'') AS runtime,COALESCE(s.profile,'') AS profile FROM " + table + joins, []) { Ok(r) => r; Err(_) => continue }
+  let membership = " CROSS JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+  " CROSS JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.delivered_at IS NULL"
+  let columns = "s.key AS key,COALESCE(s.runtime,'') AS runtime,COALESCE(s.profile,'') AS profile FROM "
+  for item in [("deliveries", messages, dn), ("letter_deliveries", letters, ln)] {
+    let (table, hint, count) = item
+    if count == 0L { continue }
+    let small = count <= 64L
+    let live = if small {
+      // For short queues check membership in the same pass. Never limit the results.
+      "SELECT DISTINCT " + columns + table + " d" + hint + " CROSS JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + membership
+    } else {
+      // Seek past each session's whole backlog before reading the session, even after ANALYZE.
+      let pending = "SELECT session FROM " + table + hint + " WHERE delivered_at IS NULL"
+      "SELECT " + columns + "(" +
+      "WITH RECURSIVE ps(session) AS (SELECT (" + pending + " ORDER BY session LIMIT 1) UNION ALL " +
+      "SELECT (" + pending + " AND session > ps.session ORDER BY session LIMIT 1) FROM ps WHERE ps.session IS NOT NULL) " +
+      "SELECT session FROM ps WHERE session IS NOT NULL) p CROSS JOIN sessions s ON s.key=p.session AND " + INBOX_SESSION_LIVE
+    }
+    let rows = match db.all(live, []) { Ok(r) => r; Err(_) => continue }
+    let candidates : Array[(String, String)] = []
     for row in rows {
       let key = text_column(row, "key")
       if key == "" || seen.contains(key) { continue }
-      seen.set(key, true)
-      if owner.active.contains(key) || owner.failover.cap_queue.is_queued(key) || owner.failed_input.contains(key) || moving_here(owner, key) || has_suspended_turn(owner, key) { continue }
+      if owner.active.contains(key) || owner.failover.cap_queue.is_queued(key) || owner.failed_input.contains(key) || moving_here(owner, key) || has_suspended_turn(owner, key) {
+        seen.set(key, true)
+        continue
+      }
       let rt = text_column(row, "runtime")
-      if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-      total += 1
+      if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) {
+        seen.set(key, true)
+        continue
+      }
       let prof = text_column(row, "profile")
-      if prof != "" { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+      if small {
+        seen.set(key, true)
+        total += 1
+        if prof != "" && !owner.failover.in_flight_claims.contains(key) && !owner.borrow.slot_asking.contains(key) && !owner.borrow.slot_ready.contains(key) { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+      } else {
+        candidates.push((key, prof))
+      }
+    }
+    if candidates.length() == 0 { continue }
+    // A hidden thread or a membership that ended rules out only this delivery. A letter
+    // for the same session in another thread may still start it.
+    let probe = "SELECT 1 FROM " + table + " d" + hint + membership + " AND d.session="
+    let matched : Map[String, Bool] = Map::new()
+    if candidates.length() == 1 {
+      let key = candidates[0].0
+      if db.first(probe + "?1 LIMIT 1", [base_codec::json_str(key)]) is Ok(Some(_)) { matched.set(key, true) }
+    } else {
+      let keys : Array[base_codec::Json] = []
+      for c in candidates { keys.push(base_codec::json_str(c.0)) }
+      let arg = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))
+      match db.all("SELECT j.value AS key FROM json_each(?1) j WHERE EXISTS (" + probe + "j.value)", [arg]) {
+        Ok(found) => { for row in found { matched.set(text_column(row, "key"), true) } }
+        Err(_) => continue
+      }
+    }
+    for c in candidates {
+      let (key, prof) = c
+      if !matched.contains(key) { continue }
+      seen.set(key, true)
+      total += 1
+      if prof != "" && !owner.failover.in_flight_claims.contains(key) && !owner.borrow.slot_asking.contains(key) && !owner.borrow.slot_ready.contains(key) { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
     }
   }
   (total, by_prof)
@@ -159,8 +219,7 @@ struct ConnectRefusedJob {
   thread_ts : String
   groups : Option[host_connects::GroupBridge]
   hub : Option[HubThread]
-  // Why the chat was refused where that is Node's "Couldn't create session: …" (an ACP connect with no account), else ""
-  // for the station-away words.
+  // Why the chat was refused (without `CONNECT_REFUSED`) for "Couldn't create session: …", else "" for station-away.
   error : String
   // A Telegram message's own ack (the worker holds its offset until it is answered): true once the notice went or
   // Telegram can never take it, false where it failed for now or the job was never run (the update comes again).
@@ -183,17 +242,42 @@ fn ConnectRefusedJob::refuse(self : ConnectRefusedJob) -> Unit {
   }
 }
 
+// Strips `CONNECT_REFUSED` from a refusal error and trims whitespace, or "" for non-refusal errors.
+fn refused_reason_of(error : String) -> String {
+  if error.starts_with(CONNECT_REFUSED) {
+    error.slice(CONNECT_REFUSED.length(), error.length()).trim() // cap: strip CONNECT_REFUSED prefix
+  } else {
+    ""
+  }
+}
+
+// Formats a session-creation refusal reason into a user-facing notice, mapping the bare internal
+// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message.
+fn refused_error_notice(words : host_upkeep::Words, error : String) -> String {
+  let detail = if error == "no profile to run on" {
+    words.tr("station.copies.handoff.noProfile", [])
+  } else {
+    error
+  }
+  "⚠️ " + words.tr("station.slack.sessionFailed", [("error", detail)])
+}
+
+// Formats the notice posted in a thread when a connect chat is refused or skipped.
+fn refused_notice_text(words : host_upkeep::Words, cloud : base_codec::Json, here : String, passed : Bool, error : String) -> String {
+  if passed {
+    words.tr("station.telegram.passed", [("error", error)])
+  } else if error != "" {
+    refused_error_notice(words, error)
+  } else {
+    "⚠️ " + words.tr("station.connect.stationAway", [("station", local_device_station_name(cloud, here))])
+  }
+}
+
 fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let (here, _) = sched_here(self.data)
   let cloud = disk_json(w, self.data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let words = host_upkeep::config_lang(w, self.data)
-  let notice = if self.passed {
-    words.tr("station.telegram.passed", [("error", self.error)])
-  } else if self.error != "" {
-    "⚠️ " + words.tr("station.slack.sessionFailed", [("error", self.error)])
-  } else {
-    "⚠️ " + words.tr("station.connect.stationAway", [("station", local_device_station_name(cloud, here))])
-  }
+  let notice = refused_notice_text(words, cloud, here, self.passed, self.error)
   match self.hub {
     Some(hub) => {
       let ask = fn(kind : String, request : base_codec::Json) -> Result[base_codec::Json, String] { hub.plane.connector_ask(hub.stop, self.ws, kind, request) }
@@ -233,7 +317,8 @@ fn ConnectRefusedJob::told_done(self : ConnectRefusedJob, told : Result[Unit, Ro
 fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json, String], connect : String, channel : String, thread_ts : String, notice : String, away~ : String = "") -> Result[base_codec::Json, String] {
   let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
   let args = base_codec::json_arr([thread, base_codec::json_str("\u{200b}" + notice), base_codec::json_arr([]), base_codec::json_null()])
-  let said = ask("connect.call", hub_surface_request(connect, "post", args))
+  let idem = hub_idempotency_key("post", "")
+  let said = hub_connect_call_idempotent_with(ask, host_runtime::CancelToken::new(), connect, "post", args, idem)
   if said is Err(_) && away != "" { away_told_clear(away) }
   said
 }
@@ -245,7 +330,8 @@ fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json,
 fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], ws : String, request : base_codec::Json, error : String) -> Option[ConnectRefusedJob] {
   let wire = field(request, "connect")
   let event = prop(request, "event")
-  if !error.starts_with(CONNECT_REFUSED) || field(event, "type") != "message" || !wire.ends_with("@hub") || wire.length() <= 4 { return None }
+  let acp = error.contains(ACP_REFUSED)
+  if (!error.starts_with(CONNECT_REFUSED) && !acp) || field(event, "type") != "message" || !wire.ends_with("@hub") || wire.length() <= 4 { return None }
   let message = prop(event, "message")
   let channel = field(message, "channel")
   let thread_ts = optional(field(message, "threadTs")).unwrap_or(field(message, "ts"))
@@ -255,7 +341,7 @@ fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], hom
   if !away_told_should_post(away, prop(message, "addressed") is Bool(true)) { return None }
   Some(ConnectRefusedJob::{
     data: owner.data, home_ws: home.unwrap_or(""), ws, connect_id: hub.connect, kind: field(prop(request, "described"), "kind"),
-    channel, thread_ts, groups: None, hub: Some(hub), error: "", passed: false, ack: None, away: "",
+    channel, thread_ts, groups: None, hub: Some(hub), error: if acp { ACP_REFUSED } else { refused_reason_of(error) }, passed: false, ack: None, away: "",
   })
 }
 
@@ -291,7 +377,7 @@ fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_
   if !away_told_should_post(away, ev.is_mention) { return said(true) }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: ev.kind,
-    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { "" }, passed: false,
+    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { refused_reason_of(error) }, passed: false,
     ack, away,
   }
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
@@ -345,7 +431,10 @@ fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : ba
     }
     return connect_account(w,db,owner,ws,chosen,now_ms,bound=[chosen.profile])
   }
-  connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=bound_of(bind))
+  let home = failover_home_ws(w, owner.data)
+  let console_only = effective_console_only(owner.borrow.share, owner.data)
+  let eff_bound = filter_connect_bound_profiles_in(cfg, bound_of(bind), ws=ws, home=home, console_only=console_only)
+  connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=eff_bound)
 }
 
 fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (String, Option[String], String, String, Option[String]) -> Result[InboundRun, String] {
@@ -363,7 +452,7 @@ fn group_refused_told(owner : TurnOwner, home : Option[String], gl : GroupLocalI
   if !error.starts_with(CONNECT_REFUSED) || !away_told_should_post(away, gl.addressed) { return }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: gl.connect_id, kind: "group",
-    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: "", passed: false, ack: None, away,
+    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: refused_reason_of(error), passed: false, ack: None, away,
   }
   // (a job the pool could not take undoes its thread's mark, so the thread is told on its next message)
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }

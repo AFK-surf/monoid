@@ -27,13 +27,6 @@ fn cl_is_true(j : base_codec::Json, k : String) -> Bool {
   }
 }
 
-fn cl_is_false(j : base_codec::Json, k : String) -> Bool {
-  match cl_get(j, k) {
-    Some(base_codec::Json::Bool(false)) => true
-    _ => false
-  }
-}
-
 fn cl_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
   match cl_get(j, k) {
     Some(base_codec::Json::Arr(xs)) => xs
@@ -531,6 +524,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       let given = match cl_str(c, "toName") { Some(s) => s; None => "" }
       let to = move_target_name(id, given, named)
       let held = cl_is_true(c, "held")
+      let paused = !held && !offline && !checking && cl_is_true(c, "paused")
       let staged = match cl_str(c, "stage") { Some(st) => moving_stage_words(st, held, lang); None => None }
       let stopping = !offline && !checking && cl_is_true(c, "stopping")
       let detail = if offline {
@@ -539,6 +533,8 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         Some(i18n::tr(lang, "core-logic.looks.moving.checking"))
       } else if stopping {
         Some(i18n::tr(lang, "core-logic.looks.moving.stopping"))
+      } else if paused {
+        Some(i18n::tr(lang, "core-logic.looks.moving.paused"))
       } else {
         staged
       }
@@ -552,6 +548,11 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
         ("held", base_codec::json_bool(held)),
       ]
+      if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
+      if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") {
+        fs.push(("canPause", base_codec::json_bool(true)))
+      }
       match detail {
         Some(d) => fs.push(("detail", base_codec::json_str(d)))
         None => ()

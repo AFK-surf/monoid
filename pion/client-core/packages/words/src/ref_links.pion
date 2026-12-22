@@ -28,6 +28,103 @@ let g_rl_o_chat : regex::Regex = rl_re("^[Hh][Tt][Tt][Pp][Ss]?://(" + rl_part() 
 
 let g_rl_service : regex::Regex = rl_re("^(?:[Hh][Tt][Tt][Pp][Ss]?://[^/?#" + RL_S + "]+)?/o/(" + rl_part() + "+)/(" + rl_part() + "+)/" + rl_part() + "+/?\\?([^#]*)")
 
+let g_rl_station : regex::Regex = rl_re("^https?://" + rl_part() + "+/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)$")
+
+/// Only a trusted station root is a mention. Chats, screens and services have their own targets.
+pub fn station_of_ref(href : String, origin~ : String = "") -> Option[String] {
+  if href.index_of("/w/") < 0 { return None }
+  match rl_groups(g_rl_station, href, 2) {
+    Some(m) if is_same_or_cloud_origin(href, origin~) => rl_station(m[1], m[2])
+    _ => None
+  }
+}
+
+fn is_station_ref(href : String, origin~ : String) -> Bool {
+  station_of_ref(href, origin~).is_some()
+}
+
+/// Shared strict email validator used by `words` (`member_email_of_link`), `station_refs` (composer candidates),
+/// and mirrored verbatim in `readops_chats/notices.pion` (`mn_valid_email`).
+/// Rules: 5..=200 ASCII chars, exactly one `@`, non-empty local part, domain contains `.` with no leading/trailing `.`
+/// or `..`, and no whitespace, control chars, or `< > ( ) [ ] \ " ' ? # , ;`.
+pub fn is_valid_member_email(raw : String) -> Bool {
+  let m = raw.length()
+  if m < 5 || m > 200 {
+    return false
+  }
+  let mut at = -1
+  for i in 0..<m {
+    let c = raw.code_unit_at(i)
+    if c <= 32 || c >= 127 || c == 63 || c == 35 || c == 40 || c == 41 || c == 91 || c == 92 || c == 93 || c == 34 || c == 39 || c == 44 || c == 59 || c == 60 || c == 62 {
+      return false
+    }
+    if c == 64 {
+      if at >= 0 {
+        return false
+      }
+      at = i
+    }
+  }
+  if at <= 0 || at + 3 > m {
+    return false
+  }
+  let mut has_dot = false
+  let mut prev_dot = false
+  for i in (at + 1)..<m {
+    let c = raw.code_unit_at(i)
+    if c == 46 {
+      if i == at + 1 || i == m - 1 || prev_dot {
+        return false
+      }
+      has_dot = true
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  has_dot
+}
+
+/// Whether `href` is a bare `mailto:<email>` member link (no `?` query, `#` fragment, or whitespace).
+pub fn member_email_of_link(href : String) -> Option[String] {
+  let n = href.length()
+  if n < 12 || n > 207 {
+    return None
+  }
+  if rl_lower_ascii(href.slice(0, 7)) != "mailto:" {
+    return None
+  }
+  let raw = href.slice(7, n)
+  if !is_valid_member_email(raw) {
+    return None
+  }
+  Some(raw)
+}
+
+/// Whether `href` is a valid member `mailto:` link.
+pub fn is_member_link(href : String) -> Bool {
+  member_email_of_link(href).is_some()
+}
+
+/// A workspace member mention (`[@Name](mailto:email)`): returns the email when `title` starts with `@` (non-empty name)
+/// and `href` is a bare `mailto:<email>` link with no `?` query. Pure parse, no roster lookup.
+pub fn member_email_of_ref(title : String, href : String) -> Option[String] {
+  if title.length() <= 1 || title.code_unit_at(0) != 64 || title.contains("[") || title.contains("]") || title.contains("\n") {
+    return None
+  }
+  member_email_of_link(href)
+}
+
+/// Whether `[title](href)` is a workspace member mention.
+pub fn is_member_ref(title : String, href : String) -> Bool {
+  member_email_of_ref(title, href).is_some()
+}
+
+/// The `mailto:` link for a workspace member mention.
+pub fn member_ref_link(email : String) -> String {
+  "mailto:" + email
+}
+
 let g_rl_screen : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/screen/(" + rl_part() + "+)/?$")
 
 let g_rl_terminal : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/terminal/(" + rl_part() + "+)/?$")

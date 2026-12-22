@@ -23,9 +23,10 @@ import { MinuteReader } from "../src/usage/minute-reader.ts";
 import { initializePendingIndex } from "../src/vault/pending-index.ts";
 import { initializeReboxIndex } from "../src/vault/rebox-index.ts";
 import { initializeUseIndex, UseIndex } from "../src/vault/use-index.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the reader is not built here" : false;
+const skip = readerSkip(binary, "the reader is not built here");
 const IDLE_MS = 60_000;
 
 /// Timers of the test's: `fire(ms)` fires those of `ms` armed and not called off; how many it fired.

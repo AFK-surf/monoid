@@ -9,8 +9,8 @@ import "utf16"
 
 // Home's list of 200 chats of every shape a row takes (its second line's six kinds, a mark before its title or none,
 // a project, an opener, a station's mark, a connect, one to three agents, none to three people), on a phone of the
-// size the field's frames came from (351×805, Android, 120 Hz), dragged and flung down the whole list, flat and grouped
-// by project. A row taken for another (its list's pool, sidebar_node's home_row_shape) keeps what it holds where the
+// size the field's frames came from (351×805, Android, 120 Hz), dragged and flung down the whole list (the Arc
+// sidebar's, by folder). A row taken for another (its list's pool, sidebar_node's home_row_shape) keeps what it holds where the
 // two are drawn alike: what the scroll lets go of and makes again is held to a bar.
 
 ///|
@@ -47,7 +47,7 @@ fn mixed_row(i : Int, r : codec::Json, people_pool : Array[codec::Json]) -> code
   let mut o = json_with(json_with(r, "id", json_str(id)), "session", json_str(id))
   o = mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(o, "stateText"), "stateLead"), "stateRest"), "stateLeadText"), "decision"), "pinned"), "tone")
   o = mixed_del(mixed_del(mixed_del(mixed_del(o, "connect"), "originText"), "originKind"), "opener")
-  o = mixed_del(mixed_del(o, "project"), "stationIcon")
+  o = mixed_del(mixed_del(o, "pinFolder"), "stationIcon")
   o = json_with(o, "title", json_str("对话 \{i}：" + json_text(Some(r), "title")))
   o = json_with(o, "last", json_obj([("seq", json_num(10 + i)), ("by", json_obj([("mine", codec::Json::False)])), ("preview", json_str("第 \{i} 条的最新进展：构建跑完了，测试 2,431 个全部通过，等你看一下 PR。"))]))
   // (its second line: None / static / wait / watch / decision / "")
@@ -67,7 +67,7 @@ fn mixed_row(i : Int, r : codec::Json, people_pool : Array[codec::Json]) -> code
     _ => ()
   }
   if i % 5 != 0 {
-    o = json_with(o, "project", json_str(["monoid", "invar", "pion", "farview"][i % 4]))
+    o = json_with(o, "pinFolder", json_str(["monoid", "invar", "pion", "farview"][i % 4]))
   }
   if i % 7 == 3 {
     o = json_with(o, "opener", json_obj([("station", json_str(json_text(Some(r), "station"))), ("session", json_str("h-p\{i}")), ("title", json_str("父对话 \{i}")), ("text", json_str("由 父对话 \{i} 开启"))]))
@@ -137,29 +137,29 @@ fn mixed_data(n : Int) -> MixedData {
     Some(v) => v
     Option::None => json_obj([])
   }
-  let flat = json_with(json_with(json_with(json_with(whole, "days", codec::Json::Array(days)), "more", json_num(0)), "projects", codec::Json::True), "projectsWritable", codec::Json::True)
-  // grouped: one group a project (and 未归类), day breaks each 10 rows
+  let flat = json_with(json_with(json_with(whole, "days", codec::Json::Array(days)), "more", json_num(0)), "folders", codec::Json::True)
+  // Arc folders have no day breaks. Only the remaining timeline has them.
   let names = ["monoid", "invar", "pion", "farview", ""]
   let groups : Array[codec::Json] = []
   for p in names {
     let items : Array[codec::Json] = []
     for r in rows {
-      if json_text(Some(r), "project") == p {
+      if json_text(Some(r), "pinFolder") == p {
         items.push(r)
       }
     }
     let breaks : Array[codec::Json] = []
     let mut at = 0
     let mut d = 0
-    while at < items.length() {
+    while p == "" && at < items.length() {
       breaks.push(json_obj([("at", json_num(at)), ("label", json_str(if d == 0 { "今天" } else { "\{d} 天前" }))]))
       at = at + 10
       d = d + 1
     }
-    let key = if p == "" { "unclassified" } else { p }
-    let base = [("key", json_str(key)), ("kind", json_str(if p == "" { "unclassified" } else { "project" })), ("label", json_str(if p == "" { "未归类" } else { p })), ("chatCount", json_num(items.length())), ("runningCount", json_num(0)), ("alertCount", json_num(0)), ("askingCount", json_num(0)), ("unreadCount", json_num(0)), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]
+    let key = if p == "" { "unclassified" } else { "folder:" + p }
+    let base = [("key", json_str(key)), ("kind", json_str(if p == "" { "unclassified" } else { "folder" })), ("label", json_str(if p == "" { "未归类" } else { p })), ("chatCount", json_num(items.length())), ("runningCount", json_num(0)), ("alertCount", json_num(0)), ("askingCount", json_num(0)), ("unreadCount", json_num(0)), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]
     if p != "" {
-      base.push(("project", json_str(p)))
+      base.push(("folder", json_str(p)))
     }
     groups.push(json_obj(base))
   }
@@ -168,32 +168,25 @@ fn mixed_data(n : Int) -> MixedData {
 }
 
 ///|
-fn mixed_source(base : sfbase::Source, data : MixedData, grouped : Bool) -> sfbase::Source {
+fn mixed_source(base : sfbase::Source, data : MixedData) -> sfbase::Source {
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     if name == "chats" && json_text(Some(codec::Json::Object(params)), "scope") == "ws1" {
       let v = if params.get("groupBy") is Some(_) { data.grouped } else { data.flat }
       return sfbase::Topic::{ value: Some(v), error: Option::None, version: t.version }
     }
-    if name == "prefs" && grouped {
-      let v = match t.value {
-        Some(p) => json_with(p, "listGroups", json_obj([("ws1", json_str("project"))]))
-        Option::None => json_obj([("listGroups", json_obj([("ws1", json_str("project"))]))])
-      }
-      return sfbase::Topic::{ ..t, value: Some(v) }
-    }
     t
   } }
 }
 
 ///|
-/// Home on the phone with the 200 rows, flat or `grouped`, dragged down and flung six times (20 frames of a finger at
-/// 28 a frame, 50 of the fling, at 120 Hz): the nodes made and let go over it, and the rows' titles shown at its end.
-fn mixed_scroll(grouped : Bool) -> (Int, Int, Int) {
+/// Home on the phone with the 200 rows (the Arc sidebar's list), dragged down and flung six times (20 frames of a
+/// finger at 28 a frame, 50 of the fling, at 120 Hz): the nodes made and let go over it, and the rows' titles shown at its end.
+fn mixed_scroll() -> (Int, Int, Int) {
   sfapp::new_run()
   let data = mixed_data(200)
   let changing = sfrealsize::RealSizeChanging::new()
-  let base = mixed_source(changing.source(sffixture::fixture("home")), data, grouped)
+  let base = mixed_source(changing.source(sffixture::fixture("home")), data)
   let src = sfbase::Source::{ ..sffixture::round_trip_again(base, 20.0), reads_ahead: fn() { true } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=351.0, h=805.0, platform=2, corners_held=false, loc="src/sfapp_realsize/home_mixed_scroll_test.pion:1:1-1:1@stillfail")
   t.frames_unjudged(true)
@@ -243,22 +236,17 @@ fn mixed_scroll(grouped : Bool) -> (Int, Int, Int) {
 }
 
 ///|
-test "home's mixed rows scrolled down the whole list, flat and grouped: rows taken for others keep their second line and faces" {
-  let flat = mixed_scroll(false)
-  let grouped = mixed_scroll(true)
-  let said = "flat made \{flat.0} let go \{flat.1}; grouped made \{grouped.0} let go \{grouped.1}"
-  // (both went down to the list's last row)
-  if !(flat.2 >= 195 && grouped.2 >= 150) {
-    panic("not scrolled down the list (\{flat.2}, \{grouped.2}): " + said)
+test "home's mixed rows scrolled down the whole list (the Arc sidebar's): rows taken for others keep their second line and faces" {
+  let arc = mixed_scroll()
+  let said = "made \{arc.0} let go \{arc.1}"
+  // (down to the list's last row)
+  if !(arc.2 >= 150) {
+    panic("not scrolled down the list (\{arc.2}): " + said)
   }
   // (a row taken for another of its pool (its second line's kind, its faces shown or not) makes again only what the two
-  // draw apart: 2119 and 1308 flat, 2787 and 1017 grouped, a twentieth over that the bar; pooled by its title's mark,
-  // its station's and where it came from instead, its faces and second line were made again: 3098 made and 2260 let go
-  // flat, 3054 and 1951 grouped)
-  if !(flat.0 <= 2225 && flat.1 <= 1375) {
-    panic("Home's flat list scrolled made and let go more than its bar: " + said)
-  }
-  if !(grouped.0 <= 2900 && grouped.1 <= 1070) {
-    panic("Home's grouped list scrolled made and let go more than its bar: " + said)
+  // draw apart: 2787 and 1017, a twentieth over that the bar; pooled by its title's mark, its station's and where it
+  // came from instead, its faces and second line were made again: 3054 made and 1951 let go)
+  if !(arc.0 <= 2900 && arc.1 <= 1070) {
+    panic("Home's list scrolled made and let go more than its bar: " + said)
   }
 }

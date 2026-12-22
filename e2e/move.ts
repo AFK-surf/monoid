@@ -27,7 +27,7 @@
 //   6b a chat whose key is live on both: shown as one that cannot move, a move refused, B untouched;
 //   7 one station asking another each second while the other is handed to a new process, stopped and started, and
 //     handed to one that dies at start: each ask answered or refused within 2 s, answered again within 5 s of it ready;
-//     7h: asked as each of 10 handovers begins (its launcher's "handing over from Node"): every such ask answered;
+//     7h: asked as each of 10 handovers begins (its launcher's "handing over from"): every such ask answered;
 //   8 a device away while a chat moves A→B, A down as it comes back, with no place in B's stream B can go on from (8:
 //     never told by B; 8r: told, its place taken out as B's log moving past it would): it lists the chat once, on B,
 //     which only B's list read can tell it (its session's `from`).
@@ -406,7 +406,7 @@ async function handOver(n: Name): Promise<{ from: number; log: string }> {
   }
   process.kill(pid, "SIGUSR2");
   log(`  SIGUSR2 to ${n}'s launcher ${pid}; waiting for it to begin a handover`);
-  await whenChanged([RUN], () => /handover: Node [0-9]+ started beside|not handed over; going on as before/.test(since(file, from)), 10_000,
+  await whenChanged([RUN], () => /handover: (?:Node|Pion) [0-9]+ started beside|not handed over; going on as before/.test(since(file, from)), 10_000,
     () => `${n}'s launcher said nothing of a handover in 10 s: ${since(file, from).split("\n").slice(-5).join(" | ")}`, 200);
   return { from, log: file };
 }
@@ -414,7 +414,7 @@ async function handOver(n: Name): Promise<{ from: number; log: string }> {
 /// words: the station's "a chat was not handed over" in the same log is a chat's, drill 19 took it for the launcher's).
 function handoverEnd(h: { from: number; log: string }, ms = 120_000): Promise<string> {
   log("  waiting for the handover's end in the launcher's log");
-  return whenChanged([RUN], () => /Node [0-9]+ has taken over|not handed over; going on as before[^\n]*|Node [0-9]+ did not take over[^\n]*/.exec(since(h.log, h.from))?.[0], ms,
+  return whenChanged([RUN], () => /(?:Node|Pion) [0-9]+ has taken over|not handed over; going on as before[^\n]*|(?:Node|Pion) [0-9]+ did not take over[^\n]*/.exec(since(h.log, h.from))?.[0], ms,
     () => `no end of the handover said: ${since(h.log, h.from).split("\n").slice(-6).join(" | ")}`, 200);
 }
 
@@ -2858,7 +2858,7 @@ try {
     };
 
     // 7h: A handed over n times in a row (E2E_MOVE_HANDOVERS, 10 where unset) while B asks it, each ask placed against A's
-    // handover windows in its launcher's log, from "handing over from Node" to "has taken over". B asks as the launcher
+    // handover windows in its launcher's log, from "handing over from" to "has taken over". B asks as the launcher
     // says it is handing over (that line watched as a file), two asks a handover, each the one before's end: an ask in
     // the window every time. E2E_MOVE_HANDOVER_ASK=each: B asks each second instead, each handover at its own phase of
     // that second (a measure: about one window in ten had an ask). With E2E_MOVE_HANDOVERS set, 7h alone runs.
@@ -2874,7 +2874,7 @@ try {
         const file = `${RUN}/${SHELL_NAME.A}.log`;
         for (let i = 1; i <= n7h; i++) {
           const from = statSync(file).size;
-          const line = () => /^(\S+)[^\n]*handing over from Node [0-9]+ to Node/m.exec(since(file, from));
+          const line = () => /^(\S+)[^\n]*handing over from (?:Node|Pion) [0-9]+ to (?:Node|Pion)/m.exec(since(file, from));
           let seen = () => {};
           const handing = new Promise<void>((resolve) => { seen = () => { if (line() !== null) resolve(); }; });
           // (its file's events, and its size looked at every 2 ms besides: told by the file's events alone, 11 of 20
@@ -2934,8 +2934,8 @@ try {
       for (const l of lines) {
         const t = at(l);
         if (!Number.isFinite(t) || t < t0) continue;
-        if (/handing over from Node [0-9]+ to Node [0-9]+/.test(l)) open = t;
-        else if (/Node [0-9]+ has taken over/.test(l) && open !== null) { windows.push({ from: open, to: t }); open = null; }
+        if (/handing over from (?:Node|Pion) [0-9]+ to (?:Node|Pion) [0-9]+/.test(l)) open = t;
+        else if (/(?:Node|Pion) [0-9]+ has taken over/.test(l) && open !== null) { windows.push({ from: open, to: t }); open = null; }
       }
       const inWindow = (x: Ask) => windows.find((w) => x.at <= w.to && x.at + x.ms >= w.from);
       const landed = asks.filter((x) => inWindow(x) !== undefined);
@@ -3182,9 +3182,9 @@ try {
     for (const l of lines) {
       const t = Date.parse(l.slice(0, 24));
       if (!Number.isFinite(t) || t < t0) continue;
-      if (/handover: Node [0-9]+ started beside/.test(l)) (started = t), (handing = null);
-      else if (/handing over from Node [0-9]+ to Node/.test(l)) handing = t;
-      else if (/Node [0-9]+ has taken over/.test(l) && started !== null) {
+      if (/handover: (?:Node|Pion) [0-9]+ started beside/.test(l)) (started = t), (handing = null);
+      else if (/handing over from (?:Node|Pion) [0-9]+ to (?:Node|Pion)/.test(l)) handing = t;
+      else if (/(?:Node|Pion) [0-9]+ has taken over/.test(l) && started !== null) {
         out.push({ started, handing, taken: t });
         started = null;
       }

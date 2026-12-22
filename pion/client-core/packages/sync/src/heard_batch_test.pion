@@ -15,7 +15,7 @@ import "wire"
 
 let HB_STATIONS : Int = 30
 let HB_WAVES : Int = 10
-let HB_PREF_PUT : String = "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES"
+let HB_PREF_PUT : String = "INSERT INTO workspace_pref (workspace, key, json) VALUES"
 
 fn hb_must(ok : Bool, why : String) -> Unit {
   if !ok { panic("heard batch: " + why) }

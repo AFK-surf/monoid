@@ -213,6 +213,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   // Programs and runtimes: replaced as they are updated.
   { name: "app", class: "authoritative", what: "the station's release" },
   { name: "app.before-replace", class: "bounded-ephemeral", what: "official release backup kept before local replacement (stillfail replace)", reclaim: "removed on official update or stillfail replace --revert" },
+  { name: "bundled", class: "authoritative", what: "the station's release the desktop app carries, unpacked, where the app runs the station itself (the ones before it removed as it unpacks)" },
   { name: "node", class: "authoritative", what: "the station's Node (its half-done downloads, .part-*, held by Upkeep)", maxAgeMs: NODE_PART_MS, reclaim: "Upkeep staleNodeParts" },
   { name: "bin", class: "authoritative", what: "commands installed for the station" },
   { name: "ca", class: "authoritative", what: "certificates the station trusts" },
@@ -241,6 +242,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "share", class: "authoritative", what: "the memory's versions shared between stations" },
   { name: "xshare", class: "authoritative", what: "chats shared with other workspaces" },
   { name: "mesh", class: "authoritative", what: "the station's key and what the cloud said" },
+  { name: "garden", class: "bounded-ephemeral", what: "per-workspace Monoid Garden gitconfig include files (garden/index.ts)", maxBytes: MiB, reclaim: "GardenSync reconciles on cloud state changes" },
   { name: "rescue", class: "authoritative", what: "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)" },
   { name: "vault", class: "authoritative", what: "the vault's state" },
   { name: "logins", class: "authoritative", what: "logins in progress and kept" },
@@ -254,11 +256,13 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "resources", class: "bounded-ephemeral", what: "resource samples", maxBytes: 64 * MiB },
   { name: "Trash", class: "authoritative", what: "files the drive put in the trash" },
   // Process state and logs.
-  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>" },
+  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion" },
   { name: "jobs", class: "bounded-ephemeral", what: "jobs' logs and exit files", maxAgeMs: 14 * DAY, reclaim: "jobs/jobs.ts capLog, collect" },
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
   { name: "transcript-marks", class: "bounded-ephemeral", what: "where transcripts' entries are (read/transcripts.ts)", reclaim: "Upkeep orphanMarks" },
+  { name: "mcp-asks.json", class: "bounded-ephemeral", what: "pending and recent managed MCP server confirmation cards (tools/managed-mcp-tool.ts)", maxBytes: MiB, reclaim: "tools/managed-mcp-tool.ts ManagedMcpAsks" },
+  { name: "mcp-asks.json.corrupt", class: "bounded-ephemeral", what: "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (tools/managed-mcp-tool.ts)", reclaim: "replaced when a subsequent corrupt or oversized mcp-asks.json is set aside" },
   { name: ".retiring", class: "bounded-ephemeral", what: "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim: "sessions/lifecycle.ts runBatchFsCleanup, ops/storage.ts cleanRetiring" },
 ];
 

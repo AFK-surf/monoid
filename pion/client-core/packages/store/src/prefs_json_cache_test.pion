@@ -233,3 +233,12 @@ test "prefs json cache: a 150 KB prefs read 200 times parses once" {
     cold_us.to_string() + " us, kept " + hot_us.to_string() + " us",
   )
 }
+
+test "prefs: the frost an older app set is read as its glass (100 solid, above 0 frosted) and let go of" {
+  for c in [("{\"glassFrost\":\"100\"}", "{\"glass\":\"solid\"}"), ("{\"glassFrost\":\"40\",\"haptics\":\"off\"}", "{\"glass\":\"frosted\",\"haptics\":\"off\"}"), ("{\"glassFrost\":\"0\"}", "{}"), ("{\"glass\":\"solid\",\"glassFrost\":\"40\"}", "{\"glass\":\"solid\"}")] {
+    let m = RowCacheMockDb::new()
+    let db = rc_open(m)
+    m.account_docs.set("prefs", c.0)
+    pj_must(pj_text(get_device_prefs(db)) == c.1, c.0 + " read as " + pj_text(get_device_prefs(db)))
+  }
+}

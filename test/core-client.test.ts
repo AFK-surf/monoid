@@ -511,7 +511,9 @@ test("connectCore cannot wake or retry a dedicated worker before the page is bac
     onerror: ((e: { message: string }) => void) | null = null;
     constructor() { workers.push(this); }
     terminate() { this.closed = true; }
-    postMessage(message: TabWorker["sent"][number]) { this.sent.push(message); }
+    postMessage(message: TabWorker["sent"][number] | { withBytes: TabWorker["sent"][number]; sentAt?: number }) {
+      this.sent.push("withBytes" in message ? message.withBytes : message);
+    }
   }
   for (const [name, value] of Object.entries({ Worker: TabWorker, document: doc, addEventListener: page.addEventListener.bind(page) })) {
     const old = Object.getOwnPropertyDescriptor(globalThis, name);

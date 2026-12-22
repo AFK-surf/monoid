@@ -42,6 +42,7 @@ export function s3RetryFingerprint(t: NormalizedS3Target): string {
     t.secretAccessKey,
     t.encryptionKey,
     t.includeTranscripts ? "1" : "0",
+    ...(t.includeAttachments === false ? ["no-attachments"] : []),
   ];
   let text = "";
   for (const p of parts) text += `${Buffer.byteLength(p, "utf8")}:${p}\n`;

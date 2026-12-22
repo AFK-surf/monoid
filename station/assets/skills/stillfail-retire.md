@@ -46,5 +46,5 @@ station's accounts are there too, or two minutes after the chats were taken sayi
 - logins the chats use (`gh auth status` and the like) and the accounts the retired station could not move
   (`status` lists them: sign them in there with the login tool).
 
-At `done`, taking the retired station out of the workspace is the person's own step in the app (its station page).
-Tell them; do not try to do it.
+At `done`, removing the retired station from the workspace is done in the app (its station page); there is no station
+tool for it, so let the person know.

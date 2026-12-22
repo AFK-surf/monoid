@@ -142,10 +142,10 @@ extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 extern "C" fn host_serial_open(path : Ptr) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
-  let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
   let _ = mkdir(dir.as_cstr(), 493)
   let db_path = dir + "/stillfail.db"
-  let db = match sql_db::Db::create(db_path) {
+  let db = match sql_db::Db::create_isolated(db_path) {
     Ok(d) => d
     Err(e) => { debug_assert(false, "create db failed: " + e.message); return }
   }
@@ -575,6 +575,7 @@ fn handle_member_duplex_open(
     host_mesh::MemberDuplexKind::Screen => serve_member_screen(w,data,app+"/station",connects,open)
     host_mesh::MemberDuplexKind::PreviewSocket => serve_member_preview_socket(w, data, open)
     host_mesh::MemberDuplexKind::PeerHttp => serve_member_peer_http(w, data, open)
+    host_mesh::MemberDuplexKind::PeerRigForward => serve_member_peer_rig_forward(w, data, devices, move open)
     host_mesh::MemberDuplexKind::PeerRig => {
       handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane),data_dir=data,assets_dir=app+"/station")
     }

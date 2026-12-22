@@ -444,3 +444,35 @@ test "stt host: the app's WAV of a recording, in 16 KiB pieces, reaches the batc
   (net.answers[0])(Ok((200, [], "{\"text\":\"hello there\"}")))
   sth_must(said.heard == ["0F:hello there"] && said.ends == ["commit"], "heard and ended")
 }
+
+test "stt host: ws_send secretRef substitutes JSON-escaped secret without prefix and withholds escaped echo" {
+  let tricky = "sk-device\"quote\\slash\t99"
+  let escaped = "sk-device\\\"quote\\\\slash\\t99"
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let bytes = sth_wasm(stt_stream_wasm_b64)
+  let m = sth_manifest(stt_stream_manifest)
+  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), stt_stream_manifest, proto::full_grants(m), bytes, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  let h = match SttHost::open("stt-local-sec", eff, bytes, net.net(), proto::NetOpts::local([]), fn(_k, _h) { Some(tricky) }, sth_events(said), fn() { 1_790_000_000_000L }) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  sth_must(net.opens.length() == 1, "socket dialled")
+  (net.opens[0])(Ok(1L))
+  // Valid text ws_send with secretRef: JSON-escaped without Bearer prefix.
+  h.perform(proto::OP_STT_AUDIO, proto::Effect::WsSend(10L, 1L, "{\"auth\":\"{{MONOID_SECRET}}\"}", false, "api_key"))
+  sth_must(net.sent.length() >= 1, "frame sent")
+  let (_, last_payload, last_bin) = net.sent[net.sent.length() - 1]
+  sth_must(!last_bin && last_payload == "{\"auth\":\"" + escaped + "\"}", "substituted without prefix: " + last_payload)
+  // Binary ws_send with secretRef is refused and sends nothing.
+  let sent_before = net.sent.length()
+  h.perform(proto::OP_STT_AUDIO, proto::Effect::WsSend(11L, 1L, "AAEC", true, "api_key"))
+  sth_must(net.sent.length() == sent_before, "binary ws_send with secretRef refused")
+  // Inbound frame echoing the JSON-escaped secret is withheld.
+  h.ws_frame(1L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"" + escaped + "\"}", false)
+  sth_must(said.heard.length() == 0, "escaped echo withheld")
+}

@@ -33,12 +33,12 @@ struct OrganizeChat {
   thread : Int64
   title : String
   snippet : String
-  tags : Array[String]
+  tags : ImmArray[String]
 }
 
 struct OrganizeInput {
-  folders : Array[OrganizeFolder]
-  chats : Array[OrganizeChat]
+  folders : ImmArray[OrganizeFolder]
+  chats : ImmArray[OrganizeChat]
 }
 
 struct OrganizeMove {
@@ -68,7 +68,7 @@ fn organize_model_input(input : OrganizeInput) -> String {
   for c in input.chats {
     let fs : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(c.station)), ("thread", sql_db::int64_to_json(c.thread)), ("title", base_codec::json_str(organize_cut(c.title, ORGANIZE_TITLE_MOST)))]
     if c.snippet != "" { fs.push(("snippet", base_codec::json_str(organize_cut(c.snippet, ORGANIZE_SNIPPET_MOST)))) }
-    if c.tags.length() > 0 { fs.push(("tags", strs(c.tags))) }
+    if c.tags.length() > 0 { fs.push(("tags", strs(c.tags.to_array()))) }
     chats.push(base_codec::json_obj(fs))
   }
   base_codec::json_stringify(base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))]))
@@ -151,7 +151,7 @@ fn organize_plan_json(plan : OrganizePlan) -> String {
 }
 
 // The body of `POST /projects/organize-plan` checked (`organizeInputOf`): Err says why it is refused.
-fn organize_input_of(body : base_codec::Json) -> Result[OrganizeInput, String] {
+fn organize_input_of(body : base_codec::Json, personal : Bool = false) -> Result[OrganizeInput, String] {
   let raw_folders = match base_codec::json_get(body, "folders") { None | Some(Null) => []; Some(Arr(xs)) => xs; Some(_) => return Err("folders must be an array") }
   let raw_chats = match base_codec::json_get(body, "chats") { Some(Arr(xs)) => xs; _ => return Err("chats must be an array") }
   if raw_folders.length() > ORGANIZE_FOLDERS_MOST { return Err("at most " + ORGANIZE_FOLDERS_MOST.to_string() + " folders are allowed") }
@@ -159,7 +159,7 @@ fn organize_input_of(body : base_codec::Json) -> Result[OrganizeInput, String] {
   let folders : Array[OrganizeFolder] = []
   for f in raw_folders {
     let name = match f { Obj(_) => match prop(f, "name") { Str(s) => s; _ => return Err("each folder needs a name") }; _ => return Err("each folder needs a name") }
-    let note = match base_codec::json_get(f, "note") { None | Some(Null) => ""; Some(Str(s)) => s; Some(_) => return Err("a folder's note must be a string") }
+    let note = if personal { "" } else { match base_codec::json_get(f, "note") { None | Some(Null) => ""; Some(Str(s)) => s; Some(_) => return Err("a folder's note must be a string") } }
     folders.push(OrganizeFolder::{ name, note })
   }
   let chats : Array[OrganizeChat] = []
@@ -176,7 +176,7 @@ fn organize_input_of(body : base_codec::Json) -> Result[OrganizeInput, String] {
       Some(Arr(ts)) => { for t in ts { match t { Str(s) => tags.push(s); _ => return Err("a chat's tags must be strings") } } }
       Some(_) => return Err("a chat's tags must be strings")
     }
-    chats.push(OrganizeChat::{ station, thread, title, snippet, tags })
+    chats.push(OrganizeChat::{ station, thread, title, snippet, tags: tags.to_imm() })
   }
-  Ok(OrganizeInput::{ folders, chats })
+  Ok(OrganizeInput::{ folders: folders.to_imm(), chats: chats.to_imm() })
 }

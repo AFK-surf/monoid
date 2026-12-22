@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_connects"
 import "sql_db"
@@ -13,7 +14,7 @@ fn tgp_station(tag : String, boom : String) -> (sql_db::Db, TurnOwner, ActorCloc
   let (db, base) = tgi_station("passed-" + tag, tgi_connect(connect, "claude"), CAS_WEST_FIRST)
   sched_must(db.exec("CREATE TRIGGER tgi_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, '" + boom + "'); END") is Ok(_), "a store that fails")
   let clock = ActorClock::new(TGP_T0, 1000L)
-  let owner = TurnOwner::{ ..base, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None }) }
+  let owner = TurnOwner::{ ..base, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
   let pool = WaitPool::new(1, 8)
   owner.cmft.pool = Some(pool)
   (db, owner, clock, pool, connect)
@@ -38,7 +39,8 @@ fn tgp_with_ack(ev : host_connects::ConnectInboundEvent) -> host_connects::Conne
   host_connects::ConnectInboundEvent::{ ..ev, ack: Some(Channel::new(1)) }
 }
 
-test "a message failing for no reason of the station is passed once it failed 5 times and 10 minutes ago, told once in its thread" {
+test "a message failing for no reason of the station is passed once it failed 5 times and 10 minutes ago, told once in its thread" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("poison", "constraint boom")
   // (before it is due: held, and nothing is said to the thread on any delivery)
   for _ in 0..<5 { sched_must(!tgp_deliver_ts(db, owner, connect, "tg_555", "555"), "held: its update comes again") }
@@ -62,7 +64,8 @@ test "a message failing for no reason of the station is passed once it failed 5 
   db.close()
 }
 
-test "a notice that cannot go does not hold the passed message: acked true with no pool and with a full one" {
+test "a notice that cannot go does not hold the passed message: acked true with no pool and with a full one" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("nopool", "constraint boom")
   for _ in 0..<5 { let _ = tgp_deliver(db, owner, connect, "tg_555") }
   clock.advance(station_connects::TG_PASS_AFTER_MS)
@@ -76,7 +79,8 @@ test "a notice that cannot go does not hold the passed message: acked true with 
   db.close()
 }
 
-test "the station's own failures never pass a message, however long they last" {
+test "the station's own failures never pass a message, however long they last" (w : World) {
+  station_sys::set_world(w)
   for boom in ["disk I/O error", "database is locked", "database or disk is full", "SQLITE_BUSY: busy", "SQLITE_READONLY: attempt to write a readonly database"] {
     let (db, owner, clock, pool, connect) = tgp_station("sys" + boom.length().to_string(), boom)
     let before = tg_failing_count()
@@ -89,7 +93,8 @@ test "the station's own failures never pass a message, however long they last" {
   }
 }
 
-test "a message taken clears its count, so earlier failures do not add to a later one" {
+test "a message taken clears its count, so earlier failures do not add to a later one" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("clear", "constraint boom")
   for _ in 0..<4 { let _ = tgp_deliver(db, owner, connect, "tg_555") }
   sched_must(db.exec("DROP TRIGGER tgi_boom") is Ok(_), "the store recovers")
@@ -103,7 +108,8 @@ test "a message taken clears its count, so earlier failures do not add to a late
   db.close()
 }
 
-test "a message is not passed while the store cannot be written; once it can, it is" {
+test "a message is not passed while the store cannot be written; once it can, it is" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("probe", "constraint boom")
   let ev = tgi_event(connect, "claude", "tg_555", Channel::new(1))
   for _ in 0..<5 { sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), tgp_with_ack(ev), "constraint boom", clock.now_wall()), "held") }
@@ -122,7 +128,8 @@ test "a message is not passed while the store cannot be written; once it can, it
   db.close()
 }
 
-test "at most 5 messages of a connect are passed an hour" {
+test "at most 5 messages of a connect are passed an hour" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("rate", "constraint boom")
   for i in 0..<6 {
     let thread = "tg_6" + i.to_string()
@@ -138,7 +145,8 @@ test "at most 5 messages of a connect are passed an hour" {
   db.close()
 }
 
-test "a message refused for good, a stop, or another kind's is never counted" {
+test "a message refused for good, a stop, or another kind's is never counted" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, _pool, connect) = tgp_station("guards", "constraint boom")
   let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
   let before = tg_failing_count()
@@ -152,7 +160,8 @@ test "a message refused for good, a stop, or another kind's is never counted" {
   db.close()
 }
 
-test "the failure counts are bounded" {
+test "the failure counts are bounded" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, _pool, connect) = tgp_station("bound", "constraint boom")
   let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
   for i in 0..<TG_FAILING_MAX + 10 {
@@ -162,7 +171,8 @@ test "the failure counts are bounded" {
   db.close()
 }
 
-test "a stop, a refusal of the station's routing and the station's other own failures never count or pass" {
+test "a stop, a refusal of the station's routing and the station's other own failures never count or pass" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("own", "constraint boom")
   let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
   let before = tg_failing_count()
@@ -189,7 +199,8 @@ test "a stop, a refusal of the station's routing and the station's other own fai
   db2.close()
 }
 
-test "an edit forwarded as slack-edit on its telegram surface is counted, passed and cleared as a Telegram update" {
+test "an edit forwarded as slack-edit on its telegram surface is counted, passed and cleared as a Telegram update" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("edit", "constraint boom")
   let base = tgi_event(connect, "claude", "tg_555", Channel::new(1))
   let edit = host_connects::ConnectInboundEvent::{ ..base, kind: "slack-edit", message_ts: "560" }
@@ -207,7 +218,8 @@ test "an edit forwarded as slack-edit on its telegram surface is counted, passed
   db.close()
 }
 
-test "the write probe fails on a full store and on a read only one, and never waits" {
+test "the write probe fails on a full store and on a read only one, and never waits" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, pool, connect) = tgp_station("full", "constraint boom")
   sched_must(tg_write_probe(db), "a store that can be written")
   // (the probe's own pages freed went to the free list: given back, so none is left to take)
@@ -229,7 +241,8 @@ test "the write probe fails on a full store and on a read only one, and never wa
   db.close()
 }
 
-test "the hour's share is looked at before the write probe, and a probe that fails counts nothing" {
+test "the hour's share is looked at before the write probe, and a probe that fails counts nothing" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, _pool, connect) = tgp_station("order", "constraint boom")
   sched_must(tg_pass_rate_room(connect, clock.now_wall()), "room")
   let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
@@ -241,7 +254,8 @@ test "the hour's share is looked at before the write probe, and a probe that fai
   db.close()
 }
 
-test "a button's press passed is marked for its reader, which leaves its card unanswered" {
+test "a button's press passed is marked for its reader, which leaves its card unanswered" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, clock, _pool, connect) = tgp_station("cb", "constraint boom")
   let base = tgi_event(connect, "claude", "tg_555", Channel::new(1))
   let cb = host_connects::ConnectInboundEvent::{ ..base, message_ts: "cb-77" }

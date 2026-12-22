@@ -36,6 +36,8 @@ const PUBLISHED_CHAT_COLUMNS = [
     "(CASE json_type(j, '$.agents') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json_extract(ja.value, '$.key')) END FROM json_each(j, '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
   ],
   ["creator", "(json_extract(j, '$.creator'))"],
+  ["created_at", "(CASE WHEN json_type(j, '$.createdAt') IN ('integer', 'real') THEN json_extract(j, '$.createdAt') END)"],
+  ["pin_folder", "(CASE json_type(j, '$.pinFolder') WHEN 'text' THEN json_extract(j, '$.pinFolder') END)"],
 ];
 
 const norm = (s) => s.replace(/\s+/g, " ").trim();

@@ -1,3 +1,4 @@
+import "station_sys"
 // An ask's meter (ask_meter.pion): a write counted only once the stream took it, what came back as it came, the path
 // asked of the connection its stream opened on.
 
@@ -19,7 +20,8 @@ fn meter_done(p : Plane, id : Int64, json : String, error : String, now : Int64,
   debug_assert(p.dispatch_endpoint_done(host_shim::ShellDone::{ id: id, error: error, json: json, bytes: None }, now, secs) || p.peer_completed(host_shim::ShellDone::{ id: id, error: error, json: json, bytes: None }, now, secs), "completed " + id.to_string())
 }
 
-test "an ask's meter counts what its stream took, not what failed, and the path its connection said" {
+test "an ask's meter counts what its stream took, not what failed, and the path its connection said" (w : World) {
+  station_sys::set_world(w)
   let peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let root = spool_scratch("ask-meter")
   let p = stream_test_plane(root, peer, true)
@@ -34,9 +36,7 @@ test "an ask's meter counts what its stream took, not what failed, and the path 
   debug_assert(meter.sent() == 0L, "nothing sent as it connects")
   meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
   // (its path asked of connection 21 as the stream opened)
-  let ms = p.inbox.peer_rtts.meters.lock()
-  let probes = ms.keys()
-  p.inbox.peer_rtts.meters.unlock()
+  let probes = p.inbox.peer_rtts.meters.with_lock(fn(ms) { ms.keys() })
   debug_assert(probes.length() == 1, "one conn.paths for the meter")
   let write = meter_call_of(p, peer, Step::Write)
   debug_assert(meter.sent() == 0L, "the head not counted before the stream took it")
@@ -52,7 +52,8 @@ test "an ask's meter counts what its stream took, not what failed, and the path 
   debug_assert(meter.path() == "relay", "the path its connection said")
 }
 
-test "an ask refused before any stream counts nothing; what came back is counted as it came" {
+test "an ask refused before any stream counts nothing; what came back is counted as it came" (w : World) {
+  station_sys::set_world(w)
   // (no endpoint yet: refused, or held for one, before any stream)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("ask-meter-refused"), peer, true)
@@ -70,7 +71,8 @@ test "an ask refused before any stream counts nothing; what came back is counted
   debug_assert(selected_path_kind(match base_codec::json_parse("{\"value\":[{\"selected\":true,\"ip\":\"1.2.3.4:5\"}]}") { Ok(j) => j; Err(e) => panic(e) }) == "direct", "the shell's")
 }
 
-test "an ask that goes only on the local network writes nothing where its connection goes by a relay, and goes where it is direct on the local network" {
+test "an ask that goes only on the local network writes nothing where its connection goes by a relay, and goes where it is direct on the local network" (w : World) {
+  station_sys::set_world(w)
   let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let p = stream_test_plane(spool_scratch("ask-meter-lan"), peer, true)
   let secs = 1800000000L
@@ -117,7 +119,8 @@ test "an ask that goes only on the local network writes nothing where its connec
   debug_assert(direct.path() == "direct", "the path its connection said")
 }
 
-test "an ask waiting for its path to turn direct is held under an id of its own, and ended once when its deadline goes" {
+test "an ask waiting for its path to turn direct is held under an id of its own, and ended once when its deadline goes" (w : World) {
+  station_sys::set_world(w)
   let peer = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
   let p = stream_test_plane(spool_scratch("ask-meter-lan-wait"), peer, true)
   let secs = 1800000000L
@@ -140,7 +143,8 @@ test "an ask waiting for its path to turn direct is held under an id of its own,
   match q1.recv_timeout(0L) { Ok(Some(_)) => panic("ended twice"); _ => () }
 }
 
-test "an ask whose connection names no path chosen by its wait's end fails as a connection does, never as off the local network" {
+test "an ask whose connection names no path chosen by its wait's end fails as a connection does, never as off the local network" (w : World) {
+  station_sys::set_world(w)
   let peer = "abababababababababababababababababababababababababababababababab"
   let p = stream_test_plane(spool_scratch("ask-meter-lan-none"), peer, true)
   let secs = 1800000000L
@@ -165,7 +169,8 @@ test "an ask whose connection names no path chosen by its wait's end fails as a 
   }
 }
 
-test "an ask's meter for shutdown uses a ready connection and rejects expired, stopped and non-LAN continuations" {
+test "an ask's meter for shutdown uses a ready connection and rejects expired, stopped and non-LAN continuations" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("shutdown-meter")
   let p = h.plane
   let stop = AtomicInt::new(-1)
@@ -209,4 +214,12 @@ test "an ask's meter for shutdown uses a ready connection and rejects expired, s
   stop.store(1)
   meter_done(p,late,"{\"id\":34}","",1102L,PP_SECS)
   debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,7L) == 0L && force.sent() == 0L, "a forced stop releases a late open without sending")
+}
+
+test "limits apply to the opening path" {
+  let local = AskMeter::new(path_limit="lan")
+  let direct = AskMeter::new(path_limit="direct")
+  debug_assert(!local.allows("direct") && !local.allows("relay") && local.allows("lan"), "LAN only")
+  debug_assert(!direct.allows("unknown") && !direct.allows("relay") && direct.allows("direct") && direct.allows("lan"), "no relay")
+  debug_assert(AskMeter::new(path_limit="any").allows("relay"), "relay fallback")
 }

@@ -116,6 +116,7 @@ fn apv_ws() -> sfbase::Workspace {
 /// What a test of 待处理 leaves for those after it in its batch: nothing. Its window let go (no page of it still
 /// following the globals it reads, letting go what another test let go), the app's and 待处理's globals as at the start.
 fn apv_done() -> Unit {
+  sf::presenters_reset()
   ui::run_let_go()
   ui::host_let_go()
   sfbase::reset()
@@ -144,6 +145,8 @@ fn apv_open(s : ApvSource, w? : Double, h? : Double) -> ui::Tester {
       p.grow(.Is(1.0), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
       attention_page_node(p, s.src, apv_ws(), on_back=fn() { }, frame=fn() { sf::no_frame })
     }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    // (its filter panel's room)
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
   }, w=w, h=h, platform=2, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:1@stillfail")
   t.frame()
   t.tree_frames_from_now()
@@ -339,8 +342,9 @@ test "待处理 of 120 rows on a phone opens, scrolls and takes a change as a sc
   let both = apv_run_line(20, a) + " / " + apv_run_line(120, b)
   // (opened: the screen's rows alone, no menu over the window for any of them)
   if !(b.open.made <= a.open.made + 60 && b.open.bindings <= a.open.bindings + 60) { panic("opening grew with the rows: " + both) }
-  // (the bar's own: 筛选's menu, 免打扰's menu, the page's; none of a row's)
-  if !(b.held.1 == a.held.1 && b.held.1 <= 3) { panic("overlays at the root grew with the rows: " + both) }
+  // (the bar's own: 免打扰's menu, the page's; the presenters' four layers its window gives it (sf::presented_nodes,
+  // where 筛选's panel opens); none of a row's)
+  if !(b.held.1 == a.held.1 && b.held.1 <= 6) { panic("overlays at the root grew with the rows: " + both) }
   if !(b.held.2 <= a.held.2 + 60) { panic("bindings held grew with the rows: " + both) }
   if !(b.rows_open <= 16) { panic("rows held as it opens: " + both) }
   // (scrolled: a row's block taken again for the next, never a row's whole made each frame)
@@ -431,10 +435,15 @@ test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened
   wide.attention_tab.set("history")
   t.run_for(ui::move_most_ms)
   if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }
-  t.tap_text("记录里的一条")
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_obj([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
+  ]))]))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "记录里的一条") is Some(_) { panic("stale notice") }
+  t.tap_text("更新的一条")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Chat(r) => if r.session != "s-n1" { panic("a notice pressed opened " + r.session) }
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
     _ => panic("a notice pressed opened no chat")
   }
   sfbase::app.nav.pop()
@@ -574,25 +583,22 @@ fn apv_side(s : ApvSource) -> ui::Tester {
 }
 
 ///|
-test "待处理's rows to a pointer: hover's snooze and the right click's menu each put over the window as first opened, chosen and closed" {
+test "待处理's rows to a pointer: hover's snooze done at once with no menu, the right click's menu put over the window as first opened, chosen and closed" {
   let s = apv_source([])
   let t = apv_side(s)
   let roots = fn() { collections::opt_unwrap(ui::view_tree()).root().kids().length() }
   let before = roots()
   let one_h = sf::t("web-main.attention.snooze.1h")
-  // (the card's hover: its snooze presets from its clock)
+  // (the card's hover: its clock puts it off at once, an hour where no time was chosen before)
   let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "卡片一条"))
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if roots() != before { panic("hovered: a menu put over the window before one was opened") }
-  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.attention.snooze"))).rect
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=attention_snooze_words("1h"))).rect
   t.move_to(bx + bw / 2.0, by + bh / 2.0)
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("its snooze presets not opened over the window alone") }
-  t.tap_text(one_h)
-  t.run_for(ui::move_most_ms)
-  if apv_at(t, one_h) is Some(_) { panic("its snooze presets still drawn once chosen") }
+  if roots() != before { panic("its clock put a menu over the window") }
   match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
     Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-1" { panic("snoozed another: " + apv_key(p)) }
     Option::None => panic("its snooze not said")
@@ -602,14 +608,14 @@ test "待处理's rows to a pointer: hover's snooze and the right click's menu e
   t.right_click(ux + uw / 2.0, uy + uh / 2.0)
   t.run_for(ui::move_most_ms)
   let archive = sf::t("web-main.attention.archive")
-  if roots() != before + 2 || apv_at(t, one_h) is Option::None { panic("its context menu not opened over the window alone") }
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("its context menu not opened over the window alone") }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   if apv_at(t, one_h) is Some(_) || apv_at(t, archive) is Some(_) { panic("its context menu still drawn once let go") }
   // (opened again: the same menu, made once)
   t.right_click(ux + uw / 2.0, uy + uh / 2.0)
   t.run_for(ui::move_most_ms)
-  if roots() != before + 2 || apv_at(t, one_h) is Option::None { panic("opened again, not the menu it had") }
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("opened again, not the menu it had") }
   t.tap_text(one_h)
   t.run_for(ui::move_most_ms)
   if apv_at(t, one_h) is Some(_) { panic("its context menu still drawn once chosen") }
@@ -617,11 +623,11 @@ test "待处理's rows to a pointer: hover's snooze and the right click's menu e
   let (sx, sy, sw, sh) = collections::opt_unwrap(apv_at(t, "延后一条"))
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
-  if t.query(.Button, label=sf::t("web-main.attention.snooze")) is Some(_) { panic("a snoozed row offers its snooze") }
+  if t.query(.Button, label=attention_snooze_words("1h")) is Some(_) { panic("a snoozed row offers its snooze") }
   t.right_click(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
   let wake = sf::t("web-main.attention.unsnooze")
-  if roots() != before + 3 || t.query(.MenuItem, label=wake) is Option::None && apv_at(t, wake) is Option::None { panic("a snoozed row's menu not its wake") }
+  if roots() != before + 2 || t.query(.MenuItem, label=wake) is Option::None && apv_at(t, wake) is Option::None { panic("a snoozed row's menu not its wake") }
   let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
   apv_done()
@@ -646,15 +652,16 @@ test "待处理's 记录 on a phone: a notice held opens nothing and puts no men
 }
 
 ///|
-/// 待处理's sidebar (attention_side_node, a pointer's: 中屏 and 大屏) over `s`, 320 by 700, settled.
-fn apv_side_open(s : ApvSource) -> ui::Tester {
+/// 待处理's sidebar (attention_side_node, a pointer's: 中屏 and 大屏) over `s`, 320 by 700, settled; in a window `win_w`
+/// wide (320 by default: where a panel opened beside it has room to stand as a popover, wider).
+fn apv_side_open(s : ApvSource, win_w? : Double) -> ui::Tester {
   sfbase::reset()
   attention_reset()
   sf::set_words(sfbase::fill)
   wide.attention_tab.set("all")
   wide.attention_ws.set("")
   wide.attention_snoozed_open.set(false)
-  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:3@stillfail")
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=win_w.unwrap_or(320.0), h=700.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:3@stillfail")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
@@ -664,6 +671,7 @@ fn apv_side_open(s : ApvSource) -> ui::Tester {
       attention_side_node(b, s.src, tips, fn() { test_side_at(320.0, false) })
     }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
     |> ignore
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
   })
   t.run_for(ui::move_most_ms)
   t
@@ -818,6 +826,43 @@ test "待处理's sidebar: a row's right click menu open as its row goes down ou
   if !apv_drawn(t, one_h) { panic("the row gone down: its menu not opened again") }
   let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理's sidebar: 最近通知记录 shows its notices the frame it opens, and a notice changed in place says and opens its new chat" {
+  let s = apv_source(apv_items(3))
+  let note = fn(title : String, body : String, session : String, seq : Double) {
+    apv_obj([("items", codec::Json::Array([apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s(title)), ("body", apv_s(body)), ("station", apv_s("ws1/st1")), ("session", apv_s(session)), ("seq", apv_n(seq)), ("at", apv_n(-60000.0))])]))])
+  }
+  s.notices.set(note("记录里的一条", "说了什么", "s-n1", 3.0))
+  let t = apv_side_open(s)
+  let empty = sf::t("web-main.attention.emptyHistory")
+  // (the frame it is chosen in: its notices, never the empty history said a frame first)
+  wide.attention_tab.set("history")
+  t.frame()
+  if apv_drawn(t, empty) { panic("最近通知记录 said empty the frame it opened") }
+  for f in 0..<8 {
+    t.frame()
+    if apv_drawn(t, empty) { panic("frame \{f}: 最近通知记录 said empty with a notice in it") }
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "说了什么") is Option::None { panic("记录 lists not its notice") }
+  s.notices.set(note("更新的一条", "新的内容", "s-n2", 4.0))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "新的内容") is Option::None || apv_drawn(t, "记录里的一条") || apv_drawn(t, "说了什么") { panic("stale notice in the sidebar") }
+  if apv_drawn(t, empty) { panic("said empty as its notice changed") }
+  t.tap_text("更新的一条")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
+    _ => panic("a notice pressed opened no chat")
+  }
+  // (and with none, the empty history is what it says)
+  sfbase::app.nav.pop()
+  s.notices.set(apv_obj([("items", codec::Json::Array([]))]))
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, empty) { panic("an empty 最近通知记录 not said so") }
   apv_done()
 }
 

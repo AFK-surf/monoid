@@ -1,6 +1,6 @@
 // A chat put in its place in a folder by hand (`project.reorder`), 1:1 with `client/core-ts/src/views/projects.ts`
 // `handlers.projects`' `reorder`: kept in the account's own database as the workspace's `choice:folderOrder` pref
-// (`views::reordered`), never the device's prefs nor a station's; the workspace's grouped lists said again. A folder
+// (`views::reordered`), with personal versions in sidebarOrder; the workspace's grouped lists said again. A folder
 // renamed, merged or let go of takes its order along (`folder_order_renamed`, `folder_order_dropped`).
 
 import "base_codec"
@@ -17,18 +17,19 @@ fn is_folder_order_call(name : String) -> Bool {
   name == "project.reorder"
 }
 
-/// A folder's chats in no order of workspace `ws`, in its natural order (`folderNatural`: by thread, newest first, none
-/// last; then id, last first; then station), as `station/id`: of its latest `FOLDER_FILL_READ`.
-fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String) -> Array[String] {
+/// A folder's chats in no order of workspace `ws`, in its natural order (`folderNatural`: by creation time, then thread, newest first, none
+/// last; then id, last first; then station), as `station/id`: of its first `FOLDER_FILL_READ`.
+fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String, personal~ : Bool = false) -> Array[String] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     match base_codec::json_get(st, "id") { Some(base_codec::Json::Str(id)) => stations.push(ws + "/" + id); _ => () }
   }
   if stations.length() == 0 { return [] }
-  let rows = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ) {
+  let kept = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ, personal~) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) => return []
   }
+  let rows = if personal { self.folder_natural_asked(folder, stations, kept) } else { kept }
   for i in 1..<rows.length() {
     let cur = rows[i]
     let mut j = i - 1
@@ -43,9 +44,80 @@ fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String) -
   out
 }
 
-fn folder_natural_before(a : (String, String, Option[Int]), b : (String, String, Option[Int])) -> Bool {
-  if a.2 != b.2 {
-    return match (a.2, b.2) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
+/// What is asked here of a chat and not yet said by its station (`changing`), as a list shows it: whether it puts the
+/// chat in personal folder `folder` (filed there, not archived), takes it out (archived, pinned to the top or filed
+/// elsewhere), or says nothing of it (None).
+fn personal_folder_asked(o : views::ChatChangeOverlay, folder : String) -> Option[Bool] {
+  if o.archive_override == Some(true) { return Some(false) }
+  if o.pin_override.is_none() { return None }
+  Some(o.pin_folder == Some(folder))
+}
+
+/// A personal folder's chats as SQLite keeps them (`rows`, of `stations`), with what is asked here over them
+/// (`views::collect_changing_overlays`, as the list projects them): those it takes out let go of, those it files in
+/// `folder` put in. Each station's rows of `changing` read once, each chat they name read by its key.
+fn ClientCore::folder_natural_asked(
+  self : ClientCore,
+  folder : String,
+  stations : Array[String],
+  rows : Array[(String, String, Int64, Option[Int])],
+) -> Array[(String, String, Int64, Option[Int])] {
+  let out : Array[(String, String, Int64, Option[Int])] = []
+  for st in stations {
+    let changing = match store::changing_for_chat_row(self.db, st) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(_) => [] }
+    if changing.length() == 0 {
+      for r in rows { if r.0 == st { out.push(r) } }
+      continue
+    }
+    let (by_id, by_thread) = views::collect_changing_overlays(changing)
+    // (all a chat's rows taken together, by its id, its session and its thread, as `chats_view.pion` lays them over it)
+    let asked = fn(id : String, session : String, thread : Option[Int]) -> Option[Bool] {
+      let mut ov = views::empty_change_overlay()
+      if by_id.get(id) is Some(x) { ov = views::merge_overlays(ov, x) }
+      if session != "" && session != id && by_id.get(session) is Some(x) { ov = views::merge_overlays(ov, x) }
+      if thread is Some(t) && by_thread.get(t) is Some(x) { ov = views::merge_overlays(ov, x) }
+      personal_folder_asked(ov, folder)
+    }
+    let session_of = fn(id : String) -> String {
+      if by_id.is_empty() { return "" }
+      match store::query_chat_folder_one(self.db, st, id) { sql::SqlResult::Ok(Some((_, _, s))) => s; _ => "" }
+    }
+    let have : Array[String] = []
+    for r in rows {
+      if r.0 != st || asked(r.1, session_of(r.1), r.3) == Some(false) { continue }
+      out.push(r)
+      have.push(r.1)
+    }
+    let named : Array[String] = []
+    for th in by_thread.keys() {
+      if by_thread.get(th) is Some(o) && personal_folder_asked(o, folder) == Some(true) {
+        if store::get_chat_id_by_thread(self.db, st, th) is sql::SqlResult::Ok(Some(id)) { named.push(id) }
+      }
+    }
+    for k in by_id.keys() {
+      if by_id.get(k) is Some(o) && personal_folder_asked(o, folder) == Some(true) {
+        match store::get_chat_by_key(self.db, st, 0, k) {
+          sql::SqlResult::Ok(Some(r)) => named.push(r.id)
+          _ => match store::get_chat_by_session(self.db, st, k) { sql::SqlResult::Ok(Some(r)) => named.push(r.id); _ => () }
+        }
+      }
+    }
+    for id in named {
+      if have.contains(id) { continue }
+      have.push(id)
+      match store::query_chat_folder_one(self.db, st, id) {
+        sql::SqlResult::Ok(Some((created, thread, session))) => if asked(id, session, thread) == Some(true) { out.push((st, id, created, thread)) }
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+fn folder_natural_before(a : (String, String, Int64, Option[Int]), b : (String, String, Int64, Option[Int])) -> Bool {
+  if a.2 != b.2 { return a.2 > b.2 }
+  if a.3 != b.3 {
+    return match (a.3, b.3) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
   }
   if a.1 != b.1 { return protocol::compare_utf16(a.1, b.1) > 0 }
   protocol::compare_utf16(a.0, b.0) < 0
@@ -76,22 +148,7 @@ fn ClientCore::keep_folder_order(self : ClientCore, ws : String, next : Option[v
 /// (`sql_error`).
 fn ClientCore::keep_folder_order_r(self : ClientCore, ws : String, next : Option[views::FolderOrders]) -> Result[Unit, protocol::CoreError] {
   let orders = match next { Some(o) => o; None => return Ok(()) }
-  let written = match views::folder_order_written(orders) {
-    Some(w) => w
-    None => return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "folder")])))
-  }
-  let done = if written.length() == 0 {
-    store::delete_workspace_pref(self.db, ws, FOLDER_ORDER_PREF)
-  } else {
-    store::put_workspace_pref(self.db, ws, FOLDER_ORDER_PREF, written)
-  }
-  match done {
-    sql::SqlResult::Ok(_) => {
-      self.chats_grouped_said_again(ws)
-      Ok(())
-    }
-    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-  }
+  self.sidebar_edit(ws, Some(orders), None, [])
 }
 
 /// `project.reorder`: answered at once (`{ok: true, prev?}`), or refused `invalid_params`.
@@ -111,7 +168,11 @@ fn ClientCore::call_folder_reorder(self : ClientCore, id : Int64, params : base_
     Ok(made) => made
     Err(field) => return refused(field)
   }
-  match self.keep_folder_order_r(ws, Some(orders)) {
+  let groups : Array[String] = []
+  if !(base_codec::json_get(params, "automatic") is Some(base_codec::Json::Bool(true))) {
+    for name in [ask.folder, ask.remove_from] { if name != "" { groups.push("folder:" + name) } }
+  }
+  match self.sidebar_edit(ws, Some(orders), None, groups) {
     Ok(_) => ()
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
@@ -131,7 +192,11 @@ fn ClientCore::call_folder_reorder(self : ClientCore, id : Int64, params : base_
 /// order goes with it.
 fn ClientCore::folder_order_renamed(self : ClientCore, ws : String, from : String, to : String) -> Unit {
   match self.folder_orders_for_write(ws) {
-    Ok(kept) => { let _ = self.keep_folder_order(ws, views::folder_order_renamed(kept, from, to)) }
+    Ok(kept) => {
+      if views::folder_order_renamed(kept, from, to) is Some(next) {
+        let _ = self.sidebar_edit(ws, Some(next), None, [], rename=Some((from, to)))
+      }
+    }
     Err(_) => ()
   }
   // (and its place at the Arc sidebar's top: where it was, under its new name; let go of where it is merged into one
@@ -274,7 +339,7 @@ struct FolderMoved {
 /// put back left as it is), one write for all; nothing written where nothing changed. Gives each where it was by hand in
 /// its folder before (`prevOrder`: None where it was in no order there). What could not be read or written here never
 /// fails what its station took.
-fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Array[FolderMoved]) -> Array[Option[base_codec::Json]] {
+fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Array[FolderMoved], manual~ : Array[String] = []) -> Array[Option[base_codec::Json]] {
   let prevs : Array[Option[base_codec::Json]] = []
   for _ in moved { prevs.push(None) }
   if moved.length() == 0 { return prevs }
@@ -355,6 +420,6 @@ fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Ar
       }
     }
   }
-  if changed { let _ = self.keep_folder_order(ws, Some(orders)) }
+  if changed || manual.length() > 0 { let _ = self.sidebar_edit(ws, Some(orders), None, manual) }
   prevs
 }

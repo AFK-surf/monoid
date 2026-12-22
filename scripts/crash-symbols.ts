@@ -2,7 +2,7 @@
 // lines): each `#NN pc <hex> … libmbui.so` frame (libinvar_android.so's: the pure-Pion UI's APK, STILLFAIL_UI=pion)
 // gets `<function>+0x<offset>` appended, from the release's symbols, what scripts/release.sh keeps for 30 days as
 // symbols/android/<the APK's name without .apk>.syms.xz (`<address> <name>` a line, sorted by address: llvm-nm of the
-// library as linked, mbui's scripts/android.sh or scripts/android-pion.sh MBUI_SYMBOLS). A
+// library as linked, the MoonBit app's scripts/android.sh or scripts/android-pion.sh STILLFAIL_SYMBOLS). A
 // frame's pc is its address in the library's own address space, the space llvm-nm prints, so the release's symbols
 // need no shift. Other lines as they are. A function's size is not kept: a pc past the last one's end is named by it.
 //   node scripts/crash-symbols.ts <symbols (.syms.xz or plain)> [tombstone file]

@@ -186,7 +186,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ScaleSession) -> Str
   if op == "budget.noticesChanged" {
     let rows : Array[sync::RowTold] = []
     for row in get_arr(args, "rows") {
-      rows.push(sync::RowTold::{
+      rows.push(sync::RowTold::{ opened: None,
         counts: None,
         id: j_s(row, "id"),
         before: base_codec::json_get(row, "before"),

@@ -117,11 +117,11 @@ fn batch_classify_route(db : sql_db::Db, events : MemberEvents, home : String, w
       let next_tags = match item.tags { Some(x) => x; None => cur_tags }
       let changed = next_project != cur_project || cur_locked != item.locked || batch_tags_text(next_tags) != batch_tags_text(cur_tags)
       if changed {
-        let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4", [
+        let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4", [
           match next_project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() },
           base_codec::json_int(if item.locked { 1 } else { 0 }),
           match batch_tags_text(next_tags) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }, tid,
-        ])?
+        ], tid)?
       }
       applied.push(base_codec::json_obj([("thread", tid), ("project", base_codec::json_str(next_project.unwrap_or(""))), ("locked", base_codec::json_bool(item.locked)), ("prevProject", base_codec::json_str(cur_project.unwrap_or(""))), ("prevLocked", base_codec::json_bool(cur_locked))]))
       // (its projectRev as it stands now: one more where it was written)
@@ -158,7 +158,7 @@ fn batch_classify_route(db : sql_db::Db, events : MemberEvents, home : String, w
         Err(e) => if info_error == "" { info_error = e }
       }
     }
-    if told { tell_projects(events, ws) }
+    if told { tell_projects(Some(events), ws) }
     if info_error != "" { fs.push(("infoError", base_codec::json_str(info_error))) }
   }
   reply(200, js_stringify(base_codec::json_obj(fs)))

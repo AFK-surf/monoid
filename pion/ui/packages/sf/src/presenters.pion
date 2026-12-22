@@ -21,8 +21,10 @@ import "view"
 // - on a sheet it comes in that one's place: one sheet all along, where that one stood, on to its own height, the
 //   scrim as it was, never one sinking as the next rises across it (`in_place`);
 // - a menu, short pick, or confirm for a menu's item slides in place inside the same menu container (a level of the
-//   same glass popover on Medium/Large via `menu_push`/`menu_push_confirm`, or a page of the same sheet on Small via
-//   `panel_page`), with back taking it off to the menu;
+//   same glass popover on non-cascading Medium/Large via `menu_push`/`menu_push_confirm`, or a page of the same sheet
+//   on Small via `panel_page`), with back taking it off to the menu; in Comma wide pointer cascading mode (and whenever
+//   a popover confirm supplies `body` or `disabled`), menu-triggered confirms close the menu and open a centered modal
+//   `AsDialog` instead;
 // - a panel for what a panel held is a step further in from it on every screen (`under`): a back key before its
 //   title, back, Escape and the system's back back to the one before (back_under, panel_back), a press outside, its
 //   close button or the sheet dragged down closing all of it.
@@ -154,7 +156,7 @@ enum Shows {
   Menu(Array[Option[MenuItem]], String, view::Along, view::Side)
   Pick(String, Array[Choice], String, (String) -> Unit, view::Along, view::Side, Bool)
   Panel(PanelOf)
-  Confirm(String, String, String, String, Bool, () -> Unit, Array[(String, String)], Option[(view::View) -> Unit], () -> Bool)
+  Confirm(String, String, String, String, Bool, () -> Unit, Array[(String, String)], Option[(view::View) -> Unit], Option[() -> Bool])
   Ask(String, String, String, String, String, Bool, Bool, (String) -> Unit)
 }
 
@@ -174,6 +176,8 @@ struct PanelOf {
   dock_first : Bool
   focus : Bool
   ruled : Bool
+  foot_visible : Option[() -> Bool]
+  even_foot : Bool
   fade_out_together : Bool
   form : Bool
   popover : Bool
@@ -216,6 +220,9 @@ struct PanelNodes {
   solid_ground : Option[() -> Int64]
   // (its head drawn up under the grabber, as compact as a page's bar: a chat's, over the chat it shows)
   compact_head : Bool
+  // (in the middle of the window, its close button's end on the line its words end on, not concentric in its corner:
+  // a panel whose own controls run out to that line, the mark picker's)
+  close_on_words : Bool
 }
 
 ///|
@@ -228,6 +235,7 @@ struct Presented {
   // (what the focus goes back to as it closes, where it is a node: `from` but where a page stands it apart from what
   // opened it, a rectangle or the window's middle, its opener still the node pressed)
   opener : Anchor
+  opener_id : Option[view::NodeId]
   mut open : Bool
   line : ui::Field
   gone : () -> Unit
@@ -613,15 +621,23 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
       let next_n = old.steps_made + 1
       let a11y_desc = confirm_description(facts, words, warning)
       let page = sheet_nodes_panel(title, 0.0, fn(col, _close) {
-        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled=disabled, loc="src/controls/presenters.pion@ui")
+        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled?=disabled, loc="src/controls/presenters.pion@ui")
       })
       panel_page(old, page, from, gone, is_confirm=true, a11y_description=a11y_desc)
       return
     }
     _ => ()
   }
-  // (a menu, a short pick shown as one, or a confirm opened by choosing an item in an AsPopover menu: push as an
-  // in-container level of the same menu, as every level further in from a menu goes in and back)
+  // (a menu or short pick opened by choosing an item in an AsPopover menu pushes into the same menu container; a
+  // confirm does so only outside Comma wide pointer cascading mode and only when it carries no `body` or `disabled`,
+  // otherwise it closes the menu and opens as a centered modal AsDialog so it never renders as a side panel with `< Back`
+  // or drops custom fields)
+  let menu_cascades_now = fn() -> Bool {
+    match ui::window_tree_of(ui::current_window_id()) {
+      Some(tree) => menu_cascades_in(fn() { tree.root().window_w() })
+      Option::None => false
+    }
+  }
   let chosen_menu = collections::arr_iter(presented_now.v).filter(fn(q) { q.closed_now && q.chosen && q.taken_by == 0 }).last()
   match (chosen_menu, shows) {
     (Some(old), Shows::Menu(items, title, _, _)) if menu_can_push_popover(old) => {
@@ -632,7 +648,7 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
       menu_push(old, pick_menu_items(choices, chosen, choose), title, gone, extras=pick_menu_extras(choices))
       return
     }
-    (Some(old), Confirm(title, words, warning, action, danger, run, facts, _, _)) if menu_can_push_popover(old) => {
+    (Some(old), Confirm(title, words, warning, action, danger, run, facts, body, disabled)) if menu_can_push_popover(old) && !menu_cascades_now() && body is Option::None && disabled is Option::None => {
       menu_push_confirm(old, title, words, warning, action, danger, run, gone, facts=facts)
       return
     }
@@ -675,6 +691,16 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     shows: shows,
     from: from,
     opener: opener,
+    // A point fixes placement only. Capture the event owner before dispatch ends.
+    opener_id: match (opener, from) {
+      (.Node(v), _) => Some(v.id())
+      (_, .Node(v)) => Some(v.id())
+      _ =>
+      match ui::window_tree_of(ui::current_window_id()) {
+        Some(tree) => tree.acted_on_now()
+        None => None
+      }
+    },
     open: true,
     line: ui::Field::new(text=line),
     gone: gone,
@@ -711,14 +737,15 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
 /// A menu of `items` (None: a line between; parts.tsx Menu), opened by `from`: chosen, it closes and the item's
 /// `select` goes on. `title` over them ("" none); `along`: how it lines up with what opened it beside it; `side`: the side
 /// of what opened it it stands on as a small panel (a sheet's has none). `gone`: what is let go of as it closes with
-/// nothing chosen (back, Escape, a press outside).
-pub fn menu(items : Array[Option[MenuItem]], from~ : Beside, title? : String, along? : view::Along, side? : view::Side, gone? : () -> Unit) -> Unit {
+/// nothing chosen (back, Escape, a press outside). Pass the opener when a point menu waits for data
+/// and the original input dispatch can end before it opens.
+pub fn menu(items : Array[Option[MenuItem]], from~ : Beside, title? : String, along? : view::Along, side? : view::Side, gone? : () -> Unit, opener? : view::View) -> Unit {
   let title = match title { Some(v) => v, None => "" }
   let along = match along { Some(v) => v, None => view::Along::Start }
   let side = match side { Some(v) => v, None => .Bottom }
   let gone = match gone { Some(v) => v, None => fn() { } }
 
-  present(Shows::Menu(items, title, along, side), from.anchor(), gone=gone)
+  present(Shows::Menu(items, title, along, side), from.anchor(), gone=gone, opener?=collections::opt_map(opener, fn(v) { Anchor::Node(v) }))
 }
 
 ///|
@@ -810,11 +837,15 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// while the panel stays where it stands (a reading aid beside what is read); a press outside still closes it.
 /// `head_end`: on a sheet, what stands at the end of its title's line (a quiet action of the whole panel's, as a panel
 /// that heads itself beside what opened it has at its own head's end); not drawn where the panel has no such head.
+/// `even_foot`: match the bottom inset of a floating sheet to its side insets.
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
 /// resolves the true floating-vs-docked state from measured layout height before the sheet rises into view.
-pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool) -> Unit {
+/// `close_on_words`: in the middle of the window, its close button's end on the line its title and what it holds end on
+/// (a panel whose own fields and controls run out to that line), not concentric in its corner; a sheet's as ever.
+pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, foot_visible? : () -> Bool, even_foot~ : Bool = false, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool, close_on_words? : Bool) -> Unit {
   let compact_head = match compact_head { Some(v) => v, None => false }
+  let close_on_words = match close_on_words { Some(v) => v, None => false }
   let w = match w { Some(v) => v, None => panel_w }
   let title_one_line = match title_one_line { Some(v) => v, None => false }
   let fits = match fits { Some(v) => v, None => false }
@@ -857,6 +888,8 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     dock_first: dock_first,
     focus: focus,
     ruled: ruled,
+    foot_visible: foot_visible,
+    even_foot: even_foot,
     fade_out_together: fade_out_together,
     form: form,
     popover: popover,
@@ -873,7 +906,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     solid_panel: solid_panel,
     solid_sheet: solid_sheet,
     on_back: back,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head, close_on_words: close_on_words },
   }), from, gone=gone, opener?=opener)
 }
 
@@ -896,6 +929,8 @@ pub fn stage_panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -912,7 +947,7 @@ pub fn stage_panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit
     solid_panel: false,
     solid_sheet: false,
     on_back: Option::None,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None, title_one_line: false, solid_ground: Option::None, compact_head: false },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None, title_one_line: false, solid_ground: Option::None, compact_head: false, close_on_words: false },
   }), .Unanchored)
 }
 
@@ -968,6 +1003,7 @@ pub fn panel_go_nodes(title : String, body : (view::View, () -> Unit) -> Unit, d
           title_one_line: false,
           solid_ground: n.solid_ground,
           compact_head: n.compact_head,
+          close_on_words: n.close_on_words,
         } }
         // (opened by what opened the stepping panel: on a sheet as far in as its first step, sheet_node's `pressed`)
         panel_page(p, step, from, left)
@@ -1228,7 +1264,6 @@ pub fn confirm(title : String, words : String, action : String, run : () -> Unit
   let danger = match danger { Some(v) => v, None => false }
   let warning = match warning { Some(v) => v, None => "" }
   let facts = match facts { Some(v) => v, None => [] }
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let from = match from { Some(v) => v, None => .Unanchored }
 
   present(Shows::Confirm(title, words, warning, action, danger, run, facts, body, disabled), from)
@@ -1686,7 +1721,7 @@ fn scrim_owner(sheet : Bool) -> Int {
       // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
       // (a stage's night its own; a bare sheet's parts float over the page as it is: neither holds the scrim, so the
       // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
-      Shows::Panel(x) if x.stage || x.nodes.bare => false
+      Shows::Panel(x) if (x.stage && !comma_look_now()) || x.nodes.bare => false
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }
@@ -2394,4 +2429,11 @@ fn steps_in_now_deep(p : Presented) -> Int {
     Some(u) => steps_in_now_deep(u)
     Option::None => 0
   })
+}
+
+/// The rule and padding belong to the same footer as its controls.
+fn PanelOf::bind_foot(self : PanelOf, node : view::View) -> Unit {
+  if self.foot_visible is Some(visible) {
+    node.laid_nowhere(.By(fn() { !visible() }), loc="src/controls/presenters.pion@ui") |> ignore
+  }
 }

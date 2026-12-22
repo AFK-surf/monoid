@@ -429,17 +429,20 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   }
   let latest = fn() {
     let k = kind()
-
-    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "items")))
-    .find_first(fn(n) {
-      let nk = settings::text(Some(n), "kind")
-      let eff = if nk == "block" { "wait" } else { nk }
-      eff == k
-    })
+    let params = collections::ordered_map_from_array([("workspace", settings::str(here().workspace))])
+    let items = sfbase::notices_items_of((core.topic)("notices", params).get().value)
+    let mut i = items.length() - 1
+    while i >= 0 {
+      let n = items[i]
+      let eff = if n.kind == "block" { "wait" } else { n.kind }
+      if eff == k { return Some(n) }
+      i -= 1
+    }
+    Option::None
   }
   let title = fn() {
     match latest() {
-      Some(n) => settings::text(Some(n), "title")
+      Some(n) => n.title
       None =>
       if kind() == "billed" {
         sf::t("web-pages.notifications.sample.billedTitle")
@@ -454,7 +457,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
       sf::t("web-pages.notifications.hidden." + kind())
     } else {
       match latest() {
-        Some(n) => settings::text(Some(n), "body")
+        Some(n) => n.body
         None => sf::t("web-pages.notifications.sample." + kind())
       }
     }
@@ -480,11 +483,11 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
 
 ///|
 /// The app's own icon as the system draws it (its launcher icon, src/sf's drawables): still.fail's or youdid.wtf's
-/// where the app is still.fail's own (MBUI_OWN), else still.fail mbui's.
+/// where the app is still.fail's own (INVAR_OWN), else still.fail preview's.
 fn app_icon_name() -> String {
-  if ui::env("MBUI_OWN") != "1" {
+  if ui::env("INVAR_OWN") != "1" {
     "launcher_icon"
-  } else if ui::env("MBUI_BETA") == "1" {
+  } else if ui::env("STILLFAIL_APP_BETA") == "1" {
     "launcher_icon_beta"
   } else {
     "launcher_icon_stable"

@@ -21,7 +21,7 @@ import "protocol"
 /// The lock's calls answered here.
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
-  name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
+  name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" || name == "lock.removeStation" ||
   name == "lock.handOver" || name == "lock.adoptNewRoot" || name == "lock.confirmSigner" || name == "lock.restartOwn" || name == "lock.forgetOwn" ||
   name == "lock.switchToMonoid" || name == "lock.removeDevice" || name == "lock.returnToLinear" ||
   name == "lock.pair" || name == "lock.pairCode" || name == "lock.readyNewcomer" ||
@@ -115,9 +115,10 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
-      // (none held: read as `read` reads it, the stations then the cloud, its answer told as it lands)
-      if self.held_lock_of(ws).is_none() {
-        self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
+      let refresh = base_codec::json_get(params, "refresh") is Some(base_codec::Json::Bool(true))
+      // (none held: read as `read` reads it; held with explicit `refresh: true`: event-driven guarded read, never on passive reads)
+      if self.held_lock_of(ws).is_none() || refresh {
+        self.refresh_lock_if_idle(ws, notify_obs=refresh)
       }
       let state_now = fn() -> Option[protocol::CoreEvent] {
         match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
@@ -420,6 +421,50 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // A station of the workspace from before taken in (`joinStation`, `cc_lock_open.pion`).
     "lock.joinStation" => {
       self.lock_join_station_k(fence, param("station"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
+      None
+    }
+    // Remove a station from safe mode's roster without deleting it from the cloud (idempotent if already absent).
+    "lock.removeStation" => {
+      let station = param("station")
+      if station.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "station: expected a string" }))
+      }
+      let (cur_st, _) = match self.roster_managed(sub, ws) {
+        Ok(x) => x
+        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+      }
+      if cur_st.disabled {
+        return Some(protocol::CoreEvent::Err(id, lock_err("lock_not_signer", i18n::tr(self.lang, "core-misc.lock.notSigner"))))
+      }
+      if cur_st.stations.get(station).is_none() {
+        return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
+      let body = form::Json::Obj([("key", form::Json::Str(station))])
+      self.ask_linear_k(ws, "station.remove", body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+        if self.account_epoch != fence.epoch {
+          self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+          return
+        }
+        match asked {
+          Err(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          Ok(_) => ()
+        }
+        match self.fence_broken(fence) {
+          Some(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          None => ()
+        }
+        self.lock_append_k(fence, "station.remove", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(
+          r : Result[base_codec::Json, protocol::CoreError],
+        ) -> Unit {
+          self.lock_call_done(id, fence, r)
+        })
+      })
       None
     }
     // Moved nowhere: an owner's `settings` on the chain itself (`cc_lock_settings.pion`).

@@ -139,6 +139,22 @@ fn Sharing::pool_gone(self : Sharing, w : Option[World], peer : String, id : Str
   }
 }
 
+// Drops all non-pool (peer) borrowed profiles when entering `console_only` mode (index.ts `dropPeerBorrowedProfiles`).
+fn Sharing::drop_peer_borrowed_profiles(self : Sharing, w : Option[World]) -> Bool {
+  let mut dropped = false
+  for id in self.state.borrowed.keys() {
+    let h = match self.state.borrowed.get(id) { Some(x) => x; None => continue }
+    let had = base_codec::json_obj(h)
+    if jtrue(had, "pool") || jstr(had, "kind") == "skill" { continue }
+    sh_log(w, "share: dropping peer-borrowed profile in console_only mode: " + id)
+    match self.forget_copy(w, id) {
+      Ok(_) => dropped = true
+      Err(e) => { self.pending = true; sh_log(w, "share: " + e) }
+    }
+  }
+  dropped
+}
+
 // Takes away or narrows any pool copy whose pool host is no longer trusted for some or all of its workspaces
 // (index.ts `dropUntrustedPool`).
 fn Sharing::drop_untrusted_pool(self : Sharing, w : Option[World]) -> Bool {

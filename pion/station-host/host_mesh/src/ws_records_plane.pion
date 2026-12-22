@@ -403,13 +403,14 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
   st.dirty = false
   let looked : Map[String, Bool] = Map::new()
   for m in store.memberships(secs.to_double()) {
-    if m.rig.is_some() { continue }
+    if m.is_restricted() { continue }
     let ws = m.workspace
     if self.hub_records(ws, secs) { continue }
+    if !workspace_admitted(store, m, secs) { continue }
     let at = st.store.rev(ws)
     for p in m.peers {
       let pid = match station_common::json_str_field(p, "id") {
-        Some(s) if s != "" && s != self.client.key.id && eligible(store, ws, s, secs).is_some() => s
+        Some(s) if s != "" && s != self.client.key.id => s
         _ => continue
       }
       let k = records_key(ws, pid)

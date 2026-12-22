@@ -16,21 +16,19 @@ test "a remote connect's names keep the newest REMOTE_NAME_CACHE_CAP, a name put
   debug_assert(remote_meta_cache_get(local, "userName", "u-new") == Some("Sam"), "the new one kept")
   remote_meta_cache_put(local, "userName", "u-newer", "Kim")
   debug_assert(remote_meta_cache_get(local, "userName", "u1") is None && remote_meta_cache_get(local, "userName", "u2") == Some("Name 2"), "dropped in the order put")
-  let m = REMOTE_META_CACHES.lock()
-  let held = match m.get(local) { Some(c) => c.user_names.length(); None => -1 }
-  REMOTE_META_CACHES.unlock()
+  let held = REMOTE_META_CACHES.with_lock(fn(m) { match m.get(local) { Some(c) => c.user_names.length(); None => -1 } })
   debug_assert(held == REMOTE_NAME_CACHE_CAP, "held at the cap: " + held.to_string())
   remote_meta_invalidate(local)
 }
 
 fn fifo_frame_cache_state() -> (Int, Int, Int, Int) {
-  let c = SSE_FRAME_CACHE.lock()
-  let mut sum = 0
-  for k in c.entries.keys() {
-    match c.entries.get(k) { Some(e) => sum += e.bytes; None => () }
-  }
-  let out = (c.entries.length(), c.order.length(), c.total_bytes, sum)
-  SSE_FRAME_CACHE.unlock()
+  let out = SSE_FRAME_CACHE.with_lock(fn(c) {
+    let mut sum = 0
+    for k in c.entries.keys() {
+      match c.entries.get(k) { Some(e) => sum += e.bytes; None => () }
+    }
+    (c.entries.length(), c.order.length(), c.total_bytes, sum)
+  })
   out
 }
 

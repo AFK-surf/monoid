@@ -8,7 +8,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// Where the app's pages read and write: the still.fail core (src/stillfail, over mbui/core) or a fixture of made-up
+// Where the app's pages read and write: the still.fail core (src/stillfail, over the core package) or a fixture of made-up
 // chats (fixture.mbt: no core, the same views' shapes), for screenshots that are the same on every run.
 
 ///|
@@ -326,22 +326,22 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
 }
 
 ///|
-/// Whether `MBUI_TOPIC_POLICY` (PR-B2b extended read-only/delta retention) is enabled for this run.
-/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_TOPIC_POLICY")`.
+/// Whether `STILLFAIL_TOPIC_POLICY` (PR-B2b extended read-only/delta retention) is enabled for this run.
+/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_TOPIC_POLICY")`.
 /// Never gates the unconditional `sensitive` security ceiling.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: topic_policy_enabled
 
 ///|
-/// Whether `MBUI_USAGE_WORKLOAD` (synchronized concurrency & machine resource charts on Usage) is enabled for this run.
-/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_USAGE_WORKLOAD")`.
+/// Whether `STILLFAIL_USAGE_WORKLOAD` (synchronized concurrency & machine resource charts on Usage) is enabled for this run.
+/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_USAGE_WORKLOAD")`.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: usage_workload_enabled
 
 ///|
-/// Whether `MBUI_PASSWORDS_PLUGIN` (subscribing to `passwords` topic on Vault page for built-in password plugins)
+/// Whether `STILLFAIL_PASSWORDS_PLUGIN` (subscribing to `passwords` topic on Vault page for built-in password plugins)
 /// is enabled for this run. Production (`stillfail`) keeps it `true`; `sfreplay` wires it to
-/// `@sfcore.trace_switch("MBUI_PASSWORDS_PLUGIN")` so pre-plugin traces do not ask for `passwords`.
+/// `@sfcore.trace_switch("STILLFAIL_PASSWORDS_PLUGIN")` so pre-plugin traces do not ask for `passwords`.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: passwords_plugin_enabled
 
@@ -350,7 +350,7 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
 // moved to 00_init_order.pion: empty_topic_params
 
 ///|
-/// Whether topic `name` is one of Home's own `lasting` lists (`MBUI_HOME_SAME`), delegated to
+/// Whether topic `name` is one of Home's own `lasting` lists (`STILLFAIL_HOME_SAME`), delegated to
 /// `topic_policy_gen.mbt` (generated from `client/core-ts/src/topic-policy.ts`).
 pub fn home_lasting_of(name : String) -> Bool {
   topic_policy_home_lasting(name, empty_topic_params)
@@ -365,7 +365,7 @@ pub fn topic_kept(name : String, params : codec::Json) -> Int {
 }
 
 ///|
-/// topic_kept, with the views' own (`views_kept`, a chat's last 8) where `views` (MBUI_SWR_VIEWS): a replay of a run
+/// topic_kept, with the views' own (`views_kept`, a chat's last 8) where `views` (STILLFAIL_SWR_VIEWS): a replay of a run
 /// from before it keeps what that run's app did.
 pub fn topic_kept_by(name : String, params : codec::Json, views : Bool) -> Int {
   topic_policy_keep_by(name, params, views, (topic_policy_enabled.v)())
@@ -535,7 +535,7 @@ pub fn sanitize_kept_json(name : String, value : codec::Json) -> codec::Json {
 
 ///|
 /// How many values the core's client keeps of every name together (@core.Client::keep's `most`): as many as the core
-/// remembers for it (client/core-ts topic-policy.ts KEPT_PER_CLIENT) where `views` (MBUI_SWR_VIEWS), its 64 of before else.
+/// remembers for it (client/core-ts topic-policy.ts KEPT_PER_CLIENT) where `views` (STILLFAIL_SWR_VIEWS), its 64 of before else.
 pub fn kept_most_by(views : Bool) -> Int {
   if views { topic_policy_kept_per_client } else { topic_policy_kept_most_before }
 }
@@ -614,7 +614,7 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
   }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" { (chats_typed_lookup.v)(clean) } else { Option::None } })
+  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" { (chats_typed_lookup.v)(clean) } else { Option::None } })
   last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
 }
 
@@ -1152,6 +1152,7 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
     }
   }, None => break } } }
   workspace_owners_version.set(workspace_owners_version.untracked() + 1)
+  workspace_owners_sync_seq.set(workspace_owners_sync_seq.untracked() + 1)
 }
 
 ///|
@@ -1244,6 +1245,7 @@ fn last_reset() -> Unit {
   workspace_owners.clear()
   workspace_owners_seen_snapshot.v = false
   workspace_owners_version.set(0)
+  workspace_owners_sync_seq.set(0)
   workspace_revoked.clear()
   workspace_pending_ws.clear()
   workspace_pending_explicit_loss.clear()
@@ -1584,6 +1586,7 @@ pub fn core_topic_params(name : String, params : collections::OrderedMap[String,
   }
   let out = params.copy()
   out.set("compact", codec::Json::True)
+  if name == "chat" { out.set("openedSummary", codec::Json::True) }
   out
 }
 

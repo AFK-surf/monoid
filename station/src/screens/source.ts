@@ -26,14 +26,14 @@ export const OPUS_MAX = 1275;
 export type Region = { x: number; y: number; w: number; h: number };
 
 /// One encoded frame: H.264 or H.265 as length-prefixed NAL units (AVCC, HVCC), or a whole JPEG. `ts`: microseconds, rising.
-export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array };
+export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array; pageUrl?: string };
 
 /// A person's input; coordinates are 0..1 of the screen (the whole of it, whatever part the frames show). `mods`: bit 0 alt, 1 ctrl, 2 meta, 3 shift (CDP's order).
 /// A move may carry how far the person's pointer moved (`dx`, `dy`: the screen's pixels, -10000..10000), and with
 /// `relative` it is only that: the screen's app holds the pointer (`ScreenView.watchPointerLock`), which goes nowhere
 /// while the move is posted as one of its own; a down or up with `relative` presses where the pointer is, never at x, y.
 export type ScreenInput =
-  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; dx?: number; dy?: number; relative?: boolean }
+  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; button?: "left" | "right" | "middle"; dx?: number; dy?: number; relative?: boolean }
   | { t: "wheel"; x: number; y: number; dx: number; dy: number }
   | { t: "key"; kind: "down" | "up"; key: string; code: string; mods: number }
   | { t: "text"; text: string }
@@ -75,7 +75,9 @@ export function gamepadReleased(index: number): Gamepad {
 /// `chroma: "444"`: the viewer asked its pictures sharp to the pixel (画质 原画 with text sharp): a source that encodes
 /// full-chroma video (this Mac's desktop, HEVC Main 4:4:4 where the encoder has it) does; the others as without it.
 /// `agent`: opened for an agent's computer-use tool (never uses Windows' privileged screen service).
-export type ViewOptions = { maxWidth: number; maxHeight: number; codecs: Codec[]; control?: boolean; peek?: boolean; agent?: boolean; bitrate?: number; fps?: number; fit?: ViewFit; audio?: boolean; opus?: boolean; gamut?: "p3"; passkeys?: boolean; chroma?: "444"; quality?: "smooth" | "hd" | "qhd" | "uhd" | "original"; gamepadMouse?: boolean };
+/// `by`: the wall time a source that `waits` gives up opening at (an opening is under what its client waits for); `signal`:
+/// it aborts as nobody is there any more to open it for (its client, the station).
+export type ViewOptions = { maxWidth: number; maxHeight: number; codecs: Codec[]; control?: boolean; peek?: boolean; agent?: boolean; bitrate?: number; fps?: number; fit?: ViewFit; audio?: boolean; opus?: boolean; gamut?: "p3"; passkeys?: boolean; chroma?: "444"; quality?: "smooth" | "hd" | "qhd" | "uhd" | "original"; gamepadMouse?: boolean; by?: number; signal?: AbortSignal };
 export type ViewFit = { width: number; height: number; scale: number };
 
 /// The codec a source that makes `own` (best first) sends a view: the first of them the view takes; for a preview
@@ -144,8 +146,16 @@ export interface ScreenView {
   /// Why it ended by itself while its source stays (its capture's own words, once `next` gave null): none where it was
   /// closed, or does not say.
   why?(): string | undefined;
+  /// Asked once, after `next` gave null with its source still listed, of a view whose source tells why it ended by
+  /// itself (an Android device's capture): true, it is opened again by its client (it is ended with no word, as a link
+  /// is); false, it is said with `why` (a run of quick ends). A view without it is ended as `gone`.
+  reopen?(): boolean | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
+  /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
+  isEnded?(): boolean;
+  /// Requests a fresh frame directly from the source (e.g. a round-trip after input on one-way streams), or null when ended.
+  freshFrame?(): Promise<Frame | null>;
   /// The source's clipboard set (of a type its `clipboard()` names), then, with `paste`, pasted where its focus is (the
   /// machine's paste key, a tab's insertion). Only a view a person drives is asked.
   setClipboard?(clip: Clip, paste: boolean): Promise<void>;
@@ -357,6 +367,9 @@ export interface ScreenSource {
   readonly reveal?: boolean;
   /// It can be previewed (`ViewOptions.peek`): a tab of the browser, not the desktop (whose view wakes its display).
   readonly peek?: boolean;
+  /// Its opening may wait for its device (one away for the moment, tried again): it is given the opening's one deadline
+  /// and what stops it (`ViewOptions.by`, `signal`).
+  readonly waits?: boolean;
   /// A chat's Farview tab (browser/farview.ts): an app that draws Farview's protocol itself reads it over a stream of
   /// its own (`{"farview": {"screen": id}}`, the host's bytes as they are) instead of a view's pictures.
   readonly farview?: boolean;

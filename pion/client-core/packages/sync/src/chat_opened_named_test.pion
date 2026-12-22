@@ -146,6 +146,23 @@ test "chat_opened_named: its triggers drop a target with any write of a row that
   om_put(db, "ws/b", "fresh")
   om_run(db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'x-1', 0, 1, 'fresh', '{}')")
   om_must(!held("fresh") && om_held(db, "ws/b", "fresh"), "a new chat of that session drops its station's alone")
+  om_put(db, "ws/a", "fresh")
+  om_put(db, "ws/a", "next")
+  om_put(db, "ws/a", "x-1")
+  om_run(db, "UPDATE chat SET session = 'next' WHERE station = 'ws/a' AND id = 'x-1'")
+  om_must(!held("fresh") && !held("next") && !held("x-1"), "both sessions and the id dropped")
+  for session in ["'next'", "'x-1'", "NULL"] {
+    om_run(db, "UPDATE chat SET session = " + session + " WHERE station = 'ws/a' AND id = 'x-1'")
+    om_put(db, "ws/a", "x-1")
+    om_put(db, "ws/a", "next")
+    om_run(db, "UPDATE chat SET title = 'changed' WHERE station = 'ws/a' AND id = 'x-1'")
+    om_must(!held("x-1") && held("next") == (session != "'next'"), "title update with session " + session)
+  }
+  om_run(db, "UPDATE chat SET session = 'next' WHERE station = 'ws/a' AND id = 'x-1'")
+  om_put(db, "ws/a", "x-1")
+  om_put(db, "ws/a", "next")
+  om_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND id = 'x-1'")
+  om_must(!held("x-1") && !held("next") && om_held(db, "ws/b", "fresh"), "delete drops both names in one station")
   // (one rolled back takes its drop back with it)
   om_put(db, "ws/a", "sub-0")
   om_run(db, "BEGIN")
@@ -200,6 +217,9 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
     let fields : Array[(String, base_codec::Json)] = [
       ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")),
       ("effort", base_codec::json_str("high")), ("transcript", base_codec::json_str(om_repeat("x", 3000))),
+      ("cwd", base_codec::json_str("/w/" + om_repeat("d", 200))), ("profiles", base_codec::json_arr([base_codec::json_str("lin@example.com")])),
+      ("compactionTimes", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])), ("usage", base_codec::json_obj([("in", base_codec::json_int(9))])),
+      ("runtimeSessionId", base_codec::json_str("rs-1")), ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
     ]
     for f in extra { fields.push(f) }
     base_codec::json_obj(fields)
@@ -211,6 +231,7 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       ("outcome", if outcome.length() > 0 { base_codec::json_str(outcome) } else { base_codec::json_null() }),
       ("need", base_codec::json_str(need)),
       ("about", base_codec::json_obj([("seq", base_codec::json_int(4)), ("thread", base_codec::json_int(7))])),
+      ("usage", base_codec::json_obj([("in", base_codec::json_int(3))])), ("done", base_codec::json_str(om_repeat("y", 400))), ("error", base_codec::json_str("e")),
     ])
   }
   let heavy : Array[(String, base_codec::Json)] = [
@@ -233,10 +254,12 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
   let raws : Array[String] = [
     row([("id", base_codec::json_str("r0")), ("title", base_codec::json_str("运行中")), ("thread", base_codec::json_int(100)),
       ("agents", base_codec::json_arr([agent("a0", [("process", base_codec::json_str("running")), ("lastTurn", turn(false, "", ""))])])),
-      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)"))]))]),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)")),
+        ("quotes", base_codec::json_arr([msg(om_repeat("q", 500))])), ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("a.png"))])])),
+        ("author", base_codec::json_str("lin@example.com")), ("ts", base_codec::json_str("1.2"))]))]),
     row([("id", base_codec::json_str("r1")), ("title", base_codec::json_str("等卡片")), ("thread", base_codec::json_int(101)), ("state", base_codec::json_str("block")),
       ("agents", base_codec::json_arr([agent("a1", [("lastTurn", turn(true, "all_done", "请拍板"))])])),
-      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options"))])), ("message", msg("要不要合入这个 PR？"))]))]),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options")), ("options", base_codec::json_arr([msg(om_repeat("o", 300)), msg("b")]))])), ("message", msg("要不要合入这个 PR？"))]))]),
     row([("id", base_codec::json_str("r2")), ("title", base_codec::json_str("")), ("thread", base_codec::json_int(102)),
       ("agents", base_codec::json_arr([agent("a2", [("lastTurn", turn(true, "failed", ""))]), agent("a3", [("pending", base_codec::json_int(2))])])),
       ("decision", base_codec::json_obj([("seq", base_codec::json_int(5)), ("dismissed", base_codec::json_bool(true)), ("message", msg("旧的决定"))])),
@@ -264,8 +287,14 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       om_must(st(whole_row) == st(slim_row), "opened_state: " + st(whole_row) + " vs " + st(slim_row))
     }
     // (what the sub-chats' search reads of it: its id, its thread, its last words)
-    for k in ["id", "thread", "last", "title"] {
+    for k in ["id", "thread", "title"] {
       om_must(base_codec::json_stringify(present::hw_at(whole_row, k)) == base_codec::json_stringify(present::hw_at(slim_row, k)), k + " kept as it stood")
+    }
+    for k in ["seq", "text"] {
+      om_must(base_codec::json_stringify(present::hw_at(present::hw_at(whole_row, "last"), k)) == base_codec::json_stringify(present::hw_at(present::hw_at(slim_row, "last"), k)), "last." + k + " kept as it stood")
+    }
+    for k in ["quotes", "attachments", "author", "ts"] {
+      om_must(base_codec::json_get(present::hw_at(slim_row, "last"), k).is_none(), "last." + k + " left out")
     }
     for k in ["opened", "people", "slack", "project", "tags", "clientKey", "pinnedAt", "hidden", "muted", "opener", "moved", "mine"] {
       om_must(base_codec::json_get(slim_row, k).is_none(), k + " left out")
@@ -288,11 +317,11 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   let from = s.ran.length()
   let first = om_opened(co_chat(core, 7))
   om_must(om_writes(s, from).length() == 0, "nothing written before the view: " + om_writes(s, from).join(" | "))
-  // (20 opened: 15 listed read of chat, 4 on station b naming none, the archived one of the links: all 20 held; and
-  // the links' 4 listed ones on this station the list names on station b, their records read for their mentions'
-  // agents: 24 held)
-  om_must(core.opened_meta.misses == 19 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "19 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
-  om_must(co_ran(s, from, "FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m") == 2, "one read of chat_opened_named for the links, one for the list")
+  // (20 opened: 15 listed read of chat, 4 on station b naming none, the archived one of the links, its record read for
+  // its mention's agents as the links read it: all 20 held; and the links' 4 listed ones on this station the list
+  // names on station b, their records read for their mentions' agents: 24 held)
+  om_must(core.opened_meta.misses == 20 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "20 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
+  om_must(co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 2, "one read of chat_opened_named for the links, one for the list")
   // (chat 8 opened the first 10 of them too: read again, held once)
   let _ = co_chat(core, 8)
   om_must(core.opened_meta.held() == 24, "each held once: " + core.opened_meta.held().to_string())
@@ -303,7 +332,8 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   let flushed = om_writes(s, at)
   let mut puts = 0
   for q in flushed { if q.starts_with("INSERT INTO chat_opened_named") || q.starts_with("INSERT OR REPLACE INTO chat_opened_named") { puts += 1 } }
-  om_must(puts == 24 && flushed.length() >= 25, "in one transaction: " + puts.to_string() + " of " + flushed.length().to_string())
+  // (the 20 found in one statement and the 4 naming none in another, both in one transaction)
+  om_must(puts == 2 && flushed.length() >= 3, "two statements in one transaction: " + puts.to_string() + " of " + flushed.length().to_string())
   // (the app started again: every target read of chat_opened_named alone, the same list shown)
   let (again, second, from2) = om_reopen(rt, s, "acct-om-cold", 7)
   // (the page whole, its links and its opened list, read of what is kept: the links' targets (the sub-chats its last
@@ -314,9 +344,10 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   om_must(co_ran(s, from2, store::sql_chat_named_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
   om_must(om_writes(s, from2).length() == 0, "nothing written")
   om_must(first == second, "the same list, byte for byte:\n" + first + "\n" + second)
-  // (each kept is no more than what the list reads of it: a listed one's slim record, an archived one's columns, none's nothing)
+  // (each kept is no more than what the list and the links read of it: a listed one's slim record, an archived one's
+  // columns and its agents' runtime and model, none's nothing)
   om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named m JOIN chat c ON c.station = m.station AND c.archived = m.archived AND c.id = m.id WHERE m.found = 1 AND m.archived = 0 AND length(m.json) < length(c.json)") == 19, "slim")
-  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 1 AND archived = 1 AND archived_mark = 1 AND json IS NULL AND id = 'sub-5'") == 1, "the archived one's columns")
+  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 1 AND archived = 1 AND archived_mark = 1 AND json = '{\"~slim\":1,\"agents\":[{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}]}' AND id = 'sub-5'") == 1, "the archived one's columns and agents")
   om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 0 AND station = 'ws/b'") == 4, "the four naming none")
   s.dispose()
 }
@@ -478,7 +509,8 @@ test "chat_opened_named: a page's links read it as their columns, keeping a list
   let _ = whole.flush(db)
   om_must(json_kept("sub-0") == 1, "kept whole")
   let _ = late.flush(db)
-  om_must(json_kept("sub-0") == 1 && late.written == 3, "the links' row never takes the record away: " + late.written.to_string())
+  // (`sub-0` is already kept with its record and identical columns, so the guarded upsert skips rewriting it: 2 of 3 written)
+  om_must(json_kept("sub-0") == 1 && late.written == 2, "the links' row never takes the record away: " + late.written.to_string())
   // (in one turn, the links then the opened list of one target: held once, whole)
   om_run(db, "DELETE FROM chat_opened_named")
   let both = store::OpenedMetaPending::new()
@@ -541,6 +573,7 @@ test "chat_opened_named: what was read before chat was written, or rolled back, 
   core2.chat_pages.clear()
   let held = core2.opened_meta.held()
   om_must(held > 0, "held of the first")
+  s.seed_empty_account("acct-om-other")
   let other = om_core_again(rt, s, "acct-om-other")
   let _ = core2.opened_meta.flush(other.db)
   om_must(om_meta_rows(other.db) == 0 && core2.opened_meta.held() == 0, "another database writes none of them")
@@ -619,6 +652,18 @@ test "moved_stations_for: each pair once, where its own walk ends; an empty move
   let asked : Array[(String, String)] = [("ws/a", "h1"), ("ws/a", "h2"), ("ws/b", "h2"), ("ws/a", "cy"), ("ws/a", "self"), ("ws/a", "cy2"), ("ws/b", "cy2"), ("ws/a", "h1"), ("ws/a", "none"), ("ws/d", "h2")]
   for p in many { asked.push(p) }
   let (got, _) = om_moved(s, db, asked)
+  let single : Array[(String, String)] = []
+  for p in asked { if p.0 == "ws/a" { single.push(p) } }
+  let (one, _) = om_moved(s, db, single)
+  for p in single {
+    let key = p.0 + "\u{1}" + p.1
+    om_must(one.get(key) == got.get(key), "single walk: " + key)
+  }
+  let start = s.ran.length()
+  match store::moved_stations_for(db, []) {
+    sql::SqlResult::Ok(m) => om_must(m.length() == 0 && s.ran.length() == start, "empty walk")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   om_must(got.get("ws/a\u{1}h1") == Some("ws/b") && got.get("ws/a\u{1}h2") == Some("ws/d") && got.get("ws/b\u{1}h2") == Some("ws/d"), "hops followed to their end")
   om_must(got.get("ws/a\u{1}cy").is_none() && got.get("ws/a\u{1}self").is_none() && got.get("ws/b\u{1}cy2").is_none(), "a cycle and a self move end nowhere")
   // (each as its own walk finds it)
@@ -666,9 +711,13 @@ test "chat_opened_stations: where each opened chat is now, as chat_opened_entrie
   let stations = core.chat_opened_stations(CO_ST, parent)
   om_must(stations.join(",") == entries.join(","), stations.join(",") + " vs " + entries.join(","))
   om_must(stations[2] == "ws/b" && stations[4] == "ws/b" && stations[0] == CO_ST, "moved and named: " + stations.join(","))
+  let mut arrays = 0
   for i in from..<s.ran.length() {
-    om_must(!s.ran[i].contains("FROM chat") && !s.ran[i].contains("JOIN chat") && !s.ran[i].contains("chat_opened_named"), "no chat read: " + s.ran[i])
+    let stmt = s.ran[i]
+    if stmt.contains("FROM chat_opened WHERE station=? AND id=?") { arrays += 1 }
+    om_must(!stmt.contains("FROM chat ") && !stmt.contains("JOIN chat ") && !stmt.contains("chat_opened_named"), "no chat read: " + stmt)
   }
+  om_must(arrays <= 1, "at most one array point lookup")
   // (the sub-chats' searches: one a station, of where each is now, no chat read for them)
   let topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str("子会话"))] }
   let at = s.ran.length()
@@ -681,5 +730,108 @@ test "chat_opened_stations: where each opened chat is now, as chat_opened_entrie
     if s.ran[i].contains("CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived") { chat_reads += 1 }
   }
   om_must(chat_reads == 0, "no record read for the searches")
+  s.dispose()
+}
+
+/// A target's row as kept, each column quoted as SQLite holds it (its type and bytes).
+fn om_quoted(db : sql::Sql, station : String, req : String) -> String {
+  match db.all("SELECT found, quote(archived), quote(id), quote(title), quote(thread), quote(archived_mark), quote(mine), quote(json) FROM chat_opened_named WHERE station = ?1 AND req_id = ?2", params=[base_codec::json_str(station), base_codec::json_str(req)]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => {
+      let out : Array[String] = []
+      for i in 0..<8 { out.push(if i == 0 { sql::col_int(rows[0], 0).to_string() } else { sql::col_text(rows[0], i) }) }
+      out.join("|")
+    }
+    sql::SqlResult::Ok(_) => "none"
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn om_quote(db : sql::Sql, v : base_codec::Json) -> String {
+  sql::col_text(dns_ok(db.all("SELECT quote(?1)", params=[v]))[0], 0)
+}
+
+test "chat_opened_named: a batch keeps each target's columns as their own bound values would, byte for byte" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-batch", 0)
+  let db = core.db
+  om_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/z','x0',0,1,'s0','{}'), ('ws/z','x1',1,2,'s1','{}'), ('ws/z','x2',0,3,'s2','{}'), ('ws/z','x3',0,4,'taken','{}')")
+  let texts : Array[Option[String]] = [Some("q \"' \\ and\nline\t"), Some("中文 🙂 \u{2028}"), Some(""), Some("123"), None]
+  let found : Array[base_codec::Json] = []
+  let want : Array[(String, String)] = []
+  for i in 0..<texts.length() {
+    let t = texts[i]
+    let j = texts[(i + 2) % texts.length()]
+    let archived = if i == 1 { 1 } else { 0 }
+    let thread = if i % 2 == 0 { base_codec::json_int(100 + i) } else { base_codec::json_null() }
+    let id = "x" + (i % 3).to_string()
+    let req = "r" + i.to_string()
+    found.push(base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str(req), base_codec::json_int(archived), base_codec::json_str(id), pack_text(t), thread, base_codec::json_int(i % 2), base_codec::json_int(1 - i % 2), pack_text(j)]))
+    let jq = match j { Some(v) => om_quote(db, base_codec::json_str(v)); None => "NULL" }
+    let tq = match t { Some(v) => om_quote(db, base_codec::json_str(v)); None => "NULL" }
+    want.push((req, "1|" + archived.to_string() + "|'" + id + "'|" + tq + "|" + (if i % 2 == 0 { (100 + i).to_string() } else { "NULL" }) + "|" + (i % 2).to_string() + "|" + (1 - i % 2).to_string() + "|" + jq))
+  }
+  // (r1 names x1 archived; r3 names x0 listed though x0 is: r4 a chat not there)
+  found[4] = base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r4"), base_codec::json_int(0), base_codec::json_str("gone"), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null()])
+  let batch = fn(stmt : String, rows : Array[base_codec::Json]) -> Int {
+    dns_ok(db.run(stmt, params=[base_codec::json_str(pack_array(rows))]))
+  }
+  om_must(batch(store::sql_chat_opened_named_put(), found) == 4, "four of five stand")
+  for i in 0..<4 { om_must(om_quoted(db, "ws/z", want[i].0) == want[i].1, "bytes of " + want[i].0 + ": " + om_quoted(db, "ws/z", want[i].0) + " vs " + want[i].1) }
+  om_must(om_quoted(db, "ws/z", "r4") == "none", "a chat not there is not kept")
+  // (put again without its record: the same chat's record kept; another chat's let go of)
+  let again = [
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r0"), base_codec::json_int(0), base_codec::json_str("x0"), base_codec::json_str("T"), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_null()]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r2"), base_codec::json_int(0), base_codec::json_str("x0"), base_codec::json_str("T"), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_null()]),
+  ]
+  om_must(batch(store::sql_chat_opened_named_put(), again) == 2, "both again")
+  om_must(om_quoted(db, "ws/z", "r0").ends_with("|" + om_quote(db, base_codec::json_str("")) ), "the same chat's record kept: " + om_quoted(db, "ws/z", "r0"))
+  om_must(om_quoted(db, "ws/z", "r2").ends_with("|NULL"), "another chat's record let go of: " + om_quoted(db, "ws/z", "r2"))
+  // (none: kept only where no chat has its id or session)
+  let none = [
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("x2")]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("taken")]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("free \"1\"")]),
+  ]
+  om_must(batch(store::sql_chat_opened_named_put_none(), none) == 1, "one names none")
+  om_must(om_quoted(db, "ws/z", "free \"1\"") == "0|0|''|NULL|NULL|0|0|NULL", "none's row: " + om_quoted(db, "ws/z", "free \"1\""))
+  om_must(om_quoted(db, "ws/z", "x2") == "none" && om_quoted(db, "ws/z", "taken") == "none", "a chat there is never kept as none")
+  om_must(batch(store::sql_chat_opened_named_put(), []) == 0 && batch(store::sql_chat_opened_named_put_none(), []) == 0, "an empty batch writes nothing")
+  s.dispose()
+}
+
+test "chat_opened_named: flush_turn writes 64 a turn, carries the rest over writes of chat and drops a target written meanwhile" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-om-turns"
+  let core = co_open(rt, s, name, 0)
+  let raw = pack_children(150)
+  let shown = pack_show(core, raw)
+  let p = core.opened_meta
+  om_must(p.held() == 150, "150 held: " + p.held().to_string())
+  let turn = fn(want_held : Int, more : Bool) -> Unit {
+    let at = s.ran.length()
+    om_must(core.opened_meta.flush_turn(core.db) == more, "more " + want_held.to_string())
+    om_must(p.held() == want_held, "held " + p.held().to_string() + " of " + want_held.to_string())
+    let mut puts = 0
+    for q in om_writes(s, at) { if q.contains("INTO chat_opened_named") { puts += 1 } }
+    om_must(puts <= 2, "at most two statements a turn: " + puts.to_string())
+  }
+  turn(86, true)
+  om_must(p.written == 64 && om_meta_rows(core.db) == 64, "64 the first turn: " + p.written.to_string())
+  // (a chat no target names, then sub-100 (named by none held): only the second's target let go of)
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr([oc_row("other", "other", 401, "New")])))
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr([oc_row("sub-100", "sub-100", 300, "Now here")])))
+  om_must(p.held() == 86, "still held over the writes")
+  turn(21, true)
+  om_must(p.dropped == 1 && p.written == 128, "sub-100 let go of, 64 more: " + p.dropped.to_string() + "/" + p.written.to_string())
+  turn(0, false)
+  om_must(p.written == 149 && om_meta_rows(core.db) == 149 && !om_held(core.db, CO_ST, "sub-100"), "149 kept")
+  om_must(!core.opened_meta.flush_turn(core.db), "nothing more")
+  // (what is kept reads as the list did; what is held in memory too)
+  om_must(pack_show(core, raw) == pack_full(rt, s, name, raw), "held in memory as kept")
+  let cold = om_core_again(rt, s, name)
+  om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "kept as read of chat")
+  om_must(shown.length() > 0, "shown")
   s.dispose()
 }

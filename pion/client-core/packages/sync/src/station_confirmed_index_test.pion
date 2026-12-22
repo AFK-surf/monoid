@@ -167,8 +167,8 @@ test "a new account makes station_kind_addr_confirmed at once, and the stations'
   }
   let briefs = sci_ran(s, from, "json_remove(p.brief")
   sci_must(briefs.length() == 1, "one read of the briefs: " + briefs.length().to_string())
-  let plan = sci_plan(db, briefs[0], [base_codec::json_str("")])
-  sci_must(plan.contains("SEARCH s USING INDEX station_kind_addr_confirmed (kind=?)") && !plan.contains("SCAN"), "briefs' plan " + plan)
+  let plan = sci_plan(db, briefs[0], [])
+  sci_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && !plan.contains("SCAN"), "briefs' plan " + plan)
   db.close()
   s.dispose()
 }
@@ -209,6 +209,7 @@ test "an account whose stations hold rows makes station_kind_addr_confirmed afte
 
 test "the accounts' rows read of the brief kept say what the overview says, value for value, and as before without it" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-same")
   let db = sci_open(s, "sci-same")
   // (each a station's own fields as its overview says them: as usual, absent, null, empty, not a boolean, a number,
   // escaped, made of objects and arrays; and one of no accounts, read whole)
@@ -308,6 +309,7 @@ fn sci_misses(as_name : String, stmt : String, params : Array[String]) -> (Int64
 
 test "the accounts' rows and the briefs of stations whose parts are kept read none of their overviews' pages" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-pages")
   let db = sci_open(s, "sci-pages")
   let n = 40
   for i in 0..<n { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, "\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"online\":true,", 200000), 1000 + i) }
@@ -325,13 +327,13 @@ test "the accounts' rows and the briefs of stations whose parts are kept read no
   let overflow = n * (200000 / page)
   let with_index = sci_copy(s, "sci-pages", "sci-pages-new")
   let (rows_new, rows_n) = sci_misses("sci-pages-new", rows_stmt[0], [key, "w1/", "w10"])
-  let (brief_new, brief_n) = sci_misses("sci-pages-new", brief_stmt[0], [""])
+  let (brief_new, brief_n) = sci_misses("sci-pages-new", brief_stmt[0], [])
   sci_must(rows_n == n && brief_n == n, "every station: " + rows_n.to_string() + ", " + brief_n.to_string())
   // (without the index: every overview's pages read to its `confirmed`)
   let without = sci_copy(s, "sci-pages", "sci-pages-old")
   match without.exec("DROP INDEX station_kind_addr_confirmed") { Ok(_) => (); Err(e) => panic(e.message) }
   let (rows_old, _) = sci_misses("sci-pages-old", rows_stmt[0], [key, "w1/", "w10"])
-  let (brief_old, _) = sci_misses("sci-pages-old", brief_stmt[0], [""])
+  let (brief_old, _) = sci_misses("sci-pages-old", brief_stmt[0], [])
   let said = "pages read: rows " + rows_new.to_string() + " (" + rows_old.to_string() + " without), briefs " + brief_new.to_string() + " (" + brief_old.to_string() + " without), overflow " + overflow.to_string()
   sci_must(rows_old.to_int() >= overflow && brief_old.to_int() >= overflow, "without the index, every overview read: " + said)
   sci_must(rows_new.to_int() * 20 < overflow && brief_new.to_int() * 20 < overflow, "with it, none: " + said)

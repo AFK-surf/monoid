@@ -66,7 +66,7 @@ pub let OUTLINE_ROWS : Int = 100
 pub let OUTLINE_WORDS : Int = 64
 
 pub fn is_picker_call(name : String) -> Bool {
-  name == "chat.find.go" || name == "chat.relayView" || name == "chat.relayMentions" || name == "commands.find" ||
+  name == "chat.find.go" || name == "chat.relayView" || name == "chat.relayMentions" || name == "search.history" || name == "commands.find" ||
   name.starts_with("chat.tabs.") || name == "reader.book" || name == "reader.text" || name == "reader.search" ||
   name == "chat.outline.rows" || name == "chat.bring" || name == "archive.filters"
 }
@@ -84,6 +84,7 @@ fn ClientCore::call_picker(self : ClientCore, id : Int64, name : String, params 
     "chat.find.go" => self.picker_find_go(params)
     "chat.relayView" => self.picker_relay_view(params)
     "chat.relayMentions" => self.picker_relay_mentions(params)
+    "search.history" => self.picker_history(params)
     "commands.find" => self.picker_commands(params)
     "reader.book" => return self.call_reader_book(id, params, bytes)
     "reader.text" => return self.call_reader_text(id, params)
@@ -115,6 +116,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     param("limit", ParamKind::U64, ParamMode::Opt),
     param("offset", ParamKind::U64, ParamMode::Opt),
     param("version", ParamKind::Str, ParamMode::Opt),
+    param("subchats", ParamKind::Bool, ParamMode::Opt),
   ])?
   let ws_scope = match p.get("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -136,6 +138,10 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
+  let include_subchats = match p.get("subchats") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
   let read : Array[views::StationBrief] = []
   self.prefetch_list_marks("archived", brief_addresses(briefs))
@@ -148,7 +154,9 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
       read.push(b)
     }
   }
-  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version) {
+  // (a workspace whose lists are the viewer's own alone: its archive's filters too, never of what is kept of every chat's)
+  let mine_only = self.membership.chats_mine_only(ws_scope)
+  match views::project_archive_filters(self.db, read, tag_changes=self.tag_changes(ws_scope), restoring_of=fn(st) { self.local_outbox.restoring_keys(st) }, filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats~, mine_only~) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
@@ -241,8 +249,8 @@ fn ClientCore::picker_commands(self : ClientCore, params : base_codec::Json) -> 
 // ── chat.tabs.* ──
 
 /// The agents of the chat a tabs' key names (`#chatOf`: by its agent's key, or by its thread, including archived
-/// and moved chats), as the chat view has them (each its session's key and its jobs), the session it names, and
-/// whether it has no thread (`noChat`); none where it is not listed or not readable.
+/// and moved chats), as the chat view has them (each its session's key and its jobs from `session_detail`), the
+/// session it names, and whether it has no thread (`noChat`); none where it is not listed or not readable.
 fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_codec::Json], Option[String], Bool) {
   let at = key.index_of(":")
   if at <= 0 {
@@ -253,89 +261,165 @@ fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_code
     return ([], None, false)
   }
   let rest = key.slice(at + 1, key.length())
-  if !self.can_read_station(st) {
+  if rest.length() == 0 || !self.can_read_station(st) {
     return ([], None, false)
   }
-  let resolved_st = match store::resolve_chat_now(self.db, st, rest) {
-    sql::SqlResult::Ok(Some(loc)) if loc.station.length() > 0 => loc.station
-    _ => st
+  let (resolved_st, resolved_sess, resolved_th) = match store::resolve_chat_now(self.db, st, rest) {
+    sql::SqlResult::Ok(Some(loc)) if loc.station.length() > 0 && self.can_read_station(loc.station) =>
+    (loc.station, if loc.session.length() > 0 { loc.session } else { rest }, loc.thread)
+    _ => (st, rest, None)
   }
-  let by_session = if resolved_st != st && self.can_read_station(resolved_st) {
-    match store::get_chat_by_session_any(self.db, resolved_st, rest) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => match store::get_chat_by_session_any(self.db, st, rest) {
-        sql::SqlResult::Ok(Some(r)) => Some(r)
-        _ => None
-      }
+  let by_session = if resolved_st != st {
+    match views::chat_record_for_session_any(self.db, resolved_st, resolved_sess) {
+      Some(r) => Some(r)
+      None => views::chat_record_for_session_any(self.db, st, rest)
     }
   } else {
-    match store::get_chat_by_session_any(self.db, st, rest) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => None
+    views::chat_record_for_session_any(self.db, st, rest)
+  }
+  let mut digits = rest.length() > 0 && rest.length() <= 9
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c < 48 || c > 57 {
+      digits = false
     }
   }
-  let (row, session) = match by_session {
-    Some(r) => (Some(r), Some(rest))
-    None => {
-      let mut digits = rest.length() > 0 && rest.length() <= 9
-      for i in 0..<rest.length() {
-        let c = rest.code_unit_at(i)
-        if c < 48 || c > 57 {
-          digits = false
-        }
-      }
-      let n = match base_codec::parse_int64_str(rest) { Some(n) => n.to_int(); None => -1 }
-      if digits && n >= 0 {
-        let (target_st, target_th) = match store::resolve_chat_now_by_thread(self.db, st, n) {
-          sql::SqlResult::Ok(Some(loc)) => match loc.thread {
-            Some(t) => (loc.station, t)
-            None => (st, n)
-          }
-          _ => (st, n)
-        }
-        let found = if self.can_read_station(target_st) {
-          match store::get_chat_by_thread_any(self.db, target_st, target_th) {
-            sql::SqlResult::Ok(Some(r)) => Some(r)
-            _ => if target_st != st || target_th != n {
-              match store::get_chat_by_thread_any(self.db, st, n) {
-                sql::SqlResult::Ok(Some(r)) => Some(r)
-                _ => None
-              }
-            } else {
-              None
-            }
-          }
-        } else {
-          None
-        }
-        (found, None)
-      } else {
-        (None, None)
-      }
-    }
-  }
-  let agents : Array[base_codec::Json] = []
-  let mut no_chat = false
-  match row {
+  let n = if digits { match base_codec::parse_int64_str(rest) { Some(n) => n.to_int(); None => -1 } } else { -1 }
+  let (row, session, eff_st, eff_sess, eff_th) : (Option[store::ChatRecord], Option[String], String, String, Option[Int]) = match by_session {
     Some(r) =>
-    match base_codec::json_parse(r.json) {
-      base_codec::JsonParseResult::Ok(doc) => {
-        no_chat = match base_codec::json_get(doc, "thread") {
-          Some(base_codec::Json::Num(_, _)) => false
-          _ => session.is_some()
+    if r.station == resolved_st {
+      (Some(r), Some(rest), r.station, resolved_sess, resolved_th)
+    } else {
+      (Some(r), Some(rest), r.station, rest, None)
+    }
+    None =>
+    if digits && n >= 0 {
+      let (target_st, target_th) = match store::resolve_chat_now_by_thread(self.db, st, n) {
+        sql::SqlResult::Ok(Some(loc)) if loc.station.length() > 0 && self.can_read_station(loc.station) =>
+        match loc.thread {
+          Some(t) => (loc.station, t)
+          None => (st, n)
         }
-        for a in present::cj_arr(doc, "agents") {
-          agents.push(base_codec::json_obj([
-            ("session", base_codec::json_obj([("key", match base_codec::json_get(a, "key") { Some(k) => k; None => base_codec::json_null() })])),
-            ("jobs", match base_codec::json_get(a, "jobs") { Some(j) => j; None => base_codec::json_arr([]) }),
-          ]))
+        _ => (st, n)
+      }
+      if self.can_read_station(target_st) {
+        match store::get_chat_by_thread_any(self.db, target_st, target_th) {
+          sql::SqlResult::Ok(Some(r)) => (Some(r), None, r.station, rest, Some(target_th))
+          _ => if target_st != st || target_th != n {
+            match store::get_chat_by_thread_any(self.db, st, n) {
+              sql::SqlResult::Ok(Some(r)) => (Some(r), None, r.station, rest, Some(n))
+              _ => (None, None, target_st, rest, Some(target_th))
+            }
+          } else {
+            (None, None, target_st, rest, Some(target_th))
+          }
+        }
+      } else {
+        (None, None, target_st, rest, Some(target_th))
+      }
+    } else {
+      let bound = match resolved_th {
+        Some(t) => Some(t)
+        None => views::bound_thread_for_session(self.db, resolved_st, resolved_sess)
+      }
+      (None, Some(rest), resolved_st, resolved_sess, bound)
+    }
+  }
+  let doc = match row {
+    Some(r) => match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Ok(d) => d
+      _ => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  let final_th = match eff_th {
+    Some(t) => Some(t)
+    None => match base_codec::json_get(doc, "thread") {
+      Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+      _ => match session {
+        Some(_) => views::bound_thread_for_session(self.db, eff_st, eff_sess)
+        None => None
+      }
+    }
+  }
+  let inline_jobs : Map[String, base_codec::Json] = Map::new()
+  let doc_keys : Array[String] = []
+  for a in present::cj_arr(doc, "agents") {
+    match base_codec::json_get(a, "key") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => {
+        if !doc_keys.contains(k) { doc_keys.push(k) }
+        match base_codec::json_get(a, "jobs") {
+          Some(base_codec::Json::Arr(js)) => inline_jobs.set(k, base_codec::json_arr(js))
+          _ => ()
         }
       }
       _ => ()
     }
-    None => ()
   }
-  (agents, session, no_chat)
+  let thread_keys : Array[String] = []
+  let mut has_thread = false
+  match final_th {
+    Some(th) if self.can_read_station(eff_st) =>
+    match store::get_thread(self.db, eff_st, th) {
+      sql::SqlResult::Ok(Some(tr)) => {
+        has_thread = true
+        match base_codec::json_parse(tr.json) {
+          base_codec::JsonParseResult::Ok(tj) => {
+            for m in present::cj_arr(tj, "sessions") {
+              match base_codec::json_get(m, "session") {
+                Some(base_codec::Json::Str(k)) if k.length() > 0 =>
+                if !thread_keys.contains(k) { thread_keys.push(k) }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  let keys : Array[String] = if thread_keys.length() > 0 { thread_keys } else { doc_keys.copy() }
+  let unchatted_probe = row.is_none() && !has_thread && keys.length() == 0 && session.is_some()
+  if unchatted_probe && self.can_read_station(eff_st) {
+    let anchor = views::conversation_of_session(self.db, eff_st, eff_sess)
+    if anchor.length() > 0 && !anchor.starts_with("new:") && !keys.contains(anchor) {
+      keys.push(anchor)
+    }
+    if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !keys.contains(eff_sess) {
+      keys.push(eff_sess)
+    }
+  }
+  let cards = if keys.length() > 0 && self.can_read_station(eff_st) {
+    store::session_agent_cards_many(self.db, eff_st, keys)
+  } else {
+    Map::new()
+  }
+  let agents : Array[base_codec::Json] = []
+  for k in keys {
+    let card = cards.get(k)
+    if unchatted_probe && card.is_none() {
+      continue
+    }
+    let jobs_json = match card {
+      Some(c) => match c.jobs {
+        Some(js) => base_codec::json_arr(js)
+        None => match c.session_jobs {
+          Some(js) => base_codec::json_arr(js)
+          None => match inline_jobs.get(k) { Some(j) => j; None => base_codec::json_arr([]) }
+        }
+      }
+      None => match inline_jobs.get(k) { Some(j) => j; None => base_codec::json_arr([]) }
+    }
+    agents.push(base_codec::json_obj([
+      ("session", base_codec::json_obj([("key", base_codec::json_str(k))])),
+      ("jobs", jobs_json),
+    ]))
+  }
+  let known = row.is_some() || has_thread || agents.length() > 0
+  let no_chat = known && final_th.is_none() && session.is_some()
+  (agents, if known { session } else { None }, no_chat)
 }
 
 /// `chat.tabs.<action> {chat, tab, was?, to?, auto?}`: what the chat's tabs are after the change, kept in the prefs'
@@ -567,8 +651,7 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   // (as a station read waits: its workspace's permissions being confirmed again)
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let (_, of, _) = self.chat_held(st, th)
@@ -683,7 +766,7 @@ fn ClientCore::call_chat_bring(self : ClientCore, id : Int64, params : base_code
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> Option[protocol::CoreEvent] { Some(self.bring_held(id, st, th)) })
@@ -695,7 +778,7 @@ fn ClientCore::bring_held(self : ClientCore, id : Int64, st : String, th : Int) 
 }
 
 fn ClientCore::bring_stands(self : ClientCore, st : String, epoch : Int64, ws : String, gen : Int) -> Bool {
-  self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen && !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen && !self.station_confirm_pending(st)
 }
 
 /// One page of `bring` read onto the device, then the next, till none is left or its station is down; then `done` says
@@ -779,4 +862,15 @@ fn ClientCore::bring_page(
     _ => ()
   }
   None
+}
+
+fn ClientCore::picker_history(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+  let p = read_params(self.lang, params, [
+    param("scope", ParamKind::Str, ParamMode::Req),
+    param("query", ParamKind::Str, ParamMode::Opt),
+    param("remove", ParamKind::Str, ParamMode::Opt),
+    param("clear", ParamKind::Bool, ParamMode::Default),
+  ])?
+  let queries = self.refs_search_history_put(param_str(p, "scope"), param_opt_str(p, "query"), param_opt_str(p, "remove"), param_bool(p, "clear"))?
+  Ok(base_codec::json_obj([("queries", search_queries_json(queries))]))
 }

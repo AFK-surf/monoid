@@ -563,7 +563,18 @@ fn pt_is_arr(v : Option[base_codec::Json]) -> Bool {
 /// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).
 pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match value {
-    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, false)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, PtMade::{ stamps: None }, 0, base_codec::Json::Null)
+    base_codec::Json::Arr(_) => pt_times(value, c, PtMade::{ stamps: None }, 0)
+    _ => value
+  }
+}
+
+/// `present_times` of a value whose lists' items share their parts (a station's accounts their catalogs): an object of a
+/// list looked at beside the one before (`pt_sib_kept`), the same value made.
+pub fn present_times_siblings(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match value {
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, PtMade::{ stamps: None }, PT_SIBLINGS, base_codec::Json::Null)
+    base_codec::Json::Arr(_) => pt_times(value, c, PtMade::{ stamps: None }, PT_SIBLINGS)
     _ => value
   }
 }
@@ -574,7 +585,8 @@ pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::
 /// value conforms to a shape exactly where `present_times`' does.
 fn present_times_fit(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match value {
-    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, true)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, PtMade::{ stamps: None }, PT_FIT, base_codec::Json::Null)
+    base_codec::Json::Arr(_) => pt_times(value, c, PtMade::{ stamps: None }, PT_FIT)
     _ => value
   }
 }
@@ -618,14 +630,62 @@ fn pt_stamp(ms : Double, c : PresentClock, made : PtMade, fit : Bool) -> base_co
   }
 }
 
-fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
+/// What a `present_times` is asked (`pt_times`' `mode`): each stamp's words left empty (`present_times_fit`), and an
+/// object of a list looked at beside the one before (`present_times_siblings`).
+let PT_FIT : Int = 1
+
+let PT_SIBLINGS : Int = 2
+
+// Skip only the top-level Markdown and word arrays of a drawn preview row.
+let PT_SKIP_DRAWN_AST : Int = 4
+
+/// The fewest items a list or object has to have to be looked for in the object before (`pt_sib_kept`): a smaller one is
+/// walked in about the time the look takes.
+let PT_SIB_MIN : Int = 4
+
+/// Whether `v` is a list or object of `PT_SIB_MIN` items or more.
+fn pt_big(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Arr(xs) => xs.length() >= PT_SIB_MIN
+    base_codec::Json::Obj(fs) => fs.length() >= PT_SIB_MIN
+    _ => false
+  }
+}
+
+/// Whether `v`, the field `key` at `q` of an object of `nk` keys, is what was made of the object before it in a list,
+/// `prev_out`, as that key there or as far from its end: what one `present_times` makes of a value is of the value
+/// alone, and a value it makes is new, so the very `v` there is `v` made, kept as it was. The value is compared first, a
+/// key only where it is the very one; nothing is kept for it.
+fn pt_sib_kept(v : base_codec::Json, key : String, q : Int, nk : Int, prev_out : base_codec::Json) -> Bool {
+  match prev_out {
+    base_codec::Json::Obj(ofs) => {
+      let on = ofs.length()
+      let q2 = on - (nk - q)
+      (q < on && physical_equal(ofs[q].1, v) && ofs[q].0 == key) || (q2 != q && q2 >= 0 && q2 < on && physical_equal(ofs[q2].1, v) && ofs[q2].0 == key)
+    }
+    _ => false
+  }
+}
+
+fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, mode : Int) -> base_codec::Json {
   match value {
     base_codec::Json::Arr(xs) => {
       let mut out : Option[Array[base_codec::Json]] = None
+      // (where the items share their parts, an object beside what was made of the object before)
+      let sib = (mode & PT_SIBLINGS) != 0
+      let mut prev_out = base_codec::Json::Null
       for i in 0..<xs.length() {
         let orig = xs[i]
         let next = match orig {
-          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(orig, c, made, fit)
+          base_codec::Json::Arr(_) => pt_times(orig, c, made, mode)
+          base_codec::Json::Obj(from) =>
+          if sib {
+            let x = pt_times_obj(orig, from, c, made, mode, prev_out)
+            prev_out = x
+            x
+          } else {
+            pt_times_obj(orig, from, c, made, mode, base_codec::Json::Null)
+          }
           _ => orig
         }
         if !physical_equal(next, orig) {
@@ -645,12 +705,15 @@ fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, fit : Boo
         None => value
       }
     }
-    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, made, fit)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, made, mode, base_codec::Json::Null)
     _ => value
   }
 }
 
-fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
+/// `pt_times` of the object `obj` (its fields `from`), `prev_out` what was made of the object before it in a list of
+/// `PT_SIBLINGS` (`Null`: none).
+fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock, made : PtMade, mode : Int, prev_out : base_codec::Json) -> base_codec::Json {
+  let sib = (mode & PT_SIBLINGS) != 0
   let n = from.length()
   let mut has_windows = false
   let mut has_state = false
@@ -690,7 +753,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
                 s
               }
             }
-            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, fit))
+            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, (mode & PT_FIT) != 0))
           }
         }
         continue
@@ -700,6 +763,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     let key = from[i].0
     let v = from[i].1
+    if (mode & PT_SKIP_DRAWN_AST) != 0 && ((kl == 2 && key == "md") || (kl == 5 && key == "words")) && v is base_codec::Json::Arr(_) { continue }
     if key == "windows" {
       if !windows_arr_checked {
         windows_arr_checked = true
@@ -726,7 +790,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
         drop_scoped = true
       } else {
-        let next = pt_times(v, c, made, fit)
+        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -745,7 +809,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if !windows_is_arr {
-        let next = pt_times(v, c, made, fit)
+        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -759,7 +823,10 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         }
       }
     } else if key != "time" {
-      let next = pt_times(v, c, made, fit)
+      if sib && pt_big(v) && pt_sib_kept(v, key, i, n, prev_out) {
+        continue
+      }
+      let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
       if !physical_equal(next, v) {
         let arr = match out {
           Some(a) => a
@@ -1130,4 +1197,54 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_c
     ("infoTitle", base_codec::json_str("Colab GPU")),
     ("infoEnd", base_codec::json_str(info_end)),
   ])
+}
+
+/// Only account views carry stamps. Keep the rest in PickView order and omit the call's private fields.
+pub fn present_pick_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  guard value is base_codec::Json::Obj(from) else { return present_times_siblings(value, c) }
+  let made = PtMade::{ stamps: None }
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in from {
+    let (key, x) = pair
+    if key == "borrowOption" || key == "next" { continue }
+    out.push((key, if key == "account" || key == "accounts" { pt_times(x, c, made, PT_SIBLINGS) } else { x }))
+  }
+  base_codec::Json::Obj(out)
+}
+
+// Only preview_shown's flat messages have this fixed set of fields. In the drawn
+// list only top-level Markdown and words are leaves. Cards still need the full walk.
+pub fn present_preview_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  let from = match value { base_codec::Json::Obj(fs) => fs; _ => return present_times(value, c) }
+  let made = PtMade::{ stamps: None }
+  let out = from.copy()
+  for i in 0..<from.length() {
+    let (key, x) = from[i]
+    if key == "files" { continue }
+    if (key == "list" || key == "messages") && x is base_codec::Json::Arr(xs) {
+      let rows : Array[base_codec::Json] = Array::with_capacity(xs.length())
+      for row in xs {
+        match row {
+          base_codec::Json::Obj(fs) => if key == "list" {
+            rows.push(pt_times_obj(row, fs, c, made, PT_SKIP_DRAWN_AST, base_codec::Json::Null))
+          } else {
+            let at = pp_n(row, "createdAt")
+            if at > 0.0 {
+              let times = match base_codec::json_obj_get(fs, "time") {
+                Some(base_codec::Json::Obj(had)) => had.copy()
+                _ => []
+              }
+              base_codec::json_obj_set(times, "createdAt", pt_stamp(at, c, made, false))
+              rows.push(base_codec::json_obj(pt_with(fs, false, "time", base_codec::json_obj(times))))
+            } else { rows.push(row) }
+          }
+          _ => rows.push(pt_times(row, c, made, 0))
+        }
+      }
+      out[i] = (key, base_codec::json_arr(rows))
+    } else {
+      out[i] = (key, pt_times(x, c, made, 0))
+    }
+  }
+  base_codec::json_obj(out)
 }

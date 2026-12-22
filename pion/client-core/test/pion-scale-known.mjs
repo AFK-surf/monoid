@@ -8,8 +8,6 @@ export const KNOWN_RUN = {
   "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
   "fleet | stations | 9b5c994343b63ef7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "fleet | stations | 6249c7111fcf4c8b | steps": 603,
-  "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
 };
 
@@ -19,51 +17,30 @@ export const KNOWN_TEN = {
   "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
   "fleet | stations | 9b5c994343b63ef7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "fleet | stations | 6249c7111fcf4c8b | steps": 1898,
-  "fleet | stations | 6249c7111fcf4c8b | stepsMax": 1898,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
-  "usage | stations | * | perOutSteps": 215,
-  "usage | stations | 13fc0b7b76050789 | stepsPerG": 98,
-  "usage | stations | c14fb781a9157e72 | stepsPerG": 117,
 };
 
-export const GROWS_RUN = {
-  "chats grouped | chats | 3156fb59ece8568d | new": 32,
-  "chats grouped | chats | eace2cbe49ab9fcc | steps": 1278,
-  "chats grouped | chats | eace2cbe49ab9fcc | stepsMax": 1278,
-  "chats grouped | stations | eace2cbe49ab9fcc | steps": 1278,
-  "chats grouped | stations | eace2cbe49ab9fcc | stepsMax": 1278,
-};
+export const GROWS_RUN = {};
 
 export const FULLSCAN = {};
 
 /// What each statement the tables name is (its fingerprint; `*` a whole way's), and who mends it.
 export const WHY = {
   "*":
-    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), profile, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
-  "13fc0b7b76050789":
-    "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
+    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, profile, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
   "183936e5fd467a1b":
-    "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
+    "The station row cache checks one hit every 64 calls (cc_topics_workspace.pion, station_rows_of). With fifty stations otherPresets spans calls 292 through 373. Call 320 checks row (320/64)%50 = 5 and reads station_fit once. With five stations calls 40 through 49 include no check. Mender: the Pion core line.",
   "ecdcf16cd4c9ccef":
     "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
-  "3156fb59ece8568d":
-    "One chat_row in the 3× grouped window cannot supply the payload. Fetching that chat by key costs 32 steps. Only the 26 visible rows can need a fallback. Mender: the Pion core line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "9b5c994343b63ef7":
     "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "6249c7111fcf4c8b":
-    "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "c14fb781a9157e72":
-    "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "a8d3780a0d8bd51c":
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
-  "eace2cbe49ab9fcc":
-    "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 606 steps. At 3× the first folder fills the window with 26 cold rows, costing 1278 steps (30 + 48 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
 };

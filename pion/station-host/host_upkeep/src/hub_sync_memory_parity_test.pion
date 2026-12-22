@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_shim"
 
 struct MockHubEntry {
   seq : Int64
@@ -292,7 +293,8 @@ fn hs_run_e2e_scenario(name : String, welcome_before_sync : Bool) -> Unit {
   w.close()
 }
 
-test "parity(hub-sync): real dual-Plane + MemorySync E2E converges on cas_mismatch before state.event and Welcome before state.sync.ok" {
+test "parity(hub-sync): real dual-Plane + MemorySync E2E converges on cas_mismatch before state.event and Welcome before state.sync.ok" (w : World) {
+  host_shim::set_world(w)
   hs_run_e2e_scenario("hub-sync-e2e-err-before-event", false)
   hs_run_e2e_scenario("hub-sync-e2e-welcome-before-sync", true)
 }

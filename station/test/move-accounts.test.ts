@@ -157,7 +157,7 @@ function world(profiles: Json[], o: { third?: boolean; slack?: boolean; cUp?: bo
         ask: (s, r) => (st.failAccounts && r?.method === "move.accounts" ? ((st.failAccounts = false), Promise.reject(new Error("the station was not reached"))) : st.bus.ask(s, r)),
         hub: { holdChat: (k, w, n) => hub.holdChat(k, w, n), releaseChat: (k) => hub.releaseChat(k), wakeChat: (k) => hub.wakeChat(k), busy: (k) => hub.busy(k), turnEnded: (k) => hub.turnEnded(k), drained: (c, ch, ts) => hub.drained(c, ch, ts), wsOf: (k) => hub.wsOf(k) },
         connects: null,
-        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => {} },
+        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => ({}) },
         profiles: () => rig.raw.profiles,
         // (as move/live.ts gives them)
         moveProfile: (pid, to) => st.sharing.moveProfile(pid, to),

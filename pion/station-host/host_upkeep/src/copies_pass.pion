@@ -131,6 +131,7 @@ fn Copies::told(self : Copies, rows : String, now : Int64) -> Unit {
       "read" => mark("reads",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
       "hidden" => { mark("hidden_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))]); mark("shown_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))]) }
       "muted" => mark("muted_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
+      "mentioned" => mark("thread_mentions",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
       "pins" => match base_codec::json_get(c,"session") { Some(s) => mark("pins",[("viewer",jget(c,"viewer")),("session",s)]); None => continue }
       "dismissed" => {
         match base_codec::json_get(c,"card") { Some(card) => mark("dismissed",[("viewer",jget(c,"viewer")),("thread",jget(card,"thread")),("n",jget(card,"n"))]); None => () }
@@ -167,9 +168,9 @@ fn Copies::told_json(self : Copies) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-// Whether any place wants this station's transcripts: only an S3 target with `includeTranscripts` (keepers hold the
-// chats alone, copies.ts `#wantsTranscripts`).
+// Pack transcripts for enabled station or S3 targets that request them.
 fn Copies::wants_transcripts(self : Copies) -> Bool {
+  if self.backup.include_transcripts && (self.backup.mode != "manual" || self.backup.stations.length() > 0) { return true }
   for t in self.backup.s3 { if t.include_transcripts { return true } }
   false
 }
@@ -336,6 +337,7 @@ fn Copies::pass_export_step(
       }
       self.removal_more = removing && more
       if more { self.gather_at = now_ms() }
+      self.publish_overview_snapshot(export_error=Some(None), empty=Some(jtrue(passed, "empty")))
       Some(CopyExportPass::{ heads: heads, workspaces: wss, more: more, removing: removing })
     }
     Err(e) => {
@@ -345,6 +347,7 @@ fn Copies::pass_export_step(
       // (what was told goes with the next one, a while from now)
       self.merge(told)
       self.retry_after_failure_at(now_ms())
+      self.publish_overview_snapshot(export_error=Some(Some(e)))
       None
     }
   }

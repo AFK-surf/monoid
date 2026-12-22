@@ -326,6 +326,38 @@ pub fn ClientCore::take_answering(self : ClientCore) -> String {
   a
 }
 
+/// The most a turn's named timers say (`timer_who`), so a burst of them never grows a step's name past a trace's look.
+let TIMER_WHO_MAX : Int = 96
+
+/// A named timer of the core's fired (`who`), told as `take_timer_who` reads it: each name once, joined by `+`, none
+/// past `TIMER_WHO_MAX`.
+pub fn ClientCore::note_timer_who(self : ClientCore, who : String) -> Unit {
+  self.client_reports.timer_who = timer_who_join(self.client_reports.timer_who, who)
+}
+
+/// `had` with the timer name `who` joined on by `+`: each name once, the whole within `TIMER_WHO_MAX` (a name past it
+/// left out, a first one cut to it).
+pub fn timer_who_join(had : String, who : String) -> String {
+  if who.length() == 0 {
+    return had
+  }
+  if had.length() == 0 {
+    return if who.length() > TIMER_WHO_MAX { who.slice(0, TIMER_WHO_MAX) } else { who }
+  }
+  if ("+" + had + "+").contains("+" + who + "+") {
+    return had
+  }
+  let joined = had + "+" + who
+  if joined.length() <= TIMER_WHO_MAX { joined } else { had }
+}
+
+/// The names of the core's timers fired since last asked, let go of as they are taken ("" none).
+pub fn ClientCore::take_timer_who(self : ClientCore) -> String {
+  let a = self.client_reports.timer_who
+  self.client_reports.timer_who = ""
+  a
+}
+
 fn ClientCore::preload_station_last_seen(self : ClientCore, ws : String, offline_addrs : Array[String]) -> Unit {
   let memo = self.overview_cache.station_rows
   if !workspace_db_trusted(self.db) { return }

@@ -79,10 +79,24 @@ export type HubOptions = {
   drop?: () => string | null;
 };
 
+/// How long and for whom a finder waits (`ScreenHub.find`).
+export type FindOptions = { signal?: AbortSignal; by?: number };
+
+/// A source's owner that looks for its screens only while they are asked for, as members are told the screens
+/// (`ScreenHub.teller`).
+export type Teller = {
+  /// Members are told the screens, or go on from what they were told: they read the list no more, so it begins to look.
+  told(): void;
+  /// What is waited for before the screens are told: its first look, a little; null: nothing.
+  first(signal: AbortSignal): Promise<void> | null;
+};
+
 export class ScreenHub implements Screens {
   readonly #sources = makeScreens();
   readonly #o: HubOptions;
   readonly #views = new Map<string, Map<string, Watcher & { at: number }>>();
+  readonly #humanControl = new Map<string, { gen: number; by: string }>();
+  #nextHumanGen = 1;
   #viewCount = 0;
   /// Until when a device's views of a screen are held to only looking (`watchOnly`), by device and screen.
   readonly #held = new Map<string, number>();
@@ -90,6 +104,8 @@ export class ScreenHub implements Screens {
   readonly #taking = new Map<symbol, string>();
   readonly #listeners = new Set<() => void>();
   readonly #refreshers = new Set<() => Promise<void>>();
+  readonly #tellers = new Set<Teller>();
+  readonly #finders = new Set<(id: string, o: FindOptions) => Promise<void> | undefined>();
   readonly #stopping = new Set<() => void>();
   #browser: ScreenBrowser | null = null;
   #accounts: AccountSiblings | null = null;
@@ -111,7 +127,13 @@ export class ScreenHub implements Screens {
   }
 
   add(source: ScreenSource): () => void {
-    return this.#sources.add(source);
+    const prev = this.#sources.get(source.id);
+    if (prev !== undefined && prev !== source) this.#humanControl.delete(source.id);
+    const remove = this.#sources.add(source);
+    return () => {
+      remove();
+      if (this.#sources.get(source.id) === undefined) this.#humanControl.delete(source.id);
+    };
   }
   list(): ScreenSource[] {
     return this.#sources.list();
@@ -141,6 +163,33 @@ export class ScreenHub implements Screens {
     await Promise.all([...this.#refreshers].map((f) => f().catch(() => {})));
   }
 
+  /// How a source's owner hears that members are told the screens, or go on from what they were told (`told`), and says what
+  /// a list told waits for (`first`; services.ts `tellScreens`). Who goes on from what they hold waits for nothing.
+  teller(teller: Teller): () => void {
+    this.#tellers.add(teller);
+    return () => this.#tellers.delete(teller);
+  }
+  told(): void {
+    for (const t of [...this.#tellers]) t.told();
+  }
+  /// The first looks that go on now, all over (or `signal` aborted); null: none goes on.
+  first(signal: AbortSignal): Promise<void> | null {
+    const looks = [...this.#tellers].flatMap((t) => t.first(signal) ?? []);
+    return looks.length === 0 ? null : Promise.allSettled(looks).then(() => {});
+  }
+
+  /// How a source's owner is asked for a screen before a view of it opens (an Android device away for the moment, or its
+  /// list not yet read, is waited for, a little): `find` returns a promise for a screen it owns, none for one it does not.
+  finder(find: (id: string, o: FindOptions) => Promise<void> | undefined): () => void {
+    this.#finders.add(find);
+    return () => this.#finders.delete(find);
+  }
+  /// `o.signal`: it aborts when the one who asked is gone (nothing is waited for then); `o.by`: the wall time the opening
+  /// it is part of gives up at.
+  async find(id: string, o: FindOptions = {}): Promise<void> {
+    await Promise.all([...this.#finders].map((f) => f(id, o)?.catch(() => {})));
+  }
+
   /// What members are told changed: a source came, went or changed, or someone opened or left a view.
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -168,6 +217,9 @@ export class ScreenHub implements Screens {
     const fromDrive = watcher.control && !watcher.agent && watcher.takenToken !== undefined && this.#taking.delete(watcher.takenToken);
     const taken = watcher.taken === true || fromDrive;
     on.set(view, Object.assign(watcher, { taken, at: wall.now() }));
+    if (watcher.control && !watcher.agent) {
+      this.#humanControl.set(id, { gen: this.#nextHumanGen++, by: watcher.name });
+    }
     this.#tellPeople(id);
     let left = false;
     return () => {
@@ -314,6 +366,8 @@ export class ScreenHub implements Screens {
       next: () => view.next(),
       keyframe: () => view.keyframe(),
       input: (event) => view.input(event),
+      ...(view.isEnded ? { isEnded: () => view.isEnded!() } : {}),
+      ...(view.freshFrame ? { freshFrame: () => view.freshFrame!() } : {}),
       close: () => {
         leave();
         view.close();
@@ -327,9 +381,15 @@ export class ScreenHub implements Screens {
     return () => this.#stopping.delete(stop);
   }
 
+  /// Monotonic human-control generation and last controller name for `id` (bumped only when a human joins with control).
+  humanControlState(id: string): { gen: number; by: string } {
+    return this.#humanControl.get(id) ?? { gen: 0, by: "" };
+  }
+
   /// The station stopping: every view ends, said so (`ended: "stopping"`).
   close() {
     for (const stop of [...this.#stopping]) stop();
+    this.#humanControl.clear();
   }
 
   /// POST /admin/api/screens/<id>/close: a screen closed from a person's app (a tab of the browser).

@@ -1,3 +1,4 @@
+import "station_sys"
 // One writer of a fence at a time in this process, a reader's one reopen past a root a commit deleted, and no seal of a
 // conversation of a workspace this station left (station/test/replica-catalog-write-lock.test.ts).
 import "crypto"
@@ -6,9 +7,9 @@ import "station_store"
 
 /// Whether a writer waits for the fence of (`t`, `ws`, `origin`) (another thread's, as a test runs it in one).
 fn cwl_waiting(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Bool {
-  let m = CATALOG_WRITERS.lock()
-  let n = match m.get(delete_target_scope(t) + "\n" + ws + "\n" + origin) { Some(q) => q.length(); None => 0 }
-  CATALOG_WRITERS.unlock()
+  let n = CATALOG_WRITERS.with_lock(fn(m) {
+    match m.get(delete_target_scope(t) + "\n" + ws + "\n" + origin) { Some(q) => q.length(); None => 0 }
+  })
   n > 0
 }
 
@@ -34,9 +35,9 @@ test "catalog write lock: a second writer of one fence waits, another fence does
     let waited = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() -> Bool {
       polls += 1
       if polls == 2 {
-        let m = CATALOG_WRITERS.lock()
-        let queued = match m.get(delete_target_scope(t) + "\n" + "ws" + "\n" + CA_ORIGIN) { Some(q) => q.length(); None => -1 }
-        CATALOG_WRITERS.unlock()
+        let queued = CATALOG_WRITERS.with_lock(fn(m) {
+          match m.get(delete_target_scope(t) + "\n" + "ws" + "\n" + CA_ORIGIN) { Some(q) => q.length(); None => -1 }
+        })
         debug_assert(queued == 1, "the second writer waits in the queue")
       }
       polls >= 2
@@ -63,9 +64,7 @@ test "catalog write lock: the fence goes to waiters in the order they came" {
   let b : Channel[Bool] = Channel::new(1)
   let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
     // (two waiters as other threads would queue them)
-    let m = CATALOG_WRITERS.lock()
-    match m.get(key) { Some(q) => { q.push((-1, a)); q.push((-2, b)) } None => panic("held") }
-    CATALOG_WRITERS.unlock()
+    CATALOG_WRITERS.with_lock(fn(m) { match m.get(key) { Some(q) => { q.push((-1, a)); q.push((-2, b)) } None => panic("held") } })
     Ok(())
   })
   debug_assert(match a.recv_timeout(0L) { Ok(Some(true)) => true; _ => false }, "the first waiter has the fence")
@@ -122,7 +121,8 @@ fn cwl_commit(rig : CaRig, cloud : CloudArchive, n : Int) -> Catalog {
   cat
 }
 
-test "catalog reader: a root a newer commit deleted is read again at the newer revision, once" {
+test "catalog reader: a root a newer commit deleted is read again at the newer revision, once" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let first = cwl_commit(rig, cloud, 1)
@@ -139,7 +139,8 @@ test "catalog reader: a root a newer commit deleted is read again at the newer r
   ca_cleanup(rig.root)
 }
 
-test "catalog reader: a missing root at the same revision stays missing, and a writer never reopens" {
+test "catalog reader: a missing root at the same revision stays missing, and a writer never reopens" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let cat = cwl_commit(rig, cloud, 1)
@@ -156,14 +157,15 @@ test "catalog reader: a missing root at the same revision stays missing, and a w
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a conversation of a workspace this station left is held, never sealed" {
+test "cloud archive: a conversation of a workspace this station left is held, never sealed" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("sR", 1L, 1000L, "rt-r")
   cb_run(rig.db, "UPDATE sessions SET ws = 'retired:01M3HNG540559HJG7H4RCWW0TE' WHERE key = 'sR'")
   let conv = match station_store::cloud_conversation(rig.db, "sR") { Ok(c) => c; Err(e) => panic(e.message) }
   debug_assert(conv.blocked == Some("retired"), "held as retired")
   let cloud = rig.cloud()
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
   let done = live_ok(cloud.upkeep(rig.db, rig.now_ref[0]))
   debug_assert(done.sealed == 0 && done.evicted == 0, "nothing sealed")
   debug_assert(rig.bucket.objects.length() == 0 && rig.bucket.puts == 0, "nothing sent to the bucket")

@@ -23,7 +23,7 @@ fn wsr_dir(tag : String) -> String {
 let WSR_WS : String = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
 
 fn wsr_viewer(role : String, email : String) -> Viewer {
-  Viewer::{ sub: "S1", email, name: "Ana", role, workspace: WSR_WS, device: "d", home: true, lock_base: None, lock_proof: None }
+  Viewer::{ managed_by_org: false, org_mode: "", sub: "S1", email, name: "Ana", role, workspace: WSR_WS, device: "d", home: true, lock_base: None, lock_proof: None }
 }
 
 fn wsr_plane(fill : Int, peer_fill : Int, tag : String) -> Plane {
@@ -51,7 +51,8 @@ fn wsr_ids(read : String) -> String {
   out.join(",")
 }
 
-test "the file is made by the statements the Node station makes it with: WAL, version 1" {
+test "the file is made by the statements the Node station makes it with: WAL, version 1" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(61, 62, "schema")
   let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
   let mode = match db.all("PRAGMA journal_mode", []) { Ok(rows) => hub_text(base_codec::json_obj([("m", sql_db::row_val(rows[0], "journal_mode"))]), "m"); Err(e) => panic(e.message) }
@@ -67,7 +68,8 @@ test "the file is made by the statements the Node station makes it with: WAL, ve
   p.hub.records.store.close()
 }
 
-test "a member's batch kept and read back; read-only refused; a refusal said with its code" {
+test "a member's batch kept and read back; read-only refused; a refusal said with its code" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(63, 64, "routes")
   let ana = wsr_viewer("member", "Ana@X")
   let (status, said) = p.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("f1", " Mine ", "personal") + "," + wsr_folder("t1", "Team", "team") + "]}")
@@ -101,7 +103,8 @@ test "a member's batch kept and read back; read-only refused; a refusal said wit
   p.hub.records.store.close()
 }
 
-test "two stations brought level by asking: digest, the rows wanted, the rows given" {
+test "two stations brought level by asking: digest, the rows wanted, the rows given" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(65, 66, "level-a")
   let b = wsr_plane(66, 65, "level-b")
   let ana = wsr_viewer("member", "ana@x")
@@ -136,7 +139,8 @@ test "two stations brought level by asking: digest, the rows wanted, the rows gi
   b.hub.records.store.close()
 }
 
-test "through a hub that keeps records: one state.put a row, and taken on the other side as a peer's row" {
+test "through a hub that keeps records: one state.put a row, and taken on the other side as a peer's row" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(67, 68, "hub-a")
   let b = wsr_plane(68, 67, "hub-b")
   a.hub.machine.records = true
@@ -180,7 +184,8 @@ fn wsr_big(station : String, prefix : String) -> Array[base_codec::Json] {
   out
 }
 
-test "two stations brought level past what one answer carries (200 KiB): asked and given a part at a time till all are" {
+test "two stations brought level past what one answer carries (200 KiB): asked and given a part at a time till all are" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(69, 70, "big-a")
   let b = wsr_plane(70, 69, "big-b")
   match a.hub.records.store.merge(WSR_WS, wsr_big("sa", "a")) { Ok((n, _)) => wsr_must(n == 400, "a's rows"); Err(e) => panic(e) }
@@ -236,7 +241,8 @@ test "peer_sync_unavailable: every refusal for good, not found only where asked,
   }
 }
 
-test "a station refusing the records for good is level: asked once, no retry, not asked again" {
+test "a station refusing the records for good is level: asked once, no retry, not asked again" (w : World) {
+  station_sys::set_world(w)
   for why in PEER_SYNC_REFUSALS {
     let a = wsr_plane(67, 68, "refused")
     let ana = wsr_viewer("member", "ana@x")
@@ -261,7 +267,8 @@ test "a station refusing the records for good is level: asked once, no retry, no
   }
 }
 
-test "records: 35 peers each get one digest when the first 32 fill the slots" {
+test "records: 35 peers each get one digest when the first 32 fill the slots" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(90, 91, "records-many")
   let p = rig.plane
   let peers = [rig.me]
@@ -285,7 +292,8 @@ test "records: 35 peers each get one digest when the first 32 fill the slots" {
   st.store.close()
 }
 
-test "records: a write during a digest needs one more sync" {
+test "records: a write during a digest needs one more sync" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(91, 92, "records-write")
   let p = rig.plane
   let st = p.hub.records
@@ -308,7 +316,8 @@ test "records: a write during a digest needs one more sync" {
   st.store.close()
 }
 
-test "records: digest and publication to a hub already level read only metadata" {
+test "records: digest and publication to a hub already level read only metadata" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(93, 94, "records-metadata")
   p.hub.machine.records = true
   srs_row(p)
@@ -330,7 +339,8 @@ test "records: digest and publication to a hub already level read only metadata"
   st.store.close()
 }
 
-test "records: a reply from before a hub change cannot clear a new request for the same peer" {
+test "records: a reply from before a hub change cannot clear a new request for the same peer" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(95, 96, "records-generation")
   let p = rig.plane
   let st = p.hub.records
@@ -347,4 +357,71 @@ test "records: a reply from before a hub change cannot clear a new request for t
   p.records_reply(asks.tokens[1], Ok(wsr_parsed("{\"rows\":[]}")), 1003L, dispatch)
   wsr_must(st.level.length() == 1 && st.inflight.length() == 0, "new request completed")
   st.store.close()
+}
+
+fn wsr_wire(id : String, realm : String, owner : String, at : Int) -> base_codec::Json {
+  wsr_parsed("{\"kind\":\"remote_folder\",\"scope\":\"" + realm + "\",\"owner\":\"" + owner + "\",\"id\":\"" + id + "\",\"rank\":\"V\",\"bodyJson\":\"{\\\"name\\\":\\\"n\\\"}\",\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"zz\",\"deletedAt\":null}")
+}
+
+test "a page cut at its limit says more, of changes its last row's rev, whatever of it the asker may see; the rest of it says none" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(71, 72, "more")
+  let most = ws_records::WS_RECORDS_READ_MOST
+  // (a page's worth of another member's own rows, then two of the team's)
+  let theirs : Array[base_codec::Json] = []
+  for i in 0..<most { theirs.push(wsr_wire("b" + i.to_string(), "personal", "bo@x", 5)) }
+  match p.hub.records.store.merge(WSR_WS, theirs) { Ok(_) => (); Err(e) => panic(e) }
+  match p.hub.records.store.merge(WSR_WS, [wsr_wire("t1", "team", "", 6), wsr_wire("t2", "team", "", 6)]) { Ok(_) => (); Err(e) => panic(e) }
+  let ana = wsr_viewer("member", "ana@x")
+  let (_, first) = p.ws_records_route(ana, "GET", "/ws-records?kinds=remote_folder&sinceRev=0", "")
+  let one = wsr_parsed(first)
+  wsr_must(wsr_ids(first) == "" && base_codec::json_get(one, "more") is Some(Bool(true)) && hub_number(one, "rev") == most.to_int64(), "none seen, more, its last rev")
+  let (_, rest) = p.ws_records_route(ana, "GET", "/ws-records?kinds=remote_folder&sinceRev=" + most.to_string(), "")
+  let two = wsr_parsed(rest)
+  wsr_must(wsr_ids(rest) == "t1,t2" && base_codec::json_get(two, "more") is Some(Bool(false)), "the rest, more: false: " + rest)
+  // (a first read cut at its limit says more too: what Bo sees, a page of their own)
+  let (_, bo) = p.ws_records_route(wsr_viewer("member", "bo@x"), "GET", "/ws-records?kinds=remote_folder", "")
+  wsr_must(base_codec::json_get(wsr_parsed(bo), "more") is Some(Bool(true)), "a first read cut says more")
+  p.hub.records.store.close()
+}
+
+test "station folder batch limit and atomic move, dissolve, undo with 320 members" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(73, 74, "station-folders")
+  let viewer = wsr_viewer("member", "lin@example.com")
+  let send_ops = fn(ops : Array[String]) {
+    p.ws_records_route(viewer, "POST", "/ws-records/batch", "{\"ops\":[" + ops.join(",") + "]}")
+  }
+  let over : Array[String] = []
+  for _ in 0..<(ws_records::WS_RECORDS_BATCH_MOST + 1) { over.push("{}") }
+  let (status, error) = send_ops(over)
+  wsr_must(status == 400 && hub_text(wsr_parsed(error), "code") == "station.refused.records.tooMany", "limit")
+  let team : Array[String] = []
+  let migration_ops : Array[String] = []
+  let drop : Array[String] = []
+  let undo : Array[String] = []
+  for i in 0..<321 {
+    let id = "s" + i.to_string()
+    let kind = if i == 0 { "station_folder" } else { "station_item" }
+    let body = if i == 0 { "{\"name\":\"GPU\"}" } else { "{\"station\":\"" + id + "\",\"folderId\":\"s0\"}" }
+    let key = "\"kind\":\"" + kind + "\",\"id\":\"" + id + "\",\"scope\":"
+    let put = "{\"op\":\"upsert\",\"body\":" + body + "," + key
+    let del = "{\"op\":\"delete\"," + key
+    team.push(put + "\"team\"}")
+    migration_ops.push(del + "\"team\"}")
+    migration_ops.push(put + "\"personal\"}")
+    drop.push(del + "\"personal\"}")
+    undo.push(put + "\"personal\"}")
+  }
+  let mut rev = 0L
+  for ops in [team, migration_ops, drop, undo] {
+    let (code, reply) = send_ops(ops)
+    rev += ops.length().to_int64()
+    wsr_must(code == 200 && hub_number(wsr_parsed(reply), "rev") == rev, "one complete batch")
+  }
+  let (_, other) = p.ws_records_route(wsr_viewer("member", "sam@example.com"), "GET", "/ws-records", "")
+  wsr_must(wsr_ids(other) == "", "private after move")
+  let (_, mine) = p.ws_records_route(viewer, "GET", "/ws-records?kinds=station_folder,station_item", "")
+  wsr_must(wsr_ids(mine).split(",").length() == 321, "restored")
+  p.hub.records.store.close()
 }

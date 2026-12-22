@@ -36,7 +36,11 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let card = fn() { card_topic.get().value }
   // (what was last opened from it, while it is presented: the card kept open)
   let opened : signals::Signal[Option[sf::Anchor]] = signals::signal(Option::None, same=fn(x, y) { x == y })
+  let move_waiting : signals::Signal[Bool] = signals::signal(false)
   let held = fn() {
+    if move_waiting.get() {
+      return true
+    }
     match opened.get() {
       Some(at) => sf::presented_from(at)
       Option::None => false
@@ -204,7 +208,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       foot.box(fn(rows) {
         rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         // (its jobs at work, to the chat's jobs: what they are cut short at the row's end, its name kept whole)
-        rows.show(fn() { settings::text(card(), "jobs") != "" }, fn(j) {
+        rows.show(fn() { sfbase::jobs_allowed_at(r.station) && settings::text(card(), "jobs") != "" }, fn(j) {
           sf::panel_row_node(j, fn() { sf::t("web-pages.jobs.title") }, fn() {
             close()
             (sfbase::chat_jobs_open.v)(src, r, j.window_w())
@@ -222,6 +226,23 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
               sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(ws), path: "" }))
             }
           }, icon=fn() { "folder" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        let move_action = rows.memo(fn() { chat_station_move_of(src, r) })
+        rows.show(fn() { move_action() is Some(_) }, at_once=true, fn(m) {
+          sf::panel_row_node(m, fn() {
+            match move_action() {
+              Some(act) => chat_station_move_label(act)
+              Option::None => ""
+            }
+          }, fn() {
+            if move_waiting.untracked() {
+              return
+            }
+            guard signals::untracked(move_action) is Some(act) else { return }
+            guard signals::untracked(from) is Some(c) else { return }
+            let at : sf::Beside = .Node(c)
+            open_chat_station_move(src, r, act, from=at, side=.Right, on_wait=fn(w) { move_waiting.set(w) }, on_open=fn() { opened.set(Some(at.anchor())) })
+          }, icon=fn() { "move" }, plain=true, busy=fn() { move_waiting.get() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
@@ -344,22 +365,45 @@ fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 /// The model picker of agent `key` of chat `r` (the `pick` of `session:<key>`, what its card's account row opens)
 /// beside `at`, on `side` (Bottom where not said): opened whole once its pick is answered where the source reads views
 /// whole (open_triple_whole), else at once (open_triple_panel); opened already, closed (a trigger toggles it).
-pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side) -> Unit {
+pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side, opener? : sf::Anchor) -> Unit {
   let side = match side { Some(v) => v, None => .Bottom }
   let of = "session:" + key
   if (src.swr_views)() && !src.read_only {
-    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   } else {
-    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   }
 }
 
 ///|
-/// Whether agent `key` of chat `r` can be stopped now (its card's stop shows): at work or queued, its chat not moving.
-/// Followed.
+/// Whether agent `a` keeps watch (its session's lead `watch`: a wait or schedule watching for it, the core showing it
+/// idle).
+pub fn agent_watching(a : Option[codec::Json]) -> Bool {
+  settings::text(settings::field(a, "session"), "statusLead") == "watch"
+}
+
+///|
+/// Whether agent `a` has something a stop ends: at work, queued, or keeping watch.
+pub fn agent_can_stop(a : Option[codec::Json]) -> Bool {
+  let status = settings::text(a, "status")
+  status == "running" || status == "queued" || agent_watching(a)
+}
+
+///|
+/// What stopping agent `a` is called: its watch while it keeps one, else its turn.
+pub fn agent_stop_label(a : Option[codec::Json]) -> String {
+  if agent_watching(a) {
+    sf::t("web-pages.chat.stopWatching")
+  } else {
+    sf::t("web-pages.chat.stopTurn")
+  }
+}
+
+///|
+/// Whether agent `key` of chat `r` can be stopped now (its card's stop shows): at work, queued or keeping watch, its
+/// chat not moving. Followed.
 pub fn agent_stoppable(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Bool {
-  let status = settings::text(sfbase::agent_json(sfbase::chat_head_json(src, r), key), "status")
-  (status == "running" || status == "queued") && !sfbase::chat_moving(src, r)
+  agent_can_stop(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) && !sfbase::chat_moving(src, r)
 }
 
 ///|
@@ -386,10 +430,8 @@ pub fn agent_stop(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
 
 ///|
 /// Where it stands in `p` (agent_card's): a dot in its tone, its words and for how long (agent_waited's, each whole
-/// second as it is shown), three lines at most; a stop at their first line's end while it works.
+/// second as it is shown), three lines at most; a stop at their first line's end while it works or keeps watch.
 fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], s : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
-  let status = fn() { settings::text(a(), "status") }
-  let working = fn() { status() == "running" || status() == "queued" }
   p.box(fn(row) {
     sf::style_node(row, fn() { agent_card_stands() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     row.box(fn(st) {
@@ -423,7 +465,7 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::Chat
       |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     |> ignore
-    row.show(fn() { working() && !sfbase::chat_moving(src, r) }, fn(x) { agent_card_stop_node(x, src, r, key, tips) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    row.show(fn() { agent_can_stop(a()) && !sfbase::chat_moving(src, r) }, fn(x) { agent_card_stop_node(x, src, r, key, a, tips) }, loc="src/sfpages/agent_card_node.pion@stillfail")
   }, loc="src/sfpages/agent_card_node.pion@stillfail")
   |> ignore
 }
@@ -509,11 +551,11 @@ pub fn agent_card_seconds(v : view::View, src : sfbase::Source, since : () -> Op
 }
 
 ///|
-/// Stopping its turn, for it alone (agent_card_stop's) in `p`: its icon in the red on the red's ground, a circle, what
+/// Stopping its turn or its watch, for it alone (agent_card_stop's) in `p`: its icon in the red on the red's ground, a circle, what
 /// it does in its tip; a spinner in its place while asked.
-fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer) -> Unit {
+fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   let skey = agent_stop_key(r, key)
-  let label = fn() { sf::t("web-pages.chat.stopTurn") }
+  let label = fn() { agent_stop_label(a()) }
   sf::action_box_node(p, label, fn(_) { agent_stop(src, r, key) }, fn(b) {
     sf::style_node(b, fn() { agent_card_stop_box() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     sf::tip_node(tips, b, label) |> ignore
@@ -531,9 +573,9 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
 ///|
 /// What is wrong (`one`, an attention item of its card) in `p`: a note on its tone's ground (red, amber, else the
 /// neutral), round as the figures' tiles; its icon and, where it leads somewhere, a chevron each in a box as tall as its
-/// first line, so they stand on that line however many it wraps to; its words in its tone, and under them, where it
-/// starts afresh (`afresh`), what its press does. `press`: what it leads to, its ground lit under the hand; none, a note
-/// alone, pressed by nothing.
+/// first line, so they stand on that line however many it wraps to; its words in its tone, and under them its `more`
+/// detail (for `account` notes) or, where it starts afresh (`afresh`), what its press does. `press`: what it leads to,
+/// its ground lit under the hand; none, a note alone, pressed by nothing.
 pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : Option[() -> Unit], afresh : Bool) -> Unit {
   let level = fn() { settings::text(one(), "level") }
   let ink = fn() {
@@ -545,7 +587,19 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
     }
   }
   let words = fn() { settings::text(one(), "text") }
-  let label = fn() { if afresh { words() + " " + sf::t("web-main.chat.afresh") } else { words() } }
+  let more = fn() {
+    if settings::text(one(), "kind") == "account" {
+      settings::text(one(), "more")
+    } else {
+      ""
+    }
+  }
+  let label = fn() {
+    let w = words()
+    let m = more()
+    let base = if m != "" { w + "\n" + m } else { w }
+    if afresh { base + " " + sf::t("web-main.chat.afresh") } else { base }
+  }
   let face = fn(n : view::View) {
     sf::style_node(n, fn() { agent_card_note() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     n.ground(.By(fn() {
@@ -561,6 +615,9 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
     n.box(fn(c) {
       sf::style_node(c, fn() { agent_card_note_words() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       sf::words_node(c, words, fn() { agent_card_note_said }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      c.show(at_once=true, fn() { more() != "" }, fn(m) {
+        sf::words_node(m, more, fn() { agent_card_note_does }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/agent_card_node.pion@stillfail")
       if afresh {
         sf::words_node(c, fn() { sf::t("web-main.chat.afresh") }, fn() { agent_card_note_does }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       }

@@ -13,7 +13,9 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "sqlite_ffi"
+import "station_store"
 import "station_sys"
+import "host_shim"
 
 /// Statements a thread's rows would be asked by, one thread at a time.
 let RW10_PER_THREAD : Array[String] = [
@@ -64,10 +66,10 @@ fn rw10_restore(exp : builders_replica::Exporter, p : js_json::JValue, replica :
   rw3_open_db(to + "/stillfail.db").close()
   let copy = to + "/restore/copy"
   debug_assert(station_sys::mkdir_p(copy + "/" + gen + "/log") && station_sys::mkdir_p(copy + "/files"), "mkdir restore copy")
-  debug_assert(station_sys::write_file_atomic(copy + "/" + gen + "/head.json", rw3_read_bytes(gen_dir + "/head.json")), "copy head")
+  debug_assert(station_sys::write_file_mode(copy + "/" + gen + "/head.json", rw3_read_bytes(gen_dir + "/head.json")), "copy head")
   for bn in station_sys::read_dir(gen_dir + "/log").unwrap_or([]) {
     if bn == "" || bn == "." || bn == ".." { continue }
-    debug_assert(station_sys::write_file_atomic(copy + "/" + gen + "/log/" + bn, rw3_read_bytes(gen_dir + "/log/" + bn)), "copy batch " + bn)
+    debug_assert(station_sys::write_file_mode(copy + "/" + gen + "/log/" + bn, rw3_read_bytes(gen_dir + "/log/" + bn)), "copy batch " + bn)
   }
   let hashes : Array[String] = []
   match rw3_jget(h, "files") {
@@ -84,11 +86,11 @@ fn rw10_restore(exp : builders_replica::Exporter, p : js_json::JValue, replica :
     for hash in hashes {
       let src = rw3_jstr(srcs, hash)
       debug_assert(src != "", "a source for " + hash)
-      debug_assert(station_sys::write_file_atomic(copy + "/files/" + hash, rw3_read_bytes(src)), "stage " + hash)
+      debug_assert(station_sys::write_file_mode(copy + "/files/" + hash, rw3_read_bytes(src)), "stage " + hash)
     }
   }
   let ready = "{\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + ws + "\",\"gen\":\"" + gen + "\",\"name\":\"laptop\",\"from\":\"x\"}"
-  debug_assert(station_sys::write_file_atomic(to + "/restore/ready.json", ready.to_bytes()), "ready.json")
+  debug_assert(station_sys::write_file_mode(to + "/restore/ready.json", ready.to_bytes()), "ready.json")
   match builders_replica::take_back(builders_core::ShellClient::new(), "/", to, to + "/stillfail.db", 5.0) {
     Ok(_) => ()
     Err(e) => panic("take_back: " + e)
@@ -114,8 +116,8 @@ fn rw10_no_per_thread(by : Map[String, Int], label : String) -> Unit {
 
 /// A chat of `ws` (None: home) as every table a thread or session owns holds it: its session, thread, membership, runtime
 /// session, two turns, a closed card, each of the six marks, a pin, an opened chat and `messages` entries.
-fn rw10_full_chat(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
-  let tid = rw3_insert_chat(db, data, key, ws, messages)
+fn rw10_full_chat_in(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
+  let tid = rw3_insert_chat_in(db, data, key, ws, messages)
   let t = sql_db::int64_to_json(tid)
   let k = base_codec::json_str(key)
   rw10_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [k, base_codec::json_str(rw10_cid(key))])
@@ -126,9 +128,19 @@ fn rw10_full_chat(db : sql_db::Db, data : String, key : String, ws : Option[Stri
   for m in ["hidden_chats", "muted_chats", "kept_chats", "shown_chats"] {
     rw10_run(db, "INSERT INTO " + m + "(viewer,thread) VALUES('lin@example.com',?1)", [t])
   }
+  rw10_run(db, "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES('lin@example.com',?1,1,12)", [t])
   rw10_run(db, "INSERT INTO dismissed(viewer,thread,n,at) VALUES('lin@example.com',?1,1,6)", [t])
   rw10_run(db, "INSERT INTO pins(viewer,session,at) VALUES('lin@example.com',?1,11)", [k])
   tid
+}
+
+fn rw10_full_chat(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
+  match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    Ok(rw10_full_chat_in(t, data, key, ws, messages))
+  }) {
+    Ok(tid) => tid
+    Err(e) => panic("rw10_full_chat: " + e.message)
+  }
 }
 
 /// A runtime session id of `key` (one path segment, no `:`).
@@ -156,6 +168,7 @@ fn rw10_same_home(db : sql_db::Db, restored : sql_db::Db, label : String) -> Uni
     ("SELECT viewer, thread, n FROM reads", "SELECT viewer, thread, n FROM reads WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM hidden_chats", "SELECT viewer, thread FROM hidden_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM muted_chats", "SELECT viewer, thread FROM muted_chats WHERE thread IN " + home_threads),
+    ("SELECT viewer, thread, n FROM thread_mentions", "SELECT viewer, thread, n FROM thread_mentions WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM kept_chats", "SELECT viewer, thread FROM kept_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM shown_chats", "SELECT viewer, thread FROM shown_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread, n FROM dismissed", "SELECT viewer, thread, n FROM dismissed WHERE thread IN " + home_threads),
@@ -170,24 +183,34 @@ fn rw10_same_home(db : sql_db::Db, restored : sql_db::Db, label : String) -> Uni
   }
 }
 
-test "w10 builders-replica: a first export enters threads in its table scan and restores every row, attachment and transcript" {
+test "w10 builders-replica: a first export enters threads in its table scan and restores every row, attachment and transcript" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-first")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
   debug_assert(station_sys::mkdir_p(rw10_cli(data)), "mkdir")
   let chats = 300
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<chats {
+        let key = "chat:" + i.to_string()
+        let _ = rw10_full_chat_in(t, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 1)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed w10 chats",
+  )
   for i in 0..<chats {
     let key = "chat:" + i.to_string()
-    let _ = rw10_full_chat(db, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 1)
-    debug_assert(station_sys::write_file_atomic(rw10_cli(data) + "/" + rw10_cid(key) + ".db", ("conversation of " + key).to_bytes()), "transcript")
+    debug_assert(station_sys::write_file_mode(rw10_cli(data) + "/" + rw10_cid(key) + ".db", ("conversation of " + key).to_bytes()), "transcript")
   }
   // Two attachments of one chat (a second entry), each sent once.
   let up = data + "/sessions/chat/chat:0/workspace/uploads"
   debug_assert(station_sys::mkdir_p(up), "mkdir uploads")
   let pics = [up + "/one.txt", up + "/two.txt"]
   for pic in pics {
-    debug_assert(station_sys::write_file_atomic(pic, ("picture " + pic).to_bytes()), "pic")
+    debug_assert(station_sys::write_file_mode(pic, ("picture " + pic).to_bytes()), "pic")
   }
   let att = "[{\"path\":\"" + pics[0] + "\",\"name\":\"one.txt\"},{\"path\":\"" + pics[1] + "\",\"name\":\"two.txt\"}]"
   rw10_run(
@@ -243,7 +266,8 @@ test "w10 builders-replica: a first export enters threads in its table scan and 
   host_native::release_shell()
 }
 
-test "w10 builders-replica: a retired thread entered again goes out whole, a member gone while away dropped and its log replayed" {
+test "w10 builders-replica: a retired thread entered again goes out whole, a member gone while away dropped and its log replayed" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-reenter")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -293,7 +317,8 @@ test "w10 builders-replica: a retired thread entered again goes out whole, a mem
   host_native::release_shell()
 }
 
-test "w10 builders-replica: a thread entered by a restarted exporter brings its sessions' last turns from before the cursor" {
+test "w10 builders-replica: a thread entered by a restarted exporter brings its sessions' last turns from before the cursor" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-turns")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -340,7 +365,8 @@ fn rw10_chunk_files(replica : String) -> Array[String] {
   out
 }
 
-test "w10 builders-replica: transcript rows written, rewritten and deleted name each chunk as many times as rows do" {
+test "w10 builders-replica: transcript rows written, rewritten and deleted name each chunk as many times as rows do" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-chunks")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -390,5 +416,64 @@ test "w10 builders-replica: transcript rows written, rewritten and deleted name 
   debug_assert(last.length() == 1 && !last.contains(shared[0]), "the shared chunk dropped with its last row: " + last.length().to_string())
   debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files") == 1, "a's row alone")
   exp.close()
+  host_native::release_shell()
+}
+
+test "w10 builders-replica: incremental thread_mentions watermark send, read-only catchup, and restore (B6)" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w10-inc-mentions")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let tid = rw10_full_chat(db, data, "chat:inc0", None, 1)
+  rw10_run(db, "DELETE FROM thread_mentions WHERE thread = ?1", [sql_db::int64_to_json(tid)])
+  rw10_run(db, "DELETE FROM reads WHERE thread = ?1", [sql_db::int64_to_json(tid)])
+
+  let client = builders_core::ShellClient::new()
+  let replica = data + "/replica"
+  let exp = rw10_exporter(client, db_path, replica, data, [1000.0])
+  let p0 = rw3_drain(exp, rw3_nothing_told())
+  let r0 = rw10_restore(exp, p0, replica, RW3_HOME, data + "/restored-0")
+  debug_assert(rex_dump_table(r0, "SELECT viewer, thread, n FROM thread_mentions").length() == 0, "baseline has no thread_mentions")
+  r0.close()
+
+  // Incremental 1: real message send via station_store::insert_message_in_tx (mentioned_out=Some)
+  let mentioned_v : Array[String] = []
+  let sent_n = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: tid, ts: Some("2.1"), author_kind: "person", author: "bob@example.com", agent_identity: None, text: Some("ping [@Alice](mailto:ALICE@Example.com)"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2000L }
+    station_store::insert_message_in_tx(t, msg, mentioned_out=Some(mentioned_v))
+  }) {
+    Ok((n, true)) => n
+    _ => panic("insert_message_in_tx failed")
+  }
+  debug_assert(mentioned_v == ["alice@example.com"], "mentioned_v recorded")
+  let told_add = match js_json::parse("{\"marks\":[{\"table\":\"thread_mentions\",\"key\":{\"viewer\":\"alice@example.com\",\"thread\":" + tid.to_string() + "}}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse told_add: " + e)
+  }
+  let p1 = rw3_drain(exp, told_add)
+  let r1 = rw10_restore(exp, p1, replica, RW3_HOME, data + "/restored-1")
+  let got1 = rex_dump_table(r1, "SELECT viewer, thread, n FROM thread_mentions WHERE viewer='alice@example.com'")
+  debug_assert(got1.length() == 1 && got1[0].contains(sent_n.to_string()), "incremental restore must contain thread_mentions n=" + sent_n.to_string())
+  debug_assert(rex_dump_table(r1, "SELECT viewer, thread, n FROM reads WHERE viewer='alice@example.com'").length() == 0, "no read yet so @ shows")
+  r1.close()
+
+  // Incremental 2: real read watermark (no new message, NO delete of thread_mentions) ->
+  // restored copy retains thread_mentions.n AND catches up reads.n so mention.n <= read.n (@ hidden).
+  rw10_run(db, "INSERT INTO reads(viewer,thread,n,at) VALUES('alice@example.com',?1,?2,3000) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", [sql_db::int64_to_json(tid), sql_db::int64_to_json(sent_n)])
+  let told_read = match js_json::parse("{\"marks\":[{\"table\":\"reads\",\"key\":{\"viewer\":\"alice@example.com\",\"thread\":" + tid.to_string() + "}}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse told_read: " + e)
+  }
+  let p2 = rw3_drain(exp, told_read)
+  let r2 = rw10_restore(exp, p2, replica, RW3_HOME, data + "/restored-2")
+  let got2 = rex_dump_table(r2, "SELECT viewer, thread, n FROM thread_mentions WHERE viewer='alice@example.com'")
+  debug_assert(got2.length() == 1 && got2[0].contains(sent_n.to_string()), "watermark model: thread_mentions.n must be retained after read")
+  let r2_read = rex_dump_table(r2, "SELECT n FROM reads WHERE viewer='alice@example.com' AND thread=" + tid.to_string())
+  debug_assert(r2_read.length() == 1 && r2_read[0].contains(sent_n.to_string()), "reads.n must catch up to " + sent_n.to_string() + " so @ is hidden")
+  r2.close()
+
+  exp.close()
+  db.close()
   host_native::release_shell()
 }

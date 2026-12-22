@@ -15,6 +15,10 @@ export function Svg({ size = 24, strokeWidth = 1.75, children, ...rest }: IconPr
   );
 }
 
+export function Building(props: IconProps) {
+  return <Svg {...props}><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 7h1m4 0h1m-6 4h1m4 0h1m-5 10v-5h4v5" /></Svg>;
+}
+
 export function Boxes(props: IconProps) {
   return <Svg {...props}><path d="M18 4H14V10H20V6C20 4.89543 19.1046 4 18 4Z" /><path d="M10 20V8H6C4.89543 8 4 8.89543 4 10V14M4 14H16V18C16 19.1046 15.1046 20 14 20H6C4.89543 20 4 19.1046 4 18V14Z" /></Svg>;
 }
@@ -109,4 +113,8 @@ export function UserPlus(props: IconProps) {
 
 export function Users(props: IconProps) {
   return <Svg {...props}><path d="M9 10C7.067 10 5.5 8.433 5.5 6.5C5.5 4.567 7.067 3 9 3C10.933 3 12.5 4.567 12.5 6.5C12.5 8.433 10.933 10 9 10Z" /><path d="M15 3C16.933 3 18.5 4.567 18.5 6.5C18.5 8.433 16.933 10 15 10" /><path d="M9.00136 13C5.36308 13 2.29205 15.1251 1.32114 18.0342C0.971437 19.0819 1.89679 20 3.00136 20H15.0014C16.1059 20 17.0313 19.0819 16.6816 18.0342C15.7107 15.1251 12.6396 13 9.00136 13Z" /><path d="M20.5 20H21C22.1046 20 23.0299 19.082 22.6803 18.0343C21.9925 15.9734 20.2507 14.306 18 13.5088" /></Svg>;
+}
+
+export function Minus(props: IconProps) {
+  return <Svg {...props}><path d="M4 12H20" /></Svg>;
 }

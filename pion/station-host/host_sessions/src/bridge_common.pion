@@ -128,7 +128,7 @@ fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
   match (self.io.read)()? {
     Out(bytes) => { let (lines, taken) = self.scanner.push(bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
     ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
-    Closed => Ok(BridgeRead::BridgeGone)
+    Exited(_) | Closed => Ok(BridgeRead::BridgeGone)
     Idle => Ok(BridgeRead::BridgeNothing)
   }
 }
@@ -206,7 +206,7 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
   out
 }
 
-fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Result[Unit, String] {
+fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
   let _ = slide_mid_turn_wait_by_data(input.data, input.key)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
@@ -215,7 +215,6 @@ fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Ar
   let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
   // Sessions has the step. The local HTTP stream can close before the runner is handed over.
   let _ = input.events.try_send(host_http::Publication::{ name: "live", data: payload })
-  Ok(())
 }
 
 enum BridgeTurnOutcome {
@@ -242,7 +241,7 @@ fn bridge_emit_events(
     let kind = jval_str_field(ev, "type")
     if kind == "live" {
       match ev.get("event") {
-        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)?
+        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)
         None => ()
       }
     } else if kind == "compacted" {

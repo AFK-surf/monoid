@@ -1,0 +1,18 @@
+import "base_codec"
+
+test "a checkpoint needs three integer columns and all frames back" {
+  let z = base_codec::json_int(0)
+  let n = base_codec::json_int(9)
+  let m = base_codec::json_int(-1)
+  let read = fn(row : Array[base_codec::Json]) -> WalCheckpoint { SqlRow::of_json(row).wal_checkpoint() }
+  if !(read([z, z, z]) is WalCheckpoint::Complete(0L)) { panic("empty WAL") }
+  if !(read([z, n, n]) is WalCheckpoint::Complete(9L)) { panic("complete") }
+  if !(read([z, m, m]) is WalCheckpoint::NonWal) { panic("no WAL") }
+  if !(read([z, n, z]) is WalCheckpoint::Partial(9L, 0L)) { panic("partial") }
+  if !(read([base_codec::json_int(1), n, n]) is WalCheckpoint::Busy(9L, 9L)) { panic("busy") }
+  let bad = base_codec::json_num(9.5)
+  let large = base_codec::json_int64(2147483648L)
+  for row in [[z], [z, n], [z, n, n, z], [z, z, n], [z, m, z], [z, n, m], [n, n, n], [z, bad, n], [z, n, bad], [base_codec::json_num(0.1), n, n], [z, large, large], [base_codec::json_null(), n, n], [z, base_codec::json_str("0"), z]] {
+    if !(read(row) is WalCheckpoint::Invalid) { panic(base_codec::json_stringify(base_codec::json_arr(row))) }
+  }
+}

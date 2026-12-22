@@ -18,13 +18,6 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 const dump = process.env.FAKE_DUMP;
 const args = process.argv.slice(2);
-if (args[0] === '--version') {
-  if (dump) appendFileSync(dump + '.version', '1\n');
-  const v = process.env.FAKE_AGY_CLI_VERSION ?? process.env.FAKE_AGY_VERSION ?? '1.5.20';
-  if (v === 'fail') process.exit(1);
-  process.stdout.write(`${v}\n`);
-  process.exit(0);
-}
 const promptAt = args.indexOf('-p');
 if (promptAt >= 0 && args[promptAt + 1] === '/usage') await printUsage();
 if (args[0] === 'models') renew();
@@ -63,6 +56,49 @@ async function printUsage() {
   if (!existsSync(tokenPath)) {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
     await new Promise(() => {});
+  }
+  if (process.env.FAKE_AGY_USAGE_3P_ADMIN_ONLY) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
+  }
+  if (process.env.FAKE_AGY_USAGE_TEAM_MANAGED) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+              buckets: [],
+            },
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
   }
   // A company's account paying as it goes: no windows.
   if (process.env.FAKE_AGY_USAGE_EMPTY) {
@@ -103,18 +139,45 @@ async function signIn() {
   if (!process.stdin.isTTY) { process.stderr.write('not a terminal\n'); process.exit(1); }
   process.stdin.setRawMode(true);
   if (process.env.SSH_CLIENT) {
-    process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
-    let heard = '';
-    await new Promise((resolve) => {
-      const take = (chunk) => {
-        heard += chunk.toString('utf8');
-        if (!heard.includes('\u001b[?1;2c')) return;
-        process.stdin.off('data', take);
-        resolve();
-      };
-      process.stdin.on('data', take);
-    });
-    if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    if (process.env.FAKE_AGY_DA2_FIRST) {
+      process.stdout.write('\u001b[>c');
+      let heard1 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard1 += chunk.toString('utf8');
+          if (!heard1.includes('\u001b[>0;276;0c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard1) + '\n');
+      process.stdout.write('\u001b[>q\u001b[c');
+      let heard2 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard2 += chunk.toString('utf8');
+          if (!heard2.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard2) + '\n');
+    } else {
+      process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
+      let heard = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard += chunk.toString('utf8');
+          if (!heard.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    }
   }
   if (existsSync(join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))) {
     process.stdout.write('\u001b[2J Welcome to Antigravity CLI!\n');
@@ -275,6 +338,7 @@ let deaf = false;
 const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
 let loadReplayCount = 0;
+let pendingSuperseded = [];
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
 const dir = args[args.indexOf('--gemini-dir') + 1];
 const logFileAt = args.indexOf('--log-file');
@@ -296,7 +360,7 @@ function runStopHooks(convId, fullyIdle) {
     }
   }
 }
-if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, agyProxyUrl: process.env.AGY_LLM_GATEWAY_PROXY_URL ?? null, agyCaCert: process.env.AGY_CA_CERT ?? null, httpsProxy: process.env.HTTPS_PROXY ?? null, nodeDebug: process.env.NODE_DEBUG ?? null, nodeOptions: process.env.NODE_OPTIONS ?? null, nodeExtraCaCerts: process.env.NODE_EXTRA_CA_CERTS ?? null }) + '\n');
+if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null }) + '\n');
 const models = process.env.FAKE_AGY_SUBSCRIPTION
   ? {
       currentModelId: 'gemini-4-carbon-high',
@@ -352,6 +416,14 @@ const opening = () => {
   const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
   writeFileSync(counter, String(seen + 1));
   offline = seen < most;
+  if (offline && logFile) {
+    if (process.env.FAKE_AGY_OFFLINE_LOG === 'unreached') {
+      writeUnreachedLog();
+    } else if (process.env.FAKE_AGY_OFFLINE_LOG === 'error') {
+      mkdirSync(dirname(logFile), { recursive: true });
+      appendFileSync(logFile, 'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: HTTP 503 Service Unavailable\n');
+    }
+  }
   return offline ? null : models;
 };
 for await (const line of createInterface({ input: process.stdin })) {
@@ -395,6 +467,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'tool_call', toolCallId: 'fg2', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'echo fg' } });
   } else if (m.method === 'test/finish-fg') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'fg2', status: 'completed', content: [] });
+  } else if (m.method === 'test/ack-superseded') {
+    if (pendingSuperseded.length > 0) {
+      const sid = pendingSuperseded.shift();
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
+    }
+  } else if (m.method === 'test/finish-held') {
+    if (held) {
+      const sid = held;
+      held = null;
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 1700, inputTokens: 1200, outputTokens: 300, thoughtTokens: 100, cachedReadTokens: 200 } });
+    }
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
@@ -405,6 +488,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text = p.prompt[0].text;
     const prev = held;
     held = m.id;
+    if (prev && text === 'steer-slow-ack') {
+      pendingSuperseded.push(prev);
+      update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'steer-slow-ack-seen' } });
+      continue;
+    }
+    if (prev && text === 'steer-ooo') {
+      held = prev;
+      reply(m.id, { stopReason: 'end_turn' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'from-prev-after-ooo' } });
+      continue;
+    }
     if (prev) {
       reply(prev, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
       update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });

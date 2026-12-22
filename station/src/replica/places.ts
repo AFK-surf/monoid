@@ -45,6 +45,7 @@ export interface Place {
   retireOldGens?(ws: string, origin: string, currentGen: string): Promise<string[]>;
   /// Whether it takes a head naming its transcripts by `transcriptManifest`, the manifest's root and leaves put before
   /// it, the chunks skipped (a keeper saying `manifest` in its `heads`; never S3, which keeps its own catalog).
+  takesLight?(): boolean;
   takesManifest?(): boolean;
 }
 
@@ -120,6 +121,7 @@ type HeadFilesEntry = {
 
 function countHeadFiles(head: Head, manifestRefs?: ManifestRefs): number {
   let count = 0;
+  count += Object.keys(head.lightFiles ?? {}).length;
   for (const h in head.files) if (Object.hasOwn(head.files, h)) count++;
   if (head.transcriptFiles !== undefined) {
     for (const h in head.transcriptFiles) if (Object.hasOwn(head.transcriptFiles, h)) count++;
@@ -229,7 +231,7 @@ export class FolderPlace implements Place {
     const files: HeadFilesEntry = {
       mtimeMs: st.mtimeMs,
       size: st.size,
-      files: head.files,
+      files: head.lightFiles ? { ...head.files, ...head.lightFiles } : head.files,
       ...(head.transcriptFiles !== undefined ? { transcriptFiles: head.transcriptFiles } : {}),
       ...(head.transcriptManifest !== undefined ? { manifestRoot: head.transcriptManifest } : {}),
       ...(manifestRefs !== undefined ? { manifestRefs } : {}),
@@ -1002,6 +1004,9 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
 // Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
 // so a first upload of every chunk never makes them all again on disk at once.
 export const CHUNK_SOURCE_BATCH = 8;
+// Local attachments are asked for this many at a time: thousands in one `sources` ask hold the exporter's pipe for
+// seconds, and every pass waits behind it.
+export const LOCAL_SOURCE_BATCH = 32;
 
 const isEnoent = (e: unknown): boolean =>
   (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
@@ -1019,6 +1024,8 @@ export async function level(
   own: Own,
   known: Known | null = null,
   opts: {
+    tier?: "chat" | "full";
+    includeAttachments?: boolean;
     includeTranscripts?: boolean;
     /// Explicitly retire older generations on S3 once current gen is fully synced (set after privacy deletion).
     retireOlderGens?: boolean;
@@ -1033,7 +1040,9 @@ export async function level(
 }
 
 async function publish(place: Place, ws: string, own: Own, known: Known | null, opts: NonNullable<Parameters<typeof level>[4]>): Promise<Levelled> {
-  const includeTranscripts = opts.includeTranscripts !== false;
+  const chat = opts.tier === "chat";
+  const originals = !chat && opts.includeAttachments !== false;
+  const includeTranscripts = !chat && opts.includeTranscripts !== false;
   const retireOlderGens = opts.retireOlderGens === true;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
@@ -1057,6 +1066,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
         unverifiedGens.add(g.gen);
         continue;
       }
+      for (const h of Object.keys(g.head.lightFiles ?? {})) others.add(h);
       for (const h in g.head.files) if (Object.hasOwn(g.head.files, h)) others.add(h);
       if (g.head.transcriptFiles !== undefined) {
         for (const h in g.head.transcriptFiles) if (Object.hasOwn(g.head.transcriptFiles, h)) others.add(h);
@@ -1100,7 +1110,16 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   }
-  const ownFiles = own.head.files;
+  const declared = own.head;
+  const light = place.takesLight?.() !== false;
+  if (!light || chat) {
+    const { lightFiles, ...head } = own.head;
+    own = { ...own, head: { ...head, ...(light && lightFiles ? { lightFiles } : {}),
+      ...(chat ? { transcriptFiles: undefined, transcriptManifest: undefined, partial: true } : {}) } };
+  }
+  const ownFiles = originals
+    ? (own.head.lightFiles ? { ...own.head.files, ...own.head.lightFiles } : own.head.files)
+    : light ? own.head.lightFiles ?? {} : Object.fromEntries(Object.entries(own.head.files).filter(([,size]) => size <= 256 * 1024));
   let resolvedTf: Record<string, number> | undefined;
   let tfCount = 0;
   let manifestCacheHit = false;
@@ -1185,7 +1204,6 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const isChunk = (h: string) => resolvedTf !== undefined && Object.hasOwn(resolvedTf, h);
   const localChat = lackingChat.filter((h) => !isChunk(h));
   const sharedChat = lackingChat.filter(isChunk);
-  const localSources = localChat.length === 0 ? new Map<string, string>() : await own.sources(localChat);
   let missing = 0;
   let missingTranscripts = 0;
   const putFile = (hash: string, source: string) =>
@@ -1221,7 +1239,11 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   };
-  for (const hash of localChat) await send(hash, false, false, localSources.get(hash));
+  for (let i = 0; i < localChat.length; i += LOCAL_SOURCE_BATCH) {
+    const batch = localChat.slice(i, i + LOCAL_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    for (const hash of batch) await send(hash, false, false, found.get(hash));
+  }
   for (let i = 0; i < sharedChat.length; i += CHUNK_SOURCE_BATCH) {
     const batch = sharedChat.slice(i, i + CHUNK_SOURCE_BATCH);
     const found = await own.sources(batch);
@@ -1327,6 +1349,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       k.to = own.head.to;
       k.made = own.head.made;
       const kept = new Set<string>();
+      for (const h of Object.keys(initialHoldingHead.lightFiles ?? {})) kept.add(h);
       for (const h in initialHoldingHead.files) if (Object.hasOwn(initialHoldingHead.files, h)) kept.add(h);
       if (targetManifestMeta !== undefined) {
         for (const h of targetManifestMeta) kept.add(h);
@@ -1382,10 +1405,11 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const oldFiles: string[] = [];
   const parts = new Set(compactParts ?? []);
   for (const h of parts) if (!Object.hasOwn(ownFiles, h)) wantedCount++;
-  if (!k.hasUnverifiedHead && k.files.size > wantedCount - missing) {
+  if (!k.hasUnverifiedHead && k.files.size > (originals ? wantedCount - missing : 0)) {
     for (const f of k.files) {
       if (
-        !Object.hasOwn(ownFiles, f) &&
+        !Object.hasOwn(declared.files, f) &&
+        !(declared.lightFiles && Object.hasOwn(declared.lightFiles, f)) &&
         !(ownTf !== undefined && Object.hasOwn(ownTf, f)) &&
         !parts.has(f) &&
         !k.others.has(f) &&
@@ -1763,6 +1787,10 @@ export async function holdsAllLogical(
       }
       if (!isSubsetFileMap(mineTf, theirsTf)) return false;
     }
+  }
+  for (const g of mine.gens) {
+    const replacement = theirs.gens.find(t => t.gen === g.gen)?.head;
+    if (g.head?.lightFiles && (!replacement || !isSubsetFileMap(g.head.lightFiles, replacement.lightFiles ?? {}))) return false;
   }
   if (mine.files.length > 0) {
     const theirsFiles = opts.theirsFiles ?? new Set(theirs.files);

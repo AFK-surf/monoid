@@ -388,30 +388,12 @@ fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_co
     Ok(slot) => slot.db
     Err(e) => return Err(e)
   }
-  match store::get_account_doc(db, "me") {
-    sql::SqlResult::Ok(Some(t)) =>
-    match base_codec::json_parse(t) {
-      base_codec::JsonParseResult::Ok(v) => Ok(Some(v))
-      base_codec::JsonParseResult::Err(_) => Err("/v1/me kept does not read")
-    }
+  match store::get_account_doc_json(db, "me") {
+    sql::SqlResult::Ok(Some(Ok(v))) => Ok(Some(v))
+    sql::SqlResult::Ok(Some(Err(_))) => Err("/v1/me kept does not read")
     sql::SqlResult::Ok(None) if db.temporary => Err("account database unavailable")
     sql::SqlResult::Ok(None) => Ok(None)
     sql::SqlResult::Err(e) => Err(e.to_string())
-  }
-}
-
-fn me_names_workspace(me : base_codec::Json, ws : String) -> Bool {
-  match base_codec::json_get(me, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        match base_codec::json_get(x, "id") {
-          Some(base_codec::Json::Str(id)) => if id == ws { return true }
-          _ => ()
-        }
-      }
-      false
-    }
-    _ => false
   }
 }
 
@@ -448,9 +430,10 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession, wanted : Option[Strin
     if a.sub.length() == 0 {
       continue
     }
-    // Background reconciliation cannot verify a deferred account before its database opens.
-    // A foreground request verifies accounts in sign-in order until it finds its owner.
-    if sess.pool.first_chats.is_some() && sess.pool.slot(a.sub).is_none() && wanted.is_none() {
+    // An account whose database is not open yet (deferred to after the first chats, or its slot opening in a turn of
+    // its own) is never opened here, by a foreground request neither: it is unverified, the request going to the owner
+    // `device/choice` keeps or waiting for its slot (`route_workspace`), so no message of the app's opens a database.
+    if (sess.core.push_only || sess.pool.first_chats.is_some() || slot_dev(sess).slots.opening.contains(a.sub)) && sess.pool.slot(a.sub).is_none() {
       saw_earlier_unverified = true
       has_unverified = true
       continue

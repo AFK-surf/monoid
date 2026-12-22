@@ -98,6 +98,7 @@ fn ep_keys(texts : Array[String]) -> Array[String] {
 test "edited Markdown preload keeps only the text still needed by this batch" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("edited")
   let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
@@ -143,7 +144,8 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   // (the one older reading kept, 16, asked alone: never the other 15)
   co_must(batches.length() == 2 && batches[1] == [old[0]], "one current batch and one older batch")
   co_must(probe.scans == ["co_chat"], "older readings scanned once")
-  co_must(batches[0] == ep_keys(["shared", "changed", link, ""]), "superseded keys in preload: " + batches[0].join(","))
+  // (the words each message is drawn in: no draft an edit replaced, no edit, no message left without words)
+  co_must(batches[0] == ep_keys([link, "changed", "shared"]), "drawn keys in preload: " + batches[0].join(","))
   co_must(base_codec::json_stringify(page).contains("example.com/stale") && core.md_ahead.remaining() == 1, "provisional")
   probe.phase = "md_ahead_step"
   let _ = core.md_ahead_step()
@@ -157,20 +159,21 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   co_must(!core.md_ahead_has_work() && base_codec::json_eq(present::cj_at(co_messages(refreshed)[0], "md"), views::parse_md_ast(link)), "refreshed tree")
   co_must(batches.length() == 2, "no extra reads before range")
   batches.clear()
+  co_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit ahead")
   probe.phase = "range open"
   let range = ep_core(rt, s, probe).md_store_for(CO_ST)
   co_must(batches.length() == 0, "no preload in range open")
   probe.phase = "range"
   co_must(store::chat_entry_range(range, 7, 4, 6) is sql::SqlResult::Ok(_), "cross-batch range")
-  co_must(batches[0] == ep_keys(["draft", "changed", link]), "target outside the batch")
-  co_must(batches.length() == 1, "no extra reads before older")
+  // (edits whose messages are not in the batch: none of their words drawn of it)
+  co_must(batches.length() == 0, "no tree read for edits of messages outside the batch")
   batches.clear()
   probe.phase = "older open"
   let prior = ep_core(rt, s, probe).md_store_for(CO_ST)
   co_must(batches.length() == 0, "no preload in older open")
   probe.phase = "older"
   co_must(store::older_chat_entries(prior, 7, 7, Some(6)) is sql::SqlResult::Ok(_), "prior")
-  co_must(batches[0] == ep_keys(["shared", "changed", link]), "older page")
+  co_must(batches[0] == ep_keys([link, "changed", "shared"]), "older page")
   co_must(batches.length() == 1, "no extra reads before full")
   batches.clear()
   probe.phase = "full open"
@@ -186,9 +189,10 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   s.dispose()
 }
 
-test "edited Markdown preload preserves uncertain edits and an untouched message" {
+test "edited Markdown preload reads the words the view merges of every edit, whoever made it" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("edited")
   let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
@@ -209,6 +213,8 @@ test "edited Markdown preload preserves uncertain edits and an untouched message
   co_must(store::read_chat_entries(core.md_store_for(CO_ST), 7, 0L) is sql::SqlResult::Ok(_), "read")
   // (no older reading kept: none asked)
   co_must(batches.length() == 1 && probe.scans == ["invalid"], "no older batch")
-  co_must(batches[0] == ep_keys(["keep", "future", "later", "self", "other", "fraction", ""]), "conservative keys")
+  // (as `merge_edits` takes them: an edit of a later or its own number takes nothing, one by another author and one
+  // of a fractional target, read as the view reads it, take the first message's words; a card without words leaves them)
+  co_must(batches[0] == ep_keys(["fraction", "later"]), "merged keys: " + batches[0].join(","))
   s.dispose()
 }

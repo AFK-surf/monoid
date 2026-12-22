@@ -77,7 +77,7 @@ fn ClientCore::choose_has_auto_pool(self : ClientCore, online : Array[base_codec
 /// `#autoPool`: the stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling
 /// policy in force (a station up says so), every station up that takes chats, those with a profile shown first; else
 /// none.
-fn ClientCore::choose_auto_pool(self : ClientCore, online : Array[base_codec::Json], allowlisted : Array[base_codec::Json]) -> Array[base_codec::Json] {
+fn ClientCore::choose_auto_pool(self : ClientCore, online : Array[base_codec::Json], allowlisted : Array[base_codec::Json], page : Option[String] = None) -> Array[base_codec::Json] {
   if allowlisted.length() > 0 {
     return allowlisted
   }
@@ -92,12 +92,54 @@ fn ClientCore::choose_auto_pool(self : ClientCore, online : Array[base_codec::Js
   if !said {
     return []
   }
+  self.preload_pool(full)
   let runs : Array[base_codec::Json] = []
-  for i in 0..<full.length() {
-    let shown = match self.choose_readable_profiles(cj_string(full[i], "station").unwrap_or("")) { Some(ps) => ps.length() > 0; None => false }
-    if shown { runs.push(full[i]) }
+  let cache = self.pool_presence_enabled()
+  let mut reusable = page.is_some() && self.overview_cache.scope_depth > 0 && !self.db.is_read_only()
+  if cache { self.sync_borrow_cache() }
+  for row in full {
+    let st = cj_string(row, "station").unwrap_or("")
+    let shown = match (if cache { self.pool_presence(st) } else { None }) {
+      Some(has) => has
+      None => match self.choose_readable_profiles(st) {
+        Some(ps) => ps.length() > 0
+        None => {
+          if self.overview_cache.fit_readable.get(st) != Some(Some(false)) { reusable = false }
+          false
+        }
+      }
+    }
+    if !self.overview_cache.fit_readable.contains(st) { reusable = false }
+    if shown { runs.push(row) }
   }
-  if runs.length() > 0 { runs } else { full }
+  let pool = if runs.length() > 0 { runs } else { full }
+  if reusable { self.overview_cache.page_pool = Some((page.unwrap_or(""), pool)) }
+  pool
+}
+
+fn ClientCore::pool_presence_enabled(self : ClientCore) -> Bool {
+  !self.db.is_read_only() && self.db.verified_tables.contains("station_fit") && self.db.verified_tables.contains("station_part") &&
+  self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
+}
+
+/// As in choose_readable_profiles, a negative fit reads no overview. All other hits count as reads.
+fn ClientCore::pool_presence(self : ClientCore, st : String) -> Option[Bool] {
+  let c = self.overview_cache
+  if c.full.contains(st) || c.profiled.contains(st) { return None }
+  match (c.pool_profiles.get(st), c.fit_readable.get(st)) {
+    (Some(has), Some(fit)) => {
+      if !self.can_read_station_key(st, "chats:" + st) { return None }
+      match self.choose_kept_workspace(choose_scope_of(st)) {
+        Some(k) if k.station_joined(present::choose_station_id(st)).is_some() => {
+          if fit == Some(false) { return Some(false) }
+          self.note_overview_read(st)
+          Some(has)
+        }
+        _ => None
+      }
+    }
+    _ => None
+  }
 }
 
 /// `upIn`: the station of `scope_ws` up that takes chats (never a task-only one) by its id, else the first such
@@ -251,13 +293,13 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
     self.choose.place_routes.set(at, ChooseRoute::{ ..route, ahead: true })
   }
   let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
-  let preview = match self.choose_ask_on(read_on, of_name, None) { Ok(a) => a; Err(_) => base_codec::Json::Null }
+  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
   let picked = self.choose_picked_json(scope_ws)
   let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
   }
-  for f in ["runtime", "model", "effort"] {
+  for f in ["runtime", "model", "effort", "speed"] {
     match present::cj_text(preview, f) { Some(v) => fields.push((f, base_codec::json_str(v))); None => () }
   }
   let preset = match present::cj_text(preview, "preset") {
@@ -271,6 +313,23 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
+    if of_name == "new" && present::cj_text(preview, "model").is_some() {
+      if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
+        if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
+          let hits = self.choose_auto_matches(pool, preview)
+          if hits.length() > 0 {
+            let a = self.choose_auto_pool_options(scope_ws, hits, preview)
+            if self.choose_auto_rank(scope_ws, a) is Some(target) {
+              let there = row_text(target, "station")
+              if there != station {
+                let carry = j_set_field(preview, "picked", picked)
+                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+              }
+            }
+          }
+        }
+      }
+    }
     if station.length() > 0 {
       Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry: None })
     } else {

@@ -404,7 +404,7 @@ fn b6m_marks_at(count : Int) -> Unit {
   reads.clear()
   c.snapshot([input("unmarked", "Unmarked edit", false)])
   b6a_must(refresh().length() == 0, n + ": nothing told of an unmarked row")
-  b6a_must(reads.length() == 1 && reads[0].1.length() == 0, n + ": an unmarked change reads no marked row")
+  b6a_must(reads.length() == 0, n + ": an unmarked change reads no marked row")
   reads.clear()
   prefs(b6a_q("{'badgeKinds':{'done':false}}"))
   let mark = d.ran.length()
@@ -806,7 +806,7 @@ test "an empty search in a non-UTC zone does not reread SQLite at the minute" {
 }
 
 fn b6m_moved_sql(q : String) -> Bool {
-  q.contains("WITH RECURSIVE opened_path(") || q.starts_with("SELECT station, session, there_station FROM moved WHERE station >= ''")
+  q.contains("WITH RECURSIVE opened_path(") || q.starts_with("SELECT station, session, there_station FROM moved WHERE station >= ''") || q == store::sql_moved_station_snapshots()
 }
 
 fn b6m_named_many_sql(q : String) -> Bool {

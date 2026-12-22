@@ -162,20 +162,30 @@ fn live_sync_with(
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
+  let eff_sink = match level.sink {
+    Some(s) => Some(s)
+    None => if target.kind == "broker" {
+      return Err(s3_failed("Cloud Broker target requires a ReplicaSink for live sync"))
+    } else {
+      None
+    }
+  }
   let mut after = gen_made(head.gen)
   let mut keep_generation = false
+  // (the catalog keeps `check`: it holds the origin alone, never the whole head)
+  let origin = head.origin
   let open_catalog = fn() -> Result[Catalog,String] {
-    let access = catalog_access(db,target,ws,head.origin,head.origin,[],backup)?
+    let access = catalog_access(db,target,ws,origin,origin,[],backup)?
     keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
     let mut opened = false
     let check = fn() -> Result[Unit,String] {
       (access.check)()?
       if host_runtime::cancelled(level.stop) { return Err("S3 backup cancelled") }
-      if opened && live_stamp(db,ws,target,head.origin,backup)? != stamp { return Err(live_stale) }
+      if opened && live_stamp(db,ws,target,origin,backup)? != stamp { return Err(live_stale) }
       Ok(())
     }
     let guarded = CatalogAccess::{..access,check:check}
-    let cat = Catalog::open(level.client,ws,head.origin,Some(guarded))?
+    let cat = Catalog::open(level.client,ws,origin,Some(guarded),sink=eff_sink)?
     opened = true
     if cat.replayed { keep_generation = false; return Err(live_stale) }
     check()?
@@ -188,7 +198,7 @@ fn live_sync_with(
     let missing = live_publish(level,real,head,open_catalog,sources,published,watermark > 0L,fn(gen : String) -> Unit { if gen_made(gen) > after { after = gen_made(gen) } },
       if clean { prior } else { None },if clean { stamp } else { "" },remember,complete=fn() {
         if host_runtime::cancelled(level.stop) { return }
-        match retire_former_live(db,real,level.client,ws,head.origin,backup,is_stopping=fn() { host_runtime::cancelled(level.stop) }) {
+        match retire_former_live(db,real,level.client,ws,head.origin,backup,is_stopping=fn() { host_runtime::cancelled(level.stop) },sink=eff_sink) {
           Ok(_) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
@@ -217,7 +227,6 @@ struct LiveRefresh {
 }
 
 fn LiveRefresh::request(self : LiveRefresh, after : Int64) -> Unit {
-  self.said.lock().push("x"+after.to_string())
-  self.said.unlock()
+  self.said.with_lock(fn(said) { said.push("x"+after.to_string()) })
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
 }

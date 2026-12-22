@@ -6,14 +6,16 @@ version = "0.1.0"
 core_runtime = { workspace = true }
 sql_native = { workspace = true }
 host = { workspace = true }
+hostapi = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
+sfnoel = { path = "../sfnoel" }
+sfnoel_threep = { path = "../sfnoel_threep" }
 stillfail = { path = "../stillfail" }
 
 [dev-dependencies]
 codec = { workspace = true }
 collections = { workspace = true }
-hostapi = { workspace = true }
 
 [link.macos]
 c_sources = [
@@ -22,6 +24,7 @@ c_sources = [
   "native/stillfail_reports_apple.m",
   "native/stillfail_station_apple.m",
   "native/stillfail_move_applications_mac.m",
+  "native/stillfail_browser_mac.m",
   "native/stillfail_speech_apple.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",

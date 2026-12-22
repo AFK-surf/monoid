@@ -1,7 +1,9 @@
+import "station_sys"
 import "base_codec"
 import "station_drivers"
 
-test "borrowed_resume: third tools miss waits on the new account and remembers the old one" {
+test "borrowed_resume: third tools miss waits on the new account and remembers the old one" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("tools-switch", runtime="claude")
   let db = st.db
   owner.failover.tools.note_process_opened("s", "claude")
@@ -25,7 +27,8 @@ test "borrowed_resume: third tools miss waits on the new account and remembers t
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_resume: expired login preserves the input that the first process never wrote" {
+test "borrowed_resume: expired login preserves the input that the first process never wrote" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("auth-reopen", runtime="agy", initial="copy")
   let db = st.db
   let run = owner.active["s"]
@@ -59,40 +62,40 @@ test "borrowed_resume: expired login preserves the input that the first process 
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_resume: an immediate reopen resends only an unwritten prompt" {
+test "borrowed_resume: an immediate reopen resends only an unwritten prompt" (w : World) {
+  station_sys::set_world(w)
   for opening in [true, false] {
-    for auth in [true, false] {
-      let (st, owner, engine) = borrowed_fixture("direct-reopen", runtime="agy")
-      let db = st.db
-      let run = owner.active["s"]
-      run.opening = opening
-      // After Written the same field holds a steer. A continuation cannot acknowledge that steer.
-      run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2" })
-      let reason = if auth { ACP_LENT_REOPEN } else { ACP_STALL_GO_ON }
-      let expected = if opening { run.prompt } else if auth { user_line(station_drivers::GO_ON_AFTER_AUTH) } else { user_line(station_drivers::GO_ON_AFTER_STALL) }
-      let prompts : Array[String] = []
-      let handled = actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some(reason + "retry"), owner.data, 100L, 10L,
-        on_suspended=fn() { panic("immediate reopen suspended") },
-        on_start=Some(fn(row, turn, prompt, tried) {
-          prompts.push(prompt)
-          owner.active.set("s", r2_make_run(text_column(row, "profile"), turn, tried))
-          Ok(())
-      }))
-      debug_assert(handled && prompts == [expected], "reopen must send the original prompt before Written")
-      let next = owner.active["s"]
-      if opening {
-        debug_assert(next.pending is Some(input) && input.newest == "1.2", "resend carries the original input")
-      } else {
-        debug_assert(next.pending.is_none(), "continuation cannot carry a steer")
-      }
-      engine.close()
-      st.close()
-      jno_rm_dir(owner.data)
+    let (st, owner, engine) = borrowed_fixture("direct-reopen", runtime="agy")
+    let db = st.db
+    let run = owner.active["s"]
+    run.opening = opening
+    // After Written the same field holds a steer. A continuation cannot acknowledge that steer.
+    run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2" })
+    let reason = ACP_LENT_REOPEN
+    let expected = if opening { run.prompt } else { user_line(station_drivers::GO_ON_AFTER_AUTH) }
+    let prompts : Array[String] = []
+    let handled = actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some(reason + "retry"), owner.data, 100L, 10L,
+      on_suspended=fn() { panic("immediate reopen suspended") },
+      on_start=Some(fn(row, turn, prompt, tried) {
+        prompts.push(prompt)
+        owner.active.set("s", r2_make_run(text_column(row, "profile"), turn, tried))
+        Ok(())
+    }))
+    debug_assert(handled && prompts == [expected], "reopen must send the original prompt before Written")
+    let next = owner.active["s"]
+    if opening {
+      debug_assert(next.pending is Some(input) && input.newest == "1.2", "resend carries the original input")
+    } else {
+      debug_assert(next.pending.is_none(), "continuation cannot carry a steer")
     }
+    engine.close()
+    st.close()
+    jno_rm_dir(owner.data)
   }
 }
 
-test "borrowed_resume: delayed tools retry waits and cannot replace a suspended turn" {
+test "borrowed_resume: delayed tools retry waits and cannot replace a suspended turn" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("tools-delay", runtime="claude", initial="copy")
   let db = st.db
   owner.failover.tools.note_process_opened("s", "claude")
@@ -118,7 +121,8 @@ test "borrowed_resume: delayed tools retry waits and cannot replace a suspended 
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_resume: a failed resume closes the new turn" {
+test "borrowed_resume: a failed resume closes the new turn" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("tools-failed")
   let db = st.db
   let _ = owner.active.remove("s")
@@ -144,7 +148,8 @@ fn followup_start(owner : TurnOwner, prompts : Array[String]) -> (Map[String, ba
   }
 }
 
-test "borrowed_resume: follow-up nudge waits on the borrowed profile" {
+test "borrowed_resume: follow-up nudge waits on the borrowed profile" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("nudge-wait", initial="copy")
   let db = st.db
   let run = owner.active["s"]
@@ -166,7 +171,8 @@ test "borrowed_resume: follow-up nudge waits on the borrowed profile" {
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_resume: follow-up title waits on the borrowed profile" {
+test "borrowed_resume: follow-up title waits on the borrowed profile" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("title-wait", initial="copy")
   let db = st.db
   let _ = owner.active.remove("s")

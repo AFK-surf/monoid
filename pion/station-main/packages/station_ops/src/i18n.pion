@@ -312,17 +312,17 @@ struct LangCell {
   pub mut current : Lang
 }
 
-let g_station_lang : LangCell = LangCell::{ current: Lang::Zh }
+let g_station_lang : Mutex[LangCell] = Mutex::new(LangCell::{ current: Lang::Zh })
 
 /// Current process-wide station language (updated by `I18nState::set_station_lang`
 /// and `set_station_lang`).
 pub fn station_lang() -> Lang {
-  g_station_lang.current
+  g_station_lang.with_lock(fn(c : LangCell) -> Lang { c.current })
 }
 
 pub fn set_station_lang(language : Option[String]) -> Lang {
   let l = lang_of(language)
-  g_station_lang.current = l
+  g_station_lang.with_lock(fn(c : LangCell) -> Unit { c.current = l })
   l
 }
 
@@ -330,14 +330,14 @@ struct ProductCell {
   pub mut current : Product
 }
 
-let g_station_product : ProductCell = ProductCell::{ current: stillfail_product() }
+let g_station_product : Mutex[ProductCell] = Mutex::new(ProductCell::{ current: stillfail_product() })
 
 pub fn set_station_cloud(origin : Option[String]) -> Product {
   let p = match origin {
     Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
     None => stillfail_product()
   }
-  g_station_product.current = p
+  g_station_product.with_lock(fn(c : ProductCell) -> Unit { c.current = p })
   p
 }
 
@@ -360,10 +360,8 @@ pub fn I18nState::set_station_cloud(self : I18nState, origin : Option[String]) -
   self.product
 }
 
-/// Each catalog key asked so far and its words, for every thread: empty until a key is first asked, and never a key the
-/// catalog lacks, so it holds at most the catalog's keys whatever is asked. Nothing it keeps is handed out of its lock:
-/// only a `Bool` or the catalog's own literal words leave it. The catalog is read outside the lock, so two threads first
-/// asking one key may both read it; the words kept first stay.
+/// The cache holds only known keys. Only immutable strings or a Bool leave the lock. Two threads can
+/// decode the same key outside the lock, and the first one to insert it wins.
 let G_STATION_CATALOG_CACHE : Mutex[Map[String, LangEntries]] = Mutex::new(Map::new())
 
 /// Keep `found` as `key`'s words unless another thread kept its own first.
@@ -415,8 +413,7 @@ fn pick_template(e : LangEntries, lang : Lang, is_one : Bool) -> String {
   }
 }
 
-/// The catalog's words for `key` in `lang` (`catalog_entries`), kept as first asked: a key asked again neither walks
-/// the catalog's arms nor makes its words again.
+/// The catalog's words for `key` in `lang` (`catalog_entries`), decoded once and cached across languages.
 fn lookup_catalog_template(lang : Lang, key : String, is_one : Bool) -> Option[String] {
   let held = G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[String] {
     match m.get(key) {
@@ -490,7 +487,7 @@ pub fn I18nState::tr(
 }
 
 pub fn tr(lang : Lang, key : String, args : Array[(String, String)] = []) -> String {
-  tr_with_product(lang, g_station_product.current, key, args)
+  tr_with_product(lang, g_station_product.with_lock(fn(c : ProductCell) -> Product { c.current }), key, args)
 }
 
 /// The language a core asks in (api/request.ts `langOfCore`): the `stillfail-lang` of its request's headers (`headers`:

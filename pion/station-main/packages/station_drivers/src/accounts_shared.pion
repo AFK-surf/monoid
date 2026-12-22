@@ -78,6 +78,29 @@ pub fn codex_account_identity_of(doc : base_codec::Json) -> Option[String] {
   ])))
 }
 
+/// The address a Mistral Vibe OIDC login's `oidc_tokens.json` is signed in as (accounts/index.ts `accountEmailSoon`
+/// of `vibe`): parses FileTokenStore's `entries["cli-oidc:v1:tokens"]` JSON string (or top-level `id_token`) and
+/// reads its JWT `email` claim.
+pub fn vibe_oidc_email_of(doc : base_codec::Json) -> Option[String] {
+  let entry = match base_codec::json_get(doc, "entries") {
+    Some(entries) => match base_codec::json_get(entries, "cli-oidc:v1:tokens") {
+      Some(Str(s)) => match base_codec::json_parse(s) { Ok(parsed) => parsed; Err(_) => doc }
+      Some(Obj(fs)) => base_codec::json_obj(fs)
+      _ => doc
+    }
+    None => doc
+  }
+  let token = station_common::json_str_field(entry, "id_token").unwrap_or("")
+  let claims = match codex_jwt_claims(token) {
+    Some(c) => c
+    None => return None
+  }
+  match station_common::json_str_field(claims, "email") {
+    Some(e) if e != "" => Some(e)
+    _ => None
+  }
+}
+
 /// The address a Codex login's `auth.json` is signed in as (accounts/index.ts `accountEmailSoon` of `codex`,
 /// host_upkeep `codex_auth_email_plan`): its id token's `email`, else its OpenAI profile's.
 pub fn codex_auth_email_of(doc : base_codec::Json) -> Option[String] {
@@ -311,6 +334,7 @@ pub fn refills_at_for_candidates(
   disabled_runtimes : Array[String],
   tools_out : (String, String) -> Bool,
   runtimes_of : (Profile) -> Array[String],
+  on_capped~ : Option[(String) -> Unit] = None,
   own_spent_until~ : Option[Int64] = None,
   spent_until_of~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None },
 ) -> Int64 {
@@ -331,7 +355,11 @@ pub fn refills_at_for_candidates(
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
+    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
@@ -345,7 +373,11 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
+    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }

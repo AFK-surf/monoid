@@ -1,0 +1,125 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "listed owners survive activity and detail writes but not owner changes or a lost burst" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "owner-burst")
+  let db = c.db
+  let _ = ems_agents(db, 1)
+  let b = sql::Burst::new(db)
+  let owner = fn() -> Option[String] { present::hw_str(c.listed_owners(EMS_ST)[0], "workspace") }
+  let _ = c.listed_owners("other")
+  ems_must(owner().is_none(), "initial")
+  let before = s.ran.length()
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nr_json("{\"key\":\"a0\",\"turns\":2}")))
+  ems_must(owner().is_none(), "activity")
+  let _ = ems_ok(b.commit())
+  ems_must(store::session_detail_put(db, EMS_ST, "placeholder", nr_json("{}")), "unlisted detail")
+  ems_must(owner().is_none(), "placeholder")
+  ems_must(owner_sql(s, before, store::sql_sessions_listed_owners()) == 0, "no list read")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nr_json("{\"key\":\"a0\",\"workspace\":\"\"}")))
+  ems_must(owner() == Some(""), "empty is a string")
+  let _ = ems_ok(b.commit())
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let _ = ems_ok(db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[SummaryPut] {
+    c.events.put_summary_in_burst(step, nr_json("{\"key\":\"a0\",\"workspace\":\"changed\"}"))
+  }))
+  ems_must(owner() == Some("changed"), "read in burst")
+  let other = s.ran.length()
+  let _ = c.listed_owners("other")
+  ems_must(s.ran.length() == other, "another station stays hot")
+  let lost = db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[Int] { step.run("INSERT INTO no_such_table (k) VALUES (1)") })
+  ems_must(lost is sql::SqlResult::Err(_) && owner() == Some(""), "lost batch")
+  dob_run(db, "UPDATE session SET summary = '{' WHERE key = 'a0'")
+  ems_must(c.listed_owners(EMS_ST).length() == 0, "invalid raw summary")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nr_json("{\"key\":\"a0\"}")))
+  ems_must(c.listed_owners(EMS_ST).length() == 1, "valid again")
+  let _ = c.listed_owners("other")
+  let _ = ems_ok(c.events.remove_hot_session_in_burst(b, "a0"))
+  let deleted = s.ran.length()
+  let _ = c.listed_owners("other")
+  ems_must(s.ran.length() == deleted && c.listed_owners(EMS_ST).length() == 0, "delete only here")
+  let _ = ems_ok(b.commit())
+  db.set_read_only(true)
+  let start = s.ran.length()
+  let _ = c.listed_owners(EMS_ST)
+  let _ = c.listed_owners(EMS_ST)
+  store::session_listed_owners_note(db, db.table_generation("session"), EMS_ST)
+  ems_must(db.row_caches.length() == 0 && owner_sql(s, start, store::sql_sessions_listed_owners()) == 2, "read only")
+  s.dispose()
+}
+
+test "member reuse follows both tables including a member whose thread arrives later" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "members")
+  let db = c.db
+  let _ = ems_agents(db, 1)
+  dob_run(db, "INSERT INTO thread_member VALUES ('ws-ems/st','a0',101)")
+  let probe = fn() -> Unit { let _ = store::elsewhere_probes_many(db, EMS_ST, ["a0"], true, present::is_own_surface) }
+  let check = fn(n : Int, cold : Bool) -> Unit {
+    let start = s.ran.length()
+    let out = store::session_detail_threads_many(db, EMS_ST, [("a0", [])])
+    ems_must(out.get("a0").unwrap_or([]).length() == n, "members")
+    ems_must(s.ran[start].contains("thread_member") == cold, "membership query")
+  }
+  check(1, true)
+  probe()
+  check(1, false)
+  dob_run(db, "INSERT INTO thread(station,id,surface,json) VALUES ('ws-ems/st',101,'slack','{\"id\":101}')")
+  check(2, true)
+  probe()
+  check(2, false)
+  dob_run(db, "DELETE FROM thread_member WHERE thread = 100")
+  check(1, true)
+  db.set_read_only(true)
+  probe()
+  check(1, true)
+  ems_must(db.row_caches.length() == 0, "read only")
+  s.dispose()
+}
+
+test "Slack batches preserve transcript order, both repair tails, duplicates and pre-bot rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "said-batch")
+  let db = c.db
+  dob_run(db, "INSERT INTO slack_said(station,session,i,k,out,at,dest,text,bot) VALUES ('ws-ems/st','a',1,1,1,140,'C','a',1),('ws-ems/st','a',1,0,1,150,'C','b',0),('ws-ems/st','a',2,0,1,-1,'D','c',0),('ws-ems/st','a',3,0,1,10000000000000,'D','d',0),('ws-ems/st','a',4,0,1,120,'own','e',0),('ws-ems/st','b',1,0,1,200,'D','f',0)")
+  for legacy in [false, true] {
+    if legacy { dob_run(db, "ALTER TABLE slack_said DROP COLUMN bot") }
+    for bounds in [(None, None, None), (Some("own"), Some(100.0), Some(200.0)), (None, None, Some(145.0)), (Some("C"), Some(130.0), None)] {
+      let batch = ems_ok(store::slack_said_range_many(db, EMS_ST, ["a", "b", "a", "missing"], bounds.0, bounds.1, bounds.2))
+      ems_must(batch.length() == 3, "distinct keys")
+      for key in batch.keys() {
+        let rows = batch.get(key).unwrap_or([])
+        let old = ems_ok(store::slack_said_range(db, EMS_ST, key, bounds.0, bounds.1, bounds.2))
+        ems_must(rows.length() == old.length(), "same window")
+        for i in 0..<rows.length() {
+          ems_must(rows[i].text == old[i].text && rows[i].bot == old[i].bot && rows[i].at == old[i].at, "same order and columns")
+        }
+      }
+    }
+  }
+  s.dispose()
+}
+
+test "a cold page larger than the Slack LRU reads each key once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "said-large")
+  let shown = ems_agents(c.db, 66)
+  dob_run(c.db, "INSERT INTO slack_said(station,session,i,k,out,user,who,at,dest,text) SELECT station,key,1,0,0,key,'Lee',101+ord,'C/'||key,key FROM session")
+  let start = s.ran.length()
+  let rows = c.sent_elsewhere_of(EMS_ST, "large", shown, [], None, [], false, false, "en", base_codec::Json::Null)
+  let mut queries = 0
+  for i in start..<s.ran.length() {
+    if s.ran[i].contains(" slack_said ") { queries += 1 }
+  }
+  ems_must(queries == 1 && c.transcripts.slack_said_cache.length() == 64 && rows.length() == 66, "one statement, bounded cache, whole page")
+  s.dispose()
+}

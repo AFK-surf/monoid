@@ -164,7 +164,7 @@ pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replac
   // (found down before and not reached since: a miss within the grace keeps it down, never says it up)
   let was_down = self.state == "offline" || (self.state == "connecting" && self.last == Some("offline"))
   self.misses += 1
-  let back = self.misses < LINK_MISSES && (self.reached || !cloud_offline)
+  let back = !station_sleeping(err) && self.misses < LINK_MISSES && (self.reached || !cloud_offline)
   // (missed within the grace: coming back where it was reached, still being opened where it never was)
   let grace = if self.reached { "reconnecting" } else { "connecting" }
   match err {
@@ -365,7 +365,7 @@ pub fn StationEvents::link_said(self : StationEvents) -> Option[StreamLink] {
 }
 
 /// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
-/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
+/// (`Transport::note_events_established`, `link.ts` `established`).
 fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
   match self.hub_established {
     Some(tell) => tell()

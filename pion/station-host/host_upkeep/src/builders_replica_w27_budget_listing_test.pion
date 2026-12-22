@@ -12,6 +12,7 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 // A file of `chunks` chunks of 1 KiB, each unlike any other (`tag`).
 fn rw27_body(tag : String, chunks : Int) -> String {
@@ -36,21 +37,26 @@ fn rw27_passes(exp : builders_replica::Exporter, told : js_json::JValue) -> Int 
   n
 }
 
-// The row of `path`: size, mtime and mode, as the export kept them.
-fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
-  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let row = match db.first("SELECT size, mtime, mode FROM transcript_files WHERE path = ?1", [base_codec::json_str(path)]) {
+fn rw27_row_on(db : sql_db::Db, path : String) -> Option[(Double, Double, Int)] {
+  match db.first("SELECT size, mtime, mode FROM transcript_files WHERE path = ?1", [base_codec::json_str(path)]) {
     Ok(Some(r)) => match (r.get("size"), r.get("mtime"), r.get("mode")) {
       (Some(Num(s, _)), Some(Num(m, _)), Some(Num(o, _))) => Some((s, m, o.to_int()))
       _ => None
     }
     _ => None
   }
+}
+
+// The row of `path`: size, mtime and mode, as the export kept them.
+fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let row = rw27_row_on(db, path)
   db.close()
   row
 }
 
-test "W27 builders-replica: listing_with_stats lists as listing does, each regular file's stat as lstat says it" {
+test "W27 builders-replica: listing_with_stats lists as listing does, each regular file's stat as lstat says it" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-listing")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let dir = data + "/d"
@@ -98,7 +104,8 @@ test "W27 builders-replica: listing_with_stats lists as listing does, each regul
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a brain's files are exported with their listing's stats, none looked at again" {
+test "W27 builders-replica: a brain's files are exported with their listing's stats, none looked at again" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-brain")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -120,8 +127,9 @@ test "W27 builders-replica: a brain's files are exported with their listing's st
   let looks = exp.looks() - before
   debug_assert(looks < n / 4, "no look a file: " + looks.to_string())
   let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let exp_db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
   let check = fn(path : String) -> Unit {
-    match (rw27_row(rep, path), files.lstat(path)) {
+    match (rw27_row_on(exp_db, path), files.lstat(path)) {
       (Some((size, mtime, mode)), Some((_, s, m, t))) => {
         debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + path)
       }
@@ -133,16 +141,25 @@ test "W27 builders-replica: a brain's files are exported with their listing's st
   check(wal)
   check(ann)
   check(note)
+  exp_db.close()
   // Unchanged, the next sweep writes nothing; one changed is packed anew.
   rw20_write(messages + "/m7.json", "changed", 1700009999.5)
   let _ = rw3_drain(exp, rw20_whole())
-  check(messages + "/m7.json")
+  let exp_db2 = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match (rw27_row_on(exp_db2, messages + "/m7.json"), files.lstat(messages + "/m7.json")) {
+    (Some((size, mtime, mode)), Some((_, s, m, t))) => {
+      debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + messages + "/m7.json")
+    }
+    _ => panic("a row of " + messages + "/m7.json")
+  }
+  exp_db2.close()
   exp.close()
   db.close()
   host_native::release_shell()
 }
 
-test "W27 builders-replica: chunks found written charge an eighth: one pass where writing them took several, still bounded" {
+test "W27 builders-replica: chunks found written charge an eighth: one pass where writing them took several, still bounded" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-budget")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -177,7 +194,8 @@ test "W27 builders-replica: chunks found written charge an eighth: one pass wher
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a transcript is read only as the regular file opened, a link at its name never followed" {
+test "W27 builders-replica: a transcript is read only as the regular file opened, a link at its name never followed" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-nofollow")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let secret = data + "/outside-secret"
@@ -207,7 +225,8 @@ test "W27 builders-replica: a transcript is read only as the regular file opened
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a pass's budget charges a tail chunk found written at least a byte, an empty file nothing, a large file whole" {
+test "W27 builders-replica: a pass's budget charges a tail chunk found written at least a byte, an empty file nothing, a large file whole" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-edges")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -242,7 +261,8 @@ test "W27 builders-replica: a pass's budget charges a tail chunk found written a
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a transcript changed between being found and opened is not packed under what was found" {
+test "W27 builders-replica: a transcript changed between being found and opened is not packed under what was found" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-changed")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -283,7 +303,8 @@ test "W27 builders-replica: a transcript changed between being found and opened 
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a chunk past 2 GiB of a transcript, gone from chunks/, is made again from where it was" {
+test "W27 builders-replica: a chunk past 2 GiB of a transcript, gone from chunks/, is made again from where it was" (w : World) {
+  host_shim::set_world(w)
   // (a sparse file of 2 GiB and 4 KiB: no 2 GiB written; NTFS would fill it, so not on Windows)
   if station_sys::os_name() == "win32" { return }
   let (_parent, data) = rw3_tmp("w27-past2g")

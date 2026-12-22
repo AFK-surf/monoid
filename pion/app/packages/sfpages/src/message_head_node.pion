@@ -196,7 +196,7 @@ fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     b.says(.By(fn() { if goes() { Some(view::said(view::Role::Link, label=name())) } else { Option::None } }), loc="src/sfpages/message_head_node.pion@stillfail") |> ignore
     b.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(name(), underline=goes() && sf::lit_node(b))] }), loc="src/sfpages/message_head_node.pion@stillfail")
+      .words_runs(.By(fn() { [text::span(name(), underline=sf::lit_node(b) && goes())] }), loc="src/sfpages/message_head_node.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(msg_name) }), loc="src/sfpages/message_head_node.pion@stillfail")
       .ink(.By(fn() { if sf::comma_look() { sf::theme().p.text } else { ui::style_ink(msg_name) } }), loc="src/sfpages/message_head_node.pion@stillfail")
       .cuts(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
@@ -266,7 +266,7 @@ fn elsewhere_route_node(v : view::View, s : () -> sfbase::Elsewhere) -> Unit {
     |> ignore
     let failed_shown = signals::signal(signals::untracked(fn() { s().failed }))
     r.reacts(fn() { s().failed }, at_start=false, fn(on) {
-      if view::answering_now() || !signals::untracked(ui::app_visible) {
+      if view::answering_now() || !signals::untracked(ui::this_window_visible) {
         failed_shown.set(on)
       } else {
         view::transition(within=r.transitions_root(), fn() { failed_shown.set(on) })

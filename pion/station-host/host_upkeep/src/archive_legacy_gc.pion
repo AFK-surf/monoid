@@ -60,7 +60,10 @@ fn Catalog::legacy_text(self : Catalog,id : String,budget : LegacyBudget) -> Res
   let frame = station_replica::frame_plain_max
   let overhead = station_replica::sfb1_frame_header_len+station_replica::sfb1_tag_len
   let limit = station_replica::sfb1_header_len+budget.bytes+((budget.bytes+frame-1)/frame)*overhead
-  let enc = s3_get_capped(self.client,path,limit)?
+  let enc = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,path,limit)?
+    station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,path,limit)?
+  }
   let plain = station_replica::sfb1_open(self.key,self.ctx(station_replica::cloud_manifest_logical(id)),enc)?
   budget.bytes -= plain.length()
   if budget.bytes<0 { return Err(catalog_bad) }
@@ -141,7 +144,7 @@ fn CloudArchive::prove_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog,
   let mut fatal = ""
   let mut last = ""
   let budget = LegacyBudget::{tries:if adopt { 128 } else { 16 },bytes:CLOUD_MANIFEST_MOST}
-  let result = station_replica::s3_list_prefix_pages(cat.client,cat.base+"/conv/",fn(page) {
+  let result = station_replica::sink_list_prefix_pages(cat.sink,cat.base+"/conv/",fn(page) {
     let paths : Array[String] = []
     for path in page {
       if !path.ends_with("/manifest.json.enc") { continue }
@@ -215,6 +218,18 @@ fn CloudArchive::finish_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog
     cat.set("v:pending",Some("1"))?
   }
   Ok(())
+}
+
+fn compact_needed_locally(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, now : Int64) -> Result[Bool, String] {
+  let row = catalog_sql(db.first(
+    "SELECT pending_legacy, pending_compaction, swept_at FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
+    [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(ws), base_codec::json_str(origin)]))?
+  let r = match row { Some(v) => v; None => return Ok(true) }
+  if row_i64_opt_j(r, "pending_legacy") != Some(0L) || row_i64_opt_j(r, "pending_compaction") != Some(0L) { return Ok(true) }
+  match row_i64_opt_j(r, "swept_at") {
+    Some(at) => Ok(now < at || now - at >= CLOUD_DAY_MS)
+    None => Ok(true)
+  }
 }
 
 fn sweep_due(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Bool,String] {

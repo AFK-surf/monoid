@@ -1,0 +1,528 @@
+// Unit & parity tests for `<data>/run/account-lease.sock` (`account_lease.pion`).
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+
+fn al_make_cloud_state() -> station_cloud::CloudState {
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("token", base_codec::json_str("tok")),
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("station", base_codec::json_str("st-1")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("garden", base_codec::json_obj([
+      ("origin", base_codec::json_str("https://monoid.garden")),
+      ("tenant_slug", base_codec::json_str("afk-ai")),
+      ("handle", base_codec::json_str("monoid")),
+      ("token", base_codec::json_str("gdn_tok_home")),
+    ])),
+    ("joined", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-other")),
+        ("garden", base_codec::json_obj([
+          ("origin", base_codec::json_str("https://garden.other.example")),
+          ("tenant_slug", base_codec::json_str("other-org")),
+          ("handle", base_codec::json_str("monoid")),
+          ("token", base_codec::json_str("gdn_tok_other")),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-rig")),
+        ("rig", base_codec::json_obj([
+          ("owner", base_codec::json_str("st-owner")),
+          ("person", base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")),
+        ])),
+      ]),
+    ])),
+  ]))
+  match station_cloud::parse_cloud_state(raw) {
+    Ok(st) => st
+    Err(e) => panic("parse_cloud_state failed: " + e)
+  }
+}
+
+test "account_lease: resolve_lease_workspace matches explicit, garden binding, and rejects rigs/mismatch" (_w : World) {
+  let cloud = Some(al_make_cloud_state())
+  match resolve_lease_workspace(cloud, Some("ws-home"), None, None) {
+    Ok((Some("ws-home"), Some("ws-home"))) => ()
+    _ => panic("expected ws-home")
+  }
+  match resolve_lease_workspace(cloud, Some("ws-other"), None, None) {
+    Ok((Some("ws-other"), Some("ws-home"))) => ()
+    _ => panic("expected ws-other")
+  }
+  match resolve_lease_workspace(cloud, Some("ws-rig"), None, None) {
+    Err((404, "workspace_not_found")) => ()
+    _ => panic("expected rig workspace rejected")
+  }
+  match resolve_lease_workspace(cloud, None, Some("https://garden.other.example/"), Some("other-org")) {
+    Ok((Some("ws-other"), Some("ws-home"))) => ()
+    _ => panic("expected garden binding match ws-other")
+  }
+  match resolve_lease_workspace(cloud, None, Some("https://monoid.garden"), Some("wrong")) {
+    Err((404, "garden_workspace_mismatch")) => ()
+    _ => panic("expected garden_workspace_mismatch")
+  }
+  match resolve_lease_workspace(cloud, None, Some("http://evil.invalid"), None) {
+    Err((400, "invalid_garden_origin")) => ()
+    _ => panic("expected invalid_garden_origin")
+  }
+}
+
+test "account_lease: lease_env_json omits proxy env vars and cooperative red_team tripwire" (_w : World) {
+  for rt in ["claude", "agy"] {
+    let text = base_codec::json_stringify(lease_env_json(rt))
+    debug_assert(!text.contains("PROXY") && !text.contains("proxy"), "must omit proxy env vars: " + rt)
+  }
+  debug_assert(field(lease_env_json("claude"), "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH") == "1", "claude oauth refresh flag")
+  debug_assert(field(lease_env_json("agy"), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1", "agy file token storage flag")
+  debug_assert(is_red_team_purpose("garden_security_red_team"), "blocks red_team")
+  debug_assert(is_red_team_purpose("RED_TEAM_VERIFY"), "blocks case-insensitive red_team")
+  debug_assert(!is_red_team_purpose("garden_security_discovery"), "allows discovery")
+  debug_assert(normalize_lease_runtime("claude_code") == Some("claude"), "normalizes claude_code")
+  debug_assert(normalize_lease_runtime("agy") == Some("agy"), "normalizes agy")
+  debug_assert(normalize_lease_runtime("codex") == None, "rejects unsupported runtime")
+}
+
+test "account_lease: agy_read_stripped_token strips refresh_token" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-al-agy-" + station_sys::random_hex(6).unwrap_or("0")
+  let tok_dir = root + "/agy/.gemini/antigravity-cli"
+  debug_assert(station_sys::mkdir_p(tok_dir), "mkdir agy dir")
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("auth_method", base_codec::json_str("consumer")),
+    ("id_token_email", base_codec::json_str("lin@example.com")),
+    ("user_tier", base_codec::json_str("pro")),
+    ("token", base_codec::json_obj([
+      ("access_token", base_codec::json_str("ya29.short-lived")),
+      ("refresh_token", base_codec::json_str("1//DO-NOT-LEAK")),
+      ("expiry", base_codec::json_str("2030-01-01T00:00:00Z")),
+    ])),
+  ]))
+  let _ = station_sys::write_file_atomic(host_upkeep::agy_token_file(root), raw.to_bytes(), mode=384)
+  match host_upkeep::agy_read_stripped_token(root) {
+    Ok((access, stripped, exp)) => {
+      debug_assert(access == "ya29.short-lived", "access token matches")
+      debug_assert(exp > 0L, "expiry parsed")
+      debug_assert(!stripped.contains("DO-NOT-LEAK"), "refresh token value stripped")
+      debug_assert(!stripped.contains("refresh_token"), "refresh_token key stripped")
+      debug_assert(stripped.contains("lin@example.com"), "email preserved")
+    }
+    Err(e) => panic("agy_read_stripped_token failed: " + e)
+  }
+  remove_tree_if_exists(root)
+}
+
+test "account_lease: availability, acquire, cap, renew, release rate_limited failover, and expiry sweep" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-al-e2e-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(root + "/homes/cc-1"), "mkdir cc-1")
+  debug_assert(station_sys::mkdir_p(root + "/homes/cc-2"), "mkdir cc-2")
+  let now_ms = clock_now_ms(w)
+  let far_exp = now_ms + 3600000L
+  let write_creds = fn(home : String, tok : String) -> Unit {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("claudeAiOauth", base_codec::json_obj([
+        ("accessToken", base_codec::json_str(tok)),
+        ("expiresAt", base_codec::json_int64(far_exp)),
+      ])),
+    ]))
+    let _ = station_sys::write_file_atomic(home + "/.credentials.json", body.to_bytes(), mode=384)
+  }
+  write_creds(root + "/homes/cc-1", "sk-ant-oat-cc1")
+  write_creds(root + "/homes/cc-2", "sk-ant-oat-cc2")
+
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("paid-api")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/paid")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-paid"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("machine-cc")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/mach")),
+        ("machine", base_codec::json_bool(true)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-1")),
+        ("maxConcurrentSessions", base_codec::json_int(1)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-2")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-2")),
+        ("maxConcurrentSessions", base_codec::json_int(1)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384)
+
+  let db = osr_seed_db(root)
+  let ok_check = base_codec::json_stringify(base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int64(now_ms))]))
+  let ok_quota = base_codec::json_stringify(base_codec::json_obj([("state", base_codec::json_str("ok")), ("windows", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(10)), ("resetsAt", base_codec::json_int64(far_exp))])]))]))
+  for pid in ["cc-1", "cc-2"] {
+    let _ = db.run("INSERT OR REPLACE INTO profile_status (profile_id, check_json, quota_json, updated_at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_str(pid), base_codec::json_str(ok_check), base_codec::json_str(ok_quota), base_codec::json_int64(now_ms)])
+  }
+
+  let owner = wt_test_owner(root)
+  let rechecked : Array[String] = []
+  owner.failover.on_recheck_profile = Some(fn(id : String, _force : Bool, _reason : String) -> String {
+    rechecked.push(id)
+    "checking"
+  })
+
+  // 1) Availability sees exactly 2 subscription claude profiles (excludes paid-api and machine-cc) and 0 agy
+  let (st_av, _, body_av) = handle_account_lease_availability(Some(w), db, owner, cfg, None, "runtimes=claude,agy", now_ms)
+  debug_assert(st_av == 200, "availability 200")
+  let j_av = match base_codec::json_parse(body_av) { Ok(j) => j; Err(_) => panic("bad av json") }
+  debug_assert(prop(prop(prop(j_av, "runtimes"), "claude"), "ready") is Bool(true), "claude ready")
+  debug_assert(match prop(prop(prop(j_av, "runtimes"), "claude"), "usable_profiles") { Num(n, _) => n.to_int() == 2; _ => false }, "2 usable claude profiles")
+  debug_assert(field(prop(prop(j_av, "runtimes"), "agy"), "reason") == "no_account", "agy no_account")
+
+  // 2) End-to-end acquire via worker + settle + renew + cap + release
+  let run_req = fn(_s : Scope, action : String, id : String, body : String) -> host_http::Headed {
+    let ch : Channel[host_http::Headed] = Channel::new(1)
+    handle_account_lease_command(w, db, owner, action, id, "", body, host_http::Pending::headed(ch))
+    // Pump owner.box until HTTP reply arrives
+    while true {
+      match ch.try_recv() {
+        Ok(Some(ans)) => return ans
+        _ => ()
+      }
+      match owner.box.receive() {
+        Some(Request::AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
+        _ => sleep_ms(w, 5)
+      }
+    }
+    panic("unreachable")
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    // Cooperative red_team tripwire rejected with 403
+    let r_rt = run_req(s, "acquire", "", "{\"runtime\":\"claude_code\",\"purpose\":\"garden_security_red_team\"}")
+    debug_assert(r_rt.status == 403 && r_rt.body.contains("cvp_red_team_disallowed"), "403 cvp_red_team_disallowed")
+
+    // Acquire 1st and 2nd leases; 3rd hits all_capped (503)
+    let r1 = run_req(s, "acquire", "", "{\"runtime\":\"claude_code\",\"purpose\":\"garden_security_discovery\",\"ttl_seconds\":90}")
+    debug_assert(r1.status == 201, "1st acquire 201: " + r1.body)
+    let j1 = match base_codec::json_parse(r1.body) { Ok(j) => j; Err(_) => panic("j1") }
+    let id1 = field(j1, "lease_id")
+    let p1 = field(j1, "profile_id")
+    debug_assert(id1.starts_with("al_"), "lease id prefix")
+
+    let r2 = run_req(s, "acquire", "", "{\"runtime\":\"claude\",\"purpose\":\"garden_security_verifier\"}")
+    debug_assert(r2.status == 201, "2nd acquire 201")
+    let j2 = match base_codec::json_parse(r2.body) { Ok(j) => j; Err(_) => panic("j2") }
+    let id2 = field(j2, "lease_id")
+    let p2 = field(j2, "profile_id")
+    debug_assert(p1 != p2, "picked distinct profiles")
+
+    let r3 = run_req(s, "acquire", "", "{\"runtime\":\"claude\"}")
+    debug_assert(r3.status == 503 && r3.body.contains("all_capped"), "3rd acquire 503 all_capped")
+
+    // Renew id1 without rotation
+    let ren1 = run_req(s, "renew", id1, "{\"ttl_seconds\":120}")
+    debug_assert(ren1.status == 200 && ren1.body.contains("\"rotated\":false"), "renew unrotated")
+
+    // Release id1 with rate_limited -> cooldown applied; release id2 ok
+    let rel1 = run_req(s, "release", id1, "{\"outcome\":\"rate_limited\",\"detail\":\"429 limit\"}")
+    debug_assert(rel1.status == 200 && rel1.body.contains("\"cooldown_applied\":true"), "cooldown applied")
+    let rel2 = run_req(s, "release", id2, "{\"outcome\":\"ok\"}")
+    debug_assert(rel2.status == 200, "release 2 ok")
+
+    // Next acquire must fail over to p2 because p1 is on cooldown
+    let r4 = run_req(s, "acquire", "", "{\"runtime\":\"claude\"}")
+    debug_assert(r4.status == 201, "failover acquire 201")
+    let j4 = match base_codec::json_parse(r4.body) { Ok(j) => j; Err(_) => panic("j4") }
+    let id4 = field(j4, "lease_id")
+    debug_assert(field(j4, "profile_id") == p2, "failed over to uncapped healthy profile")
+
+    // Release id4 with auth_failed triggers recheck hook
+    let rel4 = run_req(s, "release", id4, "{\"outcome\":\"auth_failed\"}")
+    debug_assert(rel4.status == 200, "release auth_failed ok")
+    debug_assert(rechecked.length() == 1 && rechecked[0] == p2, "recheck triggered for p2")
+
+    // Sweep expires leases past TTL
+    let r5 = run_req(s, "acquire", "", "{\"runtime\":\"claude\",\"ttl_seconds\":30}")
+    debug_assert(r5.status == 201, "acquire before sweep")
+    debug_assert(owner.failover.account_leases.leases.length() == 1, "1 active lease")
+    debug_assert(owner.failover.account_leases.sweep(now_ms + 120000L, None), "sweep expired lease")
+    debug_assert(owner.failover.account_leases.leases.length() == 0, "0 active leases after sweep")
+  })
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}
+
+test "account_lease: agy gemini vs 3p quota filtering, claude scoped folding, and per-model unsupported" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-al-qfm-" + station_sys::random_hex(6).unwrap_or("0")
+  let agy_home = root + "/homes/agy-1"
+  let cc_scoped_home = root + "/homes/cc-scoped"
+  let cc_model_home = root + "/homes/cc-model"
+  debug_assert(station_sys::mkdir_p(agy_home + "/agy/.gemini/antigravity-cli"), "mkdir agy-1")
+  debug_assert(station_sys::mkdir_p(cc_scoped_home), "mkdir cc-scoped")
+  debug_assert(station_sys::mkdir_p(cc_model_home), "mkdir cc-model")
+
+  let now_ms = clock_now_ms(w)
+  let far_exp = now_ms + 7200000L
+  let agy_3p_reset = now_ms + 900000L
+  let fable_reset = now_ms + 1800000L
+
+  // Local agy token file with far-future expiry (no refresh needed)
+  let agy_tok_json = base_codec::json_stringify(base_codec::json_obj([
+    ("auth_method", base_codec::json_str("consumer")),
+    ("id_token_email", base_codec::json_str("alice@example.com")),
+    ("user_tier", base_codec::json_str("pro")),
+    ("token", base_codec::json_obj([
+      ("access_token", base_codec::json_str("ya29.agy-test-token")),
+      ("refresh_token", base_codec::json_str("1//agy-test-refresh")),
+      ("expiry", base_codec::json_str("2035-01-01T00:00:00Z")),
+    ])),
+  ]))
+  let _ = station_sys::write_file_atomic(host_upkeep::agy_token_file(agy_home), agy_tok_json.to_bytes(), mode=384)
+
+  // Local Claude credentials for cc-scoped and cc-model
+  let write_cc = fn(home : String, tok : String) -> Unit {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("claudeAiOauth", base_codec::json_obj([
+        ("accessToken", base_codec::json_str(tok)),
+        ("expiresAt", base_codec::json_int64(far_exp)),
+      ])),
+    ]))
+    let _ = station_sys::write_file_atomic(home + "/.credentials.json", body.to_bytes(), mode=384)
+  }
+  write_cc(cc_scoped_home, "sk-ant-oat-scoped")
+  write_cc(cc_model_home, "sk-ant-oat-model")
+
+  let ok_check = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+  ]))
+
+  let run_req = fn(db : sql_db::Db, owner : TurnOwner, action : String, id : String, body : String) -> host_http::Headed {
+    let ch : Channel[host_http::Headed] = Channel::new(1)
+    handle_account_lease_command(w, db, owner, action, id, "", body, host_http::Pending::headed(ch))
+    while true {
+      match ch.try_recv() {
+        Ok(Some(ans)) => return ans
+        _ => ()
+      }
+      match owner.box.receive() {
+        Some(Request::AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
+        _ => sleep_ms(w, 5)
+      }
+    }
+    panic("unreachable")
+  }
+
+  // Scenario A: agy profile with gemini healthy (53%/16%) and 3p spent (100%, resetsAt = now + 900s)
+  let cfg_agy = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("agy-1")),
+        ("runtime", base_codec::json_str("agy")),
+        ("home", base_codec::json_str("homes/agy-1")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg_agy).to_bytes(), mode=384)
+  let db = osr_seed_db(root)
+  let agy_quota = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h gemini")),
+        ("scope", base_codec::json_str("gemini")),
+        ("usedPercent", base_codec::json_int(53)),
+        ("resetsAt", base_codec::json_int64(far_exp)),
+        ("minutes", base_codec::json_int(300)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("7d gemini")),
+        ("scope", base_codec::json_str("gemini")),
+        ("usedPercent", base_codec::json_int(16)),
+        ("resetsAt", base_codec::json_int64(far_exp)),
+        ("minutes", base_codec::json_int(10080)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h 3p")),
+        ("scope", base_codec::json_str("3p")),
+        ("usedPercent", base_codec::json_int(100)),
+        ("resetsAt", base_codec::json_int64(agy_3p_reset)),
+        ("minutes", base_codec::json_int(300)),
+      ]),
+    ])),
+  ]))
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      [base_codec::json_str("agy-1"), base_codec::json_str(ok_check), base_codec::json_int64(now_ms), base_codec::json_str(agy_quota), base_codec::json_int64(now_ms)],
+    ) is Ok(_),
+    "seed agy-1 profile_status",
+  )
+  let owner = wt_test_owner(root)
+
+  // A1: availability without model defaults to gemini bucket -> ready: true, usable_profiles: 1
+  let (st_a1, _, body_a1) = handle_account_lease_availability(Some(w), db, owner, cfg_agy, None, "runtimes=agy", now_ms)
+  debug_assert(st_a1 == 200, "A1 status 200")
+  let j_a1 = match base_codec::json_parse(body_a1) { Ok(j) => j; Err(_) => panic("A1 json") }
+  let rt_a1 = prop(prop(j_a1, "runtimes"), "agy")
+  debug_assert(prop(rt_a1, "ready") is Bool(true), "A1 agy ready without model: " + body_a1)
+  debug_assert(match prop(rt_a1, "usable_profiles") { Num(n, _) => n.to_int() == 1; _ => false }, "A1 usable_profiles=1")
+
+  // A2: availability with gemini-4-neon -> ready: true, usable_profiles: 1
+  let (st_a2, _, body_a2) = handle_account_lease_availability(Some(w), db, owner, cfg_agy, None, "runtimes=agy&model=gemini-4-neon", now_ms)
+  debug_assert(st_a2 == 200, "A2 status 200")
+  let j_a2 = match base_codec::json_parse(body_a2) { Ok(j) => j; Err(_) => panic("A2 json") }
+  let rt_a2 = prop(prop(j_a2, "runtimes"), "agy")
+  debug_assert(prop(rt_a2, "ready") is Bool(true), "A2 agy gemini-4-neon ready: " + body_a2)
+  debug_assert(match prop(rt_a2, "usable_profiles") { Num(n, _) => n.to_int() == 1; _ => false }, "A2 usable_profiles=1")
+
+  // A3: availability with claude-opus-5-5 (3p) -> ready: false, reason: all_spent, retry_after_sec reflects 3p resetsAt (900s, not default 60)
+  let (st_a3, _, body_a3) = handle_account_lease_availability(Some(w), db, owner, cfg_agy, None, "runtimes=agy&model=claude-opus-5-5", now_ms)
+  debug_assert(st_a3 == 200, "A3 status 200")
+  let j_a3 = match base_codec::json_parse(body_a3) { Ok(j) => j; Err(_) => panic("A3 json") }
+  let rt_a3 = prop(prop(j_a3, "runtimes"), "agy")
+  debug_assert(prop(rt_a3, "ready") is Bool(false), "A3 3p not ready")
+  debug_assert(field(rt_a3, "reason") == "all_spent", "A3 reason all_spent: " + body_a3)
+  let retry_a3 = match prop(rt_a3, "retry_after_sec") { Num(n, _) => n.to_int(); _ => -1 }
+  debug_assert(retry_a3 >= 895 && retry_a3 <= 905, "A3 retry_after_sec reflects 3p resetsAt: " + retry_a3.to_string())
+
+  // A4 & A5: acquire gemini-4-neon succeeds (201) + release; acquire claude-opus-5-5 fails (503 all_spent)
+  scope(w, fn(_s : Scope) -> Unit {
+    let r_gem = run_req(db, owner, "acquire", "", "{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}")
+    debug_assert(r_gem.status == 201, "A4 acquire gemini-4-neon 201: " + r_gem.body)
+    let j_gem = match base_codec::json_parse(r_gem.body) { Ok(j) => j; Err(_) => panic("A4 json") }
+    debug_assert(field(j_gem, "profile_id") == "agy-1", "A4 leased agy-1")
+    let lid_gem = field(j_gem, "lease_id")
+    let r_rel = run_req(db, owner, "release", lid_gem, "{\"outcome\":\"ok\"}")
+    debug_assert(r_rel.status == 200 && r_rel.body.contains("\"released\":true"), "A4 release ok")
+
+    let r_3p = run_req(db, owner, "acquire", "", "{\"runtime\":\"agy\",\"model\":\"claude-opus-5-5\"}")
+    debug_assert(r_3p.status == 503 && r_3p.body.contains("\"all_spent\""), "A5 acquire 3p 503 all_spent: " + r_3p.body)
+  })
+
+  // Scenario B: Claude scoped window folding (base 5h/7d at 20%, scoped Fable at 100%)
+  let cfg_scoped = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-scoped")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-scoped")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg_scoped).to_bytes(), mode=384)
+  let cc_scoped_quota = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(20)), ("resetsAt", base_codec::json_int64(far_exp)), ("minutes", base_codec::json_int(300))]),
+      base_codec::json_obj([("label", base_codec::json_str("7d")), ("usedPercent", base_codec::json_int(20)), ("resetsAt", base_codec::json_int64(far_exp)), ("minutes", base_codec::json_int(10080))]),
+    ])),
+    ("scoped", base_codec::json_arr([
+      base_codec::json_obj([
+        ("scope", base_codec::json_str("Fable")),
+        ("label", base_codec::json_str("7d Fable")),
+        ("usedPercent", base_codec::json_int(100)),
+        ("resetsAt", base_codec::json_int64(fable_reset)),
+        ("minutes", base_codec::json_int(10080)),
+      ]),
+    ])),
+  ]))
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      [base_codec::json_str("cc-scoped"), base_codec::json_str(ok_check), base_codec::json_int64(now_ms), base_codec::json_str(cc_scoped_quota), base_codec::json_int64(now_ms)],
+    ) is Ok(_),
+    "seed cc-scoped profile_status",
+  )
+
+  let (st_b1, _, body_b1) = handle_account_lease_availability(Some(w), db, owner, cfg_scoped, None, "runtimes=claude&model=claude-opus-5-5", now_ms)
+  debug_assert(st_b1 == 200, "B1 status 200")
+  let j_b1 = match base_codec::json_parse(body_b1) { Ok(j) => j; Err(_) => panic("B1 json") }
+  let rt_b1 = prop(prop(j_b1, "runtimes"), "claude")
+  debug_assert(prop(rt_b1, "ready") is Bool(true), "B1 opus ready: " + body_b1)
+  debug_assert(match prop(rt_b1, "usable_profiles") { Num(n, _) => n.to_int() == 1; _ => false }, "B1 usable_profiles=1")
+
+  let (st_b2, _, body_b2) = handle_account_lease_availability(Some(w), db, owner, cfg_scoped, None, "runtimes=claude&model=claude-fable-5-2", now_ms)
+  debug_assert(st_b2 == 200, "B2 status 200")
+  let j_b2 = match base_codec::json_parse(body_b2) { Ok(j) => j; Err(_) => panic("B2 json") }
+  let rt_b2 = prop(prop(j_b2, "runtimes"), "claude")
+  debug_assert(prop(rt_b2, "ready") is Bool(false) && field(rt_b2, "reason") == "all_spent", "B2 fable all_spent: " + body_b2)
+  let retry_b2 = match prop(rt_b2, "retry_after_sec") { Num(n, _) => n.to_int(); _ => -1 }
+  debug_assert(retry_b2 >= 1795 && retry_b2 <= 1805, "B2 retry_after_sec reflects fable resetsAt: " + retry_b2.to_string())
+
+  scope(w, fn(_s : Scope) -> Unit {
+    let r_fab = run_req(db, owner, "acquire", "", "{\"runtime\":\"claude\",\"model\":\"claude-fable-5-2\"}")
+    debug_assert(r_fab.status == 503 && r_fab.body.contains("\"all_spent\""), "B3 acquire fable 503 all_spent: " + r_fab.body)
+  })
+
+  // Scenario C: per-model unsupported on group=="" Claude profile affects only the unsupported model
+  let cfg_model = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-model")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-model")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg_model).to_bytes(), mode=384)
+  let cc_ok_quota = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(15)), ("resetsAt", base_codec::json_int64(far_exp)), ("minutes", base_codec::json_int(300))]),
+    ])),
+  ]))
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      [base_codec::json_str("cc-model"), base_codec::json_str(ok_check), base_codec::json_int64(now_ms), base_codec::json_str(cc_ok_quota), base_codec::json_int64(now_ms)],
+    ) is Ok(_),
+    "seed cc-model profile_status",
+  )
+  owner.failover.mark_model_unsupported("cc-model", "claude-fable-5-2", now_ms)
+
+  let (st_c1, _, body_c1) = handle_account_lease_availability(Some(w), db, owner, cfg_model, None, "runtimes=claude&model=claude-fable-5-2", now_ms)
+  debug_assert(st_c1 == 200, "C1 status 200")
+  let j_c1 = match base_codec::json_parse(body_c1) { Ok(j) => j; Err(_) => panic("C1 json") }
+  let rt_c1 = prop(prop(j_c1, "runtimes"), "claude")
+  debug_assert(prop(rt_c1, "ready") is Bool(false) && field(rt_c1, "reason") == "all_spent", "C1 unsupported model blocked: " + body_c1)
+
+  let (st_c2, _, body_c2) = handle_account_lease_availability(Some(w), db, owner, cfg_model, None, "runtimes=claude&model=claude-opus-5-5", now_ms)
+  debug_assert(st_c2 == 200, "C2 status 200")
+  let j_c2 = match base_codec::json_parse(body_c2) { Ok(j) => j; Err(_) => panic("C2 json") }
+  let rt_c2 = prop(prop(j_c2, "runtimes"), "claude")
+  debug_assert(prop(rt_c2, "ready") is Bool(true), "C2 other model unaffected: " + body_c2)
+  debug_assert(match prop(rt_c2, "usable_profiles") { Num(n, _) => n.to_int() == 1; _ => false }, "C2 usable_profiles=1")
+
+  scope(w, fn(_s : Scope) -> Unit {
+    let r_c_unsup = run_req(db, owner, "acquire", "", "{\"runtime\":\"claude\",\"model\":\"claude-fable-5-2\"}")
+    debug_assert(r_c_unsup.status == 503 && r_c_unsup.body.contains("\"all_spent\""), "C3 acquire unsupported 503 all_spent: " + r_c_unsup.body)
+
+    let r_c_ok = run_req(db, owner, "acquire", "", "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}")
+    debug_assert(r_c_ok.status == 201, "C4 acquire other model 201: " + r_c_ok.body)
+    let j_c_ok = match base_codec::json_parse(r_c_ok.body) { Ok(j) => j; Err(_) => panic("C4 json") }
+    let _ = run_req(db, owner, "release", field(j_c_ok, "lease_id"), "{\"outcome\":\"ok\"}")
+  })
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}

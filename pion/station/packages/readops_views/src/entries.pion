@@ -454,6 +454,12 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   v
 }
 
+/// A row of a chat's letters' own log as GET /threads/:id/letters has it before names are read (rows.ts `letterEntry`):
+/// what a store change tells members' streams as the letter is kept.
+pub fn letter_entry_view(r : Map[String, base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj(entry_json(r, true))
+}
+
 fn deferred_fallback_path(file_id : String, name : String) -> String {
   let clean = fn(s : String) -> String {
     let b = s.to_bytes()

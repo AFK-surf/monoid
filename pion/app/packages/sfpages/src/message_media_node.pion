@@ -133,10 +133,11 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     let likeness = fn() { kept().5 }
     sf::style_node(f, fn() {
       let base = if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() }
-      // (Comma's look, a picture filling its frame: the picture itself cut to its corner under its own edge (below), the
-      // frame cutting none of it again: cut twice by one corner, its edge's soft rim faded twice, the picture shows
-      // past the edge's arc)
-      let base = if sf::comma_look() && !letterbox() && key() != "!" && key() != "" {
+      // The reveal node clips both the preview and the decoded picture in Comma.
+      // Keep the frame clip for a smaller, letterboxed picture or the failure placeholder, and while the preview flies
+      // back into it: a flight divides only the flying node's own corners by its scale, so a cut inside it would come
+      // in that many times rounder.
+      let base = if sf::comma_look() && !letterbox() && key() != "!" && !f.flying_now() {
         base.then(ui::style(clip=false))
       } else {
         base
@@ -148,7 +149,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       let base = if waits && previewed() { base.then(ui::css("bg=Bg")) } else { base }
       base
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
-      .then(frame_corner_node(corner))
+      .then(frame_corner_node(corner, f.opener_active() && held_menu.get() is None))
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     let open_menu = fn(x : Double, y : Double, finger : Bool) {
       let here = place.here()
@@ -174,7 +175,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           items.push(Some(sf::menu_item_of(sf::t("desktop.contextMenu.copyImage"), fn() { menu_doing.untracked().image.set(shown) }, icon="copy")))
         }
         message_items_after(items, place.share)
-        sf::menu(items, from=sf::at_point(x, y))
+        sf::menu(items, from=sf::at_point(x, y), opener=f)
         held_menu.set(if finger { Some(sf::last_presented()) } else { Option::None })
       })
     }
@@ -227,10 +228,12 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           let picture = fn(v : view::View) {
             let iv = sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.pion@stillfail")
             if sf::comma_look_now() {
-              // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it)
+              // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it;
+              // none while the preview flies back into the frame, which cuts it then)
+              let rests = fn() { !f.flying_now() }
               iv
-              .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
-              .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/message_media_node.pion@stillfail")
+              .radius(.By(fn() { if rests() { sf::look_corner(corner) } else { 0.0 } }), loc="src/sfpages/message_media_node.pion@stillfail")
+              .edge(.By(fn() { if rests() { sf::surface_outline() } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
               |> ignore
             }
           }

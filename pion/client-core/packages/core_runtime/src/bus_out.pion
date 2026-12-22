@@ -12,6 +12,7 @@
 import "base_codec"
 import "core_bus"
 import "protocol"
+import "store"
 import "sync"
 
 /// The first id Android's Java clients use (`stillfail_host_android.c` `HOST_JAVA_IDS`): theirs go as JSON.
@@ -87,10 +88,15 @@ fn bus_id(id : Int64) -> Bool {
   id >= 0L && id < HOST_JAVA_IDS
 }
 
-/// Subscription frame `ev` of `topic`, said by `core`: on the bus, else as JSON (`encode_sub_event`, a chat's previews
-/// moved beside it).
+/// Subscription frame `ev` of `topic`, said by `core`: typed where its router hands it so (`install_bus_sinks`), else on
+/// the bus, else as JSON (`encode_sub_event`, a chat's previews moved beside it).
 fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
-  if bus_said(ev, Some(core.sub_wire_out_gen(topic))) {
+  let gen = core.sub_wire_out_gen(topic)
+  if core.try_sub_event_sink_with_gen(topic, ev, gen) { return }
+  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
+    protocol::CoreEvent::Value(id, sync::materialize_raw_md_history(v, core.md_store.trees()), b)
+  } else { ev }
+  if bus_said(ev, Some(gen)) {
     return
   }
   let (j, b) = core.encode_sub_event(topic, ev)
@@ -112,6 +118,110 @@ fn emit_with_gen(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -
 /// The event sink a core's frames go through (`sync::ClientCore::set_event_sink`): onto the bus where they may.
 fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Bool {
   bus_said(ev, gen)
+}
+
+/// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last with the
+/// value it was read of (`views`), and of each `jobLog` its lines as last read, by their number (`job_log_memos`); let
+/// go of as the router says its base goes.
+struct RouterTyped {
+  views : Map[Int64, (core_bus::TypedView, base_codec::Json)]
+  job_log_memos : Map[Int64, Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)]]
+}
+
+fn RouterTyped::new() -> RouterTyped {
+  RouterTyped::{ views: Map::new(), job_log_memos: Map::new() }
+}
+
+fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
+  match id {
+    Some(i) => {
+      self.views.remove(i)
+      self.job_log_memos.remove(i)
+    }
+    None => {
+      self.views.clear()
+      self.job_log_memos.clear()
+    }
+  }
+}
+
+/// `core`'s sinks of frames: onto the bus (`bus_sink`), a router's typed topics (`router_typed_topic`) whole and typed
+/// where the app asked for typed views (its router says no change of one: `protocol::Slice1Router::set_typed_whole`),
+/// holding `state`, never `core`.
+fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
+  let trees = core.md_store.trees()
+  core.set_event_sink(bus_sink)
+  core.router.set_typed_whole(fn(id : Int64, topic : protocol::Topic) -> Bool {
+    router_typed_topic(topic) && bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+  }, fn(id : Option[Int64]) -> Unit { state.forget(id) })
+  core.set_sub_event_sink(fn(topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+    bus_router_sub_said(state, trees, topic, ev, gen)
+  })
+}
+
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for remote or station folders: one asked for others goes whole as JSON).
+fn router_typed_topic(topic : protocol::Topic) -> Bool {
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" || topic.name == "usageRecap" ||
+  topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
+  topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
+  (topic.name == "connectCandidates" && !(topic.param("station") is Some(base_codec::Json::Str("hub")))) ||
+  (topic.name == "wsRecords" && (match topic.param("kinds") {
+    Some(base_codec::Json::Str("station_folder,station_item")) => true
+    None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("remote_folder,remote_item")) => true
+    _ => false
+  }))
+}
+
+/// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
+/// no change of what went last (true either way). False for any other frame, or with typed views off (said on the bus
+/// or as JSON).
+fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+  guard router_typed_topic(topic) && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
+  let bus = core_bus::active_gen()
+  if !core_bus::typed_enabled() || bus <= 0 {
+    state.forget(Some(id))
+    return false
+  }
+  let prev = state.views.get(id)
+  let view = match topic.name {
+    "vaultUses" => core_bus::TypedView::VaultUses(core_bus::typed_vault_uses_from_base(v))
+    "vaultItems" => core_bus::TypedView::VaultItems(core_bus::typed_vault_items_from_base(v))
+    "usageWorkload" => core_bus::TypedView::UsageWorkload(core_bus::typed_workload_from_base(v))
+    "usageRecap" => core_bus::TypedView::UsageRecap(core_bus::typed_usage_recap_from_base(v))
+    "wsRecords" if topic.param("kinds") is Some(base_codec::Json::Str("station_folder,station_item")) => core_bus::TypedView::StationRecords(core_bus::typed_station_records_from_base(v))
+    "wsRecords" => core_bus::TypedView::WsRecords(core_bus::typed_ws_records_from_base(v))
+    "drive" => core_bus::TypedView::Drive(core_bus::typed_drive_from_base(v))
+    "notices" => core_bus::TypedView::Notices(core_bus::typed_notices_from_base(v))
+    "stationMove" => core_bus::TypedView::StationMove(core_bus::typed_station_move_from_base(v))
+    "chatThings" => core_bus::TypedView::ChatThings(core_bus::typed_chat_things_from_base(v))
+    "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
+    "archive" => core_bus::TypedView::Archive(core_bus::typed_archive_from_base(v))
+    "changelog" => core_bus::TypedView::Changelog(core_bus::typed_changelog_from_base(v))
+    "connectCandidates" => core_bus::TypedView::ConnectCandidates(core_bus::typed_connect_candidates_from_base(v))
+    "history" => {
+      let raw = fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }
+      core_bus::TypedView::History(match prev {
+        Some((core_bus::TypedView::History(p), was)) => core_bus::typed_history_from_base(v, Some(p), was=was, md_raw=Some(raw))
+        _ => core_bus::typed_history_from_base(v, None, md_raw=Some(raw))
+      })
+    }
+    "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
+    "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })
+    _ => {
+      let memo = match state.job_log_memos.get(id) { Some(m) => m; None => Map::new() }
+      state.job_log_memos.set(id, memo)
+      core_bus::TypedView::JobLog(core_bus::typed_job_log_from_base(v, memo))
+    }
+  }
+  if prev is Some((w, _)) && core_bus::typed_view_same(w, view) {
+    state.views.set(id, (w, v))
+    return true
+  }
+  state.views.set(id, (view, v))
+  let kind = core_bus::CoreFrameKind::Typed(id, view)
+  bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(gen.conn), auth_gen: gen.auth_gen, vault_gen: gen.vault_gen }, None)
+  true
 }
 
 /// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a `chat` of
@@ -142,7 +252,8 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
     return false
   }
   let view = if sub.topic.name == "chat" {
-    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache))
+    let trees = sess.core.md_store.trees()
+    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }))
     let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
     sub.last_typed_chat = Some(snap)
     if same {
@@ -170,7 +281,14 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
 fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent, whole : Option[base_codec::Json] = None) -> Unit {
   if typed_sub(sub) {
     match ev {
-      protocol::CoreEvent::Value(_, v, _) => if emit_typed(sess, sub, v) { return }
+      protocol::CoreEvent::Value(id, v, b) => {
+        if emit_typed(sess, sub, v) {
+          return
+        }
+        // (the bus off in between: as JSON, its trees read back of their kept JSON, `materialize_raw_md`)
+        emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), b))
+        return
+      }
       protocol::CoreEvent::Delta(id, _, _, _) =>
       match whole {
         Some(v) => {
@@ -178,7 +296,7 @@ fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEven
             return
           }
           // (the bus off in between: the value whole as JSON, never a change of what went typed)
-          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, v, None))
+          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), None))
           return
         }
         None => typed_forget(sub)
@@ -188,5 +306,99 @@ fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEven
       _ => typed_forget(sub)
     }
   }
-  emit_sub(sess.core, sub.topic, ev)
+  // (a chat made typed said as JSON, typed views turned off since: its trees read back, `materialize_raw_md`; a change
+  // of one whose value stands for kept JSON, or of what went typed, said as the value whole)
+  match (ev, whole) {
+    (protocol::CoreEvent::Value(id, v, b), _) if sub.topic.name == "chat" =>
+    emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), b))
+    (protocol::CoreEvent::Delta(id, _, _, _), Some(v)) if sub.topic.name == "chat" => {
+      let mat = materialize_raw_md(v, sess.core.md_store.trees())
+      if !physical_equal(mat, v) || sub.last_typed_chat.is_some() {
+        typed_forget(sub)
+        emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, mat, None))
+      } else {
+        emit_sub(sess.core, sub.topic, ev)
+      }
+    }
+    _ => emit_sub(sess.core, sub.topic, ev)
+  }
+}
+
+/// A `chat` value `v` refreshed for `sub` where it does not go typed (`topics.pion`): said whole as JSON, its trees read
+/// back, where `v` stands for kept JSON (made typed before typed views went off) or what went last went typed, so no
+/// change goes against what the app never held as JSON; true where it went so. Else nothing said (the caller's change).
+fn chat_json_whole(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json) -> Bool {
+  if sub.topic.name != "chat" {
+    return false
+  }
+  let mat = materialize_raw_md(v, sess.core.md_store.trees())
+  if sub.last_typed_chat.is_none() && physical_equal(mat, v) {
+    return false
+  }
+  typed_forget(sub)
+  sub.last_val = Some(mat)
+  emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, mat, None))
+  true
+}
+
+/// Chat value `v`, made for the app typed (`sync`'s `answer_chat_topic` `raw_md_bus`), as JSON says it, where the bus
+/// went off before it went: each message's `md` standing for its kept JSON (`store::MdTrees::raw_of`) read back to its
+/// tree, so no JSON ever says one as a string. Where none does, `v` itself.
+fn materialize_raw_md(v : base_codec::Json, trees : store::MdTrees) -> base_codec::Json {
+  let fields = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return v
+  }
+  let messages = match base_codec::json_obj_get(fields, "messages") {
+    Some(base_codec::Json::Arr(ms)) => ms
+    _ => return v
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i, m in messages {
+    let mf = match m {
+      base_codec::Json::Obj(mf) => mf
+      _ => continue
+    }
+    let md = match base_codec::json_obj_get(mf, "md") {
+      Some(md) if md is base_codec::Json::Str(_) => md
+      _ => continue
+    }
+    let text = match base_codec::json_obj_get(mf, "text") {
+      Some(base_codec::Json::Str(t)) => t
+      _ => ""
+    }
+    // (the tree kept of it where it stands for that text's kept JSON, read of it once; else of the JSON it stands for)
+    let kept = if trees.raw_if_same(text, md).is_some() { trees.get(text) } else { None }
+    let tree = match kept {
+      Some(t) => t
+      None =>
+      match trees.raw_of(text, md) {
+        Some(raw) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => continue
+        }
+        None => continue
+      }
+    }
+    let next = mf.copy()
+    base_codec::json_obj_set(next, "md", tree)
+    let all = match out {
+      Some(xs) => xs
+      None => {
+        let xs = messages.copy()
+        out = Some(xs)
+        xs
+      }
+    }
+    all[i] = base_codec::json_obj(next)
+  }
+  match out {
+    Some(xs) => {
+      let next = fields.copy()
+      base_codec::json_obj_set(next, "messages", base_codec::json_arr(xs))
+      base_codec::json_obj(next)
+    }
+    None => v
+  }
 }

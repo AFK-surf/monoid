@@ -1099,3 +1099,115 @@ test "sheet and centered dialog draw the skin's surface and group dividers" {
     }
   }
 }
+
+///|
+test "小屏 tall=0.62 hugs=true grows=true 含 panel_list_node 与 tucks 搜索栏拉伸到全高后列表撑满且下拉不截断末行" {
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  for comma in [false, true] {
+    let list_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = presenting_tester(phone, fn(_) {
+      panel_nodes("可扩展列表", from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, _) {
+        list_ref.v = Some(panel_list_node(v, fn() { keys }, fn(b, k) {
+          if k == 0 {
+            b.box(fn(sw) {
+              sw.height(.Is(Some(40.0))).width(.Is(Some(240.0))) |> ignore
+              words_node(sw, fn() { "搜索栏" }, fn() { paragraph }) |> ignore
+              match b.scroll_holding() {
+                Some(sc) => sc.tucks(sw, fn() { 0.0 }, kept=fn() { true })
+                Option::None => ()
+              }
+            }) |> ignore
+          } else {
+            b.box(fn(r) {
+              r.height(.Is(Some(56.0))).width(.Is(Some(240.0))) |> ignore
+              words_node(r, fn() { "条目 \{k}" }, fn() { paragraph }) |> ignore
+            }) |> ignore
+          }
+        }, est=56.0))
+      })
+    }, comma=comma)
+    open_it(t)
+    t.run_for(ui::move_most_ms)
+    let dlg0 = drag_sheet_rect(t)
+    let cx = dlg0.0 + dlg0.2 / 2.0
+    t.drag(cx, dlg0.1 + 16.0, cx, 30.0)
+    t.run_for(ui::move_most_ms)
+    let dlg = drag_sheet_rect(t)
+    if !(dlg.3 >= phone.2 * 0.9) {
+      set_comma_look(false)
+      panic("expected stretched sheet height >= 0.9 * window, got \{dlg.3}")
+    }
+    let list_box = collections::opt_unwrap(list_ref.v).placed_window_now()
+    let list_h = list_box.3
+    // 9 content rows * 56 = 504pt; stretched list must grow to fill the sheet instead of staying at 504pt.
+    if !(list_h > 560.0) {
+      set_comma_look(false)
+      panic("comma=\{comma}: stretched panel_list_node did not fill sheet (list_h=\{list_h}, dlg_h=\{dlg.3})")
+    }
+    // Pull down to reveal the tucked search header while keeping kept=true (unfocused).
+    t.wheel(cx, list_box.1 + 100.0, -80.0)
+    t.run_for(ui::move_most_ms)
+    let search = t.find("搜索栏")
+    let last = t.find("条目 9")
+    let search_ok = match search {
+      Some((_, sy)) => sy >= list_box.1 && sy < list_box.1 + list_box.3
+      Option::None => false
+    }
+    let mut last_ok = false
+    let mut last_info = "none"
+    for w in t.words() {
+      if w.0 == "条目 9" {
+        last_ok = w.2 >= list_box.1 && w.2 + w.4 <= list_box.1 + list_box.3 + 0.5 && w.5 >= 0.99
+        last_info = "y=\{w.2} h=\{w.4} a=\{w.5}"
+      }
+    }
+    let faults = t.audit()
+    set_comma_look(false)
+    if !search_ok {
+      let s_info = match search {
+        Some((sx, sy)) => "(\{sx}, \{sy})"
+        Option::None => "none"
+      }
+      panic("comma=\{comma}: tucked search header not revealed inside list viewport (search=\{s_info}, list_y=\{list_box.1}, list_h=\{list_box.3})")
+    }
+    if !last_ok {
+      let l_info = match last {
+        Some((lx, ly)) => "(\{lx}, \{ly})"
+        Option::None => "none"
+      }
+      panic("comma=\{comma}: last row clipped or faded after revealing search (last=\{l_info}, word=\{last_info}, list_y=\{list_box.1}, list_h=\{list_box.3})")
+    }
+    if !(faults == []) {
+      panic("comma=\{comma}: unexpected audit faults: " + faults.join("; "))
+    }
+  }
+  // Short unstretched tall=0.62 hugs=true grows=true sheet must still hug its rows instead of growing to 0.62.
+  let short_keys : Array[Int] = [0, 1, 2]
+  let t_short = presenting_tester(phone, fn(_) {
+    panel_nodes("短可扩展列表", from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, _) {
+      panel_list_node(v, fn() { short_keys }, fn(b, k) {
+        if k == 0 {
+          b.box(fn(sw) {
+            sw.height(.Is(Some(40.0))) |> ignore
+            words_node(sw, fn() { "短搜索栏" }, fn() { paragraph }) |> ignore
+            match b.scroll_holding() {
+              Some(sc) => sc.tucks(sw, fn() { 0.0 }, kept=fn() { true })
+              Option::None => ()
+            }
+          }) |> ignore
+        } else {
+          b.box(fn(r) {
+            r.height(.Is(Some(56.0))) |> ignore
+            words_node(r, fn() { "短条目 \{k}" }, fn() { paragraph }) |> ignore
+          }) |> ignore
+        }
+      }, est=56.0) |> ignore
+    })
+  })
+  open_it(t_short)
+  t_short.run_for(ui::move_most_ms)
+  let short_dlg = drag_sheet_rect(t_short)
+  if !(short_dlg.3 < 300.0) {
+    panic("expected short unstretched hugs=true grows=true sheet to hug content (<300pt), got \{short_dlg.3}")
+  }
+}

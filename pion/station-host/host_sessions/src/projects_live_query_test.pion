@@ -140,18 +140,25 @@ fn plq_check_all(db : sql_db::Db, what : String, ws : String) -> Unit {
   debug_assert(got_pm == want_pm,what + " pm_list:\n" + got_pm + "\nwant\n" + want_pm)
 }
 
-test "projects-live-query: one seek of the live sessions answers as the threads scan did" {
-  let root = "/tmp/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
+test "projects-live-query: one seek of the live sessions answers as the threads scan did" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = plq_db(root + "/stillfail.db")
   let ws = "ws-a"
   // 2,000 threads of archived sessions, with projects and tags the live threads also carry.
-  for i in 0..<2000 {
-    let key = "old-" + i.to_string()
-    plq_session(db,key,Some(ws),archived=true)
-    plq_thread(db,10000 + i,Some(if i % 2 == 0 { "alpha" } else { "arch-" + (i % 50).to_string() }),Some("[\"bug\",\"arch-tag-" + (i % 30).to_string() + "\"]"))
-    plq_member(db,10000 + i,key)
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<2000 {
+        let key = "old-" + i.to_string()
+        plq_session(t,key,Some(ws),archived=true)
+        plq_thread(t,10000 + i,Some(if i % 2 == 0 { "alpha" } else { "arch-" + (i % 50).to_string() }),Some("[\"bug\",\"arch-tag-" + (i % 30).to_string() + "\"]"))
+        plq_member(t,10000 + i,key)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 2000 archived threads",
+  )
   // Live sessions: two in ws-a, one with no workspace (its home's), one handed over, one of another workspace.
   plq_session(db,"s1",Some(ws))
   plq_session(db,"s2",Some(ws))
@@ -216,54 +223,43 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
   debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY"),"threads by key: " + plan)
   debug_assert(plan.contains("SEARCH handed_over USING") && plan.contains("INDEX"),"handed_over by key: " + plan)
   debug_assert(!plan.contains("SCAN t") && !plan.contains("SCAN threads") && !plan.contains("threads_project"),"no scan of threads: " + plan)
+  debug_assert(!plan.contains("TEMP B-TREE"),"no temporary B-tree: " + plan)
 
   plq_check_all(db,"edge cases",ws)
   let (projects,tags) = match owned_live_project_and_tag_counts(db,ws,ws) { Ok(v) => v; Err(e) => panic(e.message) }
   plq_same("projects",projects,[("Alpha",1),("Zeta",1),("alpha",2),("beta",1),("home-null",1),("zeta",1),("émoji 😀",1),("中文",1),("中文项目",1),("\u{E000}private",1),("😀first",1)])
   plq_same("tags",tags,[("",1),("Bee",1),("CI",1),("a",1),("bee",1),("bug",2),("ci",3),("obj-tag",1),("ok",2),("solo",1),("中",1),("标签",1),("\u{E000}",1),("Ａfull",1),("😀",1)])
 
-  // The header names and tags, read through PROJECTS.jsonl-less homes: the old statements' names, the empty tag left out.
-  let owner = wt_test_owner(root)
-  let (_hdr,names,hdr_tags) = match format_workspace_projects_delta(db,owner,"s1",ws,Ok(Some(ws))) { Some(v) => v; None => panic("header expected") }
-  let want_names : Array[String] = []
-  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
-    let (n,_) = pair
-    want_names.push(n) }
-  want_names.sort()
-  debug_assert(names.join("\n") == want_names.join("\n"),"header names: " + names.join(",") + " want " + want_names.join(","))
-  let want_tags : Array[String] = []
-  for pair in plq_rows(db,plq_old_tags_sql(40),ws) {
-    let (n,_) = pair
-    if n != "" { want_tags.push(n) } }
-  debug_assert(hdr_tags.join("\n") == want_tags.join("\n"),"header tags: " + hdr_tags.join(",") + " want " + want_tags.join(","))
-
+  let own = wt_test_owner(root)
+  let (header, sent) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(header.starts_with("<workspace-tags>\nTags: ") && header.to_bytes().length() <= 1024 && !header.contains("Projects:"), header)
+  mark_tags_told(own,"s1",sent)
+  let (again, _) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(again == "", again)
   // VM steps over 2,000 archived and 20 live threads: both old statements against the one new.
   let old_steps = plq_steps(db,fn() -> Unit {
     let _ = plq_rows(db,PLQ_OLD_PROJECTS,ws)
     let _ = plq_rows(db,plq_old_tags_sql(200),ws)
   })
   let new_steps = plq_steps(db,fn() -> Unit {
-    let _ = owned_live_project_and_tag_counts(db,ws,ws)
+    let _ = owned_live_project_and_tag_counts_uncached(db,ws,ws)
   })
   debug_assert(new_steps > 0 && new_steps * 20 < old_steps,"new read under a twentieth of the old: old " + old_steps.to_string() + ", new " + new_steps.to_string())
 
   // Past the limits: 250 projects and a thread of 250 tags.
-  for i in 0..<250 {
-    plq_thread(db,100 + i,Some("p-" + plq_pad(i)),if i == 0 { Some(plq_many_tags(250)) } else { None })
-    plq_member(db,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<250 {
+        plq_thread(t,100 + i,Some("p-" + plq_pad(i)),if i == 0 { Some(plq_many_tags(250)) } else { None })
+        plq_member(t,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 250 projects",
+  )
   plq_check_all(db,"past the limits",ws)
-  let (_hdr2,names2,tags2) = match format_workspace_projects_delta(db,wt_test_owner(root),"s2",ws,Ok(Some(ws))) { Some(v) => v; None => panic("header expected") }
-  let old_names2 : Array[String] = []
-  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
-    let (n,_) = pair
-    old_names2.push(n) }
-  for n in names2 { debug_assert(old_names2.contains(n),"header name from the old 200: " + n) }
-  let old_tags2 : Array[String] = []
-  for pair in plq_rows(db,plq_old_tags_sql(40),ws) {
-    let (n,_) = pair
-    if n != "" { old_tags2.push(n) } }
-  for t in tags2 { debug_assert(old_tags2.contains(t),"header tag from the old 40: " + t) }
+  let (bounded, top) = workspace_tags_delta(db,own,"s2",ws,Ok(Some(ws)))
+  debug_assert(bounded.to_bytes().length() <= 1024 && top.length() <= 40 && top.length() > 0,"tag header bounds")
   db.close()
   clone_rm_rf(root)
 }

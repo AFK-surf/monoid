@@ -1,6 +1,8 @@
+import "station_sys"
 import "base_codec"
 
-test "live_now: O(1) step index, fast subagent start/end, miss zero-op, and rate heap compaction" {
+test "live_now: O(1) step index, fast subagent start/end, miss zero-op, and rate heap compaction" (w : World) {
+  station_sys::set_world(w)
   let now = live_now_new()
   let t0 = 10000L
 

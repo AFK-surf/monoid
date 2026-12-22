@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Clock, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
-import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { Jobs, liveMachine } from "../jobs/jobs.ts";
 import { measure } from "../jobs/load.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
@@ -34,8 +34,8 @@ import { becomeOther } from "../ops/restart.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { stationFeature } from "../features.ts";
 import { AdminHost, AgentsSide, ControlPlane, Key, MeshNative, MeshSide, Paths, Peers, Previous, RigSide, StationConfig, Store, Up } from "../services.ts";
-import { type AgentsDoor, openAgentsDoor } from "../tools/http.ts";
-import { McpEndpoint } from "../tools/mcp.ts";
+import { type AgentsDoor } from "../tools/http.ts";
+import { openRigDoor } from "./door.ts";
 import { makeUpdates } from "../updates/updates.ts";
 import { Incoming } from "../vault/incoming.ts";
 import { Proxy } from "../secret-run/proxy.ts";
@@ -111,6 +111,7 @@ export const RigLive = (control: Control) =>
 
       let memoryHolding = () => false;
       const jobs = new Jobs({
+        waitForNotifyUrl: true,
         store, data,
         machine: {
           ...liveMachine,
@@ -188,7 +189,7 @@ export const RigLive = (control: Control) =>
       };
       time.after(DISK_EVERY_MS, relieving); // timer: a sample of this machine (its disk)
 
-      // Its own release, read at start and as the cloud says one is out; updated by itself while nothing runs.
+      // Check the signed station feed at startup, on release notifications and every six hours.
       const updates = makeUpdates({
         app, data, config, origin: () => plane.releaseBase(), running: () => 0, stationOnly: true,
         ...(control.runInstaller ? { launcherInstaller: control.runInstaller } : {}),
@@ -228,16 +229,13 @@ export const RigLive = (control: Control) =>
         // This process holds the rig now (ops/previous.ts): the one after it, a rig's or a station's, waits for it to be
         // gone before it reads the grants again.
         writeFileSync(join(run, "hub.json"), prior.mark); // sync: once, as the rig takes over (as agents.ts does)
-        const mcp = new McpEndpoint(() => undefined, []);
-        const notified = (authorization: string | undefined, body: Buffer) => notifyEndpoint(jobs, authorization, body);
-        const screened = (authorization: string | undefined, body: Buffer) => screenEndpoint(jobs, authorization, body);
-        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, () => null, () => [], screened);
-        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, () => null, () => [], screened);
+        if (control.mcpFd !== undefined) door = await openRigDoor({ fd: control.mcpFd }, jobs);
+        else if (control.ports) door = await openRigDoor({ port: 0, shown: control.ports.mcp }, jobs);
         else {
           const tries = portsToTry(undefined, rememberedMcpPort(data), 4750, ownData(data));
           for (const [i, port] of tries.entries()) {
             try {
-              door = await openAgentsDoor({ port }, mcp, notified, () => null, () => [], screened);
+              door = await openRigDoor({ port }, jobs);
               break;
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || i === tries.length - 1) throw error;
@@ -253,6 +251,7 @@ export const RigLive = (control: Control) =>
         else if (cloud.removed()) await jobs.stopAll("the rig was removed from its workspace");
       };
       yield* Effect.forkScoped(Effect.promise(() => start().catch((e) => {
+        jobs.releaseNotifyWait();
         log.error("rig", "the rig did not start", { error: (e as Error).message });
         control.failed(`the rig did not start: ${(e as Error).message}`);
       })));

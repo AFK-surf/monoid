@@ -85,12 +85,20 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         let working = fn() { sfpages::history_working(a()) && !sfbase::chat_moving(src, r) }
         let stop_key = "stop/" + station + "/" + key
         k.show(at_once=true, working, fn(e) {
-          let stop = sf::press_chip_node(e, fn() { sf::t("web-pages.chat.stop") }, fn() {
+          // (asked on its way: said so, as the station takes it)
+          let stopping = fn() { sfbase::doing(stop_key) }
+          let stop = sf::press_chip_node(e, fn() {
+            if stopping() {
+              sf::t("web-pages.chat.stopAsked")
+            } else {
+              sf::t("web-pages.chat.stop")
+            }
+          }, fn() {
             if !sfbase::doing(stop_key) && !sfbase::chat_moving_refused(src, r) {
               sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
             }
-          }, icon="stop", disabled=fn() { sfbase::doing(stop_key) }, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
-          sf::tip_node(tips, stop, fn() { sf::t("web-pages.chat.stopTurn") }) |> ignore
+          }, icon="stop", disabled=stopping, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
+          sf::tip_node(tips, stop, fn() { sfpages::agent_stop_label(a()) }) |> ignore
         }, loc="src/sfdesk/history.mbt:71:9-91:11@stillfail")
         // 只看收发, its ground the picked one's while it is on
         let io = sf::toggle_chip_node(k, fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io() }, fn() { sfpages::history_only_io_flip() }, icon="filter", loc="src/sfdesk/history.mbt:93:18-99:10@stillfail")

@@ -34,7 +34,7 @@ test "letter batches write changed keys only and read sparse keys by number" {
 }
 
 fn batch_message(th : Int, n : Int, text : String) -> String {
-  "{\"thread\":" + th.to_string() + ",\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"at\":1000,\"attachments\":[{\"name\":\"a.html\",\"path\":\"/a.html\",\"size\":4,\"inlinePreview\":\"blue\"}]}"
+  "{\"thread\":" + th.to_string() + ",\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"at\":1000,\"attachments\":[{\"name\":\"a.html\",\"path\":\"/a.html\",\"size\":4,\"inlinePreview\":\"blue\"},{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":4}]}"
 }
 
 test "a page of fifty maintains every entry index and preserves unrelated cached spans" {

@@ -49,7 +49,7 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let ws = topics_for_confirmed_key("workspace:w1")
   rt_must(
     ws.join(",") ==
-    "workspace,settings,vaults,vaultItems,vaultUses,vaultGrants,fleet,usage,usageWorkload,lockDraft,projects,project,tags,driveTransfers,agentRates,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatRow,chatWatch,chatGpus,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,joinable,resources,stationMove,hub,plugins,plugin",
+    "workspace,settings,vaults,vaultItems,vaultUses,vaultGrants,fleet,usage,usageRecap,usageWorkload,lockDraft,projects,project,tags,driveTransfers,agentRates,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatRow,chatWatch,chatGpus,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,joinable,resources,stationMove,hub,plugins,plugin",
     "workspace: " + ws.join(","),
   )
   rt_all_in(topics_for_refresh(RefreshCause::WorkspaceView), ws, "workspace key")
@@ -58,7 +58,7 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==
-    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,chatGpus,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,modelCache,stationUpdates,fleet,usage,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,decisionForm,policyForm,agentEnvForm,profileFlow,connectFlow,slackTokens",
+    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,chatGpus,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,modelCache,stationUpdates,fleet,usage,usageRecap,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,agentEnvForm,profileFlow,connectFlow,slackTokens",
     "chats: " + chats.join(","),
   )
   rt_all_in(form_topic_names(), chats, "chats key (forms)")

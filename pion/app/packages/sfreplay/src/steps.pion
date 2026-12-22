@@ -15,7 +15,7 @@ import "view"
 
 // A flow of e2e/flows seen again in a Tester, its steps written as a test's (scripts/e2e-local.sh):
 // the app (source.mbt) over a run's conversation with its core (e2e/traces), every input given by the test. An input
-// draws only the frames it causes (Tester::draw); what the core said comes as the run had it, posted to mbui's queue
+// draws only the frames it causes (Tester::draw); what the core said comes as the run had it, posted to Invar's queue
 // (Tester::post on "core") as a frame ends once what it came after has been asked again (Replay::deliver,
 // Tester::between_frames), taken as the next frame begins and handed to @core.receive, as a real core's is; a step
 // that looks (see, gone) looks then,
@@ -157,7 +157,7 @@ fn Flow::split_seen(self : Flow, at : String) -> Unit {
 // moved to 00_init_order.pion: pass_trace
 
 ///|
-/// The page the run's app was started on (`#env MBUI_OPEN_PAGE`, src/stillfail/main.mbt), opened as the replay's starts
+/// The page the run's app was started on (`#env STILLFAIL_OPEN_PAGE`, src/stillfail/main.mbt), opened as the replay's starts
 /// too, before its first frame takes what came: Flow::open_page then opens nothing more.
 // kept across runs: written as each pass begins (Flow::start)
 // moved to 00_init_order.pion: page_at_start
@@ -195,7 +195,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   use_recorded_summaries(r)
   // (a run from before the stations' rows: its `stations` the replay's own to keep, the app's asks of them read out of
   // those, source.mbt)
-  if !switch_was_on(r, env, "MBUI_STATION_ROWS") {
+  if !switch_was_on(r, env, "STILLFAIL_STATION_ROWS") {
     r.keep_stations()
   }
   use_recorded_account_pages(r)
@@ -220,11 +220,11 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   let settings = match r.settings() {
     Some(s) => s
     Option::None =>
-    halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
+    halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (Invar's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
   }
   let (w, h, scale, platform, native, dark) = match ui::settings_of(settings) {
     Ok(s) => s
-    Err(why) => halt::saying("flow: this test's trace: " + why + " (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
+    Err(why) => halt::saying("flow: this test's trace: " + why + " (Invar's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
   }
   let said = fn(what : String, by_test : Option[Double], run : Double) {
     if by_test is Some(v) && v != run {
@@ -239,8 +239,8 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   said("width", w_said, w)
   said("height", h_said, h)
   said("platform", collections::opt_map(platform_said, fn(p) { p.to_double() }), platform.to_double())
-  emit_start(seed, w, h, if platform == 2 { collections::arr_concat(env, [("MBUI_PLATFORM", "android")]) } else { env })
-  // what the core says taken as the app takes it on a device (sfcore.start's listen: through mbui's queue, what changes
+  emit_start(seed, w, h, if platform == 2 { collections::arr_concat(env, [("INVAR_PLATFORM", "android")]) } else { env })
+  // what the core says taken as the app takes it on a device (sfcore.start's listen: through Invar's queue, what changes
   // only signals as it comes)
   sfcore::listen(sfapp::core_taking())
   // (the app started with what the run's was: its trace's env, then what the test says of its own; a trace that does
@@ -256,10 +256,10 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   r.clock(fn() { started_at })
   // (the page the run's app was started on, as its script's head says (src/stillfail/main.mbt): opened as this one
   // starts too, before its first frame, what it asks as it is made asked with the rest of the start, not as a step;
-  // where its trace's head says so, MBUI_START_PAGE)
+  // where its trace's head says so, STILLFAIL_START_PAGE)
   page_at_start.v = emit_path() == "" &&
-  switch_was_on(r, env, "MBUI_START_PAGE") &&
-  trace.contains("{\"step\":\"#env MBUI_OPEN_PAGE=files\"")
+  switch_was_on(r, env, "STILLFAIL_START_PAGE") &&
+  trace.contains("{\"step\":\"#env STILLFAIL_OPEN_PAGE=files\"")
   let begun = fn() { if page_at_start.v { sfbase::open_page(.Files) } }
   let t = match r.text() {
     Some(text) =>
@@ -1677,7 +1677,7 @@ pub fn Flow::rest_passed(self : Flow, name : String) -> Bool {
 }
 
 ///|
-/// `page` pushed over Home, as a scripted run's `#env MBUI_OPEN_PAGE` has it (src/stillfail/main.mbt; there before
+/// `page` pushed over Home, as a scripted run's `#env STILLFAIL_OPEN_PAGE` has it (src/stillfail/main.mbt; there before
 /// the first frame, here once the Tester has drawn Home: the same asks, matched whatever their order), in place once
 /// its push is over (@ui.nav_rest).
 
@@ -1686,7 +1686,7 @@ pub fn Flow::open_page(self : Flow, page : sfbase::Page, loc~ : String = "") -> 
     return
   }
   let site = loc.to_string()
-  emit("#env MBUI_OPEN_PAGE=" + page_name(page))
+  emit("#env STILLFAIL_OPEN_PAGE=" + page_name(page))
   // (opened as the replay's app started, as the run's was)
   if page_at_start.v {
     return
@@ -2245,7 +2245,7 @@ pub fn Flow::shrinks(self : Flow, what : String, to~ : Double, ease~ : ui::Ease,
 }
 
 ///|
-/// Files shared in from another app before anything else (macOS: MBUI_SHARE_FILES, the run's files dir's; Android:
+/// Files shared in from another app before anything else (macOS: INVAR_SHARE_FILES, the run's files dir's; Android:
 /// the first staged in the app's own provider and sent as ACTION_SEND), their bytes the run's (what it sent of each:
 /// Replay::sent_bytes), as Tester::share_in gives them.
 pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
@@ -2255,7 +2255,7 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
   emit("#before android-stage " + names[0])
   emit("#android-intent -a android.intent.action.SEND -t " + (if names[0].ends_with(".pdf") { "application/pdf" } else { "image/jpeg" }) +
     " --eu android.intent.extra.STREAM content://{PKG}.shared/" + names[0])
-  emit("#env MBUI_SHARE_FILES=" + collections::arr_map(names, fn(n) { "{FILES}/" + n }).join("|"))
+  emit("#env INVAR_SHARE_FILES=" + collections::arr_map(names, fn(n) { "{FILES}/" + n }).join("|"))
   let files = []
   for n in names {
     // (handed to the core whole: composer.add; a run from before, its parts: station.upload.part)
@@ -2276,16 +2276,16 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
 
 ///|
 /// Another app shares `text` (a link) titled `title` into the app (the Tester's share_in; a scripted run's
-/// MBUI_SHARE_TEXT and MBUI_SHARE_TITLE, `#env` lines its run starts the app with), taken by the frame after.
+/// INVAR_SHARE_TEXT and STILLFAIL_SHARE_TITLE, `#env` lines its run starts the app with), taken by the frame after.
 pub fn Flow::share_in(self : Flow, text : String, title? : String) -> Unit {
   let title = match title { Some(x) => x, None => "" }
 
   if pace_split.v != "" {
     return
   }
-  emit("#env MBUI_SHARE_TEXT=" + text)
+  emit("#env INVAR_SHARE_TEXT=" + text)
   if title != "" {
-    emit("#env MBUI_SHARE_TITLE=" + title)
+    emit("#env STILLFAIL_SHARE_TITLE=" + title)
   }
   self.t.share_in(text, title=title)
   self.input_framed()

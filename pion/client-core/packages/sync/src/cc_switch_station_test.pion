@@ -1,0 +1,255 @@
+// Unit tests for single-station stuck native chat switch prompt derivation (`switchStation`),
+// local dismissal (`chat.dismissSwitchStation`), and ops wiring (`session.handoff`, `session.unlockAuto`,
+// `session.handoffBatch`, `station.switchableChats`).
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+fn sws_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("switch_station test: " + msg)
+  }
+}
+
+fn sws_link(state : String) -> StationLinkSeen {
+  let down = state != "online"
+  StationLinkSeen::{ ..link_seen(state, None, None, if down { 3 } else { 0 }, None, None), told: true }
+}
+
+fn sws_seed_chat(core : ClientCore, _st : String, key : String, agent_json : String) -> Unit {
+  let row = match base_codec::json_parse("{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":1,\"title\":\"Stuck chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[" + agent_json + "]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+}
+
+fn sws_core_with_peer(rt : effect::Runtime, st : FileStation, sim_db : SimAccountDb, ws : String, peer_online : Bool, peer_profiles : String) -> ClientCore {
+  let core = lt_core_on(rt, st, sim_db)
+  let peer_id = "st2"
+  let peer_addr = ws + "/" + peer_id
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"online\":" + (if peer_online { "true" } else { "false" }) + ",\"mode\":\"default\"}]"
+  let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
+  let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\"}", confirmed=Some(1000L))
+  if peer_online {
+    let _ = store::upsert_station_doc(core.db, peer_addr, "overview", "{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"profiles\":" + peer_profiles + "}", confirmed=Some(1000L))
+    core.station_links.set(peer_addr, sws_link("online"))
+  } else {
+    core.station_links.set(peer_addr, sws_link("offline"))
+  }
+  core
+}
+
+test "switch_station: single-station stuck shown, unlocked/missing/offline hidden, dismissed respected" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let locked_stuck = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", locked_stuck)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-sw\"}"
+  let shown = lt_page(core, 1, topic)
+  sws_must(shown.contains("\"switchStation\":{"), "stuck single-station shows switchStation: " + shown)
+  sws_must(shown.contains("\"reason\":\"rate_limit\""), "reason is rate_limit: " + shown)
+  sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "best-fit peer target listed: " + shown)
+
+  // Unlocked (`stationAuto: true`) -> hidden.
+  let unlocked = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked)
+  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked hides switchStation")
+
+  // Older station omitting `stationAuto` -> hidden.
+  let legacy = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", legacy)
+  sws_must(!lt_page(core, 3, topic).contains("\"switchStation\""), "missing stationAuto hides switchStation")
+
+  // Dismissed -> hidden until a newer failing turn arrives.
+  sws_seed_chat(core, DL_ST, "k-sw", locked_stuck)
+  let ans = dl_call(core, 4, "chat.dismissSwitchStation", "{\"station\":\"" + DL_ST + "\",\"session\":\"k-sw\",\"at\":5000}")
+  sws_must(ans == "{\"id\":4,\"ok\":null}", "dismiss ok: " + ans)
+  sws_must(!lt_page(core, 5, topic).contains("\"switchStation\""), "dismissed hides switchStation")
+  let newer = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":6000,\"endedAt\":7000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", newer)
+  let reshown = lt_page(core, 6, topic)
+  sws_must(reshown.contains("\"switchStation\":{") && reshown.contains("\"reason\":\"auth\""), "newer failure re-shows switchStation: " + reshown)
+
+  // No other online station -> hidden.
+  core.station_links.set(OPS_WS + "/st2", sws_link("offline"))
+  sws_must(!lt_page(core, 7, topic).contains("\"switchStation\""), "no online peer hides switchStation")
+}
+
+test "switch_station: ops request routes and doing policy" {
+  let req1 = ops_request("session.handoff", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("key", base_codec::json_str("chat:1")),
+    ("to", base_codec::json_str("st2")),
+    ("unlockAuto", base_codec::json_bool(true)),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+  ]))
+  match req1 {
+    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+    _ => sws_must(false, "session.handoff should succeed")
+  }
+  let req2 = ops_request("session.unlockAuto", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("keys", base_codec::json_arr([base_codec::json_str("chat:1")])),
+  ]))
+  match req2 {
+    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/unlock-auto", "session.unlockAuto route: " + r.path)
+    _ => sws_must(false, "session.unlockAuto should succeed")
+  }
+  let req3 = ops_request("session.handoffBatch", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("keys", base_codec::json_arr([base_codec::json_str("chat:1")])),
+    ("to", base_codec::json_str("st2")),
+    ("unlockAuto", base_codec::json_bool(true)),
+  ]))
+  match req3 {
+    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/handoff-batch", "session.handoffBatch route: " + r.path)
+    _ => sws_must(false, "session.handoffBatch should succeed")
+  }
+  let req4 = ops_request("station.switchableChats", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+  ]))
+  match req4 {
+    OpResult::Ok(r) => sws_must(r.method == "GET" && r.path == "/switchable-chats", "station.switchableChats route: " + r.path)
+    _ => sws_must(false, "station.switchableChats should succeed")
+  }
+  sws_must(call_doing_policy("session.handoff", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "handoff tracked")
+  sws_must(call_doing_policy("session.unlockAuto", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "unlockAuto tracked")
+  sws_must(call_doing_policy("session.handoffBatch", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "handoffBatch tracked")
+  sws_must(call_doing_policy("station.switchableChats", base_codec::json_obj([])) is CallDoingPolicy::Silent, "switchableChats silent")
+}
+
+test "switch_station: real production wire shape (null connect, summary-only stationAuto, thread.surface)" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  // `None` takes the `session_agent_rows_many -> session_summary` path stubbed by `SimAccountDb`,
+  // proving `chat_agent_shown` emits `out.agents[0].stationAuto` and `switch_station_view` fires.
+  sim_db.user_version = None
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  // Production GET /chats emits connect:null and row_agents WITHOUT stationAuto/connect.
+  let row_raw = "{\"id\":\"k-prod\",\"session\":\"k-prod\",\"thread\":1,\"title\":\"Prod chat\",\"connect\":null,\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}"
+  let row = match base_codec::json_parse(row_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad prod chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+  // Production GET /sessions/:key summary carries stationAuto:false and connect:"chat".
+  let sum = "{\"key\":\"k-prod\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sim_db.sessions.set(DL_ST + ":k-prod", sum)
+  sim_db.tr_listed.set(DL_ST + ":k-prod", 0)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-prod\"}"
+  let shown = lt_page(core, 10, topic)
+  sws_must(shown.contains("\"switchStation\":{"), "production wire shape shows switchStation: " + shown)
+  sws_must(shown.contains("\"reason\":\"rate_limit\""), "production wire shape reason: " + shown)
+  sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "production wire shape target: " + shown)
+  // Verify `chat_agent_shown` emits `stationAuto: false` when present and omits it when absent (`skipNone: true`).
+  let sum_json = match base_codec::json_parse(sum) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad sum json")
+  }
+  let shown_agent = base_codec::json_stringify(views::chat_agent_shown(session_state::raw_session(sum_json), None, views::ChatReads::none(), lang="zh").as_json())
+  sws_must(shown_agent.contains("\"stationAuto\":false"), "chat_agent_shown emits stationAuto:false: " + shown_agent)
+  let legacy_json = match base_codec::json_parse("{\"key\":\"k-legacy\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad legacy json")
+  }
+  let shown_legacy = base_codec::json_stringify(views::chat_agent_shown(session_state::raw_session(legacy_json), None, views::ChatReads::none(), lang="zh").as_json())
+  sws_must(!shown_legacy.contains("stationAuto"), "chat_agent_shown omits stationAuto when absent (skipNone): " + shown_legacy)
+  // Also verify summary fallback when `out.agents[0]` omits `stationAuto` and `connect` (using `thread.surface`).
+  let sum_no_conn = "{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-prod", sum_no_conn)
+  let out_surface = match base_codec::json_parse("{\"thread\":{\"surface\":\"chat\"},\"agents\":[{\"session\":{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad out_surface json")
+  }
+  let row_agents = present::cj_arr(row, "agents")
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 10000L, is_online: Some(fn(_) { true }) }
+  match core.switch_station_view(DL_ST, out_surface, row_agents, host) {
+    Some(sw) => {
+      let s = base_codec::json_stringify(sw)
+      sws_must(s.contains("\"reason\":\"rate_limit\""), "surface fallback reason: " + s)
+    }
+    None => sws_must(false, "expected switchStation via fallback summary + thread.surface=chat")
+  }
+  // Verify non-native Slack surface stays hidden.
+  let slack_row = match base_codec::json_parse("{\"id\":\"k-sl\",\"session\":\"k-sl\",\"thread\":2,\"title\":\"Slack chat\",\"connect\":\"slack\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-sl\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad slack json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([slack_row]))]))
+  let sum_sl = "{\"key\":\"k-sl\",\"connect\":\"slack\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-sl", sum_sl)
+  sim_db.tr_listed.set(DL_ST + ":k-sl", 1)
+  let slack_shown = lt_page(core, 11, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-sl\"}")
+  sws_must(!slack_shown.contains("\"switchStation\""), "non-native slack stays hidden: " + slack_shown)
+}
+
+test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted peers" {
+  let now_ms = 100000.0
+  let p_blocked = match base_codec::json_parse("[{\"id\":\"pb\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad blocked")
+  }
+  let p_spent = match base_codec::json_parse("[{\"id\":\"ps\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":200000}]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad spent")
+  }
+  let p_trouble = match base_codec::json_parse("[{\"id\":\"pt\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"trouble\":{\"kind\":\"auth\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad trouble")
+  }
+  let p_reset = match base_codec::json_parse("[{\"id\":\"pr\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":50000}]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad reset")
+  }
+  sws_must(profile_list_fit(p_blocked, "claude", "claude-sonnet-4-6", now_ms).is_none(), "blocked excluded")
+  sws_must(profile_list_fit(p_spent, "claude", "claude-sonnet-4-6", now_ms).is_none(), "100% future reset excluded")
+  sws_must(profile_list_fit(p_trouble, "claude", "claude-sonnet-4-6", now_ms).is_none(), "trouble excluded")
+  sws_must(profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms) == Some((0, "ready")), "past reset ready")
+  // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) kept as rank 3 "other", st3 (Beta, fresh) first.
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = lt_core_on(rt, st, sim_db)
+  let ws = OPS_WS
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"}]"
+  let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
+  let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\"}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\"}", confirmed=Some(1000L))
+  core.station_links.set(ws + "/st2", sws_link("online"))
+  core.station_links.set(ws + "/st3", sws_link("online"))
+  core.station_links.set(ws + "/st4", sws_link("online"))
+  let locked_stuck = "{\"key\":\"k-rank\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-rank", locked_stuck)
+  let shown = lt_page(core, 20, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-rank\"}")
+  let i_beta = shown.index_of("\"id\":\"st3\"")
+  let i_cedar = shown.index_of("\"id\":\"st4\"")
+  sws_must(i_beta >= 0, "fresh peer st3 present: " + shown)
+  sws_must(!shown.contains("\"id\":\"st2\""), "all-blocked peer st2 excluded: " + shown)
+  sws_must(i_cedar > i_beta && shown.contains("\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"other\""), "unloaded-profiles peer st4 kept as other behind st3: " + shown)
+}
+
+test "switch_station: multi-agent chat suppresses single-session switchStation" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let agents = "{\"key\":\"k-ok\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"completed\",\"detail\":\"\",\"startedAt\":1000,\"endedAt\":2000}},{\"key\":\"k-bad\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-multi", agents)
+  let shown = lt_page(core, 30, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-multi\"}")
+  sws_must(!shown.contains("\"switchStation\""), "multi-agent linked chat suppresses switchStation: " + shown)
+}

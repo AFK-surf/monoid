@@ -372,7 +372,7 @@ test "inline preview starts embedded Wasm with the saved state" {
   let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let writes : Array[codec::Json] = []
-  let t = viz_node_tester(file, state=state, writes=writes, at_once=Ok((codec::Json::Null, utf16::encode_utf8(sffixture::fixture_viz_mbui))))
+  let t = viz_node_tester(file, state=state, writes=writes, at_once=Ok((codec::Json::Null, utf16::encode_utf8(sffixture::fixture_viz_widget))))
   t.draw()
   if t.find("0.25.0 发布与性能看板") is Some(_) || writes.length() != 0 { panic("Wasm started before state arrived") }
   ui::answered_from_outside(fn() {
@@ -454,7 +454,7 @@ test "inline preview starts Wasm or a fragment once after a failed state read" {
     let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let writes : Array[codec::Json] = []
     let name = if wasm { "board.mbui" } else { "board.html" }
-    let raw = if wasm { sffixture::fixture_viz_mbui } else { "<p>checklist</p>" }
+    let raw = if wasm { sffixture::fixture_viz_widget } else { "<p>checklist</p>" }
     let t = viz_node_tester(file, state=state, writes=writes, name=name, at_once=Ok((codec::Json::Null, utf16::encode_utf8(raw))))
     t.draw()
     ui::answered_from_outside(fn() { (state[0])(Err(codec::Json::Null)) })
@@ -728,7 +728,7 @@ fn correction_run(mode : String) -> Unit {
       let viewer = collections::opt_unwrap(sfbase::viewer.untracked())
       let tab = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c1", viewer.view_tab()))
       let other = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c2", sfbase::view_tab_key("ws1/st1", "s-c2", initial.messages[0].attachments[1], None, false)))
-      let title = fn() { sfbase::viz_mbui_meta_of("ws1/st1", "s-c1", path, "board.mbui", tab.bytes.untracked()).0 }
+      let title = fn() { sfbase::viz_widget_meta_of("ws1/st1", "s-c1", path, "board.mbui", tab.bytes.untracked()).0 }
       if title() != "旧看板" { panic("missing tab title") }
       update(corrected_chat(path, fresh, v2))
       if t.find("旧看板") is Some(_) || t.find("新看板") is None { panic("equal-length replacement kept the old tree") }

@@ -42,31 +42,6 @@ export const SCHEMA = `
 ${ENROLLMENT_TABLES}
 ${ANNOUNCEMENT_TABLE}
 ${RELAY_RECORD_TABLE}
-CREATE TABLE IF NOT EXISTS archive_suggestions (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS archive_policy (
-  id INTEGER PRIMARY KEY,
-  at INTEGER NOT NULL,
-  policy TEXT NOT NULL,
-  author TEXT NOT NULL,
-  summary TEXT NOT NULL
-, ws TEXT);
-CREATE TABLE IF NOT EXISTS archive_verdicts (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  verdict TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS decision_checks (
-  id INTEGER PRIMARY KEY,
-  session TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  result TEXT NOT NULL
-);
--- Decision lookups are installed after SCHEMA: an older populated table must not be indexed in one long startup write.
 CREATE TABLE IF NOT EXISTS sessions (
   key TEXT PRIMARY KEY,
   connect TEXT NOT NULL,
@@ -106,6 +81,8 @@ CREATE TABLE IF NOT EXISTS session_compactions (
 -- Sessions whose context a person rotated to go on afresh (store.ts setRuntimeSessionId readBack): few and brief,
 -- kept beside sessions rather than widening every row of it.
 CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;
+-- The stations a native chat may be handed to by itself (addSessionStations): none for one that stays where it is.
+CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -131,6 +108,7 @@ CREATE TABLE IF NOT EXISTS threads (
   links TEXT,
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
+  auto_project INTEGER NOT NULL DEFAULT 1,
   tags TEXT,
   default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER,
   UNIQUE (surface, channel, thread_ts)
@@ -295,6 +273,14 @@ CREATE TABLE IF NOT EXISTS muted_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
+-- Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+CREATE TABLE IF NOT EXISTS thread_mentions (
+  viewer TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (viewer, thread)
+);
 CREATE TABLE IF NOT EXISTS profile_status (
   profile TEXT PRIMARY KEY,
   check_json TEXT, checked_at INTEGER,
@@ -375,10 +361,18 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 -- Came after schema version 12 without changing it: made in place on open, like add_archive_columns' columns.
 -- The chats a viewer keeps at the top of their list, by their item's id (its session's key), and since when.
+CREATE TABLE IF NOT EXISTS folder_migrations (ws TEXT NOT NULL, sub TEXT NOT NULL, discovered TEXT NOT NULL, PRIMARY KEY (ws, sub));
+CREATE TABLE IF NOT EXISTS user_folders (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 CREATE TABLE IF NOT EXISTS pins (
   viewer TEXT NOT NULL,
   session TEXT NOT NULL,
   at INTEGER NOT NULL,
+  folder TEXT,
   PRIMARY KEY (viewer, session)
 );
 CREATE TABLE IF NOT EXISTS widget_states (
@@ -574,6 +568,10 @@ CREATE TABLE IF NOT EXISTS device_builds_since (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sidebar_orders (
+  ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub)
+);
+
 -- The models a person starred in a workspace, as their devices carry them (api/routes/stars.ts; the stars as JSON,
 -- the Stars of preset-records.ts, the core's): one row a person (their sub) a workspace, read by its key.
 CREATE TABLE IF NOT EXISTS model_stars (
@@ -621,7 +619,8 @@ CREATE TABLE IF NOT EXISTS preset_projects (
 CREATE TABLE IF NOT EXISTS session_creators (
   session_key TEXT PRIMARY KEY,
   email_lower TEXT,
-  sub TEXT NOT NULL
+  sub TEXT NOT NULL,
+  initial_folder TEXT
 );
 CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;
 -- Ordered append-only log of workspace project renames/merges:
@@ -1236,7 +1235,7 @@ const SESSION_FIRST_DROP = `CREATE TRIGGER session_first_drop AFTER DELETE ON de
 END;`;
 const ENTRIES_SAID_INDEX = "CREATE INDEX IF NOT EXISTS entries_said ON entries (thread, n, author_kind, author, letter) WHERE kind = 'message' AND letter IS NULL";
 
-const THREAD_STATE_SCAN = `INSERT INTO thread_state
+const THREAD_STATE_SCAN = `INSERT INTO thread_state (thread, last_n, said_n, person_n, letters)
   SELECT thread, MAX(n), MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END),
     MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END), COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)
   FROM entries GROUP BY thread;`;
@@ -1280,7 +1279,7 @@ INSERT INTO thread_people
   SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;
 ${SESSION_FIRST_INITIAL};
 CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN
-  INSERT INTO thread_state VALUES (NEW.thread, NEW.n,
+  INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END)
@@ -1647,7 +1646,9 @@ export function addPendingSystemCards(db: DatabaseSync): void {
   const made = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_system_cards'").get() !== undefined;
   const current = () => {
     const sql = (name: string) => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name) as { sql: string } | undefined)?.sql ?? "";
-    return sql("pending_system_cards_post").includes("'$.plugin'") && sql("pending_cards_post").includes("'$.plugin'");
+    const a = sql("pending_system_cards_post");
+    const b = sql("pending_cards_post");
+    return a.includes("'$.plugin'") && b.includes("'$.plugin'") && a.includes("'$.enroll'") && b.includes("'$.enroll'") && a.includes("'$.folderOrganize'") && b.includes("'$.folderOrganize'");
   };
   if (made() && current()) return;
   db.exec("BEGIN IMMEDIATE");
@@ -1681,10 +1682,11 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
+  // Always install both v13 baseline indexes (turns_by_end and turns_waiting). Reads force INDEXED BY turns_by_end.
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
-  db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+  addTurnsSessionThreadIndex(db);
   // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.
-  db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
+  addSessionUsageUnpricedIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).
@@ -1692,7 +1694,30 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
   addThreadSessionsJoinedIndex(db);
+  addArchivedKeyIndex(db);
   addEffortIndex(db);
+}
+
+function addTurnsSessionThreadIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'turns_by_session_thread'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM turns LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+function addSessionUsageUnpricedIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'session_usage_unpriced'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM session_usage LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// Bounded `thread_sessions_thread_joined` installation (as `addEffortIndex`): installs on new or small stores
@@ -1742,6 +1767,19 @@ function addSaidIndex(db: DatabaseSync): void {
   if (prepare) installLegacySaid(db, true);
 }
 
+/// Bounded `sessions_archived_key` installation (as `addEffortIndex`): installs on new or small stores
+/// (<= 64 sessions) inside `BEGIN IMMEDIATE`, skipping large older stores so opening never blocks on full-table index creation.
+function addArchivedKeyIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_archived_key'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM sessions LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS sessions_archived_key ON sessions ((archived_at IS NOT NULL), key, archived_at) WHERE archived_at IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
 /// A new or small store can install this at once. An older large store keeps the existing creator/time lookup for
 /// effort choices: building a native index over its whole sessions table would hold up the previous writer.
 function addEffortIndex(db: DatabaseSync): void {
@@ -1787,15 +1825,21 @@ export function addReadBack(db: DatabaseSync): void {
   db.exec("CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;");
 }
 
+/// `session_stations`: the stations a native chat may be handed to by itself (Pion host_sessions
+/// `session_stations.pion`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of
+/// two or more. A chat with no row stays on the station it is on unless a person moves it; few rows, so a side table.
+export function addSessionStations(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;");
+}
+
 /// The columns a station in several workspaces came with: which workspace a session's chat
-/// is in (sessions.ws) and whose archive policy a row is (archive_policy.ws); NULL is the station's home workspace.
+/// is in (sessions.ws); NULL is the station's home workspace.
 export function addWorkspaceColumns(db: DatabaseSync): void {
   if (!has(db, "sessions", "ws")) db.exec("ALTER TABLE sessions ADD COLUMN ws TEXT");
   // A chat handed here from another station (replica/handover.ts): the station it came from (none: it began here, or
   // came back to where it began) and the one it began on (none: here).
   if (!has(db, "sessions", "came_from")) db.exec("ALTER TABLE sessions ADD COLUMN came_from TEXT");
   if (!has(db, "sessions", "began_on")) db.exec("ALTER TABLE sessions ADD COLUMN began_on TEXT");
-  if (!has(db, "archive_policy", "ws")) db.exec("ALTER TABLE archive_policy ADD COLUMN ws TEXT");
   // The sessions counted by connect and workspace (store.ts SESSION_COUNTS, in every overview): from the index alone.
   db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws)");
   // Which workspace each session is in, by its key (read/store.ts SEEN_OF, in each usage read): from the index alone,
@@ -1803,7 +1847,7 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_ws ON sessions (key, ws)");
   // A workspace's sessions by key (store.ts sessionsOfWs: what a migration plans, move/), a page at a time. On an
   // expression the other reads of `ws` do not name, so that it changes none of their plans (a plain (ws, key) index
-  // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
+  // took the join of sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
   // Drop retired indexes only when present so clean stores do not take a write lock at open:
@@ -1825,6 +1869,8 @@ export function addConvColumn(db: DatabaseSync): void {
 /// Chat classification columns (`threads.project`, `threads.project_locked`, `threads.tags`) and
 /// non-blocking project creation proposals (`entries.proposal`), plus partial indexes for bounded lookups.
 export function addProjectColumns(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").get() && !has(db, "pins", "folder")) db.exec("ALTER TABLE pins ADD COLUMN folder TEXT");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_creators'").get() && !has(db, "session_creators", "initial_folder")) db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT");
   const hasPresetProjectsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preset_projects'").get() !== undefined;
   if (hasPresetProjectsTbl && !has(db, "preset_projects", "meta")) db.exec("ALTER TABLE preset_projects ADD COLUMN meta TEXT");
   const hasRenameEventsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_rename_events'").get() !== undefined;
@@ -1833,6 +1879,7 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (hasRenameEventsTbl && !has(db, "project_rename_events", "remote_updated")) db.exec("ALTER TABLE project_rename_events ADD COLUMN remote_updated INTEGER NOT NULL DEFAULT 0");
   if (hasRenameEventsTbl) db.exec("CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at)");
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
+  if (!has(db, "threads", "auto_project")) db.exec("ALTER TABLE threads ADD COLUMN auto_project INTEGER NOT NULL DEFAULT 1");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
   // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)

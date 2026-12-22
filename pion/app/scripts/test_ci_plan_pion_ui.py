@@ -2,9 +2,11 @@
 """Unit tests for `pion/app/scripts/ci_plan_pion_ui.py`."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ from ci_plan_pion_ui import (
     job_of,
     plan_main,
     plan_paths,
+    visible,
 )
 
 # A git hook runs this with its repository's GIT_DIR, GIT_INDEX_FILE and the like set: every git these tests run (and
@@ -119,7 +122,9 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/sched/vectors/conformance.json",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
             "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+            "pion/plugin_sdk/examples/sched_model_router/manifest.json",
             "pion/plugin_sdk/examples/sched_vn_affinity/src/lib.pion",
+            "pion/plugin_sdk/examples/sched_model_router/src/lib.pion",
             "pion/plugin_sdk/pion.toml",
             "pion/plugin_sdk/pion.lock",
         ):
@@ -247,15 +252,28 @@ class PlanPionUiTest(unittest.TestCase):
         font = "client/math/font.json"
         self.assertIn(font, load_workflow_paths())
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
-            self.assertIn("client/math", checkouts(fh.read())["pion-client-core-test"])
+            cos = checkouts(fh.read())
+        # (gen-math-font.mjs --check in the test job, math-drawing.test.mjs in the contract job)
+        for job in ("pion-client-core-test", "pion-client-core-contract"):
+            self.assertIn("/client/math" if job == "pion-client-core-contract" else "/client/math/**", cos[job], job)
         for event in ("pull_request", "merge_group"):
-            self.assertEqual(plan_paths([font], event=event), {k: k == "client_core_test" for k in ALL_KEYS})
+            self.assertEqual(
+                plan_paths([font], event=event),
+                {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
+                event,
+            )
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
-        res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
+        glyphs = "pion/ui/packages/sf_assets_data/src/math_glyphs.gz"
+        res = plan_paths([glyphs])
         self.assertTrue(res["ui_suites"])
         self.assertTrue(res["client_core_test"])
-        self.assertFalse(res["client_core_contract"])
+        # (math-drawing.test.mjs reads the table in the contract job)
+        self.assertTrue(res["client_core_contract"])
+        for event in ("pull_request", "merge_group"):
+            self.assertTrue(plan_paths([glyphs], event=event)["client_core_contract"], event)
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            self.assertIn("/pion/ui/packages/sf_assets_data", checkouts(fh.read())["pion-client-core-contract"])
 
     def test_contract_only_paths(self) -> None:
         patterns = load_workflow_paths()
@@ -275,6 +293,8 @@ class PlanPionUiTest(unittest.TestCase):
             "station/src/agents/runtime.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/move_member.pion",
+            "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
         ):
@@ -535,7 +555,7 @@ class PlanPionUiTest(unittest.TestCase):
         # while still triggering host_win on merge_group; test-only and ui_check-only files skip host_win on both.
         for p in (
             "pion/app/packages/sfapp/src/window_chat.pion",
-            "pion/app/packages/sfdesk/src/window_inbox.pion",
+            "pion/app/packages/sfdesk/src/window_center.pion",
             "pion/ui/packages/sf/src/presented_windows.pion",
             "pion/app/packages/sfapp/src/win_text_polish.pion",
         ):
@@ -678,6 +698,13 @@ class PlanPionUiTest(unittest.TestCase):
         for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win"):
             self.assertTrue(unknown_script[k], msg=f"unknown app script must fail open for {k}")
 
+    def test_desktop_icons_run_hygiene(self) -> None:
+        for main in (False, True):
+            plan = plan_paths(["pion/app/scripts/mac-icon.swift"], main=main)
+            self.assertEqual({k for k, v in plan.items() if v}, {"ui_check"}, main)
+            for icon in ("pion/app/linux/AppIcon-0123456789ab.png", "pion/app/windows/AppIcon-0123456789ab.ico"):
+                self.assertTrue(plan_paths([icon], main=main)["ui_check"], (icon, main))
+
     def test_leaf_package_and_app_script_anti_drift_guards(self) -> None:
         import ci_plan_pion_ui as m
 
@@ -819,7 +846,7 @@ class PlanPionUiTest(unittest.TestCase):
             re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
         )
         routed = {
-            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "plan", "pion-ui-cold-cas", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
             "pion-client-core-contract",
@@ -880,7 +907,7 @@ def _code_of(block: str) -> str:
     out = []
     in_sparse = False
     for line in block.split("\n"):
-        if re.match(r"^\s*sparse-checkout:\s*\|", line):
+        if re.match(r"^\s*sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|", line):
             in_sparse, indent = True, len(line) - len(line.lstrip())
             continue
         if in_sparse:
@@ -896,7 +923,10 @@ def _code_of(block: str) -> str:
 PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|web)/[\w./@-]*[\w@-]|\.node-version)")
 
 
+@functools.lru_cache(maxsize=None)
 def _toml(d: str):
+    # (cached: the manifests are the checkout's, read the same thousands of times across the job-input tests; its
+    # readers only read what it returns)
     import tomllib
     try:
         with open(os.path.join(REPO_ROOT, d, "pion.toml"), "rb") as f:
@@ -975,7 +1005,7 @@ def _plan_gates(expr: str) -> set[str]:
         "",
         expr,
     )
-    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped))
+    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped)) & set(ALL_KEYS)
 
 
 def job_inputs(text: str) -> dict[str, list[tuple[set[str], set[str]]]]:
@@ -1002,15 +1032,15 @@ class JobInputsTest(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "scripts/native.ts"), encoding="utf-8") as fh:
             text = fh.read()
         def const(name: str) -> list[str]:
-            return json.loads(re.search(rf"^const {name} = (\[[^\]]*\]);$", text, re.M).group(1))
+            # Expand the array spreads before parsing strings. Git exclusions contain commas.
+            match = re.search(rf"^const {name} = \[([^\]]*)\];$", text, re.M)
+            self.assertIsNotNone(match, name)
+            body = re.sub(r"\.\.\.(\w+)", lambda m: json.dumps(const(m.group(1)))[1:-1], match.group(1))
+            return json.loads("[" + body.rstrip().removesuffix(",") + "]")
+
         block = re.search(r"^  shell: \{\n([\s\S]*?)^  \},?$", text, re.M).group(1)
-        listed = re.search(r"^    inputs: \[(.*)\],$", block, re.M).group(1)
-        inputs = []
-        for item in (x.strip() for x in listed.split(",")):
-            if item.startswith("..."):
-                inputs += const(item[3:])
-            else:
-                inputs.append(json.loads(item))
+        listed = re.search(r"^    inputs: (\w+),$", block, re.M).group(1)
+        inputs = [p for p in const(listed) if not p.startswith(":(exclude,")]
         self.assertIn("client/shell", inputs)
         for p in inputs:
             # (a file, or a file under a directory)
@@ -1019,6 +1049,25 @@ class JobInputsTest(unittest.TestCase):
         self.assertTrue(plan_paths(["client/shell/src/net.rs"], main=True)["client_core_contract"])
         self.assertFalse(plan_paths(["client/shell/src/net.rs"])["client_core_contract"])
 
+
+    def test_each_checkout_holds_the_inputs_of_its_steps_and_local_packages(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        entries = checkouts(text)
+        for job, parts in job_inputs(text).items():
+            paths = sorted(set().union(*(files for _, files in parts)))
+            with tempfile.TemporaryDirectory() as tmp:
+                rules = os.path.join(tmp, "rules")
+                with open(rules, "w", encoding="utf-8") as f:
+                    f.write("\n".join(entries[job]) + "\n")
+                selected = subprocess.check_output(
+                    ["git", "sparse-checkout", "check-rules", "--no-cone", "--rules-file", rules, "-z"],
+                    input="\0".join(paths) + "\0", text=True, cwd=REPO_ROOT,
+                )
+            held = set(selected.split("\0"))
+            for path in paths:
+                self.assertIn(path, held, f"{job} needs {path}")
+                self.assertTrue(visible(path, entries[job]), f"{job} must plan changes to {path}")
 
     def test_every_input_a_job_reads_plans_it_on_main(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
@@ -1047,10 +1096,17 @@ class JobInputsTest(unittest.TestCase):
         contract = _code_of(blocks["pion-client-core-contract"])
         self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
         self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
-        for cmd in ("view-work", "pc-scale"):
+        core_test = _code_of(blocks["pion-client-core-test"])
+        # (core_gate is built once, in the contract job: the test job builds and runs none of its gates)
+        self.assertNotIn("packages/core_gate", core_test)
+        self.assertNotIn('"$RUNNER_TEMP/core_gate"', core_test)
+        for cmd in ("view-work", "pc-scale", "perf", "budgets"):
             invocation = f'"$RUNNER_TEMP/core_gate" {cmd} "$PWD"'
-            self.assertEqual(contract.count(invocation), 1)
-            self.assertNotIn(invocation, blocks["pion-client-core-test"])
+            self.assertEqual(contract.count(invocation), 1, cmd)
+            self.assertNotIn(invocation, core_test, cmd)
+        for suite in ("pion/client-core/test/core-alloc-gate.test.mjs", "pion/client-core/test/math-drawing.test.mjs"):
+            self.assertEqual(contract.count(suite), 1, suite)
+            self.assertNotIn(suite, core_test, suite)
         # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
         for p in sorted(_package_closure("pion/client-core/packages/core_gate")):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
@@ -1069,6 +1125,17 @@ class JobInputsTest(unittest.TestCase):
         ]:
             for main in (False, True):
                 self.assertTrue(plan_paths([p], main=main)["client_core_contract"], (p, main))
+        # (what the gates moved here read: a PR, a merge group and main plan the contract for each)
+        for p in [
+            "pion/client-core/packages/alloc_gate/src/main.pion",
+            "pion/client-core/packages/alloc_gate/pion.toml",
+            "pion/client-core/test/core-alloc-budget.txt",
+            "client/math/font.json",
+            "pion/ui/packages/sf_assets_data/src/math_glyphs.gz",
+        ]:
+            for event in ("pull_request", "merge_group"):
+                self.assertTrue(plan_paths([p], event=event)["client_core_contract"], (p, event))
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], (p, "main"))
         for main in (False, True):
             self.assertFalse(plan_paths(["pion/sched/packages/sched_core/src/x.pion"], main=main)["client_core_contract"])
 
@@ -1163,6 +1230,25 @@ class WebBuildGroupTest(unittest.TestCase):
             if not plan_paths([p], event="merge_group")["web_build"]:
                 bad.append((p, "merge_group"))
         self.assertEqual(bad, [])
+
+    def test_the_vendored_wasm_delta_decoder_plans_web_build_alone(self) -> None:
+        # (build-stillfail.sh web refuses web/vendor/invar-wasm-delta.mjs unlike the pinned invar's web/wasm-delta.mjs)
+        p = "web/vendor/invar-wasm-delta.mjs"
+        with open(os.path.join(REPO_ROOT, "pion/app/scripts/build-stillfail.sh"), encoding="utf-8") as fh:
+            self.assertIn('"$REPO_ROOT/' + p + '"', fh.read())
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        self.assertIn(f'      - "{p}"\n', wf_text.split("\n  pull_request:")[0], "push.paths must take it")
+        self.assertTrue(visible(p, self.sparse["pion-app-web-build"]), "pion-app-web-build's checkout must hold it")
+        for mode, planned in (
+            ("pull_request", plan_paths([p], event="pull_request")),
+            ("merge_group", plan_paths([p], event="merge_group")),
+            ("main", plan_paths([p], main=True)),
+            ("main checkout", plan_main([p], self.sparse, {k: None for k in ALL_KEYS})[0]),
+        ):
+            self.assertEqual({k for k, v in planned.items() if v}, {"web_build"}, mode)
+        # (the rest of web/ is the web's own, which no pion-ui.yml job builds)
+        self.assertFalse(any(plan_paths(["web/vendor/invar-wasm-delta.d.mts"], main=True).values()))
 
     def test_production_client_core_runs_web_build_in_the_queue_not_on_a_pr(self) -> None:
         for p in (
@@ -1381,6 +1467,10 @@ def _api_jobs(conclusion=lambda name: "success") -> list[dict]:
     return out
 
 
+CORE_CAS_GROUPS = {"client_core_test", "client_core_contract"}
+LINUX_CAS_GROUPS = {"ui_check", "ui_smoke", "ui_suites", "host", "web_build", "fullstack"}
+
+
 class WorkflowTableTest(unittest.TestCase):
     """GROUP_RUNS and `checkouts` are what pion-ui.yml says (PyYAML's reading was held to them once, off CI: no
     runner here is given it)."""
@@ -1390,10 +1480,123 @@ class WorkflowTableTest(unittest.TestCase):
             self.text = fh.read()
         self.blocks = _job_blocks(self.text)
 
+    def test_contract_cas_writes_only_on_main_and_falls_back_to_the_test_slot(self) -> None:
+        block = self.blocks["pion-client-core-contract"]
+        saves = [step for step in block.split("\n      - ") if "uses: actions/cache/save@" in step]
+        self.assertEqual(len(saves), 1)
+        self.assertIn("if: github.ref == 'refs/heads/main' && steps.pack.outputs.ok == 'true'", saves[0])
+        self.assertIn("key: ${{ steps.cas-key.outputs.key }}", saves[0])
+        slot = "pion-ui-cas-client-core-contract-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-"
+        self.assertIn('echo "key=' + slot, block)
+        self.assertIn(slot + "\n            " + slot.replace("-contract", ""), block)
+
+    def test_linux_cas_writers_match_main_seeds(self) -> None:
+        import ci_plan_pion_ui as m
+
+        self.assertEqual(set(m.MAIN_SOFT_CACHE_SEED_INPUTS), LINUX_CAS_GROUPS | CORE_CAS_GROUPS)
+        writers = {job: group for group in LINUX_CAS_GROUPS for job in m.SCHEDULE_CACHE_RUNS[group]}
+        # (the motion jobs save on main's pushes alone: no warm run runs them, so they are not SCHEDULE_CACHE_RUNS')
+        push_writers = {"pion-app-ui-motion": "ui_suites", "pion-app-pages-motion": "ui_suites"}
+        self.assertFalse(set(push_writers) & set(writers))
+        writers.update(push_writers)
+        found = set()
+        for job, block in self.blocks.items():
+            for step in block.split("\n      - ")[1:]:
+                if "uses: actions/cache/save@" not in step:
+                    continue
+                key = re.search(r"key: pion-ui-cas-.*linux-x64-.*hashFiles\(([^)]+)\).*steps.pin.outputs.src_hash", step)
+                if not key:
+                    continue
+                found.add(job)
+                group = writers[job]
+                locks = set(re.findall(r"'([^']+)'", key[1]))
+                self.assertEqual(m.MAIN_CACHE_SEED_INPUTS[group],
+                                 locks | {"pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED"}, job)
+                trees = {path + "/" for path in re.findall(r"HEAD:(pion/[\w/-]+)", block)}
+                self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS[group], trees, job)
+        self.assertEqual(found, set(writers))
+        self.assertEqual(len(found), 11)
+        # (ui-motion's shards link the same testbins: either shard with budget left writes the one exact key)
+        steps = self.blocks["pion-app-ui-motion"].split("\n      - ")
+        ui_motion = [s for s in steps if "uses: actions/cache/save@" in s]
+        self.assertEqual(len(ui_motion), 1)
+        self.assertIn("if: (github.ref == 'refs/heads/main'", ui_motion[0])
+        budget = [s for s in steps if s.startswith("name: Check ui-motion cache save budget")]
+        self.assertEqual(len(budget), 1)
+        for step in (budget[0], ui_motion[0]):
+            self.assertNotIn("matrix.shard == '2/2'", step)
+
+    def test_only_scheduled_motion_cache_warmers_get_five_minutes(self) -> None:
+        for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
+            block = self.blocks[job]
+            budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+            self.assertIn('echo "skipped_budget=true" >> "$GITHUB_OUTPUT"', budget.rsplit("\n          else\n", 1)[1])
+            self.assertIn("      - name: CAS save skipped (budget)\n"
+                          "        if: steps.save-budget.outputs.skipped_budget == 'true'\n", block, job)
+            self.assertIn("    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}\n", block, job)
+            self.assertIn(
+                'if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n'
+                '            echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"\n'
+                '          else\n'
+                '            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"\n'
+                '          fi', block, job)
+        for job in ("pion-app-sfpages", "pion-ui-check"):
+            self.assertIn("--motion-fps 60,120", self.blocks[job], job)
+
+    def test_replay_motion_shards_and_cache_order(self) -> None:
+        pages = self.blocks["pion-app-pages-motion"]
+        self.assertNotIn("ci_run_replay_motion.sh", pages)
+        self.assertNotIn("sfreplay_flows", pages)
+        self.assertIn("min_left=15", pages)
+        replay = self.blocks["pion-app-replay-flows"]
+        self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
+        fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
+        self.assertEqual(self.text.count(fused), 1)
+        self.assertLess(replay.index(fused), replay.index("id: save-budget"))
+        pages_test = self.blocks["pion-app-pages-test"]
+        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
+        self.assertIn("if: github.event_name != 'schedule'", replay_step)
+        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
+        self.assertIn('--shard "4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn('--shard "3,4/4"', self.text)
+        self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
+        self.assertIn("min_left=45", pages_test)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
+        realsize = self.blocks["pion-app-realsize"]
+        second = "ci_run_replay_motion.sh 2/2"
+        self.assertEqual(self.text.count(second), 1)
+        self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
+        motion = self.blocks["pion-app-ui-motion"]
+        self.assertNotIn("sfreplay_flows", motion)
+        self.assertIn('if [ "$left" -ge 10 ]; then', motion)
+        sfpages = self.blocks["pion-app-sfpages"].split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn('if [ "$left" -ge 10 ]; then', sfpages)
+        self.assertIn('echo "skipped_budget=true" >> "$GITHUB_OUTPUT"', sfpages)
+        for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
+            self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
+
+    def test_cas_restore_takes_the_same_lockfiles_first(self) -> None:
+        # (after a lockfile moves, a slot of the old lockfiles listed first is taken over a sibling already saved for
+        # the new ones, and the job builds cold past its limit; actions/cache takes 10 keys, the key itself one)
+        lock = "${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
+        seen = 0
+        for name, block in self.blocks.items():
+            for step in block.split("\n      - ")[1:]:
+                if not step.startswith("name: Restore Pion CAS\n") or lock not in step:
+                    continue
+                keys = re.search(r"restore-keys: \|\n((?:            \S.*\n)+)", step + "\n").group(1).strip().split("\n")
+                self.assertLessEqual(1 + len(keys), 10, name)
+                keys = [k.strip() for k in keys]
+                same = [lock in k for k in keys]
+                self.assertEqual(same, sorted(same, reverse=True), f"{name}: {keys}")
+                seen += 1
+        self.assertGreaterEqual(seen, 4)
+
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
-            if name == "pion-ui-gate":
+            if name in ("pion-ui-gate", "pion-ui-cold-cas"):
                 continue
             gates = _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
             if name == "plan":
@@ -1419,13 +1622,31 @@ class WorkflowTableTest(unittest.TestCase):
                     want[g][r] = gated
         self.assertEqual(GROUP_RUNS, want)
 
+    def test_contract_checkout_keeps_inputs_without_station_siblings(self) -> None:
+        name = "pion-client-core-contract"
+        entries = checkouts(self.text)[name]
+        self.assertEqual(self.blocks[name].count("sparse-checkout-cone-mode: false"), 2)
+        for path in (
+            "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
+            "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
+            "pion/station-host/host_mesh/src/ws_records_plane.pion",
+        ):
+            self.assertTrue(visible(path, entries), path)
+        for workspace in ("plugin_registry", "plugin_sdk", "station", "ui"):
+            for filename in ("pion.toml", "pion.lock"):
+                path = f"pion/{workspace}/{filename}"
+                self.assertTrue(visible(path, entries), path)
+        for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
+            self.assertFalse(visible(path, entries), path)
+
     def test_checkouts_are_each_jobs_sparse_entries(self) -> None:
         got = checkouts(self.text)
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
         for name, entries in got.items():
             block = self.blocks[name]
-            self.assertEqual(block.count("sparse-checkout: |"), 1, name)
-            listed = block.split("sparse-checkout: |", 1)[1].split("\n")
+            sparse_pat = r"sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
+            self.assertEqual(len(re.findall(sparse_pat, block)), 1, name)
+            listed = re.split(sparse_pat, block, maxsplit=1)[1].split("\n")
             body = []
             for line in listed[1:]:
                 if line.strip() and not line.startswith("            "):
@@ -1437,9 +1658,72 @@ class WorkflowTableTest(unittest.TestCase):
 
 
 class MainPlanTest(unittest.TestCase):
+    def test_plan_can_start_with_only_the_listed_sparse_files(self):
+        with open(WORKFLOW_PATH, encoding="utf-8") as f:
+            workflow = f.read()
+        entries = checkouts(workflow)["plan"]
+        self.assertTrue(entries)
+        with tempfile.TemporaryDirectory() as tmp:
+            for entry in entries:
+                self.assertTrue(entry.startswith("/"), entry)
+                rel = entry.removeprefix("/")
+                dest = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO_ROOT, rel), dest)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "pion/app/scripts/ci_plan_pion_ui.py", "--help"],
+                cwd=tmp, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("--main", result.stdout)
+
     def setUp(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             self.sparse = checkouts(fh.read())
+
+    def test_merge_group_listing_only_filters_and_keeps_ancestor_candidates(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import Mock, patch
+
+        sha, tree = "1" * 40, "2" * 40
+        run = {"head_sha": sha, "head_commit": {"id": sha, "tree_id": tree}, "id": 7}
+        jobs = Mock(return_value=_api_jobs())
+        find, _ = m._make_mg_matcher("", "o/r", "", [run], jobs, float("inf"), self.fail)
+        with patch.object(m, "_commit_tree", return_value=tree) as lookup:
+            self.assertIsNone(find("3" * 40)[0])
+            lookup.assert_not_called()
+            self.assertEqual(find(tree)[0], run)
+            self.assertEqual(find(tree)[0], run)
+            lookup.assert_called_once()
+            jobs.assert_called_once_with(7)
+
+    def test_merge_group_listing_never_proves_a_match(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import Mock, patch
+
+        sha, tree = "1" * 40, "2" * 40
+        run = {"head_sha": sha, "head_commit": {"id": sha, "tree_id": tree}, "id": 7}
+        jobs = Mock(return_value=_api_jobs())
+        logs = []
+        with patch.object(m, "_git", side_effect=OSError), patch.object(m, "_gh", side_effect=TimeoutError) as gh:
+            find, _ = m._make_mg_matcher("", "o/r", "", [run], jobs, float("inf"), logs.append)
+            self.assertIsNone(find(tree)[0])
+            self.assertIsNone(find(tree)[0])
+            gh.assert_called_once()
+            jobs.assert_not_called()
+            self.assertIn("TimeoutError", logs[0])
+
+    def test_merge_group_ignores_unbound_or_malformed_listing(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import patch
+
+        sha, tree = "1" * 40, "2" * 40
+        for commit in (None, {"id": sha, "tree_id": "bad"}, {"id": "3" * 40, "tree_id": "4" * 40}):
+            run = {"head_sha": sha, "head_commit": commit, "id": 7}
+            with patch.object(m, "_git", return_value=tree.encode()) as git, patch.object(m, "_gh") as gh:
+                find, _ = m._make_mg_matcher("", "o/r", "", [run], lambda _: _api_jobs(), float("inf"), self.fail)
+                self.assertEqual(find(tree)[0], run)
+                git.assert_called_once_with("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify", f"{sha}^{{tree}}")
+                gh.assert_not_called()
 
     def test_a_whole_green_run_is_evidence_for_every_group(self) -> None:
         self.assertEqual(group_evidence(_api_jobs()), {k: None for k in ALL_KEYS})
@@ -1514,13 +1798,13 @@ class MainPlanTest(unittest.TestCase):
         for p in ("package.json", "pnpm-lock.yaml"):
             out, _ = plan_main([p], self.sparse, ok)
             self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
-        # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
+        # (what no rule maps runs the jobs whose checkout holds it: cone-mode jobs hold root files, while non-cone
+        # host_win omits arbitrary root files)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
-        self.assertEqual(out, {k: True for k in ALL_KEYS})
-        # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
-        # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS) - {"host_win"})
+        # (every pion-ui.yml job includes scripts/ directly or through cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
@@ -1534,6 +1818,31 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(out, {k: True for k in ALL_KEYS})
         self.assertIn("pion/app/TOOLCHAIN ", why["ui_check"])
         self.assertIn("' x'", why["client_core_test"])
+        # (non-cone exclusions on host_win hide *_test.pion, e2e/, screens/, android/, ios/, client-core/test/)
+        self.assertFalse(visible("pion/app/packages/sfapp/src/foo_test.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/sfapp/src/foo.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c", self.sparse["pion-app-host-windows-arm64"]))
+        self.assertFalse(visible("pion/app/e2e/traces/foo.trace", self.sparse["pion-app-host-windows"]))
+        # (visible() edge cases: trailing slash, anchored globs, and last-match-wins re-inclusion)
+        self.assertTrue(visible("pion/app/foo.pion", ["/pion/app/"]))
+        self.assertFalse(visible("pion/app_extra/foo.pion", ["/pion/app/"]))
+        self.assertTrue(visible("foo.txt", ["/*.txt"]))
+        self.assertFalse(visible("dir/foo.txt", ["/*.txt"]))
+        self.assertTrue(visible("dir/foo.txt", ["/**/*.txt"]))
+        self.assertTrue(visible("pion/app/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertFalse(visible("pion/a/b/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertTrue(
+            visible(
+                "pion/updater/packages/up/src/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
+        self.assertFalse(
+            visible(
+                "pion/updater/other/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
 
     def test_plan_main_ignores_unreferenced_docs_workflows_and_github_scripts(self) -> None:
         ok = {k: None for k in ALL_KEYS}
@@ -1578,6 +1887,8 @@ class MainPlanTest(unittest.TestCase):
             "scripts/check.sh",
             "scripts/mq-cancel-stale.py",
             "scripts/git-history.sh",
+            # (makes web/public/sw.js, which no pion-ui.yml job reads)
+            "scripts/build-sw.mjs",
         ):
             self.assertIn(p, m._MAIN_IGNORED_SCRIPT_FILES)
             out, _ = plan_main([p], self.sparse, ok)
@@ -1596,8 +1907,36 @@ class MainPlanTest(unittest.TestCase):
         out, _ = plan_main(["scripts/brand-new-helper.sh"], self.sparse, ok)
         self.assertEqual(
             {k for k, v in out.items() if v},
-            {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"},
+            set(ALL_KEYS),
         )
+
+    def test_main_root_checks_only_skip_with_evidence(self) -> None:
+        ok = {k: None for k in ALL_KEYS}
+        for path in (
+            "scripts/check-listeners.ts",
+            "scripts/lex.ts",
+            "scripts/reader-skips.ts",
+            "scripts/test-sleeps.allow.json",
+            "scripts/test-sleeps.ts",
+            "scripts/timers.ts",
+            "scripts/windows-checks.ts",
+        ):
+            self.assertEqual(plan_main([path], self.sparse, ok)[0], {k: False for k in ALL_KEYS}, path)
+            self.assertEqual(plan_main([path], self.sparse, {})[0], {k: True for k in ALL_KEYS}, path)
+            out, _ = plan_main([path, "pion/sched/packages/x/src/a.pion"], self.sparse, ok)
+            self.assertEqual({k for k, v in out.items() if v}, {"rules_sched"}, path)
+
+        paths = ["scripts/windows-checks.ts", "scripts/native.ts"]
+        out, _ = plan_main(paths, self.sparse, ok)
+        self.assertEqual({k for k, v in out.items() if v},
+                         {"ui_check", "host", "client_core_test", "client_core_contract", "web_build"})
+        for event, expected in (("pull_request", {"client_core_contract"}),
+                                ("merge_group", {"client_core_contract", "web_build"})):
+            out = plan_paths(paths, event=event)
+            self.assertEqual({k for k, v in out.items() if v}, expected, event)
+
+        for path in ("scripts/unknown-helper.ts", "scripts/git-sparse-expand.sh"):
+            self.assertEqual(plan_main([path], self.sparse, ok)[0], {k: True for k in ALL_KEYS}, path)
 
     def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:
         import ci_plan_pion_ui as m
@@ -1648,6 +1987,8 @@ class MainPlanTest(unittest.TestCase):
             "station/test/fixtures/vault-vectors.json",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/move_member.pion",
+            "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/scheduling_door.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
@@ -1741,7 +2082,11 @@ class ClientCoreCasSeedTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as f:
             text = f.read()
         steps = re.findall(r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)", text)
-        self.assertTrue(steps, "no client-core CAS key step found in pion-ui.yml")
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0], steps[1])
+        self.assertNotIn("client_core_contract", m.SCHEDULE_CACHE_RUNS)
+        self.assertEqual(m.MAIN_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_CACHE_SEED_INPUTS["client_core_test"])
+        self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"])
         hard_seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
         foundational_seeds = m.MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS["client_core_test"]
         soft_seeds = m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"]
@@ -1863,6 +2208,10 @@ class WorkflowConditionsTest(unittest.TestCase):
             cond = re.search(r"^    if: (.+)$", block, re.M).group(1)
             self.assertTrue(cond.startswith("${{ !cancelled() && "), name)
             self.assertIn(guard, cond, name)
+            if name == "pion-ui-cold-cas":
+                # (conditional cold-pin prewarm skips on warm runs, schedule, or plan failure/skip so ui_suites fall back directly)
+                self.assertIn("needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true' && needs.plan.outputs.cold_ui_pin == 'true' && github.event_name != 'schedule'", cond)
+                continue
             self.assertIn(fallback, cond, name)
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
@@ -1879,7 +2228,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         )
 
     def test_the_called_workflows_caller_gives_the_plan_its_permissions(self) -> None:
-        with open(os.path.join(REPO_ROOT, ".github/workflows/mbui-testflight.yml"), encoding="utf-8") as fh:
+        with open(os.path.join(REPO_ROOT, ".github/workflows/testflight.yml"), encoding="utf-8") as fh:
             text = fh.read()
         m = re.search(r"permissions: \{([^}]*)\}\n    uses: \./\.github/workflows/pion-ui\.yml", text)
         self.assertIsNotNone(m)
@@ -1910,27 +2259,99 @@ def _history_jobs(*skipped: str) -> list[dict]:
 class MainPushTest(unittest.TestCase):
     """`--main` over a real git history and a made-up API."""
 
+    _git = ("git", "-c", "gc.auto=0", "-c", "maintenance.auto=false")
+    _base_tmp: str = ""
+    _base_shas: list[str] = []
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._base_tmp = tempfile.mkdtemp(prefix="pion-ui-main-base-")
+        try:
+            subprocess.check_output([*cls._git, "init", "-q"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "config", "user.email", "test@example.com"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "config", "user.name", "Test"], cwd=cls._base_tmp)
+            os.makedirs(os.path.join(cls._base_tmp, ".github", "workflows"))
+            shutil.copyfile(WORKFLOW_PATH, os.path.join(cls._base_tmp, ".github/workflows/pion-ui.yml"))
+            subprocess.check_output([*cls._git, "add", "--", ".github/workflows/pion-ui.yml"], cwd=cls._base_tmp)
+            cls._base_shas = [
+                cls._commit_in(cls._base_tmp, p)
+                for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")
+            ]
+        except Exception:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._base_tmp:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+
+    @classmethod
+    def _head_sha(cls, repo: str) -> str:
+        with open(os.path.join(repo, ".git", "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref: "):
+            ref_path = os.path.join(repo, ".git", head[5:])
+            if os.path.isfile(ref_path):
+                with open(ref_path, encoding="utf-8") as rfh:
+                    return rfh.read().strip()
+        elif len(head) == 40:
+            return head
+        return subprocess.check_output([*cls._git, "rev-parse", "HEAD"], cwd=repo).decode().strip()
+
+    @classmethod
+    def _commit_in(cls, repo: str, p: str) -> str:
+        os.makedirs(os.path.join(repo, os.path.dirname(p) or "."), exist_ok=True)
+        with open(os.path.join(repo, p), "a", encoding="utf-8") as f:
+            f.write(f"# {p}\n")
+        subprocess.check_output([*cls._git, "add", "--", p], cwd=repo)
+        subprocess.check_output([*cls._git, "commit", "-q", "-m", p], cwd=repo)
+        return cls._head_sha(repo)
+
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="pion-ui-main-")
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
-        self.git("init", "-q")
-        self.git("config", "user.email", "test@example.com")
-        self.git("config", "user.name", "Test")
-        os.makedirs(os.path.join(self.tmp, ".github", "workflows"))
-        with open(WORKFLOW_PATH, encoding="utf-8") as f, open(os.path.join(self.tmp, ".github/workflows/pion-ui.yml"), "w", encoding="utf-8") as g:
-            g.write(f.read())
-        self.shas = [self.commit(p) for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")]
+        os.rmdir(self.tmp)
+        shutil.copytree(self._base_tmp, self.tmp, ignore=shutil.ignore_patterns("*.lock"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.shas = list(self._base_shas)
+
+        import ci_plan_pion_ui as m
+        from unittest.mock import patch
+
+        # The API is a fixture. Do not load the system CA store on each fake request.
+        # Cache the read-only checkout table by workflow contents for this test.
+        for replacement in (
+            patch.object(m.http.client, "HTTPSConnection"),
+            patch.object(m, "checkouts", functools.cache(m.checkouts)),
+        ):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+        # Many scenarios vary only API responses over the same history. Reuse successful
+        # git reads within one test. Only queries on fixed commits survive a new commit.
+        fixed = functools.cache(m._git)
+        self.read_git = functools.cache(m._git)
+
+        def read(*args):
+            if args[0] in ("merge-base", "diff") and all(re.fullmatch("[0-9a-f]{40}", a) for a in args[-2:]):
+                return fixed(*args)
+            return self.read_git(*args)
+
+        self.addCleanup(setattr, m, "_git", m._git)
+        m._git = read
 
     def git(self, *a) -> str:
-        return subprocess.check_output(["git", *a], cwd=self.tmp).decode().strip()
+        if a == ("rev-parse", "HEAD"):
+            return self._head_sha(self.tmp)
+        if a[0] != "rev-parse":
+            self.read_git.cache_clear()
+        return subprocess.check_output([*self._git, *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
-        os.makedirs(os.path.join(self.tmp, os.path.dirname(p) or "."), exist_ok=True)
-        with open(os.path.join(self.tmp, p), "a", encoding="utf-8") as f:
-            f.write(f"# {p}\n")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", p)
-        return self.git("rev-parse", "HEAD")
+        self.read_git.cache_clear()
+        return self._commit_in(self.tmp, p)
 
     def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
         import ci_plan_pion_ui as m
@@ -2081,17 +2502,17 @@ class MainPushTest(unittest.TestCase):
         head_tree = self.git("rev-parse", "HEAD^{tree}")
         mg_sha = "d" * 40
         mg_run = self.base(mg_sha, id=90, run_number=90, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
-        # 1. Whole green merge_group at exact same tree skips all groups. main's runs are still listed: whether a
-        #    group must run to save main's caches is told by what changed since main's baseline, however far back.
+        # 1. Without a baseline, refresh the slots affected by the recent UI edit.
         got, logs = self.run_main([], jobs={90: _history_jobs()}, mg_runs=[mg_run], mg_trees={mg_sha: head_tree})
-        self.assertEqual(got, set(), logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS, logs)
         self.assertIn("merge_group tree match: run 90", "\n".join(logs))
         self.assertIn("listing", self.gets)
 
         # 2. Partial merge_group (some groups passed, others planned-skipped) combines with main baseline.
         mg_partial = _history_jobs("ui_suites", "host_win")
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 90: mg_partial},
             mg_runs=[mg_run],
             mg_trees={mg_sha: head_tree},
@@ -2106,7 +2527,8 @@ class MainPushTest(unittest.TestCase):
             if j["name"] == "pion-app-host-build":
                 j["conclusion"] = "failure"
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 90: mg_failed},
             mg_runs=[mg_run],
             mg_trees={mg_sha: head_tree},
@@ -2115,7 +2537,8 @@ class MainPushTest(unittest.TestCase):
 
         # 4. Different tree_sha or run_attempt != 1 falls back cleanly to main baseline.
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 90: _history_jobs()},
             mg_runs=[mg_run],
             mg_trees={mg_sha: "e" * 40},
@@ -2124,7 +2547,8 @@ class MainPushTest(unittest.TestCase):
 
         mg_retry = dict(mg_run, run_attempt=2)
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 90: _history_jobs()},
             mg_runs=[mg_retry],
             mg_trees={mg_sha: head_tree},
@@ -2165,7 +2589,8 @@ class MainPushTest(unittest.TestCase):
         mg_head_skipped = _history_jobs(*ALL_KEYS)
 
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped},
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
@@ -2177,7 +2602,8 @@ class MainPushTest(unittest.TestCase):
         failed_mg = dict(mg_c1, conclusion="failure")
         cancelled_mg = dict(mg_c1, id=83, run_number=83, conclusion="cancelled")
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped, 83: _history_jobs()},
             mg_runs=[mg_head, cancelled_mg, failed_mg],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
@@ -2190,7 +2616,8 @@ class MainPushTest(unittest.TestCase):
             if j["name"] == "pion-app-host-build":
                 j["conclusion"] = "failure"
         got, logs = self.run_main(
-            [self.base(self.shas[1])],
+            [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+            now_epoch=1800000000.0,
             jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_failed},
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
@@ -2198,7 +2625,7 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(got, {"host"}, logs)
 
         # 4. Flake chain-breaking: base failed (`conclusion="failure"`), but C1 (at base) had a green MG and
-        # C1..HEAD changed no UI input -> safely skips instead of cascading reruns!
+        # C1..HEAD changed no UI input -> only the failed cache writer must run again.
         failed_base = self.base(c1_sha, id=50, run_number=50, conclusion="failure")
         failed_base_jobs = _history_jobs()
         for j in failed_base_jobs:
@@ -2210,8 +2637,8 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
         )
-        self.assertEqual(got, set(), logs)
-        self.assertIn(f"passed in merge_group run 81 at ancestor {c1_sha[:8]}", "\n".join(logs))
+        self.assertEqual(got, {"host"}, logs)
+        self.assertIn("baseline run 50 did not finish host", "\n".join(logs))
 
         # 5. Shallow history / git rev-list error: safe fail-open!
         orig_git = m._git
@@ -2312,7 +2739,7 @@ class MainPushTest(unittest.TestCase):
 
     def test_main_cache_seed_inputs_bypass_merge_group_skip(self) -> None:
         # 1. pion/app/pion.lock changed since baseline + full-green same-tree merge_group:
-        #    ui_check, host_win and web_build must run to refresh main-scoped caches; the other groups still skip.
+        #    all app lock consumers must run to refresh main-scoped caches; the other groups still skip.
         base_sha = self.git("rev-parse", "HEAD")
         lock_sha = self.commit("pion/app/pion.lock")
         lock_tree = self.git("rev-parse", "HEAD^{tree}")
@@ -2324,7 +2751,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_run],
             mg_trees={mg_sha: lock_tree},
         )
-        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS | {"host_win"}, logs)
         joined = "\n".join(logs)
         self.assertIn(
             "ui_check: run (refresh main cache after 'pion/app/pion.lock' changed; merge_group does not save main caches)",
@@ -2335,8 +2762,8 @@ class MainPushTest(unittest.TestCase):
             joined,
         )
 
-        # 2. Partial merge_group (some groups skipped, ui_check + host_win passed) with TOOLCHAIN change:
-        #    ui_check and host_win still run to refresh main-scoped caches; non-seed passed groups still skip.
+        # 2. Partial merge_group (ui_suites skipped, other groups passed) with TOOLCHAIN change:
+        #    The toolchain consumers still run to refresh main-scoped caches; other passing groups still skip.
         base2_sha = lock_sha
         self.commit("pion/app/TOOLCHAIN")
         tc_tree = self.git("rev-parse", "HEAD^{tree}")
@@ -2348,7 +2775,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_tc],
             mg_trees={mg_tc_sha: tc_tree},
         )
-        self.assertEqual(got, {"ui_check", "host_win", "ui_suites", "client_core_test", "web_build"}, logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS | {"host_win"} | CORE_CAS_GROUPS, logs)
         self.assertIn(
             "host_win: run (refresh main cache after 'pion/app/TOOLCHAIN' changed; merge_group does not save main caches)",
             "\n".join(logs),
@@ -2360,7 +2787,7 @@ class MainPushTest(unittest.TestCase):
 
         # 3. Multi-commit wave: commit A changes pion/app/pion.lock (its push: main cancelled before any job began),
         #    commit B touches docs/only.md (ancestor MG at commit A passed all groups, MG at B skipped all):
-        #    baseline..HEAD includes commit A's lockfile change, so ui_check, host_win and web_build still run while others skip!
+        #    baseline..HEAD includes commit A's lockfile change, so all app lock consumers still run while others skip!
         base3_sha = self.git("rev-parse", "HEAD")
         commit_a = self.commit("pion/app/pion.lock")
         tree_a = self.git("rev-parse", f"{commit_a}^{{tree}}")
@@ -2376,10 +2803,10 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_b, mg_a],
             mg_trees={mg_a_sha: tree_a, mg_b_sha: tree_b},
         )
-        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS | {"host_win"}, logs)
         self.assertIn("refresh main cache after 'pion/app/pion.lock' changed", "\n".join(logs))
 
-        # 4. Next push after commit B ran ui_check + host_win on main: baseline..HEAD has no seed input change ->
+        # 4. Next push after commit B ran the app cache writers on main: baseline..HEAD has no seed input change ->
         #    normal merge_group skip resumes for every group!
         self.commit("docs/after-seed.md")
         tree_c = self.git("rev-parse", "HEAD^{tree}")
@@ -2393,9 +2820,120 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+    def test_soft_cache_inputs_follow_test_commands(self) -> None:
+        import ci_plan_pion_ui as m
+
+        def soft(*paths):
+            return set(m._cache_seed_dirty(list(paths), m.MAIN_SOFT_CACHE_SEED_INPUTS))
+
+        for path in ("pion/app/scripts/ci_plan_pion_ui.py", "pion/app/scripts/ci_run_replay_motion.sh",
+                     "pion/app/scripts/weights.json", "pion/client-core/test/fixtures/view.json",
+                     "pion/client-core/scripts/gen.mjs", "pion/rules/scripts/check.py"):
+            self.assertEqual(soft(path), set(), path)
+            self.assertEqual(m._cache_seed_dirty([path], m.MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS), {})
+        for name in ("pion.toml", "src/a.pion", "native/a.h", "native/a.c", "assets/data.new", "scripts/file.sh"):
+            self.assertEqual(soft("pion/app/packages/new/" + name), LINUX_CAS_GROUPS, name)
+        for pkg, expected in (
+            ("app/packages/sfapp", {"ui_smoke", "ui_suites"}),
+            ("app/packages/sfpages", {"ui_suites"}),
+            ("app/packages/sfstorybook", {"ui_smoke"}),
+            ("app/packages/sfbase", {"ui_check"}),
+            ("app/packages/stillfail_host", {"host"}),
+            ("ui/packages/sf", {"ui_check"}),
+            ("fullstack/packages/sffullstack", {"fullstack"}),
+            ("client-core/packages/store", {"client_core_test"}),
+            ("base/packages/mesh", set()),
+            ("rules/packages/vault", set()),
+        ):
+            self.assertEqual(soft(f"pion/{pkg}/src/a_test.pion"), expected, pkg)
+        self.assertEqual(soft("pion/client-core/packages/store/src/a_test.pion",
+                              "pion/client-core/packages/store/src/b.pion"), LINUX_CAS_GROUPS | CORE_CAS_GROUPS)
+
+    def test_clean_skip_proves_continuity_but_never_resets_age(self) -> None:
+        import ci_plan_pion_ui as m
+
+        now = 1800000000.0
+        prior = self.base("a" * 40, created_at="2027-01-15T07:59:00Z")
+        writer = self.base("b" * 40, id=40, created_at="2027-01-15T07:30:00Z")
+        skipped = _history_jobs(*ALL_KEYS)
+
+        def state(group, paths, runs, jobs=skipped):
+            return m._prior_main_cache_state(
+                group, runs, lambda rid: _history_jobs() if rid == 40 else jobs,
+                {r["head_sha"]: paths for r in runs}, now, float("inf"),
+            )
+
+        bad = dict(prior, conclusion="cancelled")
+        for group in ("host_win", "rules_sched"):
+            self.assertEqual(state(group, [], [bad] * (m.CACHE_WARM_RUNS_LOOKED_AT - 1) + [prior]),
+                             ("clean", 50, 60, None))
+            self.assertIsNone(state(group, [], [bad] * m.CACHE_WARM_RUNS_LOOKED_AT + [prior]))
+            self.assertIsNone(state(group, [], [dict(prior, run_attempt=2)]))
+            self.assertIsNone(state(group, [], [prior], skipped[1:]))
+            self.assertIsNone(state(group, None, [prior]))
+        pin = "pion/app/pion.lock"
+        self.assertEqual(state("host_win", [pin], [prior]), ("dirty", 50, 60, pin))
+        for pkg in ("store", "sync"):
+            path = f"pion/client-core/packages/{pkg}/src/a.pion"
+            self.assertIsNone(state("client_core_test", [path], [prior]))
+            self.assertEqual(state("client_core_test", [path], [prior, writer]), ("dirty", 40, 1800, path))
+
+    def test_same_tree_passes_avoid_only_redundant_history(self) -> None:
+        prior = self.base(self.shas[-1], id=40, run_number=40)
+        base = self.base(self.commit("docs/base.md"))
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=90, event="merge_group")
+        for skipped in ((), ("host_win",)):
+            got, logs = self.run_main(
+                [base, prior], jobs={50: _history_jobs(*ALL_KEYS), 40: _history_jobs(), 90: _history_jobs(*skipped)},
+                mg_runs=[mg], mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+            )
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(self.gets.count(40), int(bool(skipped)), logs)
+
+    def test_linux_cas_refresh_uses_only_writers(self) -> None:
+        import ci_plan_pion_ui as m
+
+        self.assertEqual(m.SOFT_CACHE_SEED_MAX_AGE_S, 1800)
+        for path, expected in (
+            ("pion/fullstack/pion.lock", {"fullstack"}),
+            ("pion/sched/pion.lock", {"rules_sched"}),
+            ("pion/rules/pion.lock", {"rules_sched"} | CORE_CAS_GROUPS),
+            ("pion/app/TOOLCHAIN_SEED", LINUX_CAS_GROUPS | {"host_win"} | CORE_CAS_GROUPS),
+        ):
+            self.assertEqual(set(m._cache_seed_dirty([path])), expected, path)
+        for path, expected in (
+            ("pion/station-main/packages/station_sys/src/a.pion", {"fullstack"}),
+            ("pion/sched/src/a.pion", set()),
+            ("pion/app/README.md", set()),
+            ("pion/application/src/a.pion", set()),
+        ):
+            self.assertEqual(set(m._cache_seed_dirty([path], m.MAIN_SOFT_CACHE_SEED_INPUTS)), expected, path)
+
+        prior = self.shas[-1]
+        base = self.commit("docs/base.md")
+        self.commit("pion/app/packages/sfapp/src/a_test.pion")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg = self.base("a" * 40, id=91, run_number=91, event="merge_group", head_branch="gh-readonly-queue/main/pr-ui")
+        writers = [j for j in _history_jobs() if "motion" not in j["name"]]
+        no_replay = [j for j in _history_jobs() if j["name"] != "pion-app-replay-flows"]
+        for ts, jobs, expected in (
+            ("07:30:01", writers, set()),
+            ("07:30:01", no_replay, {"ui_suites"}),
+            ("07:30:00", writers, {"ui_smoke", "ui_suites"}),
+        ):
+            got, logs = self.run_main(
+                [self.base(base, updated_at="2027-01-15T07:55:00Z"),
+                 self.base(prior, id=40, run_number=40, updated_at=f"2027-01-15T{ts}Z")],
+                jobs={50: _history_jobs(*LINUX_CAS_GROUPS), 40: jobs, 91: _history_jobs()},
+                mg_runs=[mg], mg_trees={mg["head_sha"]: tree}, now_epoch=1800000000.0,
+            )
+            self.assertEqual(got, expected, logs)
+            self.assertEqual(self.gets.count(40), 0 if ts == "07:30:00" else 1)
+
     def test_client_core_cas_inputs_refresh_main_cache(self) -> None:
         # A change under any directory the client-core CAS is keyed by, with a same-tree merge_group green for every
-        # group: push: main runs client_core_test alone, to save main's CAS (merge_group saves none).
+        # group: push: main refreshes both client-core slots (merge_group saves none).
         base = self.git("rev-parse", "HEAD")
         for n, path in enumerate((
             "pion/client-core/packages/sync/src/foo.pion",
@@ -2412,14 +2950,14 @@ class MainPushTest(unittest.TestCase):
                 mg_runs=[mg],
                 mg_trees={mg_sha: tree},
             )
-            self.assertEqual(got, {"client_core_test"}, logs)
+            self.assertEqual(got, CORE_CAS_GROUPS | ({"fullstack"} if path.startswith("pion/station/") else LINUX_CAS_GROUPS), logs)
             self.assertIn(
                 f"client_core_test: run (refresh main cache after {path!r} changed; merge_group does not save main caches)",
                 "\n".join(logs),
             )
             base = self.git("rev-parse", "HEAD")
 
-        # The next push changes none of them (its baseline ran client_core_test): every group skips as merge_group passed.
+        # A UI edit affects only the rolling Linux slots.
         self.commit("pion/ui/src/bar.pion")
         tree = self.git("rev-parse", "HEAD^{tree}")
         mg_sha = "7" * 40
@@ -2430,7 +2968,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg],
             mg_trees={mg_sha: tree},
         )
-        self.assertEqual(got, set(), logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS, logs)
 
     def test_web_build_cas_lockfiles_refresh_main_cache(self) -> None:
         # A lockfile pion-app-web-build's CAS slot is keyed by, with a same-tree merge_group green for every group:
@@ -2446,8 +2984,8 @@ class MainPushTest(unittest.TestCase):
                       "'pion/app/pion.lock', 'pion/client-core/pion.lock') }}", web)
         base = self.git("rev-parse", "HEAD")
         for n, (path, also) in enumerate((
-            ("pion/client-core/pion.lock", {"client_core_test"}),
-            ("pion/ui/pion.lock", {"ui_check", "host_win"}),
+            ("pion/client-core/pion.lock", LINUX_CAS_GROUPS | CORE_CAS_GROUPS),
+            ("pion/ui/pion.lock", LINUX_CAS_GROUPS | {"host_win"}),
         )):
             self.commit(path)
             tree = self.git("rev-parse", "HEAD^{tree}")
@@ -2563,7 +3101,7 @@ class MainPushTest(unittest.TestCase):
                 mg_trees={mg2_sha: tree2},
                 now_epoch=now_epoch,
             )
-            self.assertEqual(got, {"client_core_test"}, (label, logs))
+            self.assertEqual(got, {"client_core_test"} if label == "planned-skip-only" else LINUX_CAS_GROUPS | CORE_CAS_GROUPS, (label, logs))
             self.assertIn(
                 "client_core_test: run (refresh main cache after 'pion/client-core/packages/sync/src/bar.pion' changed; "
                 "merge_group does not save main caches)",
@@ -2607,7 +3145,7 @@ class MainPushTest(unittest.TestCase):
             )
             self.assertEqual(got_warm, set(), (f_path, logs_warm))
             self.assertIn(f"foundational main cache drift after {f_path!r} throttled", "\n".join(logs_warm))
-            self.assertNotIn("soft main cache drift", "\n".join(logs_warm))
+            self.assertNotIn("client_core_test: soft main cache drift", "\n".join(logs_warm))
 
             # Warmed >= 10m ago (or only planned skip within 10m) -> refreshes immediately.
             for label, r_id, r_ts, r_jobs in (
@@ -2655,7 +3193,7 @@ class MainPushTest(unittest.TestCase):
                 mg_trees={mg_s_sha: s_tree},
                 now_epoch=now_epoch,
             )
-            self.assertEqual(got_30m, {"client_core_test"}, (soft_only_path, logs_30m))
+            self.assertEqual(got_30m, LINUX_CAS_GROUPS | CORE_CAS_GROUPS, (soft_only_path, logs_30m))
 
         # (f) Test-only edits (*_test.pion) in foundational packages stay excluded from 10m tier (soft-throttled < 30m).
         for n, test_path in enumerate((
@@ -2675,10 +3213,8 @@ class MainPushTest(unittest.TestCase):
                 now_epoch=now_epoch,
             )
             self.assertEqual(got, set(), (test_path, logs))
-            self.assertIn(
-                f"soft main cache drift after {test_path!r} throttled",
-                "\n".join(logs),
-            )
+            throttled = [line.split(":")[0] for line in logs if f"soft main cache drift after {test_path!r}" in line]
+            self.assertEqual(throttled, ["client_core_test"] if n == 0 else [])
 
         # (g) Non-foundational package edits (e.g. sync) stay soft-throttled (< 30m).
         sync_base = self.git("rev-parse", "HEAD")
@@ -2699,10 +3235,171 @@ class MainPushTest(unittest.TestCase):
             "\n".join(logs),
         )
 
+    def test_soft_cache_warm_lookback_past_five_skips(self) -> None:
+        import ci_plan_pion_ui as m
+
+        now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
+        ts_1552s_ago = "2027-01-15T07:34:08Z"  # 25m 52s ago (< 1800s)
+        ts_stale = "2027-01-15T07:30:00Z"  # Exactly 1800s ago
+        skipped_groups = LINUX_CAS_GROUPS | CORE_CAS_GROUPS
+        skip_jobs = _history_jobs(*skipped_groups)
+        skip_timestamps = (
+            "2027-01-15T07:38:00Z",
+            "2027-01-15T07:42:00Z",
+            "2027-01-15T07:46:00Z",
+            "2027-01-15T07:50:00Z",
+            "2027-01-15T07:54:00Z",
+            "2027-01-15T07:58:00Z",
+        )
+
+        # Build 1 writer run (id=50) followed by 6 clean-skip push:main runs (id=51..56).
+        writer_sha = self.git("rev-parse", "HEAD")
+        skip_shas = [self.commit(f"docs/skip-{i}.md") for i in range(6)]
+        soft_path = "pion/client-core/packages/sync/src/b3a5_soft.pion"
+        self.commit(soft_path)
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "f7" * 20
+        mg = self.base(mg_sha, id=140, run_number=140, event="merge_group", head_branch="gh-readonly-queue/main/pr-b3a5")
+
+        def build_runs(writer_ts: str) -> tuple[list[dict], dict[int, list[dict]]]:
+            runs = [
+                self.base(skip_shas[i], id=51 + i, run_number=51 + i, updated_at=skip_timestamps[i])
+                for i in range(5, -1, -1)
+            ]
+            runs.append(self.base(writer_sha, id=50, run_number=50, updated_at=writer_ts))
+            jobs = {51 + i: skip_jobs for i in range(6)}
+            jobs[50] = _history_jobs()
+            jobs[140] = _history_jobs()
+            return runs, jobs
+
+        # (a) Clean baseline: writer at index 6 (behind 6 clean skips, 1552s < 1800s ago) stays warm via
+        #     _recently_warmed_on_main; jobs_of caches each run_id.
+        runs, jobs = build_runs(ts_1552s_ago)
+        got, logs = self.run_main(runs, jobs=jobs, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch)
+        joined = "\n".join(logs)
+        self.assertEqual(got, set(), logs)
+        self.assertIn(
+            f"web_build: soft main cache drift after {soft_path!r} throttled (warmed in main run 50 1552s ago < 1800s)",
+            joined,
+        )
+        run_gets = [g for g in self.gets if isinstance(g, int)]
+        self.assertEqual(len(run_gets), len(set(run_gets)), self.gets)
+
+        # (a1) Unclean baseline (unrelated gate failure, writer at prior index 5 behind 5 earlier clean skips):
+        #      stays warm via _prior_main_cache_state past the old 5-run window.
+        unclean_runs = [dict(runs[0], conclusion="failure"), *runs[1:]]
+        unclean_base_jobs = list(skip_jobs) + [
+            {"name": "pion-ui-gate", "status": "completed", "conclusion": "failure"},
+        ]
+        unclean_jobs = dict(jobs)
+        unclean_jobs[56] = unclean_base_jobs
+        got_u, logs_u = self.run_main(
+            unclean_runs, jobs=unclean_jobs, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_u, set(), logs_u)
+        self.assertIn(
+            f"web_build: soft main cache drift after {soft_path!r} throttled (warmed in prior main run 50 1552s ago < 1800s)",
+            "\n".join(logs_u),
+        )
+        run_gets_u = [g for g in self.gets if isinstance(g, int)]
+        self.assertEqual(len(run_gets_u), len(set(run_gets_u)), self.gets)
+
+        # (a2) Also verify _recently_warmed_on_main itself finds writer at index 5 (b3a5) and up to 15 (16th run),
+        #      and stops at index 16 (17th run).
+        non_warm = [
+            self.base(writer_sha, id=70 - i, run_number=70 - i, updated_at="2027-01-15T07:55:00Z")
+            for i in range(16)
+        ]
+        writer_run = self.base(writer_sha, id=50, run_number=50, updated_at=ts_1552s_ago)
+        warm_jobs = {r["id"]: skip_jobs for r in non_warm}
+        warm_jobs[50] = _history_jobs()
+        self.assertEqual(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:5] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            ),
+            (50, 1552.0),
+        )
+        self.assertEqual(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:15] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            ),
+            (50, 1552.0),
+        )
+        self.assertIsNone(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:16] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            )
+        )
+
+        # (b) Negative control: age >= 1800s still refreshes all soft-dirty groups even behind 6 clean skips.
+        runs_stale, jobs_stale = build_runs(ts_stale)
+        got_stale, logs_stale = self.run_main(
+            runs_stale, jobs=jobs_stale, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_stale, skipped_groups, logs_stale)
+
+        # (c) Negative control: hard seed change (TOOLCHAIN) still refreshes immediately even with writer 1552s ago.
+        self.commit("pion/app/TOOLCHAIN")
+        hard_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_hard_sha = "f8" * 20
+        mg_hard = self.base(mg_hard_sha, id=141, run_number=141, event="merge_group", head_branch="gh-readonly-queue/main/pr-hard")
+        jobs_hard = dict(jobs)
+        jobs_hard[141] = _history_jobs()
+        got_hard, logs_hard = self.run_main(
+            runs, jobs=jobs_hard, mg_runs=[mg_hard], mg_trees={mg_hard_sha: hard_tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_hard, skipped_groups | {"host_win"}, logs_hard)
+
+        # (d) choose_baseline keeps MAIN_RUNS_LOOKED_AT == 5 (not widened to CACHE_WARM_RUNS_LOOKED_AT == 16).
+        self.assertEqual(m.MAIN_RUNS_LOOKED_AT, 5)
+        self.assertEqual(m.CACHE_WARM_RUNS_LOOKED_AT, 16)
+        cancelled = [
+            self.base(writer_sha, id=80 - i, run_number=80 - i, conclusion="cancelled")
+            for i in range(5)
+        ]
+        valid = self.base(writer_sha, id=70, run_number=70)
+        base_found, _, passed_over, _ = choose_baseline(
+            cancelled + [valid], lambda rid: [{"name": "x", "steps": []}], "o/r", 100, 100,
+        )
+        self.assertIsNone(base_found)
+        self.assertEqual(len(passed_over), 5)
+
+        # (e) main_push fetches push:main listing with per_page=30.
+        listing_paths: list[str] = []
+        old_env, old_gh, old_cwd = dict(os.environ), m._gh, os.getcwd()
+        try:
+            os.environ.update({
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_TOKEN": "t",
+                "GITHUB_RUN_ID": "100",
+                "GITHUB_RUN_NUMBER": "100",
+                "GITHUB_SHA": self.git("rev-parse", "HEAD"),
+            })
+
+            def capture_gh(api, path, token, deadline):
+                if "event=push" in path:
+                    listing_paths.append(path)
+                return {"workflow_runs": []}
+
+            m._gh = capture_gh
+            os.chdir(self.tmp)
+            m.main_push(".github/workflows/pion-ui.yml", lambda _msg: None, now_epoch=now_epoch)
+        finally:
+            os.chdir(old_cwd)
+            m._gh = old_gh
+            os.environ.clear()
+            os.environ.update(old_env)
+        self.assertEqual(len(listing_paths), 1)
+        self.assertIn("per_page=30", listing_paths[0])
+
     def test_main_cache_refresh_reads_the_baseline_past_any_window(self) -> None:
         # A client-core change, then more doc-only commits than the ancestor window (none of them a finished push:
         # main), with a same-tree merge_group green for every group: main's CAS was last saved at the baseline,
-        # before the change, so client_core_test runs.
+        # before the change, so both client-core jobs run.
         import ci_plan_pion_ui as m
         base = self.git("rev-parse", "HEAD")
         self.commit("pion/client-core/packages/sync/src/foo.pion")
@@ -2717,7 +3414,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg],
             mg_trees={mg_sha: tree},
         )
-        self.assertEqual(got, {"client_core_test"}, logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS | CORE_CAS_GROUPS, logs)
         self.assertIn(
             "client_core_test: run (refresh main cache after 'pion/client-core/packages/sync/src/foo.pion' changed; "
             "merge_group does not save main caches)",
@@ -2837,8 +3534,68 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+    def test_rerun_warms_caches_but_never_proves_tests_passed(self) -> None:
+        prior = self.base(self.shas[-1], id=40, run_number=40, created_at="2027-01-15T07:40:00Z")
+        base = self.base(self.commit("docs/base.md"), run_attempt=2, created_at="2027-01-15T07:50:00Z")
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=90, event="merge_group")
+        match = dict(mg_runs=[mg], mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+                     now_epoch=1800000000.0)
+        # Only the client-core writer ran. The other groups need an earlier writer.
+        skipped = set(ALL_KEYS) - {"client_core_test"}
+        jobs = {40: _history_jobs(), 50: [dict(j, run_attempt=2) for j in _history_jobs(*skipped)],
+                90: _history_jobs()}
+        got, logs = self.run_main([base], jobs=jobs, **match)
+        self.assertEqual(got, skipped, logs)
+        for attempt in (1, 2):
+            got, logs = self.run_main([base, dict(prior, run_attempt=attempt)], jobs=jobs, **match)
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(self.gets.count(40), 1)
+        for conclusion in ("cancelled", "failure"):
+            bad_plan = [dict(j, conclusion=conclusion) if j["name"] == "plan" else j for j in jobs[50]]
+            got, logs = self.run_main([base, prior], jobs={**jobs, 50: bad_plan}, **match)
+            self.assertEqual(got, skipped, logs)
+            for attempt in (1, 2):
+                failed = [dict(j, run_attempt=attempt) for j in jobs[50]]
+                for job in failed:
+                    if job["name"] in GROUP_RUNS["client_core_test"]:
+                        job["conclusion"] = conclusion
+                got, logs = self.run_main([dict(base, run_attempt=attempt, conclusion=conclusion), prior],
+                                          jobs={**jobs, 50: failed}, **match)
+                self.assertEqual(got, {"client_core_test"}, logs)
+
+        base["head_sha"] = self.commit("pion/app/TOOLCHAIN")
+        self.commit("docs/after-pin.md")
+        match["mg_trees"][mg["head_sha"]] = self.git("rev-parse", "HEAD^{tree}")
+        got, logs = self.run_main([base, prior], jobs=jobs, **match)
+        self.assertEqual(got, skipped - {"rules_sched"}, logs)
+        jobs[50] = [dict(j, run_attempt=2) for j in _history_jobs("rules_sched")]
+        got, logs = self.run_main([base, prior], jobs=jobs, **match)
+        self.assertEqual(got, set(), logs)
+        got, logs = self.run_main([base, prior], jobs=jobs)
+        self.assertEqual(got, set(ALL_KEYS), logs)
+
+    def test_rerun_freshness_requires_creation_time_and_ancestor(self) -> None:
+        base = self.base(self.commit("docs/base.md"), updated_at="2027-01-15T07:59:00Z")
+        self.commit("pion/app/packages/sfapp/src/a.pion")
+        mg = self.base("b" * 40, id=90, event="merge_group")
+        jobs = {40: [dict(j, run_attempt=2) for j in _history_jobs()],
+                50: _history_jobs(*LINUX_CAS_GROUPS), 90: _history_jobs()}
+        for sha, created, expected in (
+            (self.shas[-1], "2027-01-15T07:30:01Z", set()),
+            (self.shas[-1], "2027-01-15T07:30:00Z", LINUX_CAS_GROUPS),
+            (self.shas[-1], None, LINUX_CAS_GROUPS),
+            ("f" * 40, "2027-01-15T07:55:00Z", LINUX_CAS_GROUPS),
+        ):
+            prior = self.base(sha, id=40, run_number=40, run_attempt=2, created_at=created,
+                              updated_at="2027-01-15T07:58:00Z")
+            got, logs = self.run_main([base, prior], jobs=jobs, mg_runs=[mg],
+                                      mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+                                      now_epoch=1800000000.0)
+            self.assertEqual(got, expected, logs)
+
     def test_main_cache_prior_warmed_skips_unrelated_baseline_failure(self) -> None:
-        # 1. Baseline failed on an unrelated job (fullstack) and skipped all cache-seeding groups,
+        # 1. Baseline failed on an unrelated job and skipped all cache-seeding groups,
         #    while an earlier attempt-1 push:main run within 24h actually warmed them with no hard/soft seed changes.
         #    Same-tree merge_group passed everything -> all cache-seeding groups stay skipped!
         now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
@@ -2846,10 +3603,8 @@ class MainPushTest(unittest.TestCase):
         base_sha = self.commit("docs/unrelated-base.md")
         self.commit("docs/head-after-flake.md")
         tree = self.git("rev-parse", "HEAD^{tree}")
-        base_jobs = _history_jobs("ui_check", "host_win", "web_build", "client_core_test")
-        for j in base_jobs:
-            if j["name"] in GROUP_RUNS["fullstack"]:
-                j["conclusion"] = "failure"
+        base_jobs = _history_jobs(*ALL_KEYS)
+        base_jobs.append({"name": "pion-ui-gate", "status": "completed", "conclusion": "failure"})
         mg_sha = "c3" * 20
         mg = self.base(mg_sha, id=110, run_number=110, event="merge_group", head_branch="gh-readonly-queue/main/pr-u1")
         got, logs = self.run_main(
@@ -2863,7 +3618,7 @@ class MainPushTest(unittest.TestCase):
             now_epoch=now_epoch,
         )
         self.assertEqual(got, set(), logs)
-        self.assertIn("host_win: main cache still clean (warmed in prior main run 69", "\n".join(logs))
+        self.assertIn("host_win: main cache still clean (verified in prior main run 69", "\n".join(logs))
 
         # 2. The cache-seeding group itself failed in baseline (not skipped) -> still fail-open and refreshes it
         #    even though prior run 69 warmed it.
@@ -2902,7 +3657,7 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_sha_3: tree_3},
             now_epoch=now_epoch,
         )
-        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
+        self.assertEqual(got, LINUX_CAS_GROUPS | {"host_win"}, logs)
 
         # 4. Prior main run warmed client_core_test > 30m ago (within 24h) and a soft cache seed input changed
         #    between prior_sha and HEAD -> refreshes client_core_test; when warmed < 30m ago -> throttled (skipped).
@@ -2922,7 +3677,7 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_sha_4: tree_4},
             now_epoch=now_epoch,
         )
-        self.assertEqual(got_stale, {"client_core_test"}, logs_stale)
+        self.assertEqual(got_stale, LINUX_CAS_GROUPS | CORE_CAS_GROUPS, logs_stale)
 
         got_fresh, logs_fresh = self.run_main(
             [
@@ -3017,6 +3772,17 @@ class MainPushTest(unittest.TestCase):
             {150: _history_jobs()},
         )
         self.assertEqual(got, set(), logs)
+
+        # A passing push that ran out of save time still counts for reuse. Only its cache group needs a warm run.
+        for job, group in (("pion-ui-check", "ui_check"), ("pion-app-sfpages", "ui_suites"),
+                           ("pion-app-replay-flows", "ui_suites")):
+            for status in ("success", "skipped"):
+                jobs = _history_jobs()
+                writer = next(j for j in jobs if j["name"] == job)
+                writer["steps"].append({"name": "CAS save skipped (budget)", "conclusion": status})
+                self.assertTrue(m._cache_group_warmed(group, jobs), job)
+                got, logs = run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: jobs})
+                self.assertEqual(got, {group} if status == "success" else set(), (job, logs))
 
         # 2. Fresh push at HEAD that SKIPPED all groups (e.g., reused merge_group) does NOT count as warmed -> warm all cache-writing groups!
         got, logs = run_sched(
@@ -3265,5 +4031,79 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(mock_sleep.call_count, 0)
 
+_SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
+
+
+def _all_tests() -> list[unittest.TestCase]:
+    """Every test of this module, in the loader's order: the same list in each process, so `--shard i/n` names one."""
+    tests: list[unittest.TestCase] = []
+    todo = [unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])]
+    while todo:
+        for t in todo.pop(0):
+            (todo if isinstance(t, unittest.TestSuite) else tests).append(t)
+    return tests
+
+
+def _run_shard(i: int, n: int) -> int:
+    """`--shard i/n`: the tests at places i, i+n, ... of _all_tests(), run as unittest runs them (the module's fixtures
+    around them), what failed on stderr and the counts in one last line of stdout for the parent."""
+    tests = _all_tests()
+    r = unittest.TextTestRunner(stream=sys.stderr, verbosity=0).run(unittest.TestSuite(tests[i::n]))
+    bad = len(r.failures) + len(r.errors)
+    sys.stdout.write(f"{_SHARD_RESULT} {r.testsRun} {bad} {len(r.skipped)}\n")
+    return 1 if bad else 0
+
+
+def _main_parallel() -> int:
+    """Every test, a few processes at a time: almost all of their time is waiting on the git each one runs, two
+    thousand processes in all (unittest.main's one at a time took 10 s of plan's and check-linux's checks). Each share
+    is a fresh interpreter (`--shard i/n`), never a fork of this one: a forked pool's worker hung on a lock its parent
+    held as it forked (futex_wait_queue), and the job with it."""
+    import time as _time
+    total = len(_all_tests())
+    n = max(1, min(4, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)))
+    started = _time.monotonic()
+    # (each share's output in files of its own, so none waits on a full pipe the parent is not reading yet)
+    logs = [(tempfile.TemporaryFile(), tempfile.TemporaryFile()) for _ in range(n)]
+    procs = [
+        subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "--shard", f"{i}/{n}"],
+                         stdout=logs[i][0], stderr=logs[i][1], stdin=subprocess.DEVNULL)
+        for i in range(n)
+    ]
+    ran = bad = skipped = 0
+    for i, proc in enumerate(procs):
+        proc.wait()
+        out, err = (f.seek(0) or f.read() for f in logs[i])
+        for f in logs[i]:
+            f.close()
+        last = out.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        fields = last[0].split()
+        if len(fields) != 4 or fields[0] != _SHARD_RESULT:
+            sys.stderr.write(f"shard {i}/{n} exited {proc.returncode} without its counts\n")
+            sys.stderr.write(out.decode("utf-8", "replace") + err.decode("utf-8", "replace"))
+            bad += 1
+            continue
+        ran += int(fields[1])
+        bad += int(fields[2])
+        skipped += int(fields[3])
+        if proc.returncode != 0 or int(fields[2]):
+            sys.stderr.write(err.decode("utf-8", "replace"))
+            if proc.returncode != 0 and not int(fields[2]):
+                sys.stderr.write(f"shard {i}/{n} exited {proc.returncode}\n")
+                bad += 1
+    if ran != total:
+        sys.stderr.write(f"ran {ran} of {total} tests\n")
+        bad += 1
+    sys.stderr.write(f"Ran {ran} tests in {_time.monotonic() - started:.3f}s ({n} processes)"
+                     f"{f', {skipped} skipped' if skipped else ''}\n\n{'FAILED' if bad else 'OK'}\n")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--shard":
+        _i, _n = (int(x) for x in sys.argv[2].split("/"))
+        sys.exit(_run_shard(_i, _n))
+    # (arguments, a test named or unittest's flags: unittest.main's own run)
+    if len(sys.argv) > 1 or sys.platform == "win32":
+        unittest.main()
+    sys.exit(_main_parallel())

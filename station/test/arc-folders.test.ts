@@ -5,12 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { routes as projectRoutes } from "../src/api/routes/projects.ts";
 import type { Request } from "../src/api/request.ts";
-import { folderAttr, folderContextDelta, folderHash, folderInstructions } from "../src/projects/folder.ts";
+import { folderAttr, folderInstructions } from "../src/projects/folder.ts";
 import { MAX_PROJECT_NOTE, readProjectsInfo, updateProjectInfo } from "../src/projects/info.ts";
 import { handedWithChoices, openOptions } from "../src/sessions/actor.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { newSession } from "../src/sessions/lifecycle.ts";
-import { formatFolderContextDelta, type ProjectsToldState, sessionFolderInstructions } from "../src/sessions/projects.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 
 const ws = "ws-1";
@@ -39,7 +38,7 @@ type Reply = { status: number; body: Buffer | string };
 async function rig() {
   const f = withModels(new Rig({ link: true, workspaces: [ws], projectsOn: () => true }));
   const told: (string | null)[] = [];
-  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir, events: { projectsChanged: (w: string | null) => told.push(w) } } as any);
+  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir, events: { projectsChanged: (w: string | null) => told.push(w) } } as any, { home: () => ws } as any);
   const call = async (method: string, path: string, body: unknown): Promise<Reply> => {
     const req = makeReq(method, path, body);
     for (const r of routes) {
@@ -73,22 +72,6 @@ test("folderInstructions: nothing for a folder with no note and no refs, the sam
     folderInstructions("Ops", undefined, ["r1"]),
     'This chat belongs to the folder "Ops". Follow its context and instructions below (priority: current user turn > preset instructions > folder instructions > global MEMORY.md):\n<folder-instructions name="Ops">\nReferences:\n- r1\n</folder-instructions>',
   );
-  assert.equal(folderHash(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-});
-
-test("folderContextDelta: first look is taken as told, a change said once, leaving a prompted folder said as none", () => {
-  const first = folderContextDelta(undefined, "A", "PA");
-  assert.deepEqual(first, { text: "", now: { name: "A", hash: folderHash("PA") } });
-  assert.equal(folderContextDelta(first!.now, "A", "PA"), null);
-  const moved = folderContextDelta(first!.now, "B", "PB");
-  assert.equal(moved!.text, '<folder-context-changed folder="B">\nPB\n</folder-context-changed>');
-  const edited = folderContextDelta(moved!.now, "B", "PB2");
-  assert.equal(edited!.text, '<folder-context-changed folder="B">\nPB2\n</folder-context-changed>');
-  const out = folderContextDelta(edited!.now, "", "");
-  assert.equal(out!.text, '<folder-context-changed folder="" />');
-  // (from no prompt to another folder with none: nothing said, what is now remembered)
-  const quiet = folderContextDelta(out!.now, "C", "");
-  assert.deepEqual(quiet, { text: "", now: { name: "C", hash: folderHash("") } });
 });
 
 test("PUT /projects/info with a name alone makes an empty folder and tells projects; a note may hold 4000 characters", async () => {
@@ -128,7 +111,7 @@ test("POST /sessions with a project keeps the chat there from agents; with none 
   }
 });
 
-test("a chat's folder prompt: read for its process, then told once as the chat moves or the prompt changes", async () => {
+test("classification and edits never inject context into a running chat", async () => {
   const { f } = await rig();
   try {
     const home = f.hub.config().agentHome;
@@ -137,38 +120,19 @@ test("a chat's folder prompt: read for its process, then told once as the chat m
     await updateProjectInfo(home, ws, ws, { name: "Bare", now: 1002 });
     const [session, thread] = await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "a@example.com", ws, project: "Ops" });
     await settle();
-    const opened = await sessionFolderInstructions(f.hub, session);
-    assert.deepEqual(opened, { name: "Ops", text: folderInstructions("Ops", "Deploy with care.", undefined) });
-
-    const toldMap = new Map<string, ProjectsToldState>();
-    const deps: any = { store: f.store, chat: () => undefined, projectsOn: () => true, untoldFolder: (key: string) => formatFolderContextDelta(f.hub, key, toldMap) };
+    const deps: any = { store: f.store, chat: () => undefined, projectsOn: () => true };
     // Its first message: the process opened with the prompt, nothing more said.
     const [first, mark1] = await handedWithChoices(deps, session, 1000, "hello");
     assert.equal(first, "hello");
     mark1();
-    const [same] = await handedWithChoices(deps, session, 1100, "again");
-    assert.equal(same, "again");
-
     f.store.setThreadClassification(thread.id, { project: "Docs", lock: true, force: true });
     const [moved, markMoved] = await handedWithChoices(deps, session, 1200, "moved");
-    assert.equal(moved, `<folder-context-changed folder="Docs">\n${folderInstructions("Docs", undefined, ["https://example.com/style"])}\n</folder-context-changed>\n\nmoved`);
-    // (not marked told, as a delivery that failed: said again)
-    const [retry, markRetry] = await handedWithChoices(deps, session, 1300, "retry");
-    assert.match(retry, /^<folder-context-changed folder="Docs">/);
-    markRetry();
-    const [quiet, markQuiet] = await handedWithChoices(deps, session, 1400, "quiet");
-    assert.equal(quiet, "quiet");
-    markQuiet();
-
+    assert.equal(moved, "moved");
+    markMoved();
     await updateProjectInfo(home, ws, ws, { name: "Docs", note: "Write plainly.", now: 2000 });
-    const [edited, markEdited] = await handedWithChoices(deps, session, 1500, "edited");
-    assert.match(edited, /^<folder-context-changed folder="Docs">\n.*\n<folder-instructions name="Docs">\nWrite plainly\.\nReferences:/);
-    markEdited();
-
+    assert.equal((await handedWithChoices(deps, session, 1500, "edited"))[0], "edited");
     f.store.setThreadClassification(thread.id, { project: "Bare", force: true });
-    const [bare, markBare] = await handedWithChoices(deps, session, 1600, "bare");
-    assert.equal(bare, '<folder-context-changed folder="" />\n\nbare');
-    markBare();
+    assert.equal((await handedWithChoices(deps, session, 1600, "bare"))[0], "bare");
     f.store.setThreadClassification(thread.id, { project: null, force: true });
     const [out] = await handedWithChoices(deps, session, 1700, "out");
     assert.equal(out, "out");

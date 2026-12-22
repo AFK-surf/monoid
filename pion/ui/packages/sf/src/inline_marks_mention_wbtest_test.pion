@@ -259,3 +259,36 @@ test "markdown_node's chat_agents: each chat link of a paragraph, labeled or bar
   mm_must(of(c).0 == 1 && !of(c).1.contains("@"), "bare, none known: the still.fail mark")
   register_drawables(prev)
 }
+
+test "station_lead_runs: draws station glyph in its colour (or accent on primary), emoji, or monitor/server fallback" {
+  let prev_glyphs = station_glyphs.v
+  let prev_icons = asset_state.v.icons
+  register_station_glyphs(collections::ordered_map_from_array([
+    ("laptop", "💻|M5 15V6H19V15 M4 16H20L19 20H5Z|"),
+  ]))
+  let link = "https://app.example.com/w/ws1/s/st2"
+  let accent = 0xD95F02FFL
+  let on_p = 0xFFFFFFFFL
+  let glyph_out : Array[text::Run] = []
+  mm_must(station_lead_runs(glyph_out, link, accent, "💻", "glyph:laptop:teal", false), "glyph drawn")
+  mm_must(glyph_out.length() == 1 && glyph_out[0].drawing == station_glyph_drawing("laptop"), "laptop drawing")
+  mm_must(glyph_out[0].color == glyph_color("teal", theme().dark).unwrap_or(0L), "glyph keeps its teal colour")
+  let primary_out : Array[text::Run] = []
+  mm_must(station_lead_runs(primary_out, link, on_p, "💻", "glyph:laptop:teal", false, on_primary=true), "primary glyph drawn")
+  mm_must(primary_out[0].color == on_p, "primary bubble overrides glyph tint for contrast")
+  let emoji_out : Array[text::Run] = []
+  mm_must(station_lead_runs(emoji_out, link, accent, "🌿", "", false), "emoji drawn")
+  mm_must(emoji_out.length() == 1 && emoji_out[0].drawing.is_none() && emoji_out[0].text == "🌿 ", "emoji run")
+  let local_out : Array[text::Run] = []
+  mm_must(station_lead_runs(local_out, link, accent, "", "", true), "monitor fallback drawn")
+  mm_must(local_out[0].drawing == icon_inline_drawing("monitor") && local_out[0].color == accent, "this machine uses monitor")
+  let remote_out : Array[text::Run] = []
+  mm_must(station_lead_runs(remote_out, link, accent, "", "", false), "server fallback drawn")
+  mm_must(remote_out[0].drawing == icon_inline_drawing("server") && remote_out[0].color == accent, "other station uses server")
+  register_station_glyphs(collections::ordered_map_new())
+  register_icons(Map::new())
+  let empty_out : Array[text::Run] = []
+  mm_must(!station_lead_runs(empty_out, link, accent, "", "", false) && empty_out.is_empty(), "false without assets")
+  register_station_glyphs(prev_glyphs)
+  register_icons(prev_icons)
+}

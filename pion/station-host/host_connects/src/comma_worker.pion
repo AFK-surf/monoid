@@ -60,7 +60,7 @@ fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
     DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
     Ask(_, _, _, ms, _) => ms
     PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
-    Notify(method, _) => comma_notice_timeout_ms(method)
+    Notify(method, params) => comma_notice_timeout_ms(method, params)
   }
 }
 
@@ -82,7 +82,7 @@ fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
   }
 }
 
-fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : Channel[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
+fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : host_runtime::BoundedChan[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
   while true {
     match out_ch.try_recv() {
       Ok(Some(PushMetadata)) => bridge.push_metadata_all()
@@ -102,7 +102,7 @@ fn fail_stale_queued(queued : Array[QueuedOutbound], cur_gen : Int64, eff_ws : S
   for item in queued {
     match item.cmd {
       Disconnect(_) => kept.push(item)
-      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
+      Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
       PushMetadata => ()
       _ => {
         let wrong_gen = item.gen != cur_gen
@@ -124,7 +124,7 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   for item in queued {
     match item.cmd {
       PushMetadata | Disconnect(_) => kept.push(item)
-      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
+      Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
       _ => if now_ms >= item.deadline_ms {
         reject_cmd(item.cmd, "comma request timed out")
       } else {
@@ -136,7 +136,7 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   for item in kept { queued.push(item) }
 }
 
-fn fail_all_queued(queued : Array[QueuedOutbound], out_ch : Channel[CommaOutboundCmd], reason : String) -> Unit {
+fn fail_all_queued(queued : Array[QueuedOutbound], out_ch : host_runtime::BoundedChan[CommaOutboundCmd], reason : String) -> Unit {
   for item in queued { reject_cmd(item.cmd, reason) }
   queued.clear()
   while true {
@@ -203,7 +203,7 @@ fn sleep_queue_aware(
   ms : Int64,
   cur_gen : Int64,
   bridge : CommaBridge,
-  out_ch : Channel[CommaOutboundCmd],
+  out_ch : host_runtime::BoundedChan[CommaOutboundCmd],
   queued : Array[QueuedOutbound],
 ) -> Bool {
   let end = clock_monotonic_us() + ms * 1000L
@@ -483,7 +483,7 @@ pub fn run_comma_worker(
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let instance_id = random_hex_str(16)
-  let out_ch : Channel[CommaOutboundCmd] = Channel::new(64)
+  let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
   let queued : Array[QueuedOutbound] = []
   bridge.register_worker(initial_cfg.id, out_ch)
   let mut state = CommaConnState::Disconnected
@@ -550,9 +550,15 @@ pub fn run_comma_worker(
       ("x-salix-connector-instance-id", instance_id),
       ("User-Agent", "stillfail-station/" + host.version),
     ]
-    let ws = match ws_connect_headers(ws_url, headers, 15000) {
+    if host_runtime::cancelled(stop) { break }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let dial = if cancel_fd < 0 { Err((0, "WebSocket cancel subscribe failed")) } else {
+      ws_connect_headers(ws_url, headers, 15000, cancel_fd=cancel_fd)
+    }
+    let ws = match dial {
       Ok(h) => h
       Err((status, err_msg)) => {
+        if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
         if host_runtime::cancelled(stop) { break }
         if status == 401 || status == 403 {
           // P1-1: record the failed config signature so supervisor never spin-reconnects until config changes.
@@ -575,7 +581,6 @@ pub fn run_comma_worker(
     let pending : Map[String, PendingAsk] = Map::new()
     let posting : Map[String, PostingEntry] = Map::new()
     let inflight_in : Array[InflightInbound] = []
-    let cancel_fd = host_runtime::subscribe(stop)
     let mut should_stop = false
     let mut conn_cfg_err_logged = false
     let mut last_cfg_check = clock_now_ms(w)

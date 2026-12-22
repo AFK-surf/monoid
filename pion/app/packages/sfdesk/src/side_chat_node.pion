@@ -87,9 +87,27 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   // (on a phone's sheet, the sheet's own opaque solid ground when solid_panel, else transparent over glass: side_ground_of)
   let ground_of = sfpages::side_ground_of(p)
   p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // Stop this side chat before Escape bubbles to the host window's panel-close / main-chat stop path.
+  p.on_action("frame.escape", fn(_) {
+    if side_escape_blocked() || sfpages::chat_composing(c) {
+      return false
+    }
+    if sfbase::pk.ts != "" {
+      sfbase::pick_clear()
+      true
+    } else {
+      sfpages::chat_esc_stop(own, c)
+    }
+  })
+  |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
-  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=if sfpages::side_in_sheet(p) { side_chat_sheet_top_fade } else { side_chat_top_fade }, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
+  // (under a sheet's head drawn over it on a blur (sf::sheet_head_cover_of): its list going on under the head, as a
+  // page's under its bar, nothing faded; else from under its panel's or drawer's head, faded before it)
+  let head_cover = sf::sheet_head_cover_of(p)
+  let cover = head_cover.unwrap_or(fn() { 0.0 })
+  let top_fade = if head_cover is Some(_) { 0.0 } else if sfpages::side_in_sheet(p) { side_chat_sheet_top_fade } else { side_chat_top_fade }
+  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=cover, top_fade=top_fade, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
     n
     .box(fn(at) {
       // (what stands over it read by the side chat's own source, let go with it)

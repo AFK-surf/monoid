@@ -39,7 +39,7 @@ pub let CLOUD_ARCHIVE_DDL : String = EVICTED_ATTACHMENTS_DDL + "CREATE TABLE IF 
 "CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;" +
 "CREATE TABLE IF NOT EXISTS cloud_archive_objects (" +
 "  target_id TEXT NOT NULL, key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0," +
-"  uploaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, key)" +
+"  uploaded_at INTEGER NOT NULL, orig_sha256 TEXT, orig_size INTEGER, stored_sha256 TEXT, stored_size INTEGER, codec TEXT, PRIMARY KEY (target_id, key)" +
 ") WITHOUT ROWID;" +
 "CREATE INDEX IF NOT EXISTS threads_cloud_evicted ON threads (id) WHERE cloud_evicted_at IS NOT NULL;" +
 "CREATE INDEX IF NOT EXISTS sessions_cloud_evicted ON sessions (key) WHERE cloud_evicted_at IS NOT NULL;" +
@@ -187,7 +187,15 @@ pub fn cloud_thread_anchor(db : sql_db::Db, thread : Int64) -> Result[Option[Str
 }
 
 /// The tables a cloud archive writes back: what eviction let go (store/cloud-archive.ts `RESTORED_TABLES`).
-pub let CLOUD_RESTORED_TABLES : Array[String] = ["entries", "letters", "turns"]
+pub struct RestoredTables {
+  names : ImmArray[String]
+}
+
+pub fn RestoredTables::contains(self : RestoredTables, table : String) -> Bool {
+  base_codec::string_in(self.names, table)
+}
+
+pub let CLOUD_RESTORED_TABLES : RestoredTables = RestoredTables::{ names: ["entries", "letters", "turns"] }
 
 /// Rows of a cloud archive put back where they were (`INSERT OR IGNORE`), in one transaction, the cards waiting in
 /// `threads` left as they were (store/cloud-archive.ts `cloudRestoreInTx`).
@@ -421,7 +429,10 @@ fn enqueue_cloud_deletes_on_delete_in_tx(
   let dest = routes.unwrap_or(DeleteRoutes::{ home: "", owner: "", destinations: "[]" })
   // A restored chat can still depend on the archive until the next live backup.
   // Only the receipt for a chat that never left this station can clear the survivor.
-  let sql = "WITH configured AS ( " +
+  // (the INSERT first, its SELECT's WITH after: a statement opening with WITH names no table, every cache let go)
+  let sql = "INSERT INTO cloud_delete_queue (target_id,ws,origin,archive_id,manifest_key,manifest_sha256,target_scope," +
+  "conversation_key,created_at,session_key,session_created_at,survivor,removed_threads,upload_transfers) " +
+  "WITH configured AS ( " +
   "SELECT min(json_extract(value,'$[0]')) AS target_id,json_extract(value,'$[1]') AS scope,json_extract(value,'$[2]') AS origin " +
   "FROM json_each(?1) GROUP BY scope,origin " +
   "), routes AS ( " +
@@ -440,8 +451,6 @@ fn enqueue_cloud_deletes_on_delete_in_tx(
   "WHERE NOT EXISTS (SELECT 1 FROM receipts r WHERE r.origin=d.origin AND " +
   "(r.target_scope=d.scope OR (r.target_scope='' AND r.target_id=d.target_id))) " +
   ") " +
-  "INSERT INTO cloud_delete_queue (target_id,ws,origin,archive_id,manifest_key,manifest_sha256,target_scope," +
-  "conversation_key,created_at,session_key,session_created_at,survivor,removed_threads,upload_transfers) " +
   "SELECT d.target_id,COALESCE(d.ws,s.ws,?3),d.origin,d.archive_id,d.manifest_key,d.manifest_sha256,CASE WHEN d.ws<>COALESCE(s.ws,NULLIF(?3,''),d.ws) THEN 'wrong workspace' ELSE d.scope END," +
   "?2,?4,s.key,s.created_at,CASE WHEN d.withdraw THEN '' ELSE ?5 END," +
   "(SELECT json_group_array(thread) FROM thread_sessions t WHERE session=?6 " +
@@ -667,6 +676,7 @@ pub fn cloud_archives_for_target(db : sql_db::Db, target_id : String, after_rowi
   for r in rows {
     match r.get("_rowid") { Some(base_codec::Json::Num(n, _)) => last = n.to_int64(); _ => () }
     out.push(CloudReceipt::{
+      target_scope: text_of(r, "target_scope"),
       conversation_key: text_of(r, "conversation_key"),
       target_id: text_of(r, "target_id"),
       ws: text_of(r, "ws"),

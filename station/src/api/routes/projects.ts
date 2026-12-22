@@ -457,13 +457,13 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       // The one-step tidy's plan: which chats go to which folder and which new folders to make, asked of a model
       // (sessions/organize.ts) and kept only as far as it names what was asked (projects/organize.ts).
       method: "POST",
-      pattern: /^\/projects\/organize-plan$/,
+      pattern: /^\/(?:projects|folders)\/organize-plan$/,
       handle: async (r: Request): Promise<Answer> => {
         const hub = tools.agents?.hub;
         if (!hub) return error(503, "station hub is not ready");
         const body = parseBody(r);
         if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
-        const input = organizeInputOf(body);
+        const input = organizeInputOf(body, r.path === "/folders/organize-plan");
         if (typeof input === "string") return error(400, input);
         try {
           const plan = await planOrganize(hub, viewerWs(r), r.viewer, input);

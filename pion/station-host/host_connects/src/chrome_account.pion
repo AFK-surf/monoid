@@ -39,6 +39,7 @@ struct AccountChrome {
   generation : Int64
   workspace : String
   pool : Bool
+  x11 : Bool
   process : ChromeProcess
   mut context : String
   mut target : String
@@ -113,9 +114,9 @@ fn account_passkeys(home : String) -> Option[Map[String,String]] {
 
 fn account_keep_passkeys(home : String, keys : Mutex[Map[String,String]]) -> Result[Unit,String] {
   let rows : Array[base_codec::Json] = []
-  let held = keys.lock()
-  for id in held.keys() { if let Ok(key) = base_codec::json_parse(held[id]) { rows.push(key) } }
-  keys.unlock()
+  keys.with_lock(fn(held) {
+    for id in held.keys() { if let Ok(key) = base_codec::json_parse(held[id]) { rows.push(key) } }
+  })
   let doc = base_codec::json_obj([("version",base_codec::json_int(1)),("passkeys",base_codec::json_arr(rows))])
   match station_sys::write_atomic_under_nofollow(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_PASSKEYS_FILE,(base_codec::json_stringify(doc)+"\n").to_bytes()) {
     Ok(_) => Ok(())
@@ -151,12 +152,12 @@ fn account_migrate(set_cookies : (Array[base_codec::Json]) -> Result[Unit,String
       set_cookies(kept.cookies)?
     }
     if kept.passkeys.length() > 0 {
-      let held = keys.lock()
-      for key in kept.passkeys {
-        let id = tab_string(key,"credentialId")
-        if !held.contains(id) { held.set(id,base_codec::json_stringify(key)) }
-      }
-      keys.unlock()
+      keys.with_lock(fn(held) {
+        for key in kept.passkeys {
+          let id = tab_string(key,"credentialId")
+          if !held.contains(id) { held.set(id,base_codec::json_stringify(key)) }
+        }
+      })
       account_keep_passkeys(home,keys)?
     }
   }
@@ -210,7 +211,16 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   if self.accounts.length() >= ACCOUNT_BROWSERS_MOST { return Err("too many accounts are signing in on this station at once: finish or cancel one, then try again") }
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
-  let headless = station_common::json_bool_field(config,"headless").unwrap_or(true)
+  if ask.pool && should_use_x11_pool_browser(w,home,binary) {
+    if let Some(refused) = pool_browser_egress_refusal(true, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+      return Err(refused)
+    }
+    return self.account_pool_x11(w,s,home,profile,binary,ask)
+  }
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+    return Err(refused)
+  }
+  let headless = chrome_headless(w,config)
   let args = chrome_arguments(profile,headless)
   for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
   let left = AtomicInt::new(0)
@@ -223,12 +233,10 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
     }
   }
   self.account_seq += 1
-  let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:ask.pool,process,
+  let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:ask.pool,x11:false,process,
     context:"",target:"",startup:Map::new(),life:ask.life,epoch:ask.life.next_epoch(),stop:host_runtime::CancelToken::new(),passkeys:Mutex::new(Map::new()),
     keys_loaded:false,kept:AtomicInt::new(0),worker:None,ended:false,closing:false}
-  let _ = ask.life.prefix.lock()
   ask.life.prefix.set(account_screen_prefix(acct.seq))
-  ask.life.prefix.unlock()
   self.accounts.set(home,acct)
   let opened = self.account_ready(w,s,acct,ask)
   match opened {
@@ -256,9 +264,9 @@ fn ChromeHost::account_ready(self : ChromeHost, w : World, s : Scope, acct : Acc
   for row in chrome_tabs(w,acct.process,acct.context)? { acct.startup.set(tab_string(row,"targetId"),true) }
   match account_passkeys(acct.home) {
     Some(read) => {
-      let held = acct.passkeys.lock()
-      for id in read.keys() { held.set(id,read[id]) }
-      acct.passkeys.unlock()
+      acct.passkeys.with_lock(fn(held) {
+        for id in read.keys() { held.set(id,read[id]) }
+      })
       acct.keys_loaded = true
     }
     None => ()
@@ -274,7 +282,7 @@ fn ChromeHost::account_ready(self : ChromeHost, w : World, s : Scope, acct : Acc
 /// A sign-in tab in `acct`'s default context, its passkeys and its callback watched as the station's sign-in tabs' are.
 fn ChromeHost::account_tab(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, url : String) -> Result[String,String] {
   let page = chrome_cdp_call(w,acct.process,"Target.createTarget",base_codec::json_obj([
-    input_word("url","about:blank"),input_word("browserContextId",acct.context),("background",base_codec::json_bool(true)),
+    input_word("url","about:blank"),input_word("browserContextId",acct.context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true)),
   ]))?
   let target = tab_string(page,"targetId")
   if !valid_chrome_target(target) { return Err("Chrome did not open the sign-in page") }
@@ -294,11 +302,9 @@ fn ChromeHost::account_tab(self : ChromeHost, w : World, s : Scope, acct : Accou
 /// passkeys in the account's one map and says when it stopped; the account's end alone writes them.
 fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, ask : LoginPageAsk) -> Result[String,String] {
   let browser = PoolBrowserHandle::new()?
-  if let Some(old) = self.pool_browser { old.end("replaced") }
-  self.pool_browser = Some(browser)
-  let _ = ask.life.pool.lock()
+  if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+  self.pool_browsers.set(ask.id,browser)
   ask.life.pool.set(Some(browser))
-  ask.life.pool.unlock()
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let done : Channel[Bool] = Channel::new(1)
   acct.worker = Some(done)
@@ -311,14 +317,66 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
       acct.target = screen.slice(8,screen.length())
       Ok(screen)
     }
-    Ok(Some(Err(e))) => Err(e)
-    _ => { browser.end("error"); Err("the sign-in browser did not answer") }
+    Ok(Some(Err(e))) => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      Err(e)
+    }
+    _ => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      Err("the sign-in browser did not answer")
+    }
+  }
+}
+
+/// Zero-CDP X11 + netns pool sign-in in `home`'s own profile (never launches CDP Chrome).
+fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : String, profile : String, binary : String, ask : LoginPageAsk) -> Result[String,String] {
+  let browser = PoolBrowserHandle::new()?
+  if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+  self.pool_browsers.set(ask.id,browser)
+  ask.life.pool.set(Some(browser))
+  self.account_seq += 1
+  let stop = host_runtime::CancelToken::new()
+  let dummy = ChromeProcess::{ws:"",http:"",binary,headless:false,stop,pid:0,started:0L,profile,child:None}
+  let done : Channel[Bool] = Channel::new(1)
+  let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:true,x11:true,process:dummy,
+    context:"",target:"",startup:Map::new(),life:ask.life,epoch:ask.life.next_epoch(),stop,passkeys:Mutex::new(Map::new()),
+    keys_loaded:true,kept:AtomicInt::new(1),worker:Some(done),ended:false,closing:false}
+  ask.life.prefix.set(account_screen_prefix(acct.seq))
+  self.accounts.set(home,acct)
+  let ready : Channel[Result[String,String]] = Channel::new(1)
+  let run_dir = self.data + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + station_sys::random_hex(4).unwrap_or("0")
+  let own = LoginPageAsk::{..ask,home}
+  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,home,profile,binary,run_dir,browser,ready,done) })
+  match ready.recv_timeout(30000L) {
+    Ok(Some(Ok(screen))) => {
+      acct.target = screen.slice(8,screen.length())
+      Ok(screen)
+    }
+    Ok(Some(Err(e))) => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      Err(e)
+    }
+    _ => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      Err("the sign-in browser did not answer")
+    }
   }
 }
 
 /// Every account's Chrome whose sign-in ended (or was to be ended) is ended (`end_account`); one whose end was told is
 /// let go of (its home now free); one whose end was not confirmed but whose process is gone since, too.
 fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
+  for id in self.pool_browsers.keys() {
+    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+  }
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
     if acct.closing {
@@ -333,7 +391,10 @@ fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
       }
       continue
     }
-    if !acct.ended && acct.life.closed_home().is_none() && !host_runtime::cancelled(acct.life.stop) && acct.process.same_process() { continue }
+    if acct.x11 {
+      let alive = match acct.life.pool_browser() { Some(b) => b.is_open(); None => false }
+      if !acct.ended && acct.life.closed_home().is_none() && !host_runtime::cancelled(acct.life.stop) && alive { continue }
+    } else if !acct.ended && acct.life.closed_home().is_none() && !host_runtime::cancelled(acct.life.stop) && acct.process.same_process() { continue }
     self.end_account(w,s,acct)
   }
 }
@@ -346,6 +407,7 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
   acct.closing = true
   clear_login_target(acct.life.shown,acct.target)
   acct.life.end_pool_browser("cancelled")
+  if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
   host_runtime::cancel(acct.stop)
   let life = acct.life
   let epoch = acct.epoch
@@ -355,10 +417,17 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
   let keys = acct.passkeys
   let loaded = acct.keys_loaded
   let kept_at = acct.kept
+  let is_x11 = acct.x11
   // (ended again after a refused end: told anew, the refusal no longer read meanwhile)
   kept_at.store(0)
   life.unsettle_gone_of(epoch)
   spawn(s,fn() -> Unit {
+    if is_x11 {
+      let stopped = account_worker_stopped(worker,10000L)
+      kept_at.store(1)
+      life.settle_gone_of(epoch,if stopped { Ok(()) } else { Err("the X11 pool browser did not stop in time") })
+      return
+    }
     let stopped = account_worker_stopped(worker,ACCOUNT_END_MS)
     let kept = account_keep_end(home,keys,loaded,stopped)
     kept_at.store(if kept.is_ok() { 1 } else { 2 })
@@ -386,9 +455,10 @@ fn account_keep_end(home : String, keys : Mutex[Map[String,String]], loaded : Bo
   let kept = if loaded {
     account_keep_passkeys(home,keys)
   } else {
-    let held = keys.lock()
-    let n = held.length()
-    keys.unlock()
+    let n = keys.with_lock(fn(held) {
+      let n = held.length()
+      n
+    })
     if n == 0 { Ok(()) } else { Err("the account's passkeys could not be read, so the "+n.to_string()+" it holds were not kept") }
   }
   if !stopped { return Err("the pool's sign-in did not stop in time; its passkeys may not all be kept") }
@@ -433,11 +503,17 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
     acct.closing = true
     clear_login_target(acct.life.shown,acct.target)
     acct.life.end_pool_browser("cancelled")
+    if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
     host_runtime::cancel(acct.stop)
     ending.push(acct)
   }
   let until = clock_monotonic_us()+ACCOUNT_KILL_MS*1000L
   for acct in ending {
+    if acct.x11 {
+      let _ = account_worker_stopped(acct.worker,(until-clock_monotonic_us())/1000L)
+      acct.kept.store(1)
+      continue
+    }
     let stopped = account_worker_stopped(acct.worker,(until-clock_monotonic_us())/1000L)
     acct.kept.store(if account_keep_end(acct.home,acct.passkeys,acct.keys_loaded,stopped).is_ok() { 1 } else { 2 })
     end_account_process(acct.process)
@@ -458,9 +534,11 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
 fn ChromeHost::end_accounts_now(self : ChromeHost) -> Unit {
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
-    if !acct.closing { end_account_process(acct.process) }
+    if !acct.closing && !acct.x11 { end_account_process(acct.process) }
     if acct.life.browser_gone_of(acct.epoch).is_some() { continue }
-    let end = if host_proc_is_live(acct.process.pid) == 1 {
+    let end = if acct.x11 {
+      Ok(())
+    } else if host_proc_is_live(acct.process.pid) == 1 {
       Err("the station stopped while the sign-in browser ended")
     } else if acct.kept.load() != 1 {
       Err("the station stopped before the sign-in's passkeys were kept")
@@ -495,7 +573,7 @@ fn ChromeHost::account_tab_of(self : ChromeHost, w : World, key : String, worksp
 fn ChromeHost::account_view(self : ChromeHost, w : World, key : String) -> Option[BrowserViewOpen] {
   let (acct,target) = self.account_of(key)?
   let (_,_,row) = self.account_tab_of(w,key,acct.workspace)?
-  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),frame_port:0})
+  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),target_meta:None,frame_port:0})
 }
 
 fn ChromeHost::account_screens(self : ChromeHost, w : World, workspace : String, rows : Array[BrowserScreenInfo]) -> Unit {

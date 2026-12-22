@@ -89,6 +89,9 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 fn Sql::rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.savepoint_undo.clear()
   self.stop_soon_timer()
   self.soon_losses += 1L
   let _ = self.exec_now("ROLLBACK")
@@ -184,6 +187,9 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   // so what was read and shared since, a page's first value among it, stands)
   match self.exec_now("COMMIT", seen=false) {
     SqlResult::Ok(_) => {
+      self.savepoint_owners.clear()
+      self.savepoint_depth = 0
+      self.savepoint_undo.clear()
       self.soon_commits += 1L
       SqlResult::Ok(())
     }
@@ -204,8 +210,13 @@ pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
   self.soon_losses
 }
 
-/// Commit when this batch's deadline has been reached on the owner turn.
+let SOON_MAX_DIRTY_BYTES : Int64 = 1048576L
+let SOON_MAX_DIRTY_WRITES : Int64 = 1000L
+
+/// Commit on the owner turn at the deadline or after a heavy burst, never inside a step.
 pub fn Sql::flush_due_soon(self : Sql) -> SqlResult[Unit] {
+  if self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
+  if self.soon_dirty_bytes >= SOON_MAX_DIRTY_BYTES || self.soon_dirty_writes >= SOON_MAX_DIRTY_WRITES { return self.flush_soon() }
   match self.soon_ready {
     Some(ready) if ready[0] => {
       self.cancel_soon = None

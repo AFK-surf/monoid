@@ -11,7 +11,7 @@ import "view"
 import "words"
 
 // Chat references (`@` mentions) in a composer field:
-// - Editor form: natural text `@title` backed by `ui::AtomicSpan(start, end, id)` with `span_links[id] = full_href`.
+// - Editor form: natural text `@chat` or `#station` backed by `ui::AtomicSpan(start, end, id)` with `span_links[id] = full_href`.
 // - Serialized form: `[title](href)` (exact wire/storage format), converted via `words::parse_mentions` / `words::serialize_mentions`.
 // - All `@` trigger detection, list continuation, Markdown styling, and mention parsing run locally on the UI thread
 //   with zero parser RPCs to the core.
@@ -22,10 +22,12 @@ struct RefField {
   mut input : Option[ui::Field]
   mut next_span_id : Int
   span_links : collections::OrderedMap[Int, String]
-  at : signals::Signal[Option[(Int, String)]]
+  at : signals::Signal[Option[(Int, String, Bool)]]
   closed : signals::Signal[Int]
   active : signals::Signal[Int]
-  mut found : Option[codec::Json]
+  /// what its `@` menu found last, with its chats read as it came (refs_search): never looked up again by a value the
+  /// app may have let go of the typed view of
+  mut found : Option[(codec::Json, Array[FoundChat])]
   mut cached_text : String
   mut cached_spans : Array[ui::AtomicSpan]
   mut cached_styles : Array[(Int, Int, Int)]
@@ -190,7 +192,7 @@ fn refs_serialize_with_map(f : RefField, text : String, spans : Array[ui::Atomic
           ser_cursor += seg_len
         }
         let raw_seg = utf16::exact_view(text, start=sp.start, end=sp.end)
-        let title = if utf16::len(raw_seg) > 0 && utf16::code_unit_at(raw_seg, 0).to_int() == 64 {
+        let title = if ref_prefix_at(raw_seg, 0) && !words::is_member_link(link) {
           utf16::exact_view(raw_seg, start=1)
         } else {
           raw_seg
@@ -366,7 +368,7 @@ pub fn refs_follow(src : Source, key : String, input : ui::Field) -> Unit {
     let now = input.text()
     signals::untracked(fn() {
       let closed = f.closed.get()
-      if closed >= 0 && (closed >= utf16::len(now) || utf16::code_unit_at(now, closed).to_int() != 64) {
+      if closed >= 0 && !ref_prefix_at(now, closed) {
         f.closed.set(-1)
       }
     })
@@ -569,7 +571,7 @@ fn refs_editor_to_ser_caret(f : RefField, text : String, spans : Array[ui::Atomi
         }
         ser_caret += sp.start - cursor
         let raw_seg = utf16::exact_view(text, start=sp.start, end=sp.end)
-        let title = if utf16::len(raw_seg) > 0 && utf16::code_unit_at(raw_seg, 0).to_int() == 64 {
+        let title = if ref_prefix_at(raw_seg, 0) && !words::is_member_link(link) {
           utf16::exact_view(raw_seg, start=1)
         } else {
           raw_seg
@@ -587,9 +589,15 @@ fn refs_editor_to_ser_caret(f : RefField, text : String, spans : Array[ui::Atomi
   Some((ser, plain_map, ser_caret))
 }
 
+fn ref_prefix_at(text : String, start : Int) -> Bool {
+  guard start >= 0 && start < utf16::len(text) else { return false }
+  let c = utf16::code_unit_at(text, start).to_int()
+  c == 64 || c == 35
+}
+
 ///|
-/// Recomputes `@` trigger locally from serialized form (skipping code blocks/inline code and existing mentions).
-fn refs_update_at(f : RefField, input : ui::Field) -> Unit {
+/// Recomputes the `@` or `#` trigger locally from serialized form (skipping code blocks/inline code and existing mentions).
+fn refs_update_at(f : RefField, input : ui::Field, stations : Bool) -> Unit {
   let (anchor, caret) = input.selection()
   if anchor != caret {
     f.at.set(Option::None)
@@ -604,7 +612,7 @@ fn refs_update_at(f : RefField, input : ui::Field) -> Unit {
       f.at.set(Option::None)
     }
     Some((ser, plain_map, ser_caret)) =>
-    match words::ref_at_pos(ser, ser_caret) {
+    match words::ref_at_pos(ser, ser_caret, stations~) {
       Option::None => {
         f.closed.set(-1)
         f.found = Option::None
@@ -623,11 +631,12 @@ fn refs_update_at(f : RefField, input : ui::Field) -> Unit {
           f.at.set(Option::None)
           return
         }
+        let station = utf16::code_unit_at(text, ed_start).to_int() == 35
         match f.at.get() {
-          Some((_, was)) if was == query => ()
+          Some((_, was, old_station)) if was == query && old_station == station => ()
           _ => f.active.set(0)
         }
-        f.at.set(Some((ed_start, query)))
+        f.at.set(Some((ed_start, query, station)))
       }
     }
   }
@@ -635,18 +644,18 @@ fn refs_update_at(f : RefField, input : ui::Field) -> Unit {
 
 ///|
 /// Handles user edits on draft `key`'s field locally (zero parser core RPCs):
-/// - Reopens closed `@` menu if edited at/before closed position
+/// - Reopens closed reference menu if edited at/before closed position
 /// - Local list continuation on Enter (`words::item_after_pos`)
 /// - Local paste handling: `[title](chat_link)` -> atomic spans; bare chat URLs -> `chatRow` title lookup -> atomic span
-/// - Local `@` trigger update (`words::ref_at_pos`)
-pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String, locked : Bool, e : ui::FieldEdit) -> Unit {
+/// - Local reference trigger update (`words::ref_at_pos`)
+pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String, locked : Bool, e : ui::FieldEdit, stations~ : Bool = false) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   let (was, now) = (e.was, e.now)
   let (anchor, caret) = e.selection
   if now == was {
     if anchor == caret {
-      refs_update_at(f, input)
+      refs_update_at(f, input, stations)
     } else {
       f.at.set(Option::None)
     }
@@ -655,7 +664,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   let (start, took, put) = e.span()
   refs_reopen_from(f, start)
   let spans = input.spans()
-  let ranges = if now.contains("`") && (!spans.is_empty() || put - start > 1) {
+  let ranges = if (now.contains("`") || now.contains("~")) && (!spans.is_empty() || put - start > 1) {
     words::code_ranges_in(now)
   } else {
     []
@@ -686,7 +695,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
         let (cs, ct, cp) = ui::words_changed(now, next_text)
         let rep = utf16::exact_view(next_text, start=cs, end=cp)
         input.replace_with_spans(cs, ct, rep, caret=next_caret)
-        refs_update_at(f, input)
+        refs_update_at(f, input, stations)
         return
       }
       _ => ()
@@ -694,7 +703,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   }
 
   // Local paste handling:
-  // 1) `[title](chat_link)` -> parsed directly into `@title` + atomic spans.
+  // 1) Links -> parsed directly into `@chat` or `#station` + atomic spans.
   // 2) Bare chat URLs -> look up title via indexed `chatRow` topic and replace with atomic span preserving full href.
   if put - start > 1 && !locked {
     let pasted = utf16::clamped_view(now, start=start, end=put)
@@ -709,7 +718,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
         if parsed.text.contains("://") {
           refs_lookup_bare_links(src, f, key, input, input.text(), start, new_end)
         }
-        refs_update_at(f, input)
+        refs_update_at(f, input, stations)
         return
       }
     }
@@ -717,7 +726,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   }
 
   if anchor == caret {
-    refs_update_at(f, input)
+    refs_update_at(f, input, stations)
   } else {
     f.at.set(Option::None)
   }
@@ -932,13 +941,29 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64)
   }
 }
 
+fn ref_station_address(f : RefField, span : ui::AtomicSpan) -> Option[String] {
+  guard collections::ordered_map_get_mapkey(f.span_links, span.id) is Some(link) else { return None }
+  words::station_of_ref(link, origin=cloud_origin())
+}
+
 ///|
-/// What draft `key`'s field draws in place of each reference's `@` (its first unit) in the words it shows (`s`), as
-/// ui::Field::inlines asks: the marks of who made its chat's agents' models in `accent` (sf::mention_lead_runs,
-/// refs_agents_of: one a maker, the first three then `+N`, the still.fail mark where none is known), held to its title
-/// as a message's mention leads with them; none for a reference where the host drew no mark (its `@` kept, as
-/// ref_mention_sets colours it), nor for an `@` being typed (no reference yet). Read as it is (its spans, what is known
-/// of their agents), so the field lays itself out again as either changes.
+/// The station links in the field, by span ID and UTF-16 offset. A typed # has no span.
+pub fn refs_station_spans(key : String, input : ui::Field) -> Array[(Int, Int, String)] {
+  let spans = input.spans()
+  if spans.is_empty() { return [] }
+  let f = ref_field(key)
+  collections::arr_filter_map(spans, fn(sp) {
+    collections::opt_map(ref_station_address(f, sp), fn(address) { (sp.id, sp.start, address) })
+  })
+}
+
+///|
+/// What draft `key`'s field draws in place of each reference's `@` or `#` (its first unit) in the words it shows (`s`),
+/// as ui::Field::inlines asks: chat links lead with the marks of who made their agents' models (`sf::mention_lead_runs`),
+/// station links lead with their station device icon (`sf::station_lead_runs`), held to the title as message bubbles
+/// draw them; none where the host drew no mark (the `@`/`#` kept as ref_mention_sets colours it), nor for a bare `@`/`#`
+/// being typed. Read as it is (its spans, what is known of their agents/stations), so the field lays itself out again as
+/// either changes.
 pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array[ui::WordsInline] {
   let accent = match accent { Some(a) => a, Option::None => fn() { sf::theme().p.accent } }
   fn(s) {
@@ -955,11 +980,29 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
     let out : Array[ui::WordsInline] = []
     let len = utf16::len(s)
     for sp in spans {
-      guard sp.start >= 0 && sp.end > sp.start && sp.end <= len && utf16::code_unit_at(s, sp.start).to_int() == 64 else { continue }
+      guard sp.start >= 0 && sp.end > sp.start && sp.end <= len else { continue }
+      let prefix = utf16::code_unit_at(s, sp.start).to_int()
+      guard prefix == 64 || prefix == 35 else { continue }
       match collections::ordered_map_get_mapkey(f.span_links, sp.id) {
         Some(link) => {
           let runs : Array[text::Run] = []
-          if sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link)) {
+          let ok = if prefix == 35 {
+            match words::station_of_ref(link, origin=cloud_origin()) {
+              Some(address) => {
+                let (emoji, icon, is_this) = match f.src {
+                  Some(src) => station_mark_for(src, address)
+                  Option::None => ("", "", address != "" && address == this_machine())
+                }
+                sf::station_lead_runs(runs, "", acc, emoji, icon, is_this)
+              }
+              Option::None => false
+            }
+          } else if words::is_member_link(link) {
+            false
+          } else {
+            sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link))
+          }
+          if ok {
             out.push(ui::WordsInline::{ from: sp.start, to: sp.start + 1, runs, hold_after: true })
           }
         }
@@ -977,7 +1020,7 @@ pub fn refs_look(key : String, accent : Int64) -> (String) -> (String, Array[(In
 }
 
 ///|
-/// List-item bullet visual rewrite only (`-` / `*` -> `•`). Mention colors come from `Field::sets` (`ref_mention_sets`).
+/// List-item bullet visual rewrite only (`-` / `*` -> `•`). Keeps UTF-16 offsets.
 pub fn refs_look_by(key : String, _accent : () -> Int64) -> (String) -> (String, Array[(Int, Int, Int64)]) {
   fn(s) {
     let f = ref_field(key)
@@ -986,7 +1029,7 @@ pub fn refs_look_by(key : String, _accent : () -> Int64) -> (String) -> (String,
       Option::None => []
     }
     let md_styles = refs_styles_mapped(f, s, spans)
-    if collections::arr_any(md_styles, fn(x) { (x.2 & 64) != 0 }) {
+    let shown = if collections::arr_any(md_styles, fn(x) { (x.2 & 64) != 0 }) {
       let sb = StringBuilder()
       let mut done = 0
       let len = utf16::len(s)
@@ -999,16 +1042,17 @@ pub fn refs_look_by(key : String, _accent : () -> Int64) -> (String) -> (String,
         }
       }
       sb.write_string(utf16::clamped_view(s, start=done))
-      (sb.to_string(), [])
+      sb.to_string()
     } else {
-      (s, [])
+      s
     }
+    (shown, [])
   }
 }
 
 ///|
-/// The `@query` at draft `key`'s caret (computed locally, zero core RPCs).
-pub fn refs_at(key : String) -> Option[(Int, String)] {
+/// The query (start, words, is station) at draft `key`'s caret (computed locally, zero core RPCs).
+pub fn refs_at(key : String) -> Option[(Int, String, Bool)] {
   let f = ref_field(key)
   guard f.input is Some(input) else { return Option::None }
   let (anchor, caret) = input.selection()
@@ -1016,38 +1060,41 @@ pub fn refs_at(key : String) -> Option[(Int, String)] {
     return Option::None
   }
   match f.at.get() {
-    Some((start, query)) if start != f.closed.get() => Some((start, query))
+    Some((start, query, station)) if start != f.closed.get() => Some((start, query, station))
     _ => Option::None
   }
 }
 
 ///|
-/// What the `@words` of draft `key` find (the core's `chatSearch` with `params`), holding previous results while loading.
-pub fn refs_search(src : Source, key : String, params : collections::OrderedMap[String, codec::Json]) -> Topic {
+/// What the `@words` of draft `key` find (the core's `chatSearch` with `params`) and the chats it found, holding
+/// previous results while loading.
+pub fn refs_search(src : Source, key : String, params : collections::OrderedMap[String, codec::Json]) -> (Topic, Array[FoundChat]) {
   let f = ref_field(key)
   let topic = src.topic("chatSearch", params).get().snapshot()
   match (topic.value, f.found) {
-    (Some(_), _) => {
-      f.found = topic.value
-      topic
+    (Some(v), Some((was, items))) if physical_equal(v, was) => (topic, items)
+    (Some(v), _) => {
+      let items = chat_search_items_of(topic.value)
+      f.found = Some((v, items))
+      (topic, items)
     }
-    (None, Some(_)) if topic.error is Option::None => Topic::{ value: f.found, error: Option::None, version: topic.version }
-    _ => topic
+    (None, Some((was, items))) if topic.error is Option::None => (Topic::{ value: Some(was), error: Option::None, version: topic.version }, items)
+    _ => (topic, [])
   }
 }
 
 ///|
-/// Closes the `@` menu for the current `@` position (Escape), until edited away.
+/// Closes the reference menu for the current position (Escape), until edited away.
 pub fn refs_close(key : String) -> Unit {
   let f = ref_field(key)
   match f.at.get() {
-    Some((start, _)) => f.closed.set(start)
+    Some((start, _, _)) => f.closed.set(start)
     Option::None => ()
   }
 }
 
 ///|
-/// Whether the `@` menu was closed for `@` at `start`.
+/// Whether the reference menu was closed at `start`.
 pub fn refs_closed(key : String, start : Int) -> Bool {
   ref_field(key).closed.get() == start
 }
@@ -1056,23 +1103,37 @@ pub fn refs_closed(key : String, start : Int) -> Bool {
 /// Inserts a picked chat from the `@` menu immediately as an atomic span using local `words::ref_link` (0 `chat.ref` RPCs);
 /// `agents`, its agents (maker, runtime) as the menu's row says them, known from then on (refs_known_agents).
 pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int, _into : String, station : String, id : String, title : String, _failed : (String) -> Unit, agents? : Array[(String, String)]) -> Unit {
+  refs_insert(key, input, start, "@", title, words::ref_link(link_origin(), station, id), agents?=agents)
+}
+
+///|
+/// Inserts the station as a link. Only a separate move action can transfer a chat.
+pub fn refs_pick_station(key : String, input : ui::Field, start : Int, station : Station) -> Unit {
+  refs_insert(key, input, start, "#", station.name, words::station_ref_link(link_origin(), station.address))
+}
+
+///|
+/// Inserts a workspace member mention (`[@Name](mailto:email)`) as an atomic span.
+pub fn refs_pick_member(key : String, input : ui::Field, start : Int, name : String, email : String) -> Unit {
+  refs_insert(key, input, start, "@", name, words::member_ref_link(email))
+}
+
+fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, title : String, link : String, agents? : Array[(String, String)]) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   let caret = input.selection().1
   let now = input.text()
-  if start < 0 || start >= utf16::len(now) || utf16::code_unit_at(now, start).to_int() != 64 || caret < start || caret > utf16::len(now) {
+  if start < 0 || start >= utf16::len(now) || utf16::code_unit_at(now, start) != utf16::code_unit_at(prefix, 0) || caret <= start || caret > utf16::len(now) {
     return
   }
   f.closed.set(start)
   f.at.set(Option::None)
   let shown_title = words::ref_title(sf::language(), title)
-  let link = words::ref_link(link_origin(), station, id)
-  // (its agents as the menu's row said them, known at once: its mention's marks without a wait)
-  match (agents, ref_agents_key_of(link)) {
-    (Some(xs), Some(k)) => ref_agents_keep(k, xs)
-    _ => ()
+  // Use the picked chat's agents immediately, before its row has loaded.
+  if agents is Some(xs) && ref_agents_key_of(link) is Some(k) {
+    ref_agents_keep(k, xs)
   }
-  let display = "@" + shown_title
+  let display = prefix + shown_title
   let insert = display + " "
   let span = refs_alloc_span(f, 0, utf16::len(display), link)
   input.replace_with_spans(start, caret, insert, spans=[span], caret=start + utf16::len(insert))

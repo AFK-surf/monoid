@@ -98,6 +98,10 @@ export type BrowseAnswer = {
   sig: Sig;
 };
 export type Request = {
+  grantedAt?: number;
+  grantedScope?: Scope;
+  grantedExp?: number;
+  grantedTimeout?: Timeout;
   id: string; ws: string; vault: string; item: string; session: string; chat: string; mode: Mode | "browse"; reason: string;
   timeout?: Timeout;
   command?: string; hosts?: string[]; box: string; at: number;

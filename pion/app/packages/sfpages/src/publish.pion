@@ -279,7 +279,7 @@ fn publish_viz_todo() -> Array[(String, String)] {
     let rk = publish_row_key(i, m.seq)
     for a in m.attachments {
       let k = file_k(m.seq, a)
-      if k != "" && !collections::ordered_map_contains_mapkey(publishing.viz_failed, k) && m.placed.contains(a.name) && is_viz(a.name) && !sfbase::is_mbui_viz(a.name) {
+      if k != "" && !collections::ordered_map_contains_mapkey(publishing.viz_failed, k) && m.placed.contains(a.name) && is_viz(a.name) && !sfbase::is_widget_viz(a.name) {
         todo.push((k, rk))
       }
     }
@@ -599,7 +599,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look, sid
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   n.box(fn(page) {
-    page.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail").alpha(.By(fn() { look().words }), loc="src/sfpages/publish.pion@stillfail") |> ignore
+    page.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail").group_alpha(.By(fn() { look().words }), loc="src/sfpages/publish.pion@stillfail") |> ignore
     // (one in the other's place at once: what comes is there whole as it is answered, as a page shows what it opens on)
     page.pick(at_once=true, fn() {
       match publishing.read.get() {
@@ -866,7 +866,7 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     }, top_covered=fn() { publish_head_w(width()) }, comes=fn(_) { false }, goes=fn(_) { false }, place=place)
     |> ignore
     if picked_at is Some((picked_i, rk)) && picked_i > 0 {
-      let gap_now = if column() <= chat_narrow_w { list_gap_narrow } else { list_gap }
+      let gap_now = if signals::untracked(column) <= chat_narrow_w { list_gap_narrow } else { list_gap }
       place.bring(rk, offset=gap_now - publish_paper_in, glide=false)
     }
   }, loc="src/sfpages/publish.pion@stillfail")
@@ -991,7 +991,11 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
   // Keep the whole preview readable until a message is selected.
   let out = motion::eased_on(parent, fn() { !on() && !publishing.selected.is_empty() }, motion::tween(sf::dur_ms, ease=.Out))
   parent.box(fn(band) {
-    band.row(.Is(true), loc="src/sfpages/publish.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
+    band
+    .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+    .fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+    .lines_up(.Is(Some(.Start)), loc="src/sfpages/publish.pion@stillfail")
+    |> ignore
     // (the band across the paper, from edge to edge, half the room between messages over and under it)
     band.ground_drawn(.By(fn() {
       let edge = publish_edge(column())
@@ -999,9 +1003,18 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
       view::GroundShape::{ dx: -edge, dy: -half, dw: edge * 2.0, dh: half * 2.0, corners: Option::None }
     }), loc="src/sfpages/publish.pion@stillfail")
     |> ignore
-    let side = sf::theme().rows.check
+    let (side, corner) = signals::untracked(fn() {
+      let r = sf::theme().rows
+      (r.check, r.check_corner)
+    })
     band.box(fn(col) {
-      col.width(.Is(Some(publish_tick_room())), loc="src/sfpages/publish.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/publish.pion@stillfail").padding(.Is((0.0, centred_in(first_line_h(m), side), 0.0, 0.0)), loc="src/sfpages/publish.pion@stillfail") |> ignore
+      col
+      .width(.By(fn() { Some(publish_tick_room()) }), loc="src/sfpages/publish.pion@stillfail")
+      .height(.By(fn() { Some(first_line_h(col, m)) }), loc="src/sfpages/publish.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/publish.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/publish.pion@stillfail")
+      |> ignore
       let tick = sf::check_node_of(col, on, fn(now) {
         let selected = publishing.selected
         if now {
@@ -1009,7 +1022,7 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
         } else {
           selected.remove(m.seq, loc="src/sfpages/publish.pion@stillfail")
         }
-      }, fn() { sf::t("web-pages.chat.publish.message") }, disabled=fn() { publishing.busy.get() }, side=side, corner=sf::theme().rows.check_corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
+      }, fn() { sf::t("web-pages.chat.publish.message") }, disabled=fn() { publishing.busy.get() }, side=side, corner=corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
       sf::hover_ground_node(band, by=tick)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
@@ -1019,7 +1032,7 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
       .shrink(.Is(1.0), loc="src/sfpages/publish.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail")
       .padding(.By(fn() { (publish_words_in(column(), true), 0.0, 0.0, 0.0) }), loc="src/sfpages/publish.pion@stillfail")
-      .alpha(.By(fn() { publish_faded(out.shown(content)) }), loc="src/sfpages/publish.pion@stillfail")
+      .group_alpha(.By(fn() { publish_faded(out.shown(content)) }), loc="src/sfpages/publish.pion@stillfail")
       // (a message and, under it, how much was hidden in it, 6 under)
       .gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/publish.pion@stillfail")
       |> ignore
@@ -1166,7 +1179,7 @@ fn publish_ticked(parent : view::View, k : String, hung : Bool, draw : (view::Vi
   let out = motion::eased_on(parent, fn() { !on() }, motion::tween(sf::dur_ms, ease=.Out))
   sf::with_corner_remove_node(parent, fn() { sf::t(if on() { "web-pages.chat.publish.leaveOut" } else { "web-pages.chat.publish.putBack" }) }, sf::message_file_corner, fn(i) {
     i.box(fn(card) {
-      card.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail").alpha(.By(fn() { publish_faded(out.shown(card)) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
+      card.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail").group_alpha(.By(fn() { publish_faded(out.shown(card)) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
       draw(card)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
@@ -1186,10 +1199,10 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
   if k == "" {
     return card(parent)
   }
-  let mbui = sfbase::is_mbui_viz(a.name)
+  let widget = sfbase::is_widget_viz(a.name)
   if taking {
     match collections::ordered_map_get_mapkey(publishing.stills, k) {
-      _ if mbui => publish_viz_live(parent, r, k, a, card, true)
+      _ if widget => publish_viz_live(parent, r, k, a, card, true)
       Some((image, w, h)) =>
       parent.box(fn(b) {
         sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/publish.pion@stillfail")
@@ -1211,7 +1224,7 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
     return
   }
   let live = fn() {
-    !publishing.off.contains(k) && !publish_message_left_out(seq) && (mbui || ui::platform() != 4)
+    !publishing.off.contains(k) && !publish_message_left_out(seq) && (widget || ui::platform() != 4)
   }
   parent.pick(live, fn(p, on) { if on { publish_viz_live(p, r, k, a, card, false) } else { card(p) } }, loc="src/sfpages/publish.pion@stillfail")
 }
@@ -1244,13 +1257,13 @@ fn publish_viz_live(parent : view::View, r : sfbase::ChatRef, k : String, a : sf
       (2, Some(Ok((html, state)))) => {
         let place = sfbase::display_prefix("publish") + r.station + ":" + r.session + "/" + k
         let hears : sfbase::VizHears = sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
-        match sfbase::viz_mbui_parse(a.name, html) {
+        match sfbase::viz_widget_parse(a.name, html) {
           Some(widget) =>
           ticked(p, fn(b) {
             sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/publish.pion@stillfail")
-            sfbase::viz_mbui_node(b, place, widget, fn() { state.unwrap_or(codec::Json::Null) }, hears)
+            sfbase::viz_widget_node(b, place, widget, fn() { state.unwrap_or(codec::Json::Null) }, hears)
           })
-          Option::None if sfbase::is_mbui_viz(a.name) || taking => {
+          Option::None if sfbase::is_widget_viz(a.name) || taking => {
             publishing.viz_failed.set(k, true)
             publishing.viz_made.set(publishing.viz_made.untracked() + 1)
             card(p)
@@ -1380,18 +1393,14 @@ fn publish_tick_room() -> Double {
 // moved to 00_init_order.pion: publish_tick_gap
 
 ///|
-/// How far down something `h` high is to be in the middle of a line `line` high.
-fn centred_in(line : Double, h : Double) -> Double {
-  (line - h) / 2.0
-}
-
-///|
 /// How high message `m`'s first line is, from its top: its head's line (its name, its time; S6), or for the viewer's
-/// own that begins with its words, its bubble's first line (the bubble's 8 over a line of the theme's words); one that
-/// begins with what it quotes or a file, the head's line as well.
-fn first_line_h(m : sfbase::Message) -> Double {
+/// own that begins with its words, its bubble's first line (its vertical padding on each side—Apple's `bubble_in_y` or
+/// Comma's `comma_bubble_in_y`—plus a scaled line of the theme's words); one that begins with what it quotes or a file,
+/// the head's line as well.
+fn first_line_h(v : view::View, m : sfbase::Message) -> Double {
   if m.mine && m.text != "" && m.quotes.length() == 0 && beside_quotes(m.quotes, m.attachments).length() == 0 {
-    bubble_in_y * 2.0 + ui::style_words(sf::theme().t.words).line
+    let pad_y = if sf::comma_look() { comma_bubble_in_y } else { bubble_in_y }
+    pad_y * 2.0 + sf::node_sp(v, ui::style_words(sf::theme().t.words).line * sfbase::prose_text_scale() * sfbase::prose_line_scale())
   } else {
     head_line_h
   }

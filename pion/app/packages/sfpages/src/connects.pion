@@ -190,10 +190,13 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
             if some {
               cn_add_node(p, src, core, here, targets, hub_create, fn() { sf::t("web-pages.connects.add") }, true)
             } else {
-              sf::words_node(p, fn() {
-                sf::t(if stations().length() > 0 { "web-pages.connects.noOnline" } else { "web-pages.connects.stationFirst" })
-              }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail")
-              |> ignore
+              p.pick(fn() { stations().is_empty() }, fn(b, empty) {
+                if empty {
+                  station_needed_node(b, core, here)
+                } else {
+                  sf::words_node(b, fn() { sf::t("web-pages.connects.noOnline") }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/connects.pion@stillfail")
             }
           }, loc="src/sfpages/connects.pion@stillfail")
         }, loc="src/sfpages/connects.pion@stillfail")
@@ -617,9 +620,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(rt) {
         sf::style_node(rt, fn() { cn_runtime_slot() }, loc="src/sfpages/connects.pion@stillfail")
         rt.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
+        rt.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
-          w.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+          w.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         }, loc="src/sfpages/connects.pion@stillfail")
         rt.show(at_once=true, fn() { model_text() != "" }, fn(w) {
           w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -1063,7 +1067,7 @@ pub fn mine_filter_shown(key : String) -> Bool {
 ///|
 /// The same JSON: the same reference (the core's deltas keep what they do not touch), else said the same.
 fn json_same(a : codec::Json, b : codec::Json) -> Bool {
-  physical_equal(a, b) || a == b
+  settings::json_same(a, b)
 }
 
 ///|
@@ -1088,7 +1092,7 @@ fn jsons_same(a : Array[codec::Json], b : Array[codec::Json]) -> Bool {
 /// same.
 fn json_opt_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
   match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Some(x), Some(y)) => settings::json_same(x, y)
     (None, None) => true
     _ => false
   }

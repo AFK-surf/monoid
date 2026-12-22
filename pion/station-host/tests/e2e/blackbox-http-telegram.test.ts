@@ -27,6 +27,9 @@ class FakeBot {
   /// While set, the first `deleteWebhook` is answered only once this settles (a station asking Telegram, after it
   /// looked at the config, so that another request can write its connect meanwhile).
   holdDelete: Promise<void> | null = null;
+  /// While set, the first `sendMessage` is answered only once this settles (so the test can observe the 👀 reaction
+  /// before the fast fake agent finishes its turn and clears it).
+  holdSend: Promise<void> | null = null;
   #taken = new Map<string, number>();
   #waiting: { method: string; pred: (c: Call) => boolean; resolve: (c: Call) => void }[] = [];
   #queue: Json[] = [];
@@ -35,6 +38,10 @@ class FakeBot {
   /// The messages sent with a keyboard: Telegram refuses to change the keyboard of one that has none.
   #keyboards = new Set<number>();
   #conflicted: (() => void)[] = [];
+  /// How many messages were sent: the last one's id is 1000 more.
+  get sent(): number {
+    return this.#sent;
+  }
   readonly server = createServer((req, res) => void this.#handle(req, res));
   origin = "";
 
@@ -73,16 +80,21 @@ class FakeBot {
 
   /// An update for the long poll: answered to a poll that waits, else kept for the next.
   push(update: Json): void {
-    this.#queue.push(update);
+    this.pushAll([update]);
+  }
+
+  /// Updates that come together (an album's items): one answer carries them all.
+  pushAll(updates: Json[]): void {
+    this.#queue.push(...updates);
     this.#flush();
   }
 
+  /// As Telegram keeps them: an update stays until a poll asks for an offset past it, however often it was answered.
   #flush(): void {
     for (const p of [...this.#parked]) {
       const ready = this.#queue.filter((u) => u.update_id >= p.offset);
       if (ready.length === 0) continue;
       this.#parked.splice(this.#parked.indexOf(p), 1);
-      this.#queue = this.#queue.filter((u) => !ready.includes(u));
       this.#answer(p.res, { ok: true, result: ready });
     }
   }
@@ -96,11 +108,13 @@ class FakeBot {
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
-    const raw = Buffer.concat(chunks).toString("latin1");
+    const body = Buffer.concat(chunks);
+    const raw = body.toString("latin1");
     const m = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(req.url ?? "");
     if (!m) return this.#answer(res, { ok: false, error_code: 404, description: "Not Found" }, 404);
     let json: Json = null;
-    try { json = JSON.parse(raw); } catch {}
+    // (a JSON body is UTF-8: a button's box and star must read as they were sent)
+    try { json = JSON.parse(body.toString("utf8")); } catch {}
     const call: Call = { method: m[2]!, token: m[1]!, json, raw };
     this.calls.push(call);
     for (const w of [...this.#waiting]) {
@@ -133,11 +147,21 @@ class FakeBot {
           return;
         }
         const offset = Number(json?.offset ?? 0);
+        this.#queue = this.#queue.filter((u) => u.update_id >= offset);
         this.#parked.push({ res, offset });
         res.on("close", () => { this.#parked = this.#parked.filter((p) => p.res !== res); });
         return this.#flush();
       }
-      case "sendMessage":
+      case "sendMessage": {
+        const held = this.holdSend;
+        if (held !== null) {
+          this.holdSend = null;
+          await held;
+        }
+        this.#sent += 1;
+        if (json?.reply_markup !== undefined) this.#keyboards.add(1000 + this.#sent);
+        return this.#answer(res, { ok: true, result: { message_id: 1000 + this.#sent, date: 1, chat: { id: Number(json?.chat_id ?? 0), type: "private" } } });
+      }
       case "sendDocument":
       case "sendPhoto":
         this.#sent += 1;
@@ -240,11 +264,22 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.deepEqual(paired.map((u: Json) => [u.id, u.name]), [["555", "Alice"]]);
     assert.equal((await ask("GET", "/overview")).json.telegramPairings.length, 0, "a code is used once");
 
-    // an inbound message opens a thread of the connect; the agent's reply goes out through the Bot API
+    // an inbound message opens a thread of the connect; the agent's reply goes out through the Bot API.
+    // Hold the fast fake agent's `sendMessage` response until the 👀 reaction lands so the turn cannot finish and clear
+    // the wanted state before `telegram_react_run` runs (their order against "typing" is not asserted).
+    let releaseSend!: () => void;
+    bot.holdSend = new Promise<void>((r) => { releaseSend = r; });
     const reply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-1"));
+    const reacting = bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 1);
     bot.push({ update_id: 101, message: { message_id: 2, date: 2, chat, from: user, text: "hello from telegram" } });
+    const reacted = await reacting;
+    assert.deepEqual(reacted.json.reaction, [{ type: "emoji", emoji: "👀" }]);
+    assert.equal(reacted.json.chat_id, 555);
+    releaseSend();
     const replied = await reply;
     assert.equal(replied.json.chat_id, 555);
+    const unreacted = await bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 0);
+    assert.equal(unreacted.json.chat_id, 555);
     // the agent is told the message as Node tells it: via telegram, from the person's name and @username
     const prompts = readdirSync(out).filter((f) => /^prompt-.*-1\.json$/.test(f)).map((f) => ({ at: statSync(join(out, f)).mtimeMs, text: readFileSync(join(out, f), "utf8").replaceAll('\\"', '"') }));
     const prompt = prompts.filter((p) => p.text.includes("hello from telegram")).sort((x, y) => y.at - x.at)[0]?.text; // (the newest: the directory outlives a run)
@@ -274,6 +309,34 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     bot.push({ update_id: 102, callback_query: { id: "cb1", from: user, data: keyboard[0].callback_data, message: { message_id: 1003, date: 3, chat } } });
     assert.equal((await answered).json.callback_query_id, "cb1");
 
+    // a multi-select card: a box is set in place (never an answer), Submit with none checked asks for a choice, and Submit
+    // then sends the checked options once, the card showing who answered
+    const multiAsk = bot.expect("sendMessage", (c) => said(c).includes("Pick any"));
+    const multiPost = await fetch(`http://127.0.0.1:${station.door}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "chat_post", arguments: { to: `${thread.channel}/${thread.thread_ts}`, text: "Pick any", card: { type: "options", multiple: true, options: [{ label: "Red", recommended: true }, { label: "Blue" }] } } } }),
+    });
+    assert.equal(multiPost.status, 200);
+    const multi = (await multiAsk).json;
+    const multiId = 1000 + bot.sent;
+    assert.deepEqual(multi.reply_markup.inline_keyboard.flat().map((b: Json) => [b.text, b.callback_data]), [["☐ Red ⭐", "sf:r:0:0"], ["☐ Blue", "sf:m:1:0"], ["Submit", "sf:ok"]]);
+    const multiPress = (id: string, data: string, markup: Json) => bot.push({ update_id: 105 + Number(id.slice(1)), callback_query: { id, from: user, data, message: { message_id: multiId, date: 3, chat, text: "Pick any", reply_markup: markup } } });
+    const toldOf = (id: string) => bot.expect("answerCallbackQuery", (c) => c.json.callback_query_id === id);
+    multiPress("m1", "sf:ok", multi.reply_markup);
+    assert.equal((await toldOf("m1")).json.text, "Choose an option first");
+    const checked = bot.expect("editMessageReplyMarkup", (c) => c.json.message_id === multiId);
+    multiPress("m2", "sf:r:0:0", multi.reply_markup);
+    assert.deepEqual((await checked).json.reply_markup.inline_keyboard[0], [{ text: "☑ Red ⭐", callback_data: "sf:r:0:1" }]);
+    assert.equal((await toldOf("m2")).json.text, undefined, "a box set is told nothing");
+    const sentCard = bot.expect("editMessageText", (c) => c.json.message_id === multiId);
+    const m3Reply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-2"));
+    multiPress("m3", "sf:ok", multi.reply_markup);
+    assert.equal((await toldOf("m3")).json.text, "Sent");
+    assert.ok((await sentCard).json.text.startsWith("Pick any\n\n"), "the answered card keeps its words");
+    assert.ok((await sentCard).json.text.includes("Red"), "and shows the answer");
+    await m3Reply;
+
     // a question with no buttons (a text card) that a message then ends: its words are changed to say why, though
     // Telegram has no keyboard of it to take off
     const key = bot.expect("sendMessage", (c) => said(c).includes("Which key"));
@@ -286,13 +349,33 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     const keyId = (await key).json;
     assert.equal(keyId.reply_markup, undefined, "a text card has no keyboard");
     const ended = bot.expect("editMessageText");
-    bot.push({ update_id: 104, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
+    const keyReply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-3"));
+    bot.push({ update_id: 109, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
     assert.ok((await ended).json.text.length > 0, "the card's words were changed to say it ended");
+    await keyReply;
+
+    // an album comes as an update for each item: the station keeps none of them, asks again from the first until the
+    // album is whole, and gives the agent one message with all its files
+    const photo = (n: number, extra: Json = {}) => ({ update_id: 110 + n, message: { message_id: 20 + n, date: 6, chat, from: user, media_group_id: "mg1", photo: [{ file_id: `ph${n}`, file_unique_id: `up${n}`, width: 8, height: 8, file_size: 4 }], ...extra } });
+    const asksFrom = (offset: number) => bot.expect("getUpdates", (c) => Number(c.json?.offset ?? 0) === offset);
+    await asksFrom(110);
+    const filesBefore = new Set(readdirSync(out));
+    const held = asksFrom(110);
+    const settled = asksFrom(113);
+    const albumReply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-4"));
+    bot.pushAll([photo(0, { caption: "three views of the album" }), photo(1), photo(2)]);
+    await held;
+    await settled;
+    assert.equal((await albumReply).json.chat_id, 555, "the agent answered the album");
+    // (the directory outlives a run: only the files made since the album was sent count)
+    const albumPrompts = readdirSync(out).filter((f) => f.startsWith("prompt-") && !filesBefore.has(f)).map((f) => readFileSync(join(out, f), "utf8").replaceAll('\\"', '"')).filter((t) => t.includes("three views of the album"));
+    assert.equal(albumPrompts.length, 1, "one message for the album");
+    for (const n of [0, 1, 2]) assert.ok(albumPrompts[0]!.includes(`photo-${20 + n}.jpg`), `photo ${n} in the album's message`);
 
     // a second reader of the bot (409) stops the worker; a reconnect starts it again
     const stopped = bot.conflicted();
     bot.conflict = true;
-    bot.push({ update_id: 105, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
+    bot.push({ update_id: 114, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
     await stopped;
     const polls = () => bot.calls.filter((c) => c.method === "getUpdates").length;
     const before = polls();
@@ -305,7 +388,7 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     await station.stop();
     const state = JSON.parse(readFileSync(join(a.data, "telegram-state.json"), "utf8"));
     const offset = Object.values(state.bots as Record<string, Json>)[0]!.offset as number;
-    assert.ok(offset >= 105, `an offset kept: ${offset}`);
+    assert.ok(offset >= 114, `an offset kept: ${offset}`);
     const resumedPoll = bot.next("getUpdates");
     station = await launch(a.data, a.app, env);
     const resumedAt = await resumedPoll;

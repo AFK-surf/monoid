@@ -34,12 +34,13 @@ pub fn StationEvents::overview_read_answered(self : StationEvents) -> Int {
 }
 
 /// A handover or a fast reopen can retire an outstanding read without taking the link down.
-/// Replace only a lost confirmation. A read that still stands also owns any queued follow-up.
+/// Replace a lost confirmation or an overview read that was active when the handover occurred.
 fn StationEvents::resume_overview_confirmation(self : StationEvents) -> Unit {
+  let pending = self.handoff.overview_pending
   let needs = self.needs_overview_confirmation
-  if !needs(self.station, self.overview_reads_begun + 1) { return }
+  if !pending && !needs(self.station, self.overview_reads_begun + 1) { return }
   match self.overview_fetch {
-    Some(read) if read.stands(self) => ()
+    Some(read) if read.stands(self) => self.handoff.overview_pending = false
     _ => self.read_overview_again()
   }
 }
@@ -62,6 +63,7 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
     _ => ()
   }
   self.overview_unread = false
+  self.handoff.overview_pending = false
   // (one that no longer stands, let go of: what it waited on goes with it)
   match self.overview_fetch {
     Some(was) => overview_fiber_stop(was)
@@ -147,4 +149,5 @@ pub fn StationEvents::clear_overview_fetch(self : StationEvents) -> Unit {
     None => ()
   }
   self.overview_fetch = None
+  self.handoff.overview_pending = false
 }

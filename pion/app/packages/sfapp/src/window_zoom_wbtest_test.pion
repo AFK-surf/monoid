@@ -240,10 +240,10 @@ test "window zoom: window corners stay consistent at every size" {
 /// the tests that press ⌘= four times, and at rest there since the window resized moves no message row (#5768; before
 /// it the rows' ease hid it): the bar's last button (chat_bar_wide_node's, 32 across) stands 6 in from the window's
 /// top right corner, 10.67 round at that zoom, and follows it at 4.67. The corner chain takes that as fitting the
-/// theme's least, 6, in the window's points (mbui's paint/corner.mbt corner_fit_ok: 4.67 × 1.5 = 7), the rule in the
-/// content's points (mbui's ui/corners.mbt corner_fits_in, its container not the window: 4.67), so the two disagree
+/// theme's least, 6, in the window's points (Invar's paint/corner.pion corner_fit_ok: 4.67 × 1.5 = 7), the rule in the
+/// content's points (Invar's ui/corners.pion corner_fits_in, its container not the window: 4.67), so the two disagree
 /// wherever a corner followed from the window is under 6 in the content's points and not in the window's. Kept till
-/// they say one measure of it (mbui's to mend, not the bar's).
+/// they say one measure of it (Invar's to mend, not the bar's).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order_test.pion: zoom_bar_corners_known
 
@@ -298,7 +298,7 @@ test "sharing controls keep clear of each different bottom corner" {
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=1, window_corners=FixedArray::from_array([0.0, 0.0, 8.0, 59.0]), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], corners_held=false, loc="src/sfapp/window_zoom_wbtest.mbt:291:11-300:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=1, window_corners=FixedArray::from_array([0.0, 0.0, 8.0, 59.0]), env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], corners_held=false, loc="src/sfapp/window_zoom_wbtest.mbt:291:11-300:4@stillfail")
   t.run_for(squeeze_opening)
   match t.query(.Button, label="取消") {
     Some(cancel) => {

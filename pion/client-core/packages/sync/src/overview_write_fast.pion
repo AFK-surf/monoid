@@ -1,8 +1,10 @@
 // What a station's overview write (`StationEvents::write_overview`) leaves out where it would change nothing kept:
 // an `overview` told whole as it is kept (no statement, its text not made again), one that moves only its readings
-// (held over it as an `overview-patch` of them is, `overview_readings.pion`), its text made again only of the
+// (held over it as an `overview-patch` of them is, `overview_readings.pion`), a patch of its slots and hot fields
+// beside its readings (the companions written, the readings still held, the `station` row asked nothing where it is
+// proved as written here: `profiles_patch_held`), its text made again only of the
 // top-level fields that moved (as the station's `station/src/api/events.ts` `serializeRawOverview` keeps them), and
-// what it read of this station's `profile_row` key, `station_fit` readable and `sync_tag` gone, each held while the
+// what it read of this station's `station_fit` readable, held while the
 // generations that would move with any write of it stand (fail closed: a write this core does not follow, a write of
 // the TypeScript core, a rollback or a deferred commit lost moves one). What is written, read and told is what the
 // write whole says: `client/core-ts/src/station/sync.ts` writes it each time, the database left the same.
@@ -12,6 +14,7 @@ import "present"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
 /// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
@@ -27,21 +30,38 @@ pub struct OverviewJsonKept {
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
 /// object's keys in their order. `protocol::json_equal` reads numbers as doubles alone.
 fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  json_exact_eq(a, b, text_only=true)
+}
+
+/// Profiles feed both number readers and text writers. Keep the original number bits and token, including negative zero.
+fn json_exact_eq(a : base_codec::Json, b : base_codec::Json, text_only : Bool = false) -> Bool {
   if physical_equal(a, b) {
     return true
   }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (base_codec::Json::Num(_, rx), base_codec::Json::Num(_, ry)) =>
-    if rx.length() > 0 && ry.length() > 0 { rx == ry } else { base_codec::json_stringify(a) == base_codec::json_stringify(b) }
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
+    if !text_only {
+      x.to_bits() == y.to_bits() && rx == ry
+    } else if rx == ry && x == y {
+      true
+    } else if rx.length() > 0 && ry.length() > 0 {
+      rx == ry
+    } else if rx.length() == 0 && ry.length() == 0 {
+      // (written of its value alone, `json_num_repr`: each finite value its own text, `0` both zeros, `null` every
+      // value JSON has no word for; told apart so with no text made)
+      x == y || (json_num_unwritten(x) && json_num_unwritten(y))
+    } else {
+      base_codec::json_num_repr(x, rx) == base_codec::json_num_repr(y, ry)
+    }
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() {
         return false
       }
       for i in 0..<xs.length() {
-        if !json_text_same(xs[i], ys[i]) { return false }
+        if !json_exact_eq(xs[i], ys[i], text_only~) { return false }
       }
       true
     }
@@ -50,12 +70,17 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
         return false
       }
       for i in 0..<xf.length() {
-        if xf[i].0 != yf[i].0 || !json_text_same(xf[i].1, yf[i].1) { return false }
+        if xf[i].0 != yf[i].0 || !json_exact_eq(xf[i].1, yf[i].1, text_only~) { return false }
       }
       true
     }
     _ => false
   }
+}
+
+/// Whether JSON has no word for `n` (NaN or an infinity), written `null` (`base_codec::json_num_repr`).
+fn json_num_unwritten(n : Double) -> Bool {
+  n != n || n - n != 0.0
 }
 
 fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[store::OverviewFieldText] {
@@ -137,7 +162,17 @@ fn serialize_overview_fields(
   fs : Array[(String, base_codec::Json)],
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
+  raw : Option[String] = None,
+  split : Int = -1,
+  join : Bool = true,
 ) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
+  match (prev, raw) {
+    (None, Some(t)) => match ots_slice_canonical(t, fs, split~) {
+      Some(result) => return result
+      None => ()
+    }
+    _ => ()
+  }
   let out : Array[store::OverviewFieldText] = []
   let index : Map[String, Int] = Map::new()
   let mut profiles : Option[Array[store::OverviewProfileText]] = None
@@ -184,22 +219,31 @@ fn serialize_overview_fields(
         store::OverviewFieldText::{ key: k, key_text, value: v, text }
       }
     }
-    size += field.key_text.length() + field.text.length() + 2
+    size += if k == "profiles" && split >= 0 { 24 } else { field.key_text.length() + field.text.length() + 2 }
     index.set(k, out.length())
     out.push(field)
   }
+  (if join { join_overview_fields(out, size, split~) } else { "" }, out, index, profiles)
+}
+
+fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int, split : Int = -1) -> String {
   let sb = StringBuilder::with_capacity(size)
   sb.write_byte(123 as Byte) // '{'
   for i in 0..<out.length() {
     if i > 0 {
       sb.write_byte(44 as Byte) // ','
     }
+    if split >= 0 && out[i].key == "profiles" {
+      sb.write_string("\"profiles\":")
+      sb.write_string(split.to_string())
+      continue
+    }
     sb.write_string(out[i].key_text)
     sb.write_byte(58 as Byte) // ':'
     sb.write_string(out[i].text)
   }
   sb.write_byte(125 as Byte) // '}'
-  (sb.to_string(), out, index, profiles)
+  sb.to_string()
 }
 
 /// What `next` says unlike `prev` (each key written otherwise, `None` for one taken off), whether its keys stand in
@@ -248,61 +292,43 @@ fn overview_text_diff(
   (diff, order_same, false, interned)
 }
 
-fn profile_id_is(p : base_codec::Json, id : String) -> Bool {
-  match base_codec::json_get(p, "id") {
-    Some(base_codec::Json::Str(x)) => x == id
-    _ => false
+/// Take an unchanged item at its old position first. Only a mismatch needs the other positions of its id.
+fn reuse_unchanged_profiles(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  if physical_equal(prev, next) { return prev }
+  match (prev, next) {
+    (base_codec::Json::Arr(old), base_codec::Json::Arr(ps)) => {
+      let index : Array[Map[String, Array[Int]]] = []
+      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      let mut same = old.length() == ps.length()
+      for i in 0..<ps.length() {
+        let p = ps[i]
+        if i < old.length() && json_exact_eq(old[i], p) {
+          out.push(old[i])
+          continue
+        }
+        same = false
+        let mut taken = p
+        for j in views::profile_positions(old, p, index) {
+          if j != i && json_exact_eq(old[j], p) {
+            taken = old[j]
+            break
+          }
+        }
+        out.push(taken)
+      }
+      if same { prev } else { base_codec::json_arr(out) }
+    }
+    _ => next
   }
 }
 
-/// Whether `v` is written as `w` is (`json_text_same`), and `v` as taken: `w` itself where it is; else `v`, a
-/// `profiles` list of each profile written as one of `w`'s taken as that one (at its place, else the first of its
-/// `id`), the rest as told.
 fn intern_overview_field(k : String, w : base_codec::Json, v : base_codec::Json) -> (Bool, base_codec::Json) {
-  if physical_equal(w, v) {
-    return (true, w)
+  if physical_equal(w, v) { return (true, w) }
+  if k == "profiles" && w is base_codec::Json::Arr(_) && v is base_codec::Json::Arr(_) {
+    let taken = reuse_unchanged_profiles(w, v)
+    return (physical_equal(w, taken), taken)
   }
-  match (w, v) {
-    (base_codec::Json::Arr(olds), base_codec::Json::Arr(ps)) if k == "profiles" => {
-      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
-      let mut moved = olds.length() != ps.length()
-      let by_id : Array[Map[String, base_codec::Json]] = []
-      for i in 0..<ps.length() {
-        let p = ps[i]
-        if i < olds.length() && json_text_same(olds[i], p) {
-          out.push(olds[i])
-          continue
-        }
-        moved = true
-        let mut found : Option[base_codec::Json] = None
-        match base_codec::json_get(p, "id") {
-          // (the one at its place of its id, read already: no other taken)
-          Some(base_codec::Json::Str(id)) if i < olds.length() && profile_id_is(olds[i], id) => ()
-          Some(base_codec::Json::Str(id)) if olds.length() > 0 => {
-            if by_id.length() == 0 {
-              let m : Map[String, base_codec::Json] = Map::new()
-              for o in olds {
-                match base_codec::json_get(o, "id") {
-                  Some(base_codec::Json::Str(oid)) => if !m.contains(oid) { m.set(oid, o) }
-                  _ => ()
-                }
-              }
-              by_id.push(m)
-            }
-            match by_id[0].get(id) {
-              // (the one at its place, read already, not read again)
-              Some(o) => if !(i < olds.length() && physical_equal(o, olds[i])) && json_text_same(o, p) { found = Some(o) }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-        out.push(found.unwrap_or(p))
-      }
-      if moved { (false, base_codec::Json::Arr(out)) } else { (true, w) }
-    }
-    _ => if json_text_same(w, v) { (true, w) } else { (false, v) }
-  }
+  if json_text_same(w, v) { (true, w) } else { (false, v) }
 }
 
 fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
@@ -313,6 +339,76 @@ fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, 
     if a[i].0 != b[i].0 || !json_text_same(a[i].1, b[i].1) { return false }
   }
   true
+}
+
+/// A readings-only patch can use the primary with overrides. Never publish its count marker to whole-row readers.
+fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst, defer_profiles : Bool = false) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+  let db = b.db
+  let gen = store::station_overview_row_gen_sync(db, self.station)
+  let cache = !db.is_read_only() && !db.is_closed()
+  match self.rd.kept {
+    Some((id, at, fs)) if cache && id == db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
+    _ => ()
+  }
+  let base = match self.rd.kept_base {
+    Some((id, at, value)) if cache && id == db.id && at == gen => value
+    _ => {
+      self.rd.let_go_kept()
+      self.rd.kept_json = None
+      self.rd.profiles_split_proven = false
+      self.rd.pc_reloaded = true
+      match store::get_station_overview_base(db, self.station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+        sql::SqlResult::Ok(Some(value)) => value
+      }
+    }
+  }
+  if base.fields.is_none() { return sql::SqlResult::Ok(None) }
+  if defer_profiles {
+    if cache { self.rd.kept_base = Some((db.id, gen, base)) }
+    return sql::SqlResult::Ok(base.fields)
+  }
+  self.promote_overview_base(db, gen, base, cache)
+}
+
+fn StationEvents::promote_overview_base(self : StationEvents, db : sql::Sql, gen : Int64, base : store::StationOverviewBaseLoaded, cache : Bool) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+  self.rd.kept_base = None
+  match store::load_station_overview_profiles(db, self.station, base) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(loaded) => {
+      if cache && loaded.fields is Some(fs) {
+        self.rd.kept = Some((db.id, gen, fs))
+        self.seed_cold_overview_split(db, gen, base, loaded, fs)
+      }
+      sql::SqlResult::Ok(loaded.fields)
+    }
+  }
+}
+
+/// Seed `profiles_split_proven` and `kept_json` from a cold split-overview load only when the store proved the
+/// companion rows and the stored bytes match canonical serialization byte for byte.
+fn StationEvents::seed_cold_overview_split(
+  self : StationEvents,
+  db : sql::Sql,
+  gen : Int64,
+  base : store::StationOverviewBaseLoaded,
+  loaded : store::StationOverviewProfiles,
+  fs : Array[(String, base_codec::Json)],
+) -> Unit {
+  if !store::row_cache_trusted(db) || !loaded.split_proven { return }
+  let ps_str = match loaded.profiles_json {
+    Some(s) => s
+    None => return
+  }
+  let overlay = if base.rows.length() == 0 { None } else { Some((base.original.unwrap_or([]), base.edits.unwrap_or([]))) }
+  match ots_seed_split_kept(base.row.json, ps_str, fs, overlay~, slots=Some(loaded.items)) {
+    Some((fields, index, profile_texts)) => {
+      self.rd.profiles_split_proven = true
+      self.rd.kept_json = Some(OverviewJsonKept::{ db_id: db.id, gen, fields, index, profiles: Some(profile_texts) })
+    }
+    None => ()
+  }
 }
 
 /// The overview's text kept here, where this station's `overview` row is as it was written then.
@@ -333,24 +429,36 @@ fn StationEvents::overview_json_kept(self : StationEvents, db : sql::Sql) -> Opt
 ///   where no tag is kept: `overview_tag_let_go`).
 /// - Told (`overview`, no tag) unlike it in its readings alone (`overview_readings_of`): those held over it in their
 ///   place, as an `overview-patch` of them is, said by `overview_readings_changed`, its tag let go of.
+/// - Told (`overview`, no tag) unlike it in its profiles in their places (as many as kept) and else its readings alone,
+///   its station row proved as written here: written as such a patch is (`profiles_patch_held`), the profiles' slots
+///   alone, the readings held.
 fn StationEvents::overview_whole_shortcut(
   self : StationEvents,
   b : sql::Burst,
   value : base_codec::Json,
   overview_tag : Option[(String, String)],
   raw : Option[String],
+  events : Array[CoreEvent],
 ) -> (Option[sql::SqlResult[Int]], Option[Map[String, Option[base_codec::Json]]], Bool, base_codec::Json) {
   let next_fs = match value {
     base_codec::Json::Obj(fs) => fs
     _ => return (None, None, false, value)
   }
+  if !store::row_cache_trusted(b.db) {
+    return (None, None, false, value)
+  }
   let prev_fs = match self.rd.kept {
-    Some((id, at, fs)) if id == b.db.id && store::row_cache_trusted(b.db) && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
-    _ => return (None, None, false, value)
+    Some((id, at, fs)) if id == b.db.id && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
+    _ =>
+    match self.overview_kept_fields(b) {
+      sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, false, value)
+      sql::SqlResult::Ok(Some(fs)) => fs
+      sql::SqlResult::Ok(None) => return (None, None, false, value)
+    }
   }
   // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)
   match (raw, self.overview_json_kept(b.db)) {
-    (Some(t), Some(kj)) => ots_share_told(t, prev_fs, next_fs, kj)
+    (Some(t), Some(kj)) if !ots_shared(prev_fs, next_fs) => ots_share_told(t, prev_fs, next_fs, kj)
     _ => ()
   }
   let (diff, order_same, twice, interned) = overview_text_diff(prev_fs, next_fs)
@@ -380,7 +488,7 @@ fn StationEvents::overview_whole_shortcut(
     if written_same {
       self.readings_let_go()
       let tagged = match overview_tag {
-        Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag)
+        Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag, keep_soon=self.mirror.commit_timer.is_some())
         None => self.overview_tag_let_go(b)
       }
       return match tagged {
@@ -390,7 +498,19 @@ fn StationEvents::overview_whole_shortcut(
     }
     return (None, Some(diff), true, taken)
   }
+  let companion = diff.contains("profiles") || (store::has_overview_fields(b.db) && edits_touch_any(diff, store::OVERVIEW_OVERLAY_FIELDS))
   if overview_tag.is_some() {
+    if companion {
+      self.page_baselines_of(prev_fs, held)
+      match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
+        Some(r) => return (Some(r), None, true, value)
+        None => ()
+      }
+    }
+    return (None, Some(diff), true, taken)
+  }
+  // (the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
+  if self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects")) {
     return (None, Some(diff), true, taken)
   }
   match overview_readings_of(prev_fs, diff) {
@@ -401,11 +521,21 @@ fn StationEvents::overview_whole_shortcut(
       }
       if !readings_text_same(held, moved) {
         self.rd.held.put(b.db.id, self.station, moved)
-        self.rd.told = true
+        self.rd.told = 2
       }
       (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
-    None => (None, Some(diff), true, taken)
+    None => {
+      // (only companions moved beside its readings: written as a patch of them is)
+      if companion {
+        self.page_baselines_of(prev_fs, held)
+        match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true) {
+          Some(r) => return (Some(r), None, true, value)
+          None => ()
+        }
+      }
+      (None, Some(diff), true, taken)
+    }
   }
 }
 
@@ -435,74 +565,33 @@ fn StationEvents::whole_edits(
   }
 }
 
+/// Whether an overview write's delta may let go of only what it moved of the lenders' projections (`drop_borrow_delta`):
+/// asked before the write, only where the pages' baselines are the row as it stands (`baselines_held`), its profiles'
+/// part is proved made of it (`was_proven`) and `station_fit` is proved unwritten since this stream last wrote it.
+/// Else all go.
+fn StationEvents::borrow_delta_trusted(self : StationEvents, db : sql::Sql, baselines_held : Bool, was_proven : Bool, fit_kept : Option[Bool]) -> Bool {
+  if !baselines_held || !was_proven { return false }
+  if !db.verified_tables.contains("station_fit") { return true }
+  fit_kept.is_some()
+}
+
 /// The pages' baselines as just made (`made`: each of the row as it now stands), else not known.
 fn baselines_after(db : sql::Sql, station : String, made : Bool) -> Option[(Int, Int64)] {
   if made && store::row_cache_trusted(db) { Some((db.id, store::station_overview_row_gen_sync(db, station))) } else { None }
 }
 
-/// This station's overview tag let go of (a write of it told, not read): no statement where it is known gone since
-/// this let it go, nothing having written `sync_tag` since.
+/// This station's overview tag let go of (a write of it told, not read): delegated to the DB-level `sync_tag` cache
+/// so writes on other stations never force a redundant delete.
 fn StationEvents::overview_tag_let_go(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Unit] {
-  if !b.db.verified_tables.contains("sync_tag") {
-    return sql::SqlResult::Ok(())
-  }
-  match self.overview_tag_gone {
-    Some((id, at)) if id == b.db.id && store::row_cache_trusted(b.db) && at == b.db.table_generation("sync_tag") => return sql::SqlResult::Ok(())
-    _ => ()
-  }
-  match write_sync_tag_in_burst(b, self.station, "overview", None) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      self.overview_tag_gone = Some((b.db.id, b.db.table_generation("sync_tag")))
-      sql::SqlResult::Ok(())
-    }
-  }
+  write_sync_tag_in_burst(b, self.station, "overview", None, keep_soon=self.mirror.commit_timer.is_some())
 }
 
-/// This station's `profile_row` key (`""`: none), as read before its overview is written: held while its `overview`
-/// row, its `station_part_profiles` row and the `profile_row` table stand as they were read (a change of what is
-/// profiled drops its row by trigger, moving the projection's generation; a station write whose triggers project it
-/// moves its overview row's).
-fn StationEvents::profile_key_before(self : StationEvents, b : sql::Burst, spp_gen : Int64) -> String {
-  let trusted = store::row_cache_trusted(b.db)
-  let ov_gen = store::station_overview_row_gen_sync(b.db, self.station)
-  let pr_gen = b.db.table_generation("profile_row")
-  match self.last_profile_key {
-    Some((id, at, pg, sg, key)) if trusted && id == b.db.id && at == ov_gen && pg == pr_gen && sg == spp_gen => return key
-    _ => ()
-  }
-  self.last_profile_key = None
-  // (its rows read where they stand: one is its key, none or more than one none)
-  let keys : Array[String] = []
-  match b.query_each("SELECT key FROM profile_row WHERE address=?", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
-    keys.push(r.col_text(0))
-    keys.length() < 2
-  }) {
-    sql::SqlResult::Ok(_) => {
-      let key = if keys.length() == 1 { keys[0] } else { "" }
-      if trusted { self.last_profile_key = Some((b.db.id, ov_gen, pr_gen, spp_gen, key)) }
-      key
-    }
-    sql::SqlResult::Err(_) => ""
-  }
-}
-
-/// After its overview is written (`n > 0`): the key read before stands where the write projected no profile row
-/// (written directly, `station_part_profiles` as it was) and none was written again; else read again next time.
-fn StationEvents::profile_key_after(self : StationEvents, b : sql::Burst, key : String, direct : Bool, spp_gen_before : Int64, rewrote : Bool) -> Unit {
-  self.last_profile_key = if !rewrote && direct && store::row_cache_trusted(b.db) && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before {
-    Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), b.db.table_generation("profile_row"), spp_gen_before, key))
-  } else {
-    None
-  }
-}
-
-/// This station's `station_fit` readable as kept in the database: as last written here while its overview row and
-/// its `station_fit` row stand as they were then, else read.
-fn StationEvents::overview_fit_db_prior(self : StationEvents, db : sql::Sql) -> Option[Bool] {
+/// Our last write removed every other shape, either in the station trigger or in the companion update.
+/// A read of this shape alone cannot establish that.
+fn StationEvents::fit_row_kept(self : StationEvents, db : sql::Sql) -> Option[Bool] {
   match self.last_fit_readable {
     Some((id, at, fg, v)) if id == db.id && store::row_cache_trusted(db) && at == store::station_overview_row_gen_sync(db, self.station) && fg == store::station_fit_row_gen_sync(db, self.station) => Some(v)
-    _ => read_overview_fit_db(db, self.station)
+    _ => None
   }
 }
 
@@ -675,4 +764,100 @@ fn borrow_memo_in_place(ps : Array[base_codec::Json], memo : BorrowMemo) -> Opti
     keys[m.0] = m.1
   }
   Some(BorrowMemo::{ raws, projected, inputs: ps.copy(), keys, order: memo.order, place: memo.place })
+}
+
+/// A nonnegative count identifies the sole array at the top level. A legacy writer replaces the whole
+/// overview with an array or no profiles. A malformed integer equal to the marker is
+/// indistinguishable to an external writer comparing only the JSON before updating.
+fn overview_split_count(db : sql::Sql, value : base_codec::Json) -> Int {
+  if !db.verified_tables.contains("station_part_made") || !db.verified_tables.contains("station_profile") { return -1 }
+  let fs = match value { base_codec::Json::Obj(fields) => fields; _ => return -1 }
+  let mut count = -1
+  for pair in fs {
+    if pair.0 == "profiles" {
+      if count >= 0 { return -1 }
+      count = match pair.1 { base_codec::Json::Arr(ps) => ps.length(); _ => return -1 }
+    }
+  }
+  count
+}
+
+/// Whether this station's `station` row is proved to hold, as the split writer's, the text an overview of `split`
+/// profiles whose other fields are as kept would write (`write_overview`'s `hold_readings`): written here as split
+/// (`profiles_split_proven`, let go of by a rollback), its text kept at the row's generation (any other writer, a
+/// rollback or a deferred commit lost moves it) naming as many profiles. Then no `station` statement is asked of it.
+fn StationEvents::station_row_holds(self : StationEvents, db : sql::Sql, split : Int) -> Bool {
+  if split < 0 || !self.rd.profiles_split_proven { return false }
+  match self.overview_json_kept(db) {
+    Some(kj) =>
+    match kj.index.get("profiles") {
+      Some(i) if i < kj.fields.length() => kj.fields[i].value is base_codec::Json::Arr(ps) && ps.length() == split
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Persist same-length profile edits and hot fields beside a proven split row. Hold other readings
+/// in memory, replacing all previous readings on a whole snapshot. A tag must describe durable data.
+fn StationEvents::profiles_patch_held(
+  self : StationEvents,
+  b : sql::Burst,
+  kept : Array[(String, base_codec::Json)],
+  readings : Array[(String, base_codec::Json)],
+  edits : Map[String, Option[base_codec::Json]],
+  events : Array[CoreEvent],
+  whole : Bool = false,
+  overview_tag : Option[(String, String)] = None,
+) -> Option[sql::SqlResult[Int]] {
+  if edits.contains("profiles") {
+    match (edits.get("profiles"), base_codec::json_obj_get(kept, "profiles")) {
+      (Some(Some(base_codec::Json::Arr(ps))), Some(base_codec::Json::Arr(was))) if was.length() == ps.length() => ()
+      _ => return None
+    }
+  }
+  let fields = store::has_overview_fields(b.db)
+  let only : Map[String, Option[base_codec::Json]] = Map::new()
+  let rest : Map[String, Option[base_codec::Json]] = Map::new()
+  for k in edits.keys() {
+    match edits.get(k) {
+      Some(Some(jv)) if overview_tag.is_none() &&
+      ((k == "connects" && connects_sessions_only(base_codec::json_obj_get(kept, k), jv)) ||
+        (k == "disk" && disk_tier_same(base_codec::json_obj_get(kept, k), jv)) ||
+        (k == "updates" && updates_progress_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
+      Some(v) => if k == "profiles" || (fields && store::is_overview_overlay_field(k)) { only.set(k, v) } else { rest.set(k, v) }
+      None => ()
+    }
+  }
+  if only.length() == 0 { return None }
+  let moved = match overview_readings_of(kept, rest) {
+    Some(m) => m
+    None => return None
+  }
+  if overview_tag.is_some() && (!whole || moved.length() > 0) {
+    return None
+  }
+  let disk = overview_with_edits(kept, only)
+  let value = base_codec::Json::Obj(disk)
+  if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
+  // (an overview told whole says every reading: one it no longer moves over the row kept is as kept, never as held)
+  let next : Array[(String, base_codec::Json)] = []
+  if !whole {
+    for r in readings {
+      if !edits.contains(r.0) { next.push(r) }
+    }
+  }
+  for m in moved { next.push(m) }
+  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), overview_tag=overview_tag, hold_readings=true)
+  match wrote {
+    sql::SqlResult::Ok(_) => {
+      self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), disk))
+      if !readings_text_same(readings, next) {
+        self.rd.held.put(self.db.id, self.station, next)
+        self.rd.told = 2
+      }
+    }
+    sql::SqlResult::Err(_) => self.rd.let_go_kept()
+  }
+  Some(wrote)
 }

@@ -250,6 +250,7 @@ fn group_totals_add_row(
 struct DayRow {
   label : String
   row : base_codec::Json
+  created_at : Int64
   last_active : Int64
 }
 
@@ -507,6 +508,31 @@ fn chat_asks(db : sql::Sql, wr : store::ChatWindowRow) -> (Bool, Option[String])
   }
 }
 
+// Keep input positions even when an overlay no longer has a stored row.
+fn batch_chat_asks(db : sql::Sql, rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)]) -> Array[(Bool, Option[String])] {
+  let out : Array[(Bool, Option[String])] = []
+  let stmt = "SELECT j.key, c.asks, c.tone FROM json_each(?1) AS j CROSS JOIN chat AS c " +
+  "WHERE c.station = j.value->>0 AND c.archived = j.value->>1 AND c.id = j.value->>2"
+  while out.length() < rows.length() {
+    let start = out.length()
+    let keys : Array[base_codec::Json] = []
+    while keys.length() < store::MANUAL_BATCH && out.length() < rows.length() {
+      let wr = rows[out.length()].0
+      keys.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
+      out.push((false, None))
+    }
+    let args = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))]
+    match db.query_each(stmt, args, fn(r : sql::SqlRow) -> Bool {
+      out[start + r.col_int(0)] = (r.col_int(1) == 1, r.col_opt_text(2))
+      true
+    }) {
+      sql::SqlResult::Err(_) => { for i in start..<out.length() { out[i] = (false, None) } }
+      _ => ()
+    }
+  }
+  out
+}
+
 /// The keys of a station's rows that show otherwise here than their records say (`local.ts` `overlaid`): each change
 /// from here (a rename, a pin, an archiving, a classification) by its thread, else its session, as
 /// `station\x01thread` / `station\x01session`.
@@ -544,12 +570,14 @@ pub let GROUP_PREVIEW_ROWS : Int = 0
 /// (`ListReads::shape_for`): the chat open moving keeps them, its row read apart from the window
 /// (`ListReads::open_cand`) and a body made whole asked again only where it shows otherwise (`ListReads::open_holds`).
 pub struct GroupPaging {
+  mut reads : Option[ListReads]
   pub collapsed_all : Bool
   pub except : Array[String]
   pub rows : Map[String, Int]
   pub open_station : String
   pub open_thread : Option[Int]
   pub open_session : Option[String]
+  pub mut arc : Bool
   pub expand_all : Bool
   /// The collapsed state (`collapsed_all`, `except`) the window's rows were last counted under, none before the first
   /// make: a group collapsed there and open now is one just opened (`GroupPaging::opened`).
@@ -653,12 +681,14 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     parts.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(rows.get(k).unwrap_or(0))]))
   }
   GroupPaging::{
+    reads: None,
     collapsed_all: all,
     except,
     rows,
     open_station: station,
     open_thread: thread,
     open_session: session,
+    arc: false,
     expand_all,
     basis: basis_of,
     key: base_codec::json_stringify(base_codec::json_arr(parts)),
@@ -733,9 +763,9 @@ pub fn GroupPaging::opened(self : GroupPaging, key : String) -> Bool {
 }
 
 /// How many rows a group of `count` chats, `active` of them priority, shows at most (`rows_of`, at least its priority
-/// rows, all of them where `expand_all`): the one cap the reads and the groups made of them both take.
+/// rows, all of them in Arc or where `expand_all`): the one cap the reads and the groups made of them both take.
 fn group_cap(pg : GroupPaging, key : String, count : Int, active : Int) -> Int {
-  if pg.expand_all { return count }
+  if pg.expand_all || pg.arc { return count }
   let mut c = pg.rows_of(key)
   if active > c { c = active }
   if count < c { c = count }
@@ -821,24 +851,25 @@ fn manual_at(row : base_codec::Json, at : Map[String, Int]) -> Int {
   if by_id < 0 { by_key } else if by_key < 0 { by_id } else if by_key < by_id { by_key } else { by_id }
 }
 
-/// Whether loose row `a` comes before `b` in a folder (`folderOrdered`): by thread, newest first, none last; then id,
-/// last first; then station.
-fn folder_loose_before(a : base_codec::Json, b : base_codec::Json) -> Bool {
-  let ta = j_opt_int(a, "thread")
-  let tb = j_opt_int(b, "thread")
+/// Arc orders loose rows by creation time across stations. A tie or two
+/// legacy rows use the project list's thread, id and station order.
+fn folder_loose_before(a : DayRow, b : DayRow, arc : Bool) -> Bool {
+  if arc && a.created_at != b.created_at { return a.created_at > b.created_at }
+  let ta = j_opt_int(a.row, "thread")
+  let tb = j_opt_int(b.row, "thread")
   if ta != tb {
     return match (ta, tb) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
   }
-  let ia = j_str(a, "id")
-  let ib = j_str(b, "id")
+  let ia = j_str(a.row, "id")
+  let ib = j_str(b.row, "id")
   if ia != ib { return protocol::compare_utf16(ia, ib) > 0 }
-  protocol::compare_utf16(j_str(a, "station"), j_str(b, "station")) < 0
+  protocol::compare_utf16(j_str(a.row, "station"), j_str(b.row, "station")) < 0
 }
 
 /// A folder's rows in its order (`folderOrdered`; never by activity: a chat stays where it is put as it talks): those
 /// of a place in `manual` first, by it (what the person put first stays first as more is shown); then those of none,
 /// by `folder_loose_before`.
-fn folder_ordered(rows : Array[DayRow], manual : Array[String]) -> Array[DayRow] {
+fn folder_ordered(rows : Array[DayRow], manual : Array[String], arc~ : Bool = false) -> Array[DayRow] {
   let at : Map[String, Int] = Map::new()
   for i in 0..<manual.length() { if at.get(manual[i]).is_none() { at.set(manual[i], i) } }
   let loose : Array[DayRow] = []
@@ -847,27 +878,11 @@ fn folder_ordered(rows : Array[DayRow], manual : Array[String]) -> Array[DayRow]
     let i = manual_at(r.row, at)
     if i < 0 { loose.push(r) } else { placed.push((r, i)) }
   }
-  for i in 1..<loose.length() {
-    let cur = loose[i]
-    let mut j = i - 1
-    while j >= 0 && folder_loose_before(cur.row, loose[j].row) {
-      loose[j + 1] = loose[j]
-      j -= 1
-    }
-    loose[j + 1] = cur
-  }
-  for i in 1..<placed.length() {
-    let cur = placed[i]
-    let mut j = i - 1
-    while j >= 0 && cur.1 < placed[j].1 {
-      placed[j + 1] = placed[j]
-      j -= 1
-    }
-    placed[j + 1] = cur
-  }
+  sort_chat_rows(loose, fn(a : DayRow, b : DayRow) -> Bool { folder_loose_before(a, b, arc) })
+  sort_chat_rows(placed, fn(a : (DayRow, Int), b : (DayRow, Int)) -> Bool { a.1 < b.1 })
   let out : Array[DayRow] = []
-  for p in placed { out.push(DayRow::{ label: "", row: p.0.row, last_active: p.0.last_active }) }
-  for r in loose { out.push(DayRow::{ label: "", row: r.row, last_active: r.last_active }) }
+  for p in placed { out.push(DayRow::{ ..p.0, label: "" }) }
+  for r in loose { out.push(DayRow::{ ..r, label: "" }) }
   out
 }
 
@@ -933,12 +948,13 @@ fn push_group_bucket(buckets : Array[(Int, Array[String])], cap : Int, key : Str
 /// `(active_buckets, take_active_of, stopped_buckets, take_stopped_of)`.
 /// Whole-group fast path (`take >= count`) reads one `window_groups` pass; partial truncation reads priority rows
 /// (pinned / non-stopped / asking / viewer unread) via `window_groups_active`, and only reads `window_groups` when
-/// expanded past active (`need_stopped > 0`).
+/// expanded past active. Unclassified expanded past active read by time alone.
 fn group_reads_of(
   totals : Map[String, GroupCounts],
   paging : GroupPaging,
   first : Int,
   manual_take_of~ : Map[String, Int] = Map::new(),
+  folder_buckets~ : Array[(Int, Array[String])] = [],
 ) -> (Array[(Int, Array[String])], Map[String, Int], Array[(Int, Array[String])], Map[String, Int]) {
   let keys : Array[String] = []
   for k in totals.keys() {
@@ -959,7 +975,11 @@ fn group_reads_of(
     // (a folder cut short: its first chats as put by hand read by their keys, as its others are by activity)
     if take > 0 && take < count && manual > 0 { manual_take_of.set(key, take) }
     if take > 0 {
-      if take >= count {
+      // Once the unclassified include stopped chats, take the time-ordered prefix
+      // even when the window is shorter than the number of priority chats.
+      if paging.arc && key.starts_with("project:") {
+        push_group_bucket(folder_buckets, take, key)
+      } else if paging.arc || take >= count || (key == "unclassified" && (paging.expand_all || cap > active)) {
         take_stopped_of.set(key, take)
         push_group_bucket(stopped_buckets, take, key)
       } else {
@@ -1008,7 +1028,7 @@ fn manual_full(manual_take_of : Map[String, Int], taken : Map[String, Int], key 
 
 /// Read candidate window rows for a project-grouped paged list: whole-group fast path via `query_chat_window_groups`,
 /// partial truncation via batched `query_chat_window_groups_active` for priority buckets and conditional
-/// `query_chat_window_groups` only when `need_stopped > 0`; the chat open is read apart (`ListReads::open_cand`).
+/// `query_chat_window_groups` for expanded groups; the chat open is read apart (`ListReads::open_cand`).
 fn read_grouped_window_rows(
   db : sql::Sql,
   wq : store::ChatWindowQuery,
@@ -1017,36 +1037,21 @@ fn read_grouped_window_rows(
   pg : GroupPaging,
   window_limit : Int,
   cands : Array[(store::ChatWindowRow, Bool)],
+  old : Option[GroupWindow],
+  next : GroupWindow,
 ) -> sql::SqlResult[Unit] {
   let manual_take_of : Map[String, Int] = Map::new()
-  let (active_buckets, take_active_of, stopped_buckets, take_stopped_of) = group_reads_of(totals, pg, window_limit, manual_take_of~)
+  let folder_buckets : Array[(Int, Array[String])] = []
+  let (active_buckets, take_active_of, stopped_buckets, take_stopped_of) = group_reads_of(totals, pg, window_limit, manual_take_of~, folder_buckets~)
   let seen_active : Map[String, Bool] = Map::new()
   let taken : Map[String, Int] = Map::new()
   // A folder cut short: its chats as put by hand first, each by its key under the list's own filters, till it has as
   // many as it takes (one gone, not of the folder or of no station here none and counted none); its priority rows, then
   // the newest of its stopped rows, fill only what is left, so what was put first is never pushed past it.
-  for key in manual_take_of.keys() {
-    let take = manual_take_of.get(key).unwrap_or(0)
-    let project = key.slice(8, key.length())
-    let manual = pg.manual_of(key)
-    for i in 0..<manual.length() {
-      if taken.get(key).unwrap_or(0) >= take { break }
-      let k = manual[i]
-      let mut cut = -1
-      for c in 0..<k.length() { if k.code_unit_at(c) == 47 { cut = c } }
-      if cut <= 0 { continue }
-      let station = k.slice(0, cut)
-      let id = k.slice(cut + 1, k.length())
-      if !wq.stations.contains(station) || seen_active.contains(memo_key(station, id)) { continue }
-      match store::query_chat_manual_row(db, wq, store_filter, station, id, project) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(r)) => {
-          seen_active.set(memo_key(r.station, r.id), true)
-          taken.set(key, taken.get(key).unwrap_or(0) + 1)
-          cands.push((r, false))
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
+  if manual_take_of.length() > 0 {
+    match manual_candidates(db, wq, store_filter, pg, manual_take_of, old, next, seen_active, taken, cands) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
   }
   // (one statement: the groups whole in the window to the most any takes, the one it cuts apart to its own take; a
@@ -1056,14 +1061,18 @@ fn read_grouped_window_rows(
   let mut tail_key = ""
   let mut tail_take = 0
   for bucket in active_buckets {
-    if bucket.0 < 0 {
-      if !manual_full(manual_take_of, taken, bucket.1[0]) {
-        tail_key = bucket.1[0]
-        tail_take = 0 - bucket.0
+    for key in bucket.1 {
+      if manual_full(manual_take_of, taken, key) { continue }
+      let need = take_active_of.get(key).unwrap_or(0)
+      let most = manual_take_of.get(key).unwrap_or(need)
+      if replay_group(key, need, most, old, next.active, true, seen_active, taken, cands) { continue }
+      if bucket.0 < 0 {
+        tail_key = key
+        tail_take = need
+      } else {
+        if need > cap { cap = need }
+        keys.push(key)
       }
-    } else {
-      cap = bucket.0
-      for k in bucket.1 { if !manual_full(manual_take_of, taken, k) { keys.push(k) } }
     }
   }
   let group_of = fn(k : String) -> Option[String] { if k == "unclassified" { Some("") } else { Some(k.slice(8, k.length())) } }
@@ -1084,15 +1093,33 @@ fn read_grouped_window_rows(
               Some(p) => "project:" + p
             }
           }
-          let n = taken.get(gkey).unwrap_or(0)
-          // (a folder put in order by hand: its priority rows only to what it takes, after those put first)
-          let most = match manual_take_of.get(gkey) { Some(t) => t; None => take_active_of.get(gkey).unwrap_or(0) }
-          if n >= most { continue }
-          let rk = memo_key(r.station, r.id)
-          if seen_active.contains(rk) { continue }
-          seen_active.set(rk, true)
-          taken.set(gkey, n + 1)
-          cands.push((r, false))
+          let need = take_active_of.get(gkey).unwrap_or(0)
+          if next.active.get(gkey) is Some(prefix) && prefix.rows.length() < need { prefix.rows.push(r) }
+          take_group_row(gkey, r, manual_take_of.get(gkey).unwrap_or(need), seen_active, taken, cands)
+        }
+      }
+    }
+  }
+  // At most M manual rows overlap the first T by creation time, leaving
+  // at least T - M loose rows. Deduplicate only after restoring that order.
+  for bucket in folder_buckets {
+    let (cap, keys) = bucket
+    let groups : Array[Option[String]] = []
+    for k in keys {
+      if manual_full(manual_take_of, taken, k) { continue }
+      if replay_group(k, cap, cap, old, next.folder, false, seen_active, taken, cands, folder=true) { continue }
+      groups.push(Some(k.slice(8, k.length())))
+    }
+    if groups.length() == 0 { continue }
+    match store::query_chat_window_groups_folder(db, store::ChatWindowQuery::{ ..wq, limit: cap }, store_filter, groups) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for pair in rs {
+          let (r, at) = pair
+          if at < 0 || at >= groups.length() { continue }
+          let key = "project:" + groups[at].unwrap_or("")
+          if next.folder.get(key) is Some(prefix) { prefix.rows.push(r) }
+          take_group_row(key, r, cap, seen_active, taken, cands)
         }
       }
     }
@@ -1103,6 +1130,7 @@ fn read_grouped_window_rows(
     for k in keys {
       // (nor of its newest)
       if manual_take_of.get(k).is_some() && taken.get(k).unwrap_or(0) >= take_stopped_of.get(k).unwrap_or(0) { continue }
+      if replay_group(k, cap, cap, old, next.stopped, false, seen_active, taken, cands) { continue }
       if k == "unclassified" {
         groups.push(None)
         groups.push(Some(""))
@@ -1117,18 +1145,13 @@ fn read_grouped_window_rows(
         for pair in rs {
           let (r, at) = pair
           if at < 0 || at >= groups.length() { continue }
-          let rk = memo_key(r.station, r.id)
-          if seen_active.contains(rk) { continue }
           let gkey = match groups[at] {
             None => "unclassified"
             Some("") => "unclassified"
             Some(p) => "project:" + p
           }
-          let n = taken.get(gkey).unwrap_or(0)
-          if n >= take_stopped_of.get(gkey).unwrap_or(0) { continue }
-          seen_active.set(rk, true)
-          taken.set(gkey, n + 1)
-          cands.push((r, false))
+          if next.stopped.get(gkey) is Some(prefix) && prefix.rows.length() < cap { prefix.rows.push(r) }
+          take_group_row(gkey, r, cap, seen_active, taken, cands)
         }
       }
     }
@@ -1245,6 +1268,7 @@ fn ListReads::open_take(self : ListReads, paging : Option[GroupPaging]) -> Unit 
 /// (`#chatsMade`), with how many rows more it has there; what they show is kept with the list's reads: the groups shown
 /// and expanded, the chat open and what it moved of them (`OpenShown`).
 fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int, folders : Folders = folders_none(), folder_order : String = "") -> (Option[Array[base_codec::Json]], Option[Int], Option[String]) {
+  self.arc_grouped = false
   self.emitted_groups.clear()
   self.expanded_groups.clear()
   self.open_chat_station = ""
@@ -1256,9 +1280,10 @@ fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : M
     Some(pg) => pg
     None => return (if grouped { Some(project_groups_of(day_rows, totals, lang, folders~, manual=folder_order_map(folder_order))) } else { None }, None, None)
   }
+  self.arc_grouped = pg.arc
   self.open_take(paging)
   for rk in pg.rows.keys() {
-    if pg.rows.get(rk).unwrap_or(0) > 0 { self.expanded_groups.set(rk, true) }
+    if !pg.arc && pg.rows.get(rk).unwrap_or(0) > 0 { self.expanded_groups.set(rk, true) }
   }
   let open = OpenShown::new()
   let (groups, rest, cut_key) = project_groups_paged(day_rows, totals, lang, pg, window_limit, open, folders~, open_extra=self.open_extra)
@@ -1267,12 +1292,13 @@ fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : M
   for g in groups {
     let gk = j_str(g, "key")
     if gk.length() > 0 { self.emitted_groups.set(gk, true) }
+    if pg.arc && !pg.collapsed(gk) { self.expanded_groups.set(gk, true) }
   }
   (Some(groups), Some(rest), cut_key)
 }
 
-/// The list's rows as project groups, paged (`projectGroupsPaged`): dynamic priority-first with strict 3-tier order
-/// (pinned -> unpinned priority -> unpinned stopped), `cap = min(count, max(active, rows_of(key)))`, `first` rows in all,
+/// The list's rows as project groups, paged (`projectGroupsPaged`): folders in folder order, unclassified in day order,
+/// each up to `group_cap`, `first` rows in all,
 /// collapsed groups take 0 quota, and `openChat` is kept alive in any emitted group (collapsed or uncollapsed) without
 /// consuming `rem` or changing `more`.
 fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown, folders : Folders = folders_none(), open_extra : Bool = false) -> (Array[base_codec::Json], Int, Option[String]) {
@@ -1313,28 +1339,12 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     } else {
       ("project", key.slice(8, key.length()), Some(key.slice(8, key.length())))
     }
-    let tier0 : Array[DayRow] = []
-    let tier1 : Array[DayRow] = []
-    let tier2 : Array[DayRow] = []
+    let mut loaded_active = 0
     for r in bucket.items {
-      if j_bool(r.row, "pinned") {
-        tier0.push(r)
-      } else if row_is_priority(r.row) {
-        tier1.push(r)
-      } else {
-        tier2.push(r)
-      }
+      if j_bool(r.row, "pinned") || row_is_priority(r.row) { loaded_active += 1 }
     }
-    let loaded_active = tier0.length() + tier1.length()
-    // (a folder's chats in its order, of no day; the unclassified's by activity, by day)
-    let manual = paging.manual_of(key)
-    let ordered : Array[DayRow] = if key == "unclassified" {
-      let o : Array[DayRow] = []
-      for r in tier0 { o.push(r) }
-      for r in tier1 { o.push(r) }
-      for r in tier2 { o.push(r) }
-      o
-    } else { folder_ordered(bucket.items, manual) }
+    // Day rows already put pins first, then newest first with stable ties.
+    let ordered = if key == "unclassified" { bucket.items } else { folder_ordered(bucket.items, paging.manual_of(key), arc=paging.arc) }
     let mut count = match totals.get(key) { Some(c) => c.chat_count; None => 0 }
     if ordered.length() > count { count = ordered.length() }
     let mut active = match totals.get(key) { Some(c) => c.active_count; None => 0 }
@@ -1420,4 +1430,51 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     more += cap - take
   }
   (out, more, cut_key)
+}
+
+/// Keep a short run in place. Merge larger lists with one scratch array, taking the left row on ties.
+fn sort_chat_rows[T](items : Array[T], before : (T, T) -> Bool) -> Unit {
+  let n = items.length()
+  if n <= 32 {
+    for i in 1..<n {
+      let cur = items[i]
+      let mut j = i
+      while j > 0 && before(cur, items[j - 1]) {
+        items[j] = items[j - 1]
+        j -= 1
+      }
+      items[j] = cur
+    }
+    return
+  }
+  let mut first = 1
+  while first < n && !before(items[first], items[first - 1]) { first += 1 }
+  if first == n { return }
+  let mut src = items
+  let mut dst = items.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let end = if mid + width < n { mid + width } else { n }
+      let mut i = left
+      let mut j = mid
+      for k in left..<end {
+        if j < end && (i == mid || before(src[j], src[i])) {
+          dst[k] = src[j]
+          j += 1
+        } else {
+          dst[k] = src[i]
+          i += 1
+        }
+      }
+      left = end
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
+  }
+  if !physical_equal(src, items) { for i in 0..<n { items[i] = src[i] } }
 }

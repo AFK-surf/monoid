@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for Track Test-Matrix-F job naming & origin resolution:
 // `job-chat-latest-origin`, `job-chat-latest-prepared-bounded`, `job-chat-origin-later`,
 // `job-chat-origin-prepared-bounded`, `job-chat-scope`, `job-chat-title`,
@@ -369,8 +370,8 @@ test "job-chat-scope, job-chat-title, job-chat-metadata & job-own-chats-reuse pa
 
 test "jobs-tools parity: job_* and station_* MCP tools appear in exact order with non-empty descriptions and object inputSchema" {
   let tools = station_tools::station_tools()
-  let wanted_jobs = ["job_start", "job_list", "job_log", "job_stop"]
-  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue", "station_retire", "station_version", "station_move", "station_use"]
+  let wanted_jobs = ["job_start", "job_list", "job_log", "job_stop", "job_manage"]
+  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue", "station_retire", "station_version", "station_move", "station_enroll", "station_use"]
   let seen_jobs : Array[String] = []
   let seen_stations : Array[String] = []
   for j in 0..<tools.length() {
@@ -463,7 +464,8 @@ test "openjobs put_away 4-cell truth table: (hidden_at, archived_at) preserves t
   db.close()
 }
 
-test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions" {
+test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions" (w : World) {
+  station_sys::set_world(w)
   // 1. Existing v13 DB with 65 running jobs + 2 raw-byte/fractional-ended_at jobs (67 > 64) missing the 4 job-index groups
   let dir = scratch("v13-job-idx")
   let path = dir + "/stillfail.db"

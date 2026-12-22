@@ -6,6 +6,7 @@
 // folded into one (`foldNotices`) and the notice's words read as Markdown (`drawn`).
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "store"
 
@@ -40,7 +41,7 @@ let NOTICE_CONTINUE : Array[String] = ["rate_limit", "blocked", "denied", "conte
 
 /// What failed that is clearly not still.fail's (`NON_REPORTABLE_DETAIL`).
 let NOTICE_NON_REPORTABLE : Array[String] = [
-  "rate_limit:", "limit:", "overloaded:", "auth:", "refused:", "blocked:", "denied:", "network:", "context:",
+  "rate_limit:", "limit:", "overloaded:", "auth:", "refused:", "blocked:", "denied:", "network:", "borrow_not_lent:", "context:",
 ]
 
 /// The marks of what a notice offers, in the order they are looked for (`foldNotices`).
@@ -109,6 +110,7 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"
@@ -403,17 +405,15 @@ fn is_cap_choice(code : base_codec::Json) -> Bool {
 /// over its agents). `agents` are the chat's sessions as its row lists them.
 pub fn mark_turn_notices(
   messages : Array[base_codec::Json],
-  agents : Array[base_codec::Json],
+  agents : Array[session_state::RawSession],
   thread : Int,
   continue_failed : Bool,
   cancel_refill~ : Bool = false,
   cap_choices : Array[Int64] = [],
 ) -> Unit {
   for ai in 0..<agents.length() {
-    let session = match base_codec::json_get(agents[ai], "session") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => agents[ai]
-    }
+    let raw = agents[ai]
+    let session = raw.as_json()
     let turn = match base_codec::json_get(session, "lastTurn") {
       Some(t) => t
       None => base_codec::json_null()
@@ -434,7 +434,7 @@ pub fn mark_turn_notices(
     if nv_int(about, "thread") != Some(thread.to_int64()) {
       continue
     }
-    let status = session_status(session)
+    let status = session_state::session_status(raw)
     let failed = outcome == "failed"
     let any_of = fn(reasons : Array[String]) -> Bool {
       for r in reasons {
@@ -445,7 +445,7 @@ pub fn mark_turn_notices(
       false
     }
     let capped = failed && status == "queued" && detail == "other: session_cap"
-    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && is_session_waiting(session) {
+    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:")) && session_state::is_session_waiting(raw) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
       Some("againSession")

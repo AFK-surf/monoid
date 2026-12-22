@@ -434,7 +434,7 @@ fn ClientCore::keep_os(self : ClientCore, st : String, os : Option[String]) -> U
   if !put {
     fields.push((id, base_codec::json_str(kind)))
   }
-  let _ = self.put_workspace_pref_soon(ws, "stationOs", base_codec::json_stringify(base_codec::json_obj(fields)))
+  let _ = self.put_workspace_pref_soon_staged(ws, "stationOs", base_codec::json_stringify(base_codec::json_obj(fields)))
   self.station_host.touch_station(st)
 }
 
@@ -569,14 +569,20 @@ fn ClientCore::way_sample_later(self : ClientCore, st : String, turn : Int64) ->
 /// `Host` shape takes it (none where none came or this core cannot read it), whether one was said that this core
 /// cannot read, and its way in words (`present.way`, none before it was read).
 pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_codec::Json, Bool, base_codec::Json) {
-  let (host, unreadable) = match self.host_value(st) {
+  let (host, unreadable, way, _) = self.host_row_parts(st)
+  (host, unreadable, way)
+}
+
+/// Keep the comparison value with the shape that produced it, including its language and brand.
+fn ClientCore::host_row_parts(self : ClientCore, st : String) -> (base_codec::Json, Bool, base_codec::Json, base_codec::Json) {
+  let (host, unreadable, row) = match self.host_value(st) {
     Some(r) => {
-      let shaped = self.host_shaped_of(st, r).shaped
-      (shaped, present::cj_is_obj(r) && present::cj_none(shaped))
+      let h = self.host_shaped_of(st, r)
+      (h.shaped, present::cj_is_obj(r) && present::cj_none(h.shaped), h.row)
     }
-    None => (base_codec::Json::Null, false)
+    None => (base_codec::Json::Null, false, host_row_said(base_codec::Json::Null))
   }
-  (host, unreadable, self.station_way_shown(st).unwrap_or(base_codec::Json::Null))
+  (host, unreadable, self.station_way_shown(st).unwrap_or(base_codec::Json::Null), row)
 }
 
 /// The held path in words, with a null reading distinguished from a path not yet sampled.
@@ -681,14 +687,6 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
   match self.station_host.ways.get(st) {
     Some(w) => Some(protocol::CoreEvent::Value(id, w, None))
     None => Some(protocol::CoreEvent::Waiting(id))
-  }
-}
-
-/// The list reads only the host fields it displays, under the same station gate as the row.
-fn ClientCore::station_row_host(self : ClientCore, st : String) -> base_codec::Json {
-  match self.host_value(st) {
-    Some(raw) => present::host_row(self.host_shaped_of(st, raw).shaped)
-    None => base_codec::Json::Null
   }
 }
 

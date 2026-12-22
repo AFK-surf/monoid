@@ -160,6 +160,52 @@ pub struct Card {
   pub rig : Option[RigAsk]
   pub password : Option[PasswordAsk]
   pub plugin : Option[PluginAsk]
+  pub enroll : Option[EnrollAsk]
+  pub folder_organize : Option[FolderOrganizeAsk]
+}
+
+///|
+/// An agent's proposal to reorganize a member's personal folders and chat pins (FolderOrganizeAsk).
+
+#derive(Eq)
+pub struct FolderOrganizeAsk {
+  pub request : String
+  pub ws : String
+  pub reason : String
+  pub person : String
+  pub create_count : Int
+  pub update_count : Int
+  pub delete_count : Int
+  pub move_count : Int
+  pub creates : Array[String]
+  pub updates : Array[String]
+  pub deletes : Array[String]
+  pub moves : Array[String]
+  pub status : String
+  pub by : String
+  pub created : Int
+  pub updated : Int
+  pub deleted : Int
+  pub applied : Int
+  pub skipped : Int
+  pub failed : Int
+}
+
+///|
+/// An agent's ask to enroll a new station in the workspace, as its card says it (EnrollAsk): its id, workspace,
+/// proposed name, mode (`full` | `tasks`), reason, optional requested approver (`person`), and once decided how
+/// (`status`: approved, denied, expired, withdrawn; `by`: who decided it).
+
+#derive(Eq)
+pub struct EnrollAsk {
+  pub request : String
+  pub ws : String
+  pub name : String
+  pub mode : String
+  pub reason : String
+  pub person : String
+  pub status : String
+  pub by : String
 }
 
 ///|
@@ -782,6 +828,44 @@ pub fn message_of(m : codec::Json) -> Message {
           })
           _ => Option::None
         },
+        enroll: match settings::field(c, "enrollAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(EnrollAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            name: settings::text(a, "name"),
+            mode: settings::text(a, "mode"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
+          })
+          _ => Option::None
+        },
+        folder_organize: match settings::field(c, "folderOrganizeAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FolderOrganizeAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            create_count: count(a, "createCount"),
+            update_count: count(a, "updateCount"),
+            delete_count: count(a, "deleteCount"),
+            move_count: count(a, "moveCount"),
+            creates: settings::strings(a, "creates"),
+            updates: settings::strings(a, "updates"),
+            deletes: settings::strings(a, "deletes"),
+            moves: settings::strings(a, "moves"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
+            created: count(a, "created"),
+            updated: count(a, "updated"),
+            deleted: count(a, "deleted"),
+            applied: count(a, "applied"),
+            skipped: count(a, "skipped"),
+            failed: count(a, "failed"),
+          })
+          _ => Option::None
+        },
       })
       _ => Option::None
     },
@@ -929,14 +1013,14 @@ pub struct Agent {
   pub badge : String
   pub status : String
   pub status_text : String
+  pub status_lead : String
   pub cap_queued : Bool
   pub since : Option[Double]
   pub wait : Option[(Double, Option[Double], String)]
   pub started : Bool
   pub last_turn : String
   pub about : Option[Double]
-  pub compaction_level : String
-  pub compaction_badge : String
+  pub station_auto : Option[Bool]
 }
 
 ///|
@@ -945,6 +1029,11 @@ pub fn agent_of(a : codec::Json) -> Agent {
   let session = settings::field(s, "session")
   let status = settings::text(s, "status")
   let last_turn = settings::field(session, "lastTurn")
+  let station_auto = match settings::field(s, "stationAuto") {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ => Option::None
+  }
   Agent::{
     key: settings::text(session, "key"),
     runtime: settings::text(session, "runtime"),
@@ -957,14 +1046,14 @@ pub fn agent_of(a : codec::Json) -> Agent {
     badge: settings::text(s, "badge"),
     status: status,
     status_text: settings::text(session, "statusText"),
+    status_lead: settings::text(session, "statusLead"),
     cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
     since: opt_number(s, "since"),
     wait: agent_wait_of(s),
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
-    compaction_level: settings::text(session, "compactionLevel"),
-    compaction_badge: settings::text(session, "compactionBadge"),
+    station_auto: station_auto,
   }
 }
 
@@ -1020,6 +1109,10 @@ pub struct MoveProgress {
 
 #derive(Eq)
 pub struct ChatMoving {
+  pub can_move : Bool
+  pub can_pause : Bool
+  pub paused : Bool
+  pub stopping : Bool
   pub to : String
   pub text : String
   pub held : Bool
@@ -1046,7 +1139,7 @@ pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
     }
     _ => Option::None
   }
-  Some(ChatMoving::{ to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
+  Some(ChatMoving::{ can_move: settings::flag(m, "canMove"), can_pause: settings::flag(m, "canPause"), paused: settings::flag(m, "paused"), stopping: settings::flag(m, "stopping"), to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
 }
 
 ///|
@@ -1071,8 +1164,83 @@ fn move_clamp01(x : Double) -> Double {
 }
 
 ///|
+#derive(Eq)
+pub struct OpenedSummary {
+  pub count : Int
+  pub led_count : Int
+  pub tone : String
+}
+
+///|
+pub fn ChatView::opened_count(self : ChatView) -> Int {
+  match self.opened_summary { Some(s) => s.count; None => self.opened.length() }
+}
+
+///|
+pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
+  if self.opened_summary is Some(s) { return s.led_count }
+  let mut n = 0
+  for o in self.opened { if o.led { n += 1 } }
+  n
+}
+
+///|
+pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
+  if self.opened_summary is Some(s) { return s.tone }
+  let mut tone = ""
+  for o in self.opened {
+    if !o.led || o.archived { continue }
+    match opened_tone(o) {
+      "alert" => return "fail"
+      "wait" => tone = "need"
+      "busy" if tone != "need" => tone = "run"
+      "waiting" if tone == "" => tone = "waiting"
+      _ => ()
+    }
+  }
+  tone
+}
+
+///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
+#derive(Eq)
+pub struct ChatSwitchTarget {
+  pub id : String
+  pub name : String
+  pub fit : String
+}
+
+///|
+#derive(Eq)
+pub struct ChatSwitchStation {
+  pub session : String
+  pub reason : String
+  pub at : Double
+  pub targets : Array[ChatSwitchTarget]
+}
+
+///|
+fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] {
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let session = settings::text(v, "session")
+  let reason = settings::text(v, "reason")
+  let at = settings::number(v, "at")
+  let targets : Array[ChatSwitchTarget] = []
+  for t in settings::items(v, "targets") {
+    let to = Some(t)
+    let id = settings::text(to, "id")
+    if id != "" {
+      targets.push(ChatSwitchTarget::{ id, name: settings::text(to, "name"), fit: settings::text(to, "fit") })
+    }
+  }
+  if session == "" || targets.length() == 0 {
+    return Option::None
+  }
+  Some(ChatSwitchStation::{ session, reason, at, targets })
+}
+
+///|
 #derive(Eq)
 pub struct ChatView {
   pub title : String
@@ -1106,6 +1274,7 @@ pub struct ChatView {
   pub link_cause : Option[String]
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
+  pub switch_station : Option[ChatSwitchStation]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -1128,12 +1297,14 @@ pub struct ChatView {
   pub opener : Option[Opener]
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
+  pub opened_summary : Option[OpenedSummary]
   pub opened_text : String
-  pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : Array[String]
   pub projects : Bool
   pub projects_writable : Bool
+  pub folders : Bool
+  pub pinned : Bool
+  pub tags : Array[String]
+  pub pin_folder : Option[String]
 }
 
 ///|
@@ -1270,6 +1441,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None
     },
+    switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))
       _ => Option::None
@@ -1333,12 +1505,19 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       }
     },
     opened: chat_part(v, was, "opened", fn(w) { w.opened }, fn() { opened_of(s) }),
-    opened_text: settings::text(s, "openedText"),
-    project: match settings::field(s, "project") {
-      Some(codec::Json::String(p)) => Some(p)
+    opened_summary: match settings::field(s, "openedSummary") {
+      summary if summary is Some(codec::Json::Object(_)) => Some(OpenedSummary::{
+        count: settings::number(summary, "count").to_int(),
+        led_count: settings::number(summary, "ledCount").to_int(),
+        tone: settings::text(summary, "tone"),
+      })
       _ => Option::None
     },
-    project_locked: settings::flag(s, "projectLocked"),
+    opened_text: settings::text(s, "openedText"),
+    projects: settings::flag(s, "projects"),
+    projects_writable: settings::flag(s, "projectsWritable"),
+    folders: settings::flag(s, "folders"),
+    pinned: settings::flag(s, "pinned"),
     tags: chat_part(v, was, "tags", fn(w) { w.tags }, fn() {
       collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
         match t {
@@ -1347,8 +1526,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
         }
       })
     }),
-    projects: settings::flag(s, "projects"),
-    projects_writable: settings::flag(s, "projectsWritable"),
+    pin_folder: settings::opt_text(s, "pinFolder"),
   }
 }
 
@@ -1517,12 +1695,13 @@ pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
 /// it came, a lateness after the rows, put every row over it up by its height in one frame (the owner's, 2026-11-14:
 /// data arriving late is no cause of motion; src/sfapp/chat_opens_whole_wbtest.mbt, chat_rows_open_whole_wbtest.mbt).
 ///
-/// `whole` (where what opens waits for what it shows: gates_opens, MBUI_OPEN_WHOLE): its draft, its workspace's stations
+/// `whole` (where what opens waits for what it shows: gates_opens, STILLFAIL_OPEN_WHOLE): its draft, its workspace's stations
 /// and its jobs' summary too, all its page reads at once as it is first drawn (page_opens), so the composer opens as
 /// tall as its draft and its bar with its jobs' mark, never a frame after.
 pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState, whole? : Bool) -> Bool {
   let whole = match whole { Some(x) => x, None => false }
 
+  let t = ask("chat", chat_params(r))
   // (asked with its view, not after it: all of it asked at once)
   let mut all = true
   if whole {
@@ -1532,7 +1711,6 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
       }
     })
   }
-  let t = ask("chat", chat_params(r))
   if !opens_answered(t) {
     return t.waiting && all
   }

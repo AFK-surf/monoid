@@ -152,6 +152,7 @@ fn workspace_profile_station_roster(raw : base_codec::Json) -> base_codec::Json 
 fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], owns : (String) -> Bool) -> Array[String] {
   self.drop_md_stores_for(stations)
   self.archive_forget_where(owns)
+  self.client_reports.drop_stations(stations)
   self.memory_docs.drop_stations(stations)
   self.link_cards.drop_stations(stations)
   self.station_resources.drop_stations(stations)
@@ -159,7 +160,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.browse_held.forget_stations(owns)
   self.profile_models.drop_stations(owns)
   self.puts_let_go(self.puts.drop_stations(owns))
-  self.station_now_cache.entries.clear()
+  self.station_now_cache.clear()
   self.overview_cache.drop_stations(owns)
   self.overview_readings.drop_stations(owns)
   self.drive_replies_stale(self.drive_folders.forget_stations(owns))
@@ -168,6 +169,14 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.station_host.drop_stations(stations)
   self.chat_page_reads.drop_stations(stations)
   self.station_cards.drop_stations(stations)
+  for k in self.screens.names.keys() {
+    if self.screens.names.get(k) is Some(e) {
+      if owns(e.station) { self.screens.names.remove(k) }
+    }
+  }
+  for st in self.transcripts.listed_sessions_cache.keys() {
+    if owns(st) { self.transcripts.listed_sessions_cache.remove(st) }
+  }
   self.transcripts.drop_stations(stations)
   self.history.drop_stations(stations)
   self.read_recovery.drop_stations(stations)
@@ -225,6 +234,7 @@ fn ClientCore::forget_station_memory(self : ClientCore, stations : Array[String]
   self.usage_memo.drop_stations(stations)
   for st in stations {
     self.detach_station_transport(st)
+    self.workspace_marks.changed(st, [])
     self.local_outbox.clear_station(st)
     self.composers.clear_station(st)
     self.forget_drawn_chats(st, [])

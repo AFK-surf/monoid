@@ -3,10 +3,13 @@ import { parseInput, parseVolume } from "../src/mesh/screens.ts";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import net from "node:net";
 import { test } from "node:test";
+import { wall } from "../src/ops/fibers.ts";
 import { makeScreens } from "../src/screens/source.ts";
 import { ScreenRefused } from "../src/screens/hub.ts";
-import { AndroidScreen, AndroidScreens, AndroidInput, KEYCODES, emulatorStart, startOf, PEEKS_MOST, PEEK_BITRATE, PEEK_FPS, PeekCount, bitrateOf, viewArgs, ScrcpyStream, adbEnv, avcCOf, avccOf, devicesOf, metaOf, nalsOf, panelsOf, shownDevice, sideOf, sizeOf, volumeOf } from "../src/screens/android.ts";
+import { type Adb, AndroidScreen, AndroidScreens, AndroidInput, AndroidView, CaptureStrikes, RESTARTS_MOST, STEADY, TOGETHER, tailOf, trackBlocks, wordsOf, KEYCODES, emulatorStart, startOf, PEEKS_MOST, PEEK_BITRATE, PEEK_FPS, PeekCount, bitrateOf, viewArgs, ScrcpyStream, adbEnv, avcCOf, avccOf, devicesOf, metaOf, nalsOf, panelsOf, shownDevice, sideOf, sizeOf, volumeOf } from "../src/screens/android.ts";
 
 const size = { width: 1000, height: 2000 };
 
@@ -284,4 +287,474 @@ test("a device's volume: read from its music stream, set within its range and re
   assert.deepEqual(await screen.setVolume(12), { level: 12, max: 15 });
   assert.deepEqual(await screen.setVolume(40), { level: 15, max: 15 });
   assert.ok(asked.some((a) => a.includes("cmd audio set-volume 3 15") && a.includes("--stream 3 --set 15")));
+});
+
+test("adb's tracking: lists cut however they come, many at once, and a stray line dropped up to its end", () => {
+  const block = (lines: string) => Buffer.byteLength(lines).toString(16).padStart(4, "0") + lines;
+  const one = block("emulator-5554\tdevice product:a\n");
+  const two = block("emulator-5554\tdevice\nR5CT10ABCDE\toffline\n");
+  const all = Buffer.from(one + block("") + two);
+  // Cut at every byte: the same lists come out, in order, with nothing left over.
+  let carry: Buffer = Buffer.alloc(0);
+  const lists: string[][] = [];
+  for (const c of all) {
+    const got = trackBlocks(Buffer.concat([carry, Buffer.from([c])]));
+    carry = got.rest;
+    lists.push(...got.lists);
+    assert.equal(got.junk, 0);
+  }
+  assert.deepEqual(lists, [["emulator-5554"], [], ["emulator-5554"]]);
+  assert.equal(carry.length, 0);
+  assert.deepEqual(trackBlocks(all).lists, lists);
+  // Upper case digits are a length too; a stray line (adb starting its server, a `0a* ` that is no length) is dropped, the
+  // lists after it are read, and a part of a list stays for what follows.
+  const upper = block("x".repeat(10) + "\n" + "emulator-5554\tdevice\n").replace(/^[0-9a-f]{4}/, (h) => h.toUpperCase());
+  const got = trackBlocks(Buffer.from(`* daemon not running; starting now at tcp:5037\n0a* a line\n${upper}${one.slice(0, 7)}`));
+  assert.deepEqual({ ...got, rest: got.rest.toString() }, { lists: [["emulator-5554"]], rest: one.slice(0, 7), junk: 2, discarding: false });
+  // A stray line not ended yet waits for its end.
+  assert.deepEqual(trackBlocks(Buffer.from("* daemon sta")), { lists: [], rest: Buffer.from("* daemon sta"), junk: 1, discarding: false });
+  assert.deepEqual(trackBlocks(Buffer.from("* daemon sta\n0000")), { lists: [[]], rest: Buffer.alloc(0), junk: 1, discarding: false });
+});
+
+test("adb's tracking: a list's length is its bytes, not its characters", () => {
+  const body = "emulator-5554\tdevice product:é日本\nR5CT10ABCDE\tdevice\n";
+  assert.notEqual(Buffer.byteLength(body), body.length);
+  const bytes = Buffer.from(Buffer.byteLength(body).toString(16).padStart(4, "0") + body);
+  const got = trackBlocks(bytes);
+  assert.deepEqual(got.lists, [["emulator-5554", "R5CT10ABCDE"]]);
+  assert.equal(got.rest.length, 0);
+  // Cut inside a multi-byte character: the list waits for its last byte.
+  const cut = trackBlocks(bytes.subarray(0, bytes.length - 3));
+  assert.deepEqual(cut.lists, []);
+  assert.equal(trackBlocks(Buffer.concat([cut.rest, bytes.subarray(bytes.length - 3)])).lists.length, 1);
+});
+
+test("adb's tracking: a line past the kept words is dropped up to its real end, whichever chunk that is in", () => {
+  const long = Buffer.from("x".repeat(5000));
+  const first = trackBlocks(long);
+  assert.deepEqual({ lists: first.lists, junk: first.junk, discarding: first.discarding, rest: first.rest.length }, { lists: [], junk: 1, discarding: true, rest: 0 });
+  // More of the same line, with a header-like start (`0009` ...): still the line's, not a list.
+  const more = trackBlocks(Buffer.from("0009abc def "), first.discarding);
+  assert.deepEqual({ lists: more.lists, discarding: more.discarding, rest: more.rest.length }, { lists: [], discarding: true, rest: 0 });
+  // Its end, and a list right after.
+  const list = "emulator-5554\tdevice\n";
+  const end = trackBlocks(Buffer.from(`tail\n${Buffer.byteLength(list).toString(16).padStart(4, "0")}${list}`), more.discarding);
+  assert.deepEqual({ lists: end.lists, discarding: end.discarding, rest: end.rest.length }, { lists: [["emulator-5554"]], discarding: false, rest: 0 });
+});
+
+test("the ends of a device's captures: quick ones are met RESTARTS_MOST times, the next said; views that die together count once", () => {
+  const strikes = new CaptureStrikes();
+  let now = 1_000_000;
+  // (each opened after the end before it)
+  const quick = () => strikes.strike((now += 10_000), now - 1_000, 1_000);
+  assert.deepEqual([quick(), quick(), quick()], [true, true, true]);
+  assert.equal(RESTARTS_MOST, 3);
+  assert.equal(quick(), false);
+  // Said, and the count starts over.
+  assert.deepEqual([quick(), quick(), quick(), quick()], [true, true, true, false]);
+  // Together: the one end, whatever it was said (the verdict of the first is the others'): opened before it.
+  const together = new CaptureStrikes();
+  assert.deepEqual([together.strike(5_000, 4_900, 100), together.strike(5_000 + TOGETHER - 1, 4_950, 100)], [true, true]);
+  assert.deepEqual([together.strike(20_000, 19_900, 100), together.strike(30_000, 29_900, 100), together.strike(40_000, 39_900, 100)], [true, true, false]);
+  assert.equal(together.strike(40_000 + TOGETHER - 1, 39_950, 100), false);
+});
+
+test("the ends of a device's captures: reopened views 500 ms apart each count; a steady one starts the count over", () => {
+  // A view the client opened again after the end before it is an end of its own, however soon it ends.
+  const quick = new CaptureStrikes();
+  assert.deepEqual([0, 500, 1000, 1500].map((t) => quick.strike(10_000 + t, 10_000 + t - 100, 100)), [true, true, true, false]);
+  // A capture that lived STEADY was no quick end: a full RESTARTS_MOST quick ends follow it, the next is said.
+  const steady = new CaptureStrikes();
+  for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(steady.strike(i * 10_000 + 10_000, i * 10_000 + 9_900, 100), true);
+  assert.equal(steady.strike(100_000, 100_000 - STEADY, STEADY), true);
+  assert.deepEqual([110_000, 120_000, 130_000, 140_000].map((t) => steady.strike(t, t - 100, 100)), [true, true, true, false]);
+});
+
+test("what a program said is kept as its tail, and shown as the last 500 characters", () => {
+  assert.equal(tailOf("a".repeat(5000) + "end").length, 4096);
+  assert.ok(tailOf("a".repeat(5000) + "end").endsWith("end"));
+  assert.equal(wordsOf(`  ${"a".repeat(900)}Caused by: x \n`).length, 500);
+  assert.ok(wordsOf(`${"a".repeat(900)}Caused by: x\n`).endsWith("Caused by: x"));
+});
+
+/// A view started on a device whose program is a process the test ends, its tunnel a port that says a byte to each connection.
+async function started(strikes = new CaptureStrikes()) {
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((s) => (s.on("error", () => {}), sockets.push(s), s.write(Buffer.from([0]))));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const program = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill(): void };
+  program.stdout = new EventEmitter();
+  program.stderr = new EventEmitter();
+  program.kill = () => {};
+  const adb = { run: async (args: string[]) => (args[0] === "forward" && args[1] === "tcp:0" ? String(port) : ""), shell: () => program as never };
+  let ended = 0;
+  const view = new AndroidView(adb, () => ended++, () => {}, strikes);
+  await view.start("/scrcpy-server", { maxSide: 1280, bitrate: 1_000_000, wake: false });
+  return { view, program, sockets, strikes, ended: () => ended, close: () => (sockets.forEach((s) => s.destroy()), server.close()) };
+}
+
+test("a view whose program ends: to be opened again, its words kept; one its session or its device ended is not", async () => {
+  const a = await started();
+  try {
+    a.program.stderr.emit("data", "[server] ERROR: Exception on thread\nCaused by: encoder failed");
+    a.program.emit("close", 1);
+    assert.equal(a.view.reopen(), true);
+    assert.equal(a.view.reopen(), true);
+    assert.match(a.view.why()!, /^scrcpy ended with 1: .*Caused by: encoder failed$/s);
+    assert.equal(a.ended(), 1);
+    assert.equal(await a.view.next(), null);
+  } finally {
+    a.close();
+  }
+  // Its session ends it: not an end of the capture, not counted.
+  const b = await started();
+  try {
+    b.view.close();
+    assert.equal(b.view.reopen(), undefined);
+    assert.equal(b.strikes.strike(1_000_000, 999_999, 1), true);
+  } finally {
+    b.close();
+  }
+  // Its device left adb.
+  const c = await started();
+  try {
+    c.view.gone();
+    assert.equal(c.view.reopen(), undefined);
+  } finally {
+    c.close();
+  }
+  // Its video socket ends under it: the capture ended.
+  const d = await started();
+  try {
+    d.sockets[0]!.destroy();
+    assert.equal(await d.view.next(), null);
+    assert.equal(d.view.reopen(), true);
+    assert.equal(d.view.why(), "the video connection closed");
+  } finally {
+    d.close();
+  }
+});
+
+test("a device's views share the count of quick ends of its captures: two ending together are one", async () => {
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((s) => (s.on("error", () => {}), sockets.push(s), s.write(Buffer.from([0]))));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const programs: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill(): void })[] = [];
+  const adb = {
+    run: async (args: string[]) => (args[0] === "forward" && args[1] === "tcp:0" ? String(port) : ""),
+    shell: () => {
+      const program = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => {} });
+      programs.push(program);
+      return program as never;
+    },
+  };
+  const screen = new AndroidScreen({ id: "android:emulator-5554", title: "t", size, panels: [], adb: adb as any, file: "/nonexistent", changed: () => {} });
+  try {
+    const open = async () => (await screen.open({ maxWidth: 1000, maxHeight: 1000, codecs: ["h264"] })) as AndroidView;
+    // Two views of the device, its program ended under both: one end of the capture, so both are opened again.
+    const a = await open();
+    const b = await open();
+    for (const program of programs.splice(0)) program.emit("close", 1);
+    assert.deepEqual([a.reopen(), b.reopen()], [true, true]);
+  } finally {
+    sockets.forEach((s) => s.destroy());
+    server.close();
+  }
+});
+
+test("an end of a capture is counted as it comes, not as its session asks: two views ended together, then quick ones", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((s) => (s.on("error", () => {}), sockets.push(s), s.write(Buffer.from([0]))));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  let programs: EventEmitter[] = [];
+  const adb = {
+    run: async (args: string[]) => (args[0] === "forward" && args[1] === "tcp:0" ? String(port) : ""),
+    shell: () => {
+      const program = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => {} });
+      programs.push(program);
+      return program as never;
+    },
+  };
+  const screen = new AndroidScreen({ id: "android:emulator-5554", title: "t", size, panels: [], adb: adb as any, file: "/nonexistent", changed: () => {} });
+  const open = async () => (await screen.open({ maxWidth: 1000, maxHeight: 1000, codecs: ["h264"] })) as AndroidView;
+  // (each opened after the end before it, and ended a second later)
+  const ended = async (views: number) => {
+    const opened: AndroidView[] = [];
+    for (let i = 0; i < views; i++) opened.push(await open());
+    t.mock.timers.tick(1_000);
+    for (const program of programs) program.emit("close", 1);
+    programs = [];
+    t.mock.timers.tick(5_000);
+    return opened;
+  };
+  try {
+    const views = [...(await ended(2)), ...(await ended(1)), ...(await ended(1)), ...(await ended(1))];
+    // Asked in any order, long after: each has the answer of its own end.
+    const said = new Map([...views].reverse().map((view) => [view, view.reopen()]));
+    assert.deepEqual(views.map((view) => said.get(view)), [true, true, true, true, false]);
+    // One its session ends, and one whose device left, are no ends of a capture.
+    const [mine, left] = [await open(), await open()];
+    mine.close();
+    left.gone();
+    assert.deepEqual([mine.reopen(), left.reopen()], [undefined, undefined]);
+    assert.deepEqual((await Promise.all([ended(1)])).flat().map((view) => view.reopen()), [true]);
+  } finally {
+    sockets.forEach((s) => s.destroy());
+    server.close();
+  }
+});
+
+test("a steady view asked about long after its end still starts the count over where it ended", async (t) => {
+  // (seconds; the steady one ends at 100, its session asks at 103.9, after a view that opened and ended meanwhile)
+  t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+  const strikes = new CaptureStrikes();
+  const steady = await started(strikes);
+  const ends: Awaited<ReturnType<typeof started>>[] = [steady];
+  const quick = async (second: number) => {
+    t.mock.timers.setTime(second * 1000 - 500);
+    const a = await started(strikes);
+    ends.push(a);
+    t.mock.timers.setTime(second * 1000);
+    a.program.emit("close", 1);
+    return a.view.reopen();
+  };
+  try {
+    assert.deepEqual([await quick(90), await quick(93), await quick(96)], [true, true, true]);
+    t.mock.timers.setTime(100_000);
+    steady.program.emit("close", 1);
+    assert.equal(await quick(103), true);
+    t.mock.timers.setTime(103_900);
+    assert.equal(steady.view.reopen(), true);
+  } finally {
+    for (const a of ends) a.close();
+  }
+});
+
+/// A view's adb whose commands a test holds and reads: what it was asked, and the program it runs (ended by the test).
+function held(o: { port?: number; hold?: Record<string, Promise<void>>; said?: string; error?: Error } = {}) {
+  const calls: string[] = [];
+  const program = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; killed: boolean; kill(): void };
+  program.stdout = new EventEmitter();
+  program.stderr = new EventEmitter();
+  program.killed = false;
+  program.kill = () => {
+    program.killed = true;
+  };
+  const adb = {
+    run: async (args: string[]) => {
+      calls.push(args.join(" "));
+      await o.hold?.[args[0]!];
+      return args[0] === "forward" && args[1] === "tcp:0" ? String(o.port ?? 1) : "";
+    },
+    shell: () => {
+      calls.push("shell program");
+      // (as the program starts: what it says, and its error, are heard by whoever listened as it was made)
+      queueMicrotask(() => {
+        if (o.said !== undefined) program.stderr.emit("data", o.said);
+        if (o.error !== undefined) program.emit("error", o.error);
+      });
+      return program as never;
+    },
+  };
+  return { adb, calls, program };
+}
+
+const START = { maxSide: 1280, bitrate: 1_000_000, wake: false };
+
+test("a view ended while its file is pushed: it stops there, takes its file off and starts no program", async () => {
+  let release = () => {};
+  const push = new Promise<void>((resolve) => (release = resolve));
+  const h = held({ hold: { push } });
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  const failed = assert.rejects(view.start("/scrcpy-server", START), /ended/);
+  view.gone();
+  release();
+  await failed;
+  assert.equal(h.calls.some((c) => c.startsWith("forward tcp:0")), false);
+  assert.equal(h.calls.includes("shell program"), false);
+  assert.ok(h.calls.some((c) => /^shell rm -f \/data\/local\/tmp\/stillfail-scrcpy-[0-9a-f]+\.jar$/.test(c)));
+});
+
+test("a view ended as its tunnel is made: the program is not run, the tunnel and the file taken off", async () => {
+  let release = () => {};
+  const forward = new Promise<void>((resolve) => (release = resolve));
+  const h = held({ port: 4242, hold: { forward } });
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  const failed = assert.rejects(view.start("/scrcpy-server", START), /ended/);
+  await new Promise((resolve) => setImmediate(resolve));
+  view.close();
+  release();
+  await failed;
+  assert.equal(h.calls.includes("shell program"), false);
+  assert.ok(h.calls.includes("forward --remove tcp:4242"));
+  assert.ok(h.calls.some((c) => c.startsWith("shell rm -f ")));
+});
+
+test("a program that adb could not start is an end of the capture, not a crash: its error is heard before its streams", async () => {
+  const h = held({ port: 1, error: new Error("spawn adb ENOENT") });
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  await assert.rejects(view.start("/scrcpy-server", START), /adb could not run the program: spawn adb ENOENT/);
+  assert.ok(h.program.listenerCount("error") > 0);
+  assert.ok(h.calls.some((c) => c.startsWith("shell rm -f ")));
+});
+
+test("a view whose tunnel refuses the control connection says what the program said", async () => {
+  const server = net.createServer((s) => {
+    s.write(Buffer.from([0]));
+    // (it takes the video connection only: the control's is refused)
+    server.close();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const h = held({ port: (server.address() as net.AddressInfo).port, said: "ERROR: Caused by: encoder failed" });
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  await assert.rejects(view.start("/scrcpy-server", START), /ECONNREFUSED.*Caused by: encoder failed/s);
+});
+
+test("a view whose opening has no time left runs nothing", async () => {
+  const h = held({ port: 1 });
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  await assert.rejects(view.start("/scrcpy-server", { ...START, by: 0 }), /did not open in time/);
+  assert.deepEqual(h.calls, []);
+});
+
+/// An adb whose command `at` does not answer until it is stopped, and what it is asked.
+function stuck(at: string, o: { port?: number; tunnels?: () => string } = {}) {
+  const h = held(o);
+  const reached: { now(): void; wait: Promise<void> } = { now: () => {}, wait: Promise.resolve() };
+  reached.wait = new Promise((resolve) => (reached.now = resolve));
+  const adb: Adb = {
+    run: (args, limits) => {
+      if (args.join(" ").startsWith(at)) {
+        h.calls.push(args.join(" "));
+        reached.now();
+        return new Promise((_, reject) => {
+          if (limits?.signal === undefined) return reject(new Error("given nothing that stops it"));
+          limits.signal.addEventListener("abort", () => reject(new Error("adb was stopped")));
+        });
+      }
+      if (args[1] === "--list") {
+        h.calls.push(args.join(" "));
+        return Promise.resolve(o.tunnels!());
+      }
+      return h.adb.run(args);
+    },
+    shell: () => h.adb.shell(),
+  };
+  return { adb, calls: h.calls, program: h.program, reached: reached.wait };
+}
+
+/// The commands with the view's own number left out.
+const plain = (calls: string[]) => calls.map((c) => c.replace(/(scrcpy[-_])[0-9a-f]{8}/, "$1N").replace(/ [^ ]*\.jar$/, " JAR"));
+
+test("a view's opening is cut by its one deadline in whichever command it is, and leaves nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const h = stuck("push");
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  const failed = assert.rejects(view.start("/scrcpy-server", { ...START, by: 1_004_000 }), /did not open in time/);
+  await h.reached;
+  t.mock.timers.tick(3_999);
+  assert.deepEqual(plain(h.calls), ["push /scrcpy-server JAR"]);
+  t.mock.timers.tick(1);
+  await failed;
+  assert.deepEqual(plain(h.calls), ["push /scrcpy-server JAR", "shell rm -f JAR"]);
+});
+
+test("a view stopped as adb makes its tunnel takes the tunnel off by its name: adb had not said its port", async () => {
+  let name = "";
+  const h = stuck("forward tcp:0", { tunnels: () => `emulator-5556 tcp:4000 localabstract:scrcpy_0\nemulator-5554 tcp:4242 ${name}\n` });
+  const client = new AbortController();
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  const failed = assert.rejects(view.start("/scrcpy-server", { ...START, signal: client.signal }), /ended while it opened/);
+  await h.reached;
+  name = h.calls.at(-1)!.split(" ")[2]!;
+  client.abort();
+  await failed;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain(h.calls).sort(), ["forward --list", "forward --remove tcp:4242", "forward tcp:0 localabstract:scrcpy_N", "push /scrcpy-server JAR", "shell rm -f JAR"]);
+});
+
+test("a client that goes while the view's program starts stops the program and its tunnel at once", async () => {
+  const client = new AbortController();
+  // (nothing listens on the port: the view goes on dialing it)
+  const h = held({ port: 1 });
+  const shell = h.adb.shell;
+  h.adb.shell = () => {
+    setImmediate(() => client.abort());
+    return shell();
+  };
+  const view = new AndroidView(h.adb, () => {}, () => {});
+  await assert.rejects(view.start("/scrcpy-server", { ...START, signal: client.signal }), /ended while it opened/);
+  assert.equal(h.program.killed, true);
+  assert.deepEqual(plain(h.calls), ["push /scrcpy-server JAR", "forward tcp:0 localabstract:scrcpy_N", "shell program", "forward --remove tcp:1", "shell rm -f JAR"]);
+});
+
+test("the count of quick ends is by when they came, whichever order they are told in", () => {
+  // (times in seconds, each an end of its own; more than RESTARTS_MOST of them in a row)
+  for (const order of [[1, 4, 7, 10], [4, 1, 7, 10], [10, 7, 4, 1], [7, 10, 1, 4]]) {
+    const strikes = new CaptureStrikes();
+    assert.deepEqual(order.map((s) => strikes.strike(s * 1000, s * 1000 - 500, 500)), [true, true, true, false], order.join());
+  }
+  // Two that die together are one, told in either order, others told between them or not.
+  for (const order of [[1, 1.5, 4, 7], [1.5, 4, 1, 7], [7, 1.5, 4, 1]]) {
+    const strikes = new CaptureStrikes();
+    assert.deepEqual(order.map((s) => strikes.strike(s * 1000, 500, 500)), [true, true, true, true], order.join());
+    assert.equal(strikes.strike(10_000, 9_500, 500), false, order.join());
+  }
+  // One that lived STEADY starts the count over where it came, told in its turn or after those that came later.
+  const at = (s: number, lived: number) => [s * 1000, s * 1000 - lived, lived] as const;
+  for (const steadyAt of [1, 2, 3]) {
+    const strikes = new CaptureStrikes();
+    const told = [at(101, 500), at(104, 500), at(110, 500)];
+    told.splice(steadyAt, 0, at(107, STEADY));
+    for (const end of told) assert.equal(strikes.strike(...end), true);
+    assert.deepEqual([at(113, 500), at(116, 500), at(119, 500)].map((end) => strikes.strike(...end)), [true, true, false], String(steadyAt));
+  }
+});
+
+test("a look at a device keeps to its 10 seconds: each command given what is left, none run once it is spent", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-look-"));
+  const path = process.env.PATH;
+  try {
+    const ran = join(dir, "ran");
+    writeFileSync(ran, "");
+    const script = (name: string, body: string) => (writeFileSync(join(dir, name), `#!/bin/sh\n${body}`), chmodSync(join(dir, name), 0o755), join(dir, name));
+    const adb = script("adb", `echo "$*" >> '${ran}'\ncase "$*" in *boot_completed*) echo 1;; *serialno*) printf 'S\\nPhone\\n16\\nnull\\n';; *"wm size"*) echo 'Physical size: 1000x2000';; esac\n`);
+    script("ps", `echo ps >> '${ran}'\n`);
+    process.env.PATH = `${dir}:/bin:/usr/bin`;
+    const commands = () => readFileSync(ran, "utf8").trim().split("\n").filter((l) => l !== "").map((l) => l.replace(/^-s \S+ (shell )?/, "").replace(/;.*/, ""));
+    /// (each command takes `each` ms of the look)
+    const look = async (each: number) => {
+      writeFileSync(ran, "");
+      const limits: number[] = [];
+      const after = wall.after;
+      const mocks = [
+        t.mock.method(wall, "now", () => 1_000_000 + each * commands().length),
+        t.mock.method(wall, "after", (ms: number, f: () => void) => (limits.push(ms), after(ms, f))),
+      ];
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => child.emit("close", 0) });
+      const screens = makeScreens();
+      const androids = new AndroidScreens({ screens, adb: () => adb, file: "/scrcpy-server", timer: { now: () => 0, after: () => () => {} }, follow: () => child as never });
+      const refreshed = androids.refresh();
+      child.stdout.emit("data", "0015emulator-5554\tdevice\n");
+      await refreshed;
+      const listed = screens.list().length;
+      androids.close();
+      for (const m of mocks) m.mock.restore();
+      return { listed, limits };
+    };
+    const slow = await look(4_000);
+    assert.deepEqual(commands(), ["getprop sys.boot_completed", "getprop ro.serialno", "emu avd name"]);
+    assert.deepEqual(slow, { listed: 0, limits: [5_000, 5_000, 2_000] });
+    // (what is not needed to list it is left out)
+    const late = await look(2_400);
+    assert.deepEqual(commands(), ["getprop sys.boot_completed", "getprop ro.serialno", "emu avd name", "wm size", "dumpsys display"]);
+    assert.deepEqual(late, { listed: 1, limits: [5_000, 5_000, 2_000, 2_800, 400] });
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

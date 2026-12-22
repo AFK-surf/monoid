@@ -9,6 +9,7 @@ import "station_store"
 import "station_vault"
 
 pub struct VaultHandover {
+  attribution : Mutex[Attribution]
   held_order : Mutex[Map[String, Int64]]
   next_order : AtomicInt
   by_session : Mutex[Map[String, Array[String]]]
@@ -33,6 +34,7 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
   let settled_ch : Channel[Bool] = Channel::new(1)
   if settled { settled_ch.close() }
   VaultHandover::{
+    attribution: Mutex::new(Attribution::new()),
     held_order: Mutex::new(Map::new()),
     next_order: AtomicInt::new(0),
     by_session: Mutex::new(Map::new()),
@@ -56,6 +58,12 @@ pub struct VaultActor {
   held : Mutex[Map[String, Held]]
   unsaved : Mutex[Map[String, String]]
   browser_changes : Mutex[Map[String,(String,String,String,String)]]
+  // Requests changed since last told (`ws\x00id` to `(ws, id, body)`): read as the store keeps them as they are told
+  // (`take_browser_changes`), so a later state is never told over by an earlier one (request_told.pion).
+  request_changes : Mutex[Map[String,(String,String,String,Int)]]
+  // A card's outcome queued here where no decision was told (a request expired as read, a chat ended): the outcome
+  // worker is woken for it as the changes are told.
+  card_outbox_dirty : AtomicInt
   handover : VaultHandover
 }
 
@@ -400,9 +408,9 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
       return
     }
   }
-  let installed = db.exec("PRAGMA query_only = ON").is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
+  let installed = db.set_query_only(true).is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
   if installed {
-    let _ = db.exec("PRAGMA busy_timeout = " + VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+    let _ = db.set_busy_timeout_ms(VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS)
   }
   let _ = ready.send(installed)
   let state = VaultReader::new()
@@ -491,7 +499,7 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             stop: stop,
             held: Mutex::new(Map::new()),
             unsaved: Mutex::new(Map::new()),
-            browser_changes: Mutex::new(Map::new()),
+            browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
             handover,
           }
           spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })

@@ -81,7 +81,8 @@ fn oc_rows(answer : String) -> Int {
   }
 }
 
-test "comma-outflow-usage-cache: peers fanning in past the latest call share one read, each told its own end" {
+test "comma-outflow-usage-cache: peers fanning in past the latest call share one read, each told its own end" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("fan")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -104,7 +105,8 @@ test "comma-outflow-usage-cache: peers fanning in past the latest call share one
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: an end at or before the latest call is read, its rows the span's alone" {
+test "comma-outflow-usage-cache: an end at or before the latest call is read, its rows the span's alone" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("hist")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -131,7 +133,8 @@ test "comma-outflow-usage-cache: an end at or before the latest call is read, it
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: a call written on another connection is read at once" {
+test "comma-outflow-usage-cache: a call written on another connection is read at once" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("write")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -150,7 +153,8 @@ test "comma-outflow-usage-cache: a call written on another connection is read at
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: a people file changed is read at once" {
+test "comma-outflow-usage-cache: a people file changed is read at once" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("people")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -179,7 +183,8 @@ test "comma-outflow-usage-cache: a people file changed is read at once" {
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: an answer that made the usage span, or asked of no span, is not kept" {
+test "comma-outflow-usage-cache: an answer that made the usage span, or asked of no span, is not kept" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("made")
   let writer = oc_store(dir, false)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -201,7 +206,8 @@ test "comma-outflow-usage-cache: an answer that made the usage span, or asked of
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: at most 16 answers, the least used let go" {
+test "comma-outflow-usage-cache: at most 16 answers, the least used let go" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("cap")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -238,7 +244,8 @@ fn oc_churn(writer : sql_db::Db, i : Int) -> Unit {
   oc_exec(writer, "UPDATE sessions SET last_active_at = last_active_at + 1 WHERE key = ?1", [base_codec::json_str(k)])
 }
 
-test "comma-outflow-usage-cache: a store moved on everywhere but its usage still shares one read" {
+test "comma-outflow-usage-cache: a store moved on everywhere but its usage still shares one read" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("busy")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -268,7 +275,8 @@ test "comma-outflow-usage-cache: a store moved on everywhere but its usage still
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: usage written, grown, removed or moved to another workspace is read at once" {
+test "comma-outflow-usage-cache: usage written, grown, removed or moved to another workspace is read at once" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("usage")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -303,7 +311,8 @@ test "comma-outflow-usage-cache: usage written, grown, removed or moved to anoth
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: an answer read while usage was written is not kept, one read while the rest was is" {
+test "comma-outflow-usage-cache: an answer read while usage was written is not kept, one read while the rest was is" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("race")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -334,7 +343,8 @@ test "comma-outflow-usage-cache: an answer read while usage was written is not k
   oc_rm(dir)
 }
 
-test "comma-outflow-usage-cache: a store from before the totals is kept by its version alone" {
+test "comma-outflow-usage-cache: a store from before the totals is kept by its version alone" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("old")
   let writer = oc_store(dir, true)
   oc_exec(writer, "DROP TABLE usage_scope_totals", [])

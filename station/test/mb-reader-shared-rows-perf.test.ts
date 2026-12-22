@@ -17,6 +17,7 @@ import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-edits-build.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ function parseSharedSqlConst(name: string, path = sharedSqlPath): string {
   return sql;
 }
 
-test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-parity-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -41,7 +42,6 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
       { id: "team-a", kind: "slack", slack: { botName: "BotA", team: { id: "TA", name: "Team A" } } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "FeishuCo" } } },
     ],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:TA:U1": { person: { name: "Alice", email: "alice@x", picture: "https://p/a.png" } },
@@ -376,7 +376,7 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
   }
 });
 
-test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -443,26 +443,124 @@ test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnost
   }
 });
 
-test("OPENERS_OF_SQL and OPENED_OF_SQL seek opened_chats by index", () => {
+// The five statements as they were before each looked once for a row of its table (g): the rows and order they give.
+const UNGUARDED: Record<string, string> = {
+  watching_of_sql: "SELECT j.* FROM json_each(?) k CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session\n  ON w.session = k.value CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid",
+  shares_of_sql: "SELECT s.* FROM json_each(?) j CROSS JOIN chat_shares s ON s.session = j.value",
+  openers_of_sql: "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM json_each(?) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent",
+  opened_of_sql: "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.child_station <> '' OR c.key IS NOT NULL",
+  waiting_led_of_sql: "SELECT j.value AS parent FROM json_each(?1) j\n  WHERE EXISTS (SELECT 1 FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n    WHERE o.parent_station = '' AND o.parent = j.value AND o.led = 1 AND c.archived_at IS NULL\n    AND (o.child_station <> '' OR c.key IS NOT NULL)\n    AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')))",
+};
+
+// What each guard looks at (a covering index, stopping at its first row) and what the statement then seeks by.
+const GUARDED_PLANS: Record<string, { guard: RegExp; seek: RegExp; scan: RegExp }> = {
+  watching_of_sql: {
+    guard: /SCAN active_watch_jobs EXISTS USING COVERING INDEX active_watch_jobs_session/,
+    seek: /SEARCH w USING COVERING INDEX active_watch_jobs_session \(session=\?\)/,
+    scan: /\bSCAN w\b/,
+  },
+  shares_of_sql: {
+    guard: /SCAN chat_shares EXISTS USING COVERING INDEX sqlite_autoindex_chat_shares_1/,
+    seek: /SEARCH s USING INDEX sqlite_autoindex_chat_shares_1 \(session=\?\)/,
+    scan: /\bSCAN s\b/,
+  },
+  openers_of_sql: {
+    guard: /SEARCH opened_chats EXISTS USING COVERING INDEX sqlite_autoindex_opened_chats_1 \(child_station=\?\)/,
+    seek: /SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 \(child_station=\? AND child=\?\)/,
+    scan: /\bSCAN o\b/,
+  },
+  opened_of_sql: {
+    guard: /SEARCH opened_chats EXISTS USING COVERING INDEX opened_chats_by_key \(parent_station=\?\)/,
+    seek: /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/,
+    scan: /\bSCAN o\b/,
+  },
+  waiting_led_of_sql: {
+    guard: /SEARCH opened_chats EXISTS USING COVERING INDEX opened_chats_by_key \(parent_station=\?\)/,
+    seek: /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/,
+    scan: /\bSCAN o\b/,
+  },
+};
+
+test("OPENERS_OF_SQL, OPENED_OF_SQL, SHARES_OF_SQL, WAITING_LED_OF_SQL and WATCHING_OF_SQL look once for a row, then seek by index with no list subquery", () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   try {
-    const openersPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("openers_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
-      .map((r) => r.detail).join("\n");
-    assert.match(openersPlan, /SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 \(child_station=\? AND child=\?\)/);
-    assert.doesNotMatch(openersPlan, /\bSCAN o\b/);
-
-    const openedPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("opened_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
-      .map((r) => r.detail).join("\n");
-    assert.match(openedPlan, /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/);
-    assert.doesNotMatch(openedPlan, /\bSCAN o\b/);
+    for (const analyzed of [false, true]) {
+      if (analyzed) store.db.exec("ANALYZE");
+      for (const [name, want] of Object.entries(GUARDED_PLANS)) {
+        const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst(name)}`).all('["s-1","s-2"]') as { detail: string }[])
+          .map((r) => r.detail).join("\n");
+        const at = `${name}${analyzed ? " (analyzed)" : ""}:\n${plan}`;
+        assert.match(plan, want.guard, at);
+        assert.match(plan, want.seek, at);
+        assert.doesNotMatch(plan, want.scan, at);
+        assert.doesNotMatch(plan, /LIST SUBQUERY/, at);
+        // WATCHING_OF_SQL sorts its few watches by when they began, as it did before its guard.
+        assert.doesNotMatch(plan, name === "watching_of_sql" ? /USE TEMP B-TREE(?! FOR ORDER BY)/ : /USE TEMP B-TREE/, at);
+      }
+    }
   } finally {
     store.close();
     rmSync(data, { recursive: true, force: true });
   }
 });
 
-test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("the guarded shared statements give the unguarded ones' rows in their order, with empty, remote-only and filled tables", () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-guard-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const keys = JSON.stringify(["p-1", "p-2", "c-a", "c-b", "c-c", "c-d", "c-x", "p-gone", "missing"]);
+  const same = (stage: string, nonEmpty: string[]) => {
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE");
+      for (const name of Object.keys(UNGUARDED)) {
+        const want = db.prepare(UNGUARDED[name]!).all(keys);
+        const got = db.prepare(parseSharedSqlConst(name)).all(keys);
+        assert.deepEqual(got, want, `${name} ${stage}${analyzed ? " (analyzed)" : ""}`);
+        assert.equal(got.length > 0, nonEmpty.includes(name), `${name} ${stage}: ${got.length} rows`);
+      }
+    }
+  };
+  const insertSession = db.prepare(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, title, archived_at) VALUES (?, 'chat', ?, 'claude', 'p', '/w', ?, 1000, 10000, 'w', ?, ?)",
+  );
+  const insertOpened = db.prepare(
+    "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, state, created_at, opener_title, led) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  try {
+    for (const k of ["p-1", "p-2", "c-a", "c-b", "c-c", "c-d"]) insertSession.run(k, k, k, `Title ${k}`, k === "c-c" ? 2000 : null);
+    same("with every table empty", []);
+
+    // Rows another station keeps on both ends: none local, so every guard stops at once.
+    insertOpened.run("st-r", "c-a", "st-r", "p-1", "k1", "Remote", "running", 1001, "From p-1", 1);
+    same("with only remote opened chats", []);
+
+    // A local child of a remote parent: OPENERS_OF_SQL has a local child, the parent side still none.
+    insertOpened.run("", "c-b", "st-r", "p-2", "k2", "Child b", "running", 1002, "From p-2", 1);
+    same("with only a remote parent", ["openers_of_sql"]);
+
+    insertOpened.run("", "c-d", "", "p-1", "k3", "Child d", "running", 1003, "From p-1", 1);
+    insertOpened.run("", "c-c", "", "p-1", "k4", "Child c", null, 1004, "From p-1", 1);
+    insertOpened.run("st-r", "c-x", "", "p-1", "k5", "Remote x", "waiting", 1005, "From p-1", 0);
+    insertOpened.run("", "c-gone", "", "p-gone", "k6", "Gone", "running", 1006, "From gone", 1);
+    insertOpened.run("", "c-e", "", "p-2", "k7", "Done e", "all_done", 1007, "From p-2", 1);
+    insertSession.run("c-e", "c-e", "c-e", "Title c-e", null);
+    for (const s of ["c-d", "c-a", "p-1"]) {
+      db.prepare("INSERT INTO chat_shares (session, shared, write, by, at, thread) VALUES (?, '[]', 0, 'lin@example.com', 1000, 1)").run(s);
+    }
+    for (const [id, session, at] of [["w-1", "c-d", 1003], ["w-2", "c-b", 1001], ["w-3", "c-d", 1001], ["w-4", "other", 1002]] as const) {
+      db.prepare("INSERT INTO jobs (id, session_key, state, watch, token, port, started_at, name, command, cwd, log) VALUES (?, ?, 'running', 1, ?, NULL, ?, '', '', '', '')")
+        .run(id, session, id, at);
+      db.prepare("INSERT OR IGNORE INTO active_watch_jobs (job, session, token) VALUES (?, ?, ?)").run(id, session, id);
+    }
+    same("with filled tables", ["watching_of_sql", "shares_of_sql", "openers_of_sql", "opened_of_sql", "waiting_led_of_sql"]);
+  } finally {
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

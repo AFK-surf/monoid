@@ -10,7 +10,7 @@ import "view"
 // edgeColour; the Android app's SlackApp.kt): a picture to start from, still.fail's buddies (the core's `buddies`, their
 // pictures the cloud's /avatars) or a model maker's mark, each on a colour of its own, drawn on its colour as the app's
 // icon: 1024 pixels, a buddy as large as fits (92%), a maker's mark 560 across (white where it is drawn in one
-// colour), a picture of the person's own its middle square; a JPEG as a data URL, what Slack takes (mbui/pixels makes
+// colour), a picture of the person's own its middle square; a JPEG as a data URL, what Slack takes (Invar's pixels makes
 // it, the same bytes on every host). The phone's look and the desktop's (sfdesk
 // slack_app.mbt) both draw from these.
 
@@ -39,9 +39,9 @@ pub struct AppAvatar {
 // moved to 00_init_order.pion: buddies_asked
 
 ///|
-/// The cloud's address (the app's MBUI_CLOUD, else still.fail's own): where the buddies' pictures are.
+/// The cloud's address (the app's STILLFAIL_APP_CLOUD, else still.fail's own): where the buddies' pictures are.
 pub fn avatars_base() -> String {
-  match ui::env("MBUI_CLOUD") {
+  match ui::env("STILLFAIL_APP_CLOUD") {
     "" => "https://app.still.fail"
     o =>
     if o.ends_with("/") {

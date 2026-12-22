@@ -16,9 +16,16 @@ test "live counts: owners' parts add up, each told back as it is let go" {
 
 test "live counts: every count named once, in a JSON object, none below 0" {
   let names : Map[String, Bool] = Map::new()
+  debug_assert(LIVE_ALL.length() == 52, "all container counts")
   for k in LIVE_ALL {
     debug_assert(!names.contains(live_name(k)), "named once: " + live_name(k))
     names.set(live_name(k), true)
+    let at = live_count(k)
+    let told = Told::new(k)
+    told.set(7)
+    debug_assert(live_count(k) == at + 7, "set: " + live_name(k))
+    told.forget()
+    debug_assert(live_count(k) == at, "forgot: " + live_name(k))
   }
   let neg = Told::new(Live::MeshForwards)
   neg.set(-1 - live_count(Live::MeshForwards))

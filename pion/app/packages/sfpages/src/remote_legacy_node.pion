@@ -331,13 +331,20 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
         .width(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
         .height(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
         // (Comma's look: its icon key's corner, no circle)
-        .radius(.By(fn() { sf::icon_key_corner(1.0e6) }), loc="src/sfpages/remote_node.pion@stillfail")
+        .radius(.By(fn() { sf::icon_key_corner(row_key_side / 2.0) }), loc="src/sfpages/remote_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(k)
         k.on_menu(fn(m) { open_menu(m.wx, m.wy, false) }) |> ignore
-        sf::icon_node(k, "close", row_icon, .By(fn() { if sf::lit_node(k) { t().p.text } else { t().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+        // (its end on its way: a ring in the ×'s place)
+        k.pick(fn() { remote_row_doing(src, item()) }, fn(i, ring) {
+          if ring {
+            sf::spinner_node(i, size=row_icon, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+          } else {
+            sf::icon_node(i, "close", row_icon, .By(fn() { if sf::lit_node(k) { t().p.text } else { t().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/remote_node.pion@stillfail")
         sf::tip_node(tips, k, close_label) |> ignore
       }, loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore
@@ -404,7 +411,7 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
       match now.untracked() {
         RemoteLine::Top => line.height(.By(fn() { Some(top() + sf::theme().chat_list.top_in) }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
         RemoteLine::Foot => line.height(.By(fn() { Some(foot() + sf::list_foot_in(at)) }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
-        RemoteLine::Empty => remote_empty_node(line, at)
+        RemoteLine::Empty => remote_empty_node(line, ws, at)
         RemoteLine::Head(address, _) =>
         remote_station_head_node(line, src, ws, at, tips, address, fn() {
           match now.get() {
@@ -688,7 +695,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
       // (nothing to show: none online, the stations' illustration and where to add one; else a quiet note while every
       // confirmed row is in a window of its own, or nothing till the stations say their screens)
       body.lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
-      body.show(fn() { remote_online_stations(src, ws()).is_empty() }, fn(e) { remote_empty_node(e, .Whole) }, loc="src/sfpages/remote_node.pion@stillfail")
+      body.show(fn() { remote_online_stations(src, ws()).is_empty() }, fn(e) { remote_empty_node(e, ws, .Whole) }, loc="src/sfpages/remote_node.pion@stillfail")
       body.show(fn() {
         !remote_online_stations(src, ws()).is_empty() &&
         collections::arr_any(remote_rows_of(lines.get()), fn(r) { remote_row_confirmed(src, r) && remote_tab_in_window(remote_row_tab(r)) })

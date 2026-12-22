@@ -43,16 +43,16 @@ fn heard_of(t : PluginTools, op : Int) -> Array[proto::Json] {
   let out : Array[proto::Json] = []
   match t.heard {
     Some(h) => {
-      let xs = h.lock()
-      for x in xs {
-        if x.0 == op {
-          match proto::parse_json(x.1) {
-            Ok(j) => out.push(j)
-            Err(e) => panic(e)
+      h.with_lock(fn(xs) {
+        for x in xs {
+          if x.0 == op {
+            match proto::parse_json(x.1) {
+              Ok(j) => out.push(j)
+              Err(e) => panic(e)
+            }
           }
         }
-      }
-      h.unlock()
+      })
     }
     None => panic("not listening")
   }
@@ -109,7 +109,8 @@ fn effective(text : String, granted : String) -> proto::Manifest {
   }
 }
 
-test "mixed plugin: its tools listed and called beside a point and a slot this station does not know, which grant nothing and are said" {
+test "mixed plugin: its tools listed and called beside a point and a slot this station does not know, which grant nothing and are said" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(false))
   let data = temp_data("mixed-tools")
   let text = mixed_linear()
@@ -148,7 +149,8 @@ test "mixed plugin: its tools listed and called beside a point and a slot this s
   set_station_alpha_for_test(None)
 }
 
-test "mixed plugin: its tools listed and called beside a provider of a kind this station does not know, which is granted nothing and said" {
+test "mixed plugin: its tools listed and called beside a provider of a kind this station does not know, which is granted nothing and said" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let data = temp_data("mixed-provider")
   let text0 = linear_manifest()
@@ -188,7 +190,8 @@ test "mixed plugin: its tools listed and called beside a provider of a kind this
   set_station_alpha_for_test(None)
 }
 
-test "mixed plugin: two connect traps, a tool's clean call, one more connect trap: one trap kept, in memory and on disk, the connect running on" {
+test "mixed plugin: two connect traps, a tool's clean call, one more connect trap: one trap kept, in memory and on disk, the connect running on" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let data = temp_data("mixed-traps")
   let id = "monoid.example.tool-linear"
@@ -206,20 +209,19 @@ test "mixed plugin: two connect traps, a tool's clean call, one more connect tra
   let c = TestClock::{ now: 0L }
   let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   let d = ConnectDriver::new(tools, WS, id, m, sha, Bytes::new(8), f.wire(), env, fn(_m) { () })
-  let kept_now = fn() -> reg::LocalPlugin {
-    let held = LOCAL_TRAPS.lock()
-    let p = match held.get(kept_key(data, WS, id, sha)) {
-      Some(k) => k.plugin
-      None => reg::LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: sha }
-    }
-    LOCAL_TRAPS.unlock()
-    p
+  let kept_now = fn() -> (Int, Bool) {
+    LOCAL_TRAPS.with_lock(fn(held) {
+      match held.get(kept_key(data, WS, id, sha)) {
+        Some(k) => (k.plugin.traps.length(), k.plugin.quarantined.is_none())
+        None => (0, true)
+      }
+    })
   }
   for _ in 0..<2 {
     ck(d.start() is Err(_), "the connect traps")
     c.now = d.next_due()
   }
-  ck(!d.quarantined && kept_now().traps.length() == 2, "two traps kept: " + kept_now().traps.length().to_string())
+  ck(!d.quarantined && kept_now().0 == 2, "two traps kept: " + kept_now().0.to_string())
   // (a clean call of its tool clears them: every surface's runs are one state)
   let fake = FakeNet::new()
   fake.serve = fn(_r) { ok_json("{\"title\":\"Fix login\",\"state\":\"In Progress\"}") }
@@ -227,11 +229,11 @@ test "mixed plugin: two connect traps, a tool's clean call, one more connect tra
   secrets.set("api_token", TOKEN)
   let a = call(tools, locked(), tool_name(id, "linear_get_issue"), "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
   ck(!a.is_error && a.text.contains("Fix login"), "the tool answered: " + a.text)
-  ck(kept_now().traps.length() == 0, "cleared")
+  ck(kept_now().0 == 0, "cleared")
   ck(d.start() is Err(_), "the connect traps again")
   c.now = d.next_due()
   ck(!d.quarantined && !is_quarantined_here(data, WS, id, sha), "the connect runs on: one trap is not three")
-  ck(kept_now().traps.length() == 1 && kept_now().quarantined.is_none(), "one trap in memory")
+  ck(kept_now().0 == 1 && kept_now().1, "one trap in memory")
   ck(flush_traps(data, WS), "written")
   let disk = reg::local_of(must(load_local(data, WS), "local"), id)
   ck(disk.traps.length() == 1 && disk.quarantined.is_none(), "one trap on disk: " + disk.traps.length().to_string())
@@ -245,7 +247,8 @@ test "mixed plugin: two connect traps, a tool's clean call, one more connect tra
   set_station_alpha_for_test(None)
 }
 
-test "mixed plugin: a package of points this station does not know alone is not asked; one with a surface running here is" {
+test "mixed plugin: a package of points this station does not know alone is not asked; one with a surface running here is" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(false))
   let w = plugin_module("only-future", 16)
   let only = "{\"schema\":1,\"id\":\"acme.future\",\"version\":\"1.0.0\",\"name\":\"F\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
@@ -268,7 +271,8 @@ fn echo_manifest_text() -> String {
   first_file(["../plugin_sdk/examples/connect_echo_demo/manifest.json", "plugin_sdk/examples/connect_echo_demo/manifest.json"]).to_string()
 }
 
-test "alpha: off by default, so connects and providers are refused before any module is read, and generally available surfaces run" {
+test "alpha: off by default, so connects and providers are refused before any module is read, and generally available surfaces run" (w : World) {
+  station_sys::set_world(w)
   // (`STILLFAIL_PLUGIN_ALPHA=1` alone turns experiments on)
   ck(!alpha_env_on(None) && !alpha_env_on(Some("")) && !alpha_env_on(Some("0")) && !alpha_env_on(Some("true")) && alpha_env_on(Some("1")), "1 alone")
   set_station_alpha_for_test(None)
@@ -326,7 +330,8 @@ test "alpha: off by default, so connects and providers are refused before any mo
   set_station_alpha_for_test(None)
 }
 
-test "handshake: each of the four station calls tells its plugin hostApi and capabilities, which the examples ignore" {
+test "handshake: each of the four station calls tells its plugin hostApi and capabilities, which the examples ignore" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let data = temp_data("handshake")
   install_tools(data, linear_manifest(), linear_wasm(), fn(_k) { true })
@@ -394,7 +399,8 @@ fn trap_filter_installed(tag : String) -> String {
 
 let TRAP_FILTER : String = "test.sched.trap-filter"
 
-test "sched: a plugin faulting in three placements is quarantined at once, the fourth runs it no more, a question keeps nothing" {
+test "sched: a plugin faulting in three placements is quarantined at once, the fourth runs it no more, a question keeps nothing" (w : World) {
+  station_sys::set_world(w)
   let d = trap_filter_installed("sched-quarantine")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -428,7 +434,8 @@ test "sched: a plugin faulting in three placements is quarantined at once, the f
   remove_tree(d)
 }
 
-test "sched: only a plugin called counts: one never asked keeps no clean run over its traps; a clean run ends them" {
+test "sched: only a plugin called counts: one never asked keeps no clean run over its traps; a clean run ends them" (w : World) {
+  station_sys::set_world(w)
   let d = sched_installed("sched-clean")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -447,7 +454,8 @@ test "sched: only a plugin called counts: one never asked keeps no clean run ove
   remove_tree(d)
 }
 
-test "sched: the placement's plugin running cleanly and its shadow's faulting keeps nothing of the shadow" {
+test "sched: the placement's plugin running cleanly and its shadow's faulting keeps nothing of the shadow" (w : World) {
+  station_sys::set_world(w)
   let d = trap_filter_installed("sched-shadow")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -464,7 +472,8 @@ test "sched: the placement's plugin running cleanly and its shadow's faulting ke
   remove_tree(d)
 }
 
-test "sched: a mixed plugin whose module imports what its tools may and a schedule hook may not is no trap, its tools running" {
+test "sched: a mixed plugin whose module imports what its tools may and a schedule hook may not is no trap, its tools running" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("sched-mixed")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/imp_now.wasm")
   let only = repo_file("pion/sched/packages/sched_plugin/testdata/imp_now.manifest.json").to_string()
@@ -485,7 +494,8 @@ test "sched: a mixed plugin whose module imports what its tools may and a schedu
   remove_tree(d)
 }
 
-test "connect_runs: with experiments off nothing of the module is read, hashed or audited" {
+test "connect_runs: with experiments off nothing of the module is read, hashed or audited" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(false))
   let data = temp_data("connect-runs")
   install_tools(data, echo_manifest_text(), echo_wasm(), fn(_k) { true })
@@ -515,7 +525,8 @@ fn run_of(id : String, sha : String, ok : Bool, at : Int64) -> TrapRec {
   TrapRec::{ id, wasm_sha256: sha, at_ms: at, reason: if ok { "" } else { "trap: x" }, ok }
 }
 
-test "local traps: every surface's runs are one state in order: a clean run of any ends the traps of all, the disk the same" {
+test "local traps: every surface's runs are one state in order: a clean run of any ends the traps of all, the disk the same" (w : World) {
+  station_sys::set_world(w)
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
   let now = host_shim::wall_ms()
   // (A: sched trap, sched trap, tool clean, sched trap: one trap, not quarantined)
@@ -547,7 +558,8 @@ test "local traps: every surface's runs are one state in order: a clean run of a
   remove_tree(b)
 }
 
-test "local traps: however many plugins fault at once, none's trap is let go; written once and read back after a restart" {
+test "local traps: however many plugins fault at once, none's trap is let go; written once and read back after a restart" (w : World) {
+  station_sys::set_world(w)
   let d = sched_installed("lt-many")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -575,7 +587,8 @@ test "local traps: however many plugins fault at once, none's trap is let go; wr
   remove_tree(d)
 }
 
-test "local traps: a quarantine kept a moment ago, before the disk has it, is lifted at once" {
+test "local traps: a quarantine kept a moment ago, before the disk has it, is lifted at once" (w : World) {
+  station_sys::set_world(w)
   let d = trap_filter_installed("lt-lift")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -593,7 +606,8 @@ test "local traps: a quarantine kept a moment ago, before the disk has it, is li
   remove_tree(d)
 }
 
-test "local traps: a clean run of a plugin with nothing kept reads the disk once, after that nothing" {
+test "local traps: a clean run of a plugin with nothing kept reads the disk once, after that nothing" (w : World) {
+  station_sys::set_world(w)
   let d = sched_installed("lt-clean")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
@@ -607,7 +621,8 @@ test "local traps: a clean run of a plugin with nothing kept reads the disk once
   remove_tree(d)
 }
 
-test "local traps: an old module's run ending late never touches the new module's state; one removed and installed again starts afresh" {
+test "local traps: an old module's run ending late never touches the new module's state; one removed and installed again starts afresh" (w : World) {
+  station_sys::set_world(w)
   let d = trap_filter_installed("lt-sha")
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
   let now = host_shim::wall_ms()
@@ -625,7 +640,8 @@ test "local traps: an old module's run ending late never touches the new module'
   remove_tree(d)
 }
 
-test "local traps: runs ending out of order count by the latest of them, the window's edge alike" {
+test "local traps: runs ending out of order count by the latest of them, the window's edge alike" (w : World) {
+  station_sys::set_world(w)
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
   let d = trap_filter_installed("lt-order")
   let base = host_shim::wall_ms()
@@ -659,7 +675,8 @@ test "local traps: what could not be written is taken again after a backoff, nev
   ck(box.claim_traps(now_ms=7000L) == Some(WS), "at once")
 }
 
-test "local traps: a plugin upgraded to another module keeps none of the old one's quarantine" {
+test "local traps: a plugin upgraded to another module keeps none of the old one's quarantine" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("lt-upgrade")
   let w1 = plugin_module("up-1", 16)
   let id = "monoid.test.up"
@@ -675,7 +692,8 @@ test "local traps: a plugin upgraded to another module keeps none of the old one
   remove_tree(d)
 }
 
-test "local traps: a write that fails keeps it to be written and the quarantine as it was; written once the disk takes it" {
+test "local traps: a write that fails keeps it to be written and the quarantine as it was; written once the disk takes it" (w : World) {
+  station_sys::set_world(w)
   let d = trap_filter_installed("lt-fail")
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
   let now = host_shim::wall_ms()
@@ -698,7 +716,8 @@ test "local traps: a write that fails keeps it to be written and the quarantine 
   remove_tree(d)
 }
 
-test "local traps: a running connect stops at its next op once another surface of its plugin is quarantined" {
+test "local traps: a running connect stops at its next op once another surface of its plugin is quarantined" (w : World) {
+  station_sys::set_world(w)
   let f = FakeWire::new()
   let c = TestClock::{ now: 1000L }
   let posted : Array[ConnectMessage] = []
@@ -718,7 +737,8 @@ test "local traps: a running connect stops at its next op once another surface o
   remove_tree(drv.tools.data)
 }
 
-test "local traps: three plugins' runs past any queue's length are each kept whole, written as they last were" {
+test "local traps: three plugins' runs past any queue's length are each kept whole, written as they last were" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("lt-three")
   install_tools(d, linear_manifest(), linear_wasm(), fn(_k) { true })
   install_tools(d, audit_manifest(), audit_wasm(), fn(_k) { true })
@@ -741,7 +761,8 @@ test "local traps: three plugins' runs past any queue's length are each kept who
   remove_tree(d)
 }
 
-test "local traps: a new module inherits none of the old one's traps or quarantine, the disk not cleared first" {
+test "local traps: a new module inherits none of the old one's traps or quarantine, the disk not cleared first" (w : World) {
+  station_sys::set_world(w)
   let w1 = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
   let a = crypto::sha256_hex(w1)
   let b = rep("b", 64)
@@ -761,7 +782,8 @@ test "local traps: a new module inherits none of the old one's traps or quaranti
   remove_tree(d)
 }
 
-test "local traps: a connect's run ends once its plugin is quarantined, and a driver started after it is lifted runs" {
+test "local traps: a connect's run ends once its plugin is quarantined, and a driver started after it is lifted runs" (w : World) {
+  station_sys::set_world(w)
   let f = FakeWire::new()
   let c = TestClock::{ now: 1000L }
   let posted : Array[ConnectMessage] = []

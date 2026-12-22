@@ -11,6 +11,7 @@ import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SearchScopeBuilder } from "../src/search/scope-builder.ts";
 import { SearchScopePreparation } from "./reference/search-scope-prepare.ts";
 import { Store } from "../src/store/store.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -59,7 +60,7 @@ function change(f: ReturnType<typeof old>, at: number) {
   if (at === 13) store.db.prepare("DELETE FROM sessions WHERE key = ?").run(key(7));
 }
 
-test("the reader's builder prepares the search scopes as the TypeScript steps do", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader's builder prepares the search scopes as the TypeScript steps do", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "search-scope", "--db", mb.path]);
   try {
@@ -85,7 +86,7 @@ test("the reader's builder prepares the search scopes as the TypeScript steps do
   }
 });
 
-test("the station's search scope builder finishes by the reader", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the station's search scope builder finishes by the reader", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const f = old();
   const builder = new SearchScopeBuilder(f.path, {});
   try {

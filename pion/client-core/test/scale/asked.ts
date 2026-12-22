@@ -3,18 +3,17 @@
 // byte for byte with the workspace, for the Pion core's scale corpus (`pion/client-core/scripts/pion-scale-corpus-gen.mjs`).
 import { CHAT, DRIVE, JOB, JOB_LOG_LINES, MOVES_ASKED, OTHER_WORKSPACE, OUTLINED, PEEKS, PEOPLE, PERSONAL_VAULT, PLAIN_WORKSPACE, SEARCH, VAULT_ITEM } from "./real-size.ts";
 
-/// Each way the app asks a topic (apps/mbui/src: `.topic("name"`, sfbase/bars.mbt `place_reads`; a chat's and its
+/// Each way the app asks a topic (the MoonBit app's src: `.topic("name"`, sfbase/bars.mbt `place_reads`; a chat's and its
 /// jobs' `compact`, sfbase/source.mbt `core_topic_params`), by a name of its own. The chat is held as it opens, its last
 /// page read (`OPENS`), and again as `… six pages`, its six pages loaded (`LONG`).
 const station = CHAT.station;
 const key = CHAT.keys[0];
-/// The changes of a tab the changelog's page asks first (apps/mbui/src/sfpages/changelog_node.mbt `changelog_page`).
+/// The changes of a tab the changelog's page asks first (sfpages/changelog_node.mbt `changelog_page`).
 export const CHANGELOG_PAGE = 30;
 export const ASKED: Record<string, Record<string, unknown> & { topic: string }> = {
   "stations": { topic: "stations", scope: "ws" },
   "station": { topic: "station", scope: "ws", station },
   "stationPart archiving": { topic: "stationPart", scope: "ws", station, part: "archiving" },
-  "stationPart automaticDecisions": { topic: "stationPart", scope: "ws", station, part: "automaticDecisions" },
   "stationPart profiles": { topic: "stationPart", scope: "ws", station, part: "profiles" },
   "stationPart machineLogins": { topic: "stationPart", scope: "ws", station, part: "machineLogins" },
   "stationPart logins": { topic: "stationPart", scope: "ws", station, part: "logins" },
@@ -22,7 +21,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   // (its window told first, `WINDOWS`)
   "chats": { topic: "chats", scope: "ws", mine: false },
   "chats mine": { topic: "chats", scope: "ws", mine: true },
-  "chats grouped": { topic: "chats", scope: "ws", mine: false, groupBy: "project" },
+  "chats grouped": { topic: "chats", scope: "ws", mine: false, groupBy: "arc" },
   "projects": { topic: "projects", scope: "ws" },
   "project": { topic: "project", scope: "ws", name: "monoid" },
   "tags": { topic: "tags", scope: "ws" },
@@ -142,7 +141,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "chatSubchats q": { topic: "chatSubchats", station, session: key, q: SEARCH },
 };
 
-/// The chats' lists' windows as the app first tells them (`chats.window`; apps/mbui sfbase/rows.mbt `first_window`): the
+/// The chats' lists' windows as the app first tells them (`chats.window`; sfbase/rows.mbt `first_window`): the
 /// rows its room shows and a screen more, rounded up to ten, the same 30 on 小屏 (390×844, rows of 66) and on a wide
 /// screen (1280×800, rows of 54); `WINDOW_STEP` more as one is scrolled near its foot (`window_step`: a screen of rows,
 /// 20 at least).

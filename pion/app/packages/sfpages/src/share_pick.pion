@@ -109,6 +109,7 @@ fn SharePick::picked(self : SharePick) -> Array[String] {
 /// else every station (`allowed` None -> `All`); else explicit `Picked` with those `allowed` names (never upgraded to
 /// `All` even when every current station is in `allowed`).
 fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial : Bool, follow : Bool, auto_ok : Bool) -> SharePick {
+  let stations = collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") == own || !settings::station_console_only(Some(x)) })
   let following = follow && auto_ok
   let mode : ShareMode = if following {
     ShareMode::Follow
@@ -424,10 +425,24 @@ pub fn profiles_batch_label(rows : Array[codec::Json]) -> String {
 }
 
 ///|
+/// Whether a batch row represents a pool-provided account: workspace rows carry a `pool:` key
+/// (since `RowProfile` strips `profile.share`), while single-station rows carry `profile.share`.
+fn profile_row_is_pooled(row : Option[codec::Json]) -> Bool {
+  profile_key_is_pooled(settings::text(row, "key")) ||
+  profile_share_is_pooled(settings::field(settings::field(row, "profile"), "share"))
+}
+
+///|
 /// Why an account cannot be shared in batch (`batchShareWhy`); "" where it can.
 pub fn profiles_batch_why(row : Option[codec::Json]) -> String {
   match settings::text(row, "batchShareWhy") {
     "" => ""
+    "borrowed" =>
+    if profile_row_is_pooled(row) {
+      profile_pool_label()
+    } else {
+      sf::t("web-pages.profiles.batch.why.borrowed")
+    }
     why => sf::t("web-pages.profiles.batch.why." + why)
   }
 }

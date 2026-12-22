@@ -285,13 +285,20 @@ fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
     (ways.len() == 1 || (!ways.is_empty() && ways.iter().all(|w| !w.1))).then_some(0)
 }
 
+/// How often each primary (`Available`) path is kept alive and how long it may stay silent before being given up
+/// (matching `station/native/mesh/src/lib.rs` `PATH_KEEP_ALIVE` / `PATH_IDLE`). 2 s / 6 s cuts primary idle PING+ACK
+/// traffic 2x vs 1 s / 6 s while preserving the ~6 s blackhole failover latency and tolerating two consecutive lost
+/// keep-alives; Backup paths slow further via `backup_path_timing` (15 s / 45 s).
+const PATH_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(2);
+const PATH_IDLE: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// The connections' transport (the station's addon's `transport`): the congestion controller named, Cubic or BBR (opt
 /// in; noq-proto includes fixes for n0-computer/noq#852 idle max_bw collapse and n0-computer/noq#802 initial startup
 /// pacing rate, and BBR uses `loss_thresh(0.30)` + `gate_lower_bounds_on_loss_thresh(true)` so cross-border 10–25%
 /// random loss does not collapse long-lived connections to `min_pipe_cwnd` while keeping steady-state zero
 /// retransmissions under shallow-buffer congestion), each with a 256 KiB initial window; a 4 MiB per-stream receive
-/// window matching 4 MiB transfer chunks; each path kept alive each second and given up after 3 s of silence, so one
-/// connection goes on through another relay as one goes; a link kept 10 minutes in silence (an app frozen in the
+/// window matching 4 MiB transfer chunks; primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+/// with optional slower `backup_path_timing` on Backup paths; a link kept 10 minutes in silence (an app frozen in the
 /// background past iroh's 30 s came back to every link timed out).
 fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
     let controller: Arc<dyn noq_proto::congestion::ControllerFactory + Send + Sync> = match congestion {
@@ -315,8 +322,8 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
         .datagram_send_buffer_size(4 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
-        .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
+        .default_path_keep_alive_interval(PATH_KEEP_ALIVE)
+        .default_path_max_idle_timeout(PATH_IDLE)
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build())
 }
@@ -728,7 +735,8 @@ impl Inner {
                 .secret_key(key)
                 .alpns(alpns.clone())
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
-                // Home on every relay at once, each path kept alive each second and given up after 3 s of silence: one
+                // Home on every relay at once, primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+                // with optional slower `backup_path_timing` on Backup paths: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so
                 // net_report's HTTPS `/ping` and captive-portal probes are redundant (matching `client/iroh-wasm`).
@@ -1005,6 +1013,7 @@ impl Inner {
                     ack_dgram: Mutex::default(),
                     ack_in: Default::default(),
                     ack_ready: tokio::sync::watch::channel(false).0,
+                    send_order: Arc::default(),
                 };
                 // (kept only while its connection is: one closed meanwhile let its streams go, `release_conn`)
                 match self.keep_stream_of(on, Arc::new(halves)) {

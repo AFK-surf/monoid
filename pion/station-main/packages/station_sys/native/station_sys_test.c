@@ -206,6 +206,15 @@ static int contains_substr(const char *hay, size_t hay_len, const char *needle) 
     return 0;
 }
 
+static void assert_disk_space(const char *path) {
+    int64_t len = 0;
+    char *disk = (char *)sts_disk_of(path, &len);
+    assert(disk != NULL && len > 0);
+    assert(contains_substr(disk, (size_t)len, "\"free\":"));
+    assert(contains_substr(disk, (size_t)len, "\"total\":"));
+    sts_free(disk);
+}
+
 #ifdef _WIN32
 // ===========================================================================
 //                         WINDOWS NATIVE TEST SUITE
@@ -291,6 +300,8 @@ static void test_win_fs_watch(void) {
     printf("  [PASS] win fs.watch (dir in-place append + close + unlink)\n");
 }
 
+static const uint8_t flood_args[] = "/c\0for /L %i in (1,1,8000) do @echo FLOOD_LINE_0123456789012345678901234567890123456789\0";
+
 static void test_win_proc_and_pty(void) {
     drain_queue();
     // 1. Overlapped stdout/stderr/stdin + sts_proc_kill_handle(STS_SIG_PROBE)
@@ -344,7 +355,6 @@ static void test_win_proc_and_pty(void) {
     for (int i = 0; i < 32; i++) {
         sth_push_sys_bounded(999, junk, sizeof(junk));
     }
-    const uint8_t flood_args[] = "/c\0for /L %i in (1,1,8000) do @echo FLOOD_LINE_0123456789012345678901234567890123456789\0";
     int64_t fpid = 0;
     int64_t fh = sts_proc_spawn(
         202, "cmd.exe", flood_args, (int64_t)(sizeof(flood_args) - 1), NULL, 0, NULL,
@@ -371,6 +381,170 @@ static void test_win_proc_and_pty(void) {
     printf("  [PASS] win proc + full-queue close\n");
 }
 
+static void win_assert_ok_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    char data[3];
+    assert(fread(data, 1, sizeof(data), f) == 2 && memcmp(data, "ok", 2) == 0);
+    assert(fclose(f) == 0);
+}
+
+static void win_assert_pid_gone(int32_t pid) {
+    int64_t deadline = sth_now_ms() + 5000;
+    while (sts_proc_kill(pid, STS_SIG_PROBE, 0) != -3) {
+        assert(sth_now_ms() < deadline);
+        SwitchToThread();
+    }
+}
+
+static void test_win_symlink_and_proc_kill(void) {
+    char dir[256], target[288], file[320], link[320], path[352];
+    win_make_temp_dir(dir, sizeof(dir));
+    snprintf(target, sizeof(target), "%s\\target", dir);
+    assert(CreateDirectoryA(target, NULL));
+    snprintf(file, sizeof(file), "%s\\hello.txt", target);
+    win_write_file_str(file, "ok", 0);
+
+    char fwd[320], ext[320], dotdot[320];
+    snprintf(fwd, sizeof(fwd), "%s/", target);
+    for (char *q = fwd; *q; q++) if (*q == '\\') *q = '/';
+    snprintf(ext, sizeof(ext), "\\\\?\\%s", target);
+    snprintf(dotdot, sizeof(dotdot), "%s\\..\\target", target);
+    const char *targets[] = {fwd, ext, dotdot};
+    const char *names[] = {"junc_fwd", "junc_ext", "junc_dotdot"};
+    for (size_t i = 0; i < sizeof(targets) / sizeof(*targets); i++) {
+        snprintf(link, sizeof(link), "%s\\%s", dir, names[i]);
+        assert(sts_symlink_err(targets[i], link, 2) == 0);
+        snprintf(path, sizeof(path), "%s\\hello.txt", link);
+        win_assert_ok_file(path);
+        assert(RemoveDirectoryA(link));
+    }
+
+    char over[9004] = "C:\\";
+    memset(over + 3, 'a', 9000);
+    snprintf(link, sizeof(link), "%s\\junc_over", dir);
+    assert(sts_symlink_err(over, link, 2) == -1);
+    assert(GetFileAttributesA(link) == INVALID_FILE_ATTRIBUTES);
+
+    snprintf(path, sizeof(path), "%shello.txt", fwd);
+    snprintf(link, sizeof(link), "%s\\sym_file", dir);
+    int32_t rc = sts_symlink_err(path, link, 0);
+    assert(rc == 0 || rc == -9);
+    if (rc == 0) {
+        win_assert_ok_file(link);
+        assert(DeleteFileA(link));
+    }
+    assert(DeleteFileA(file));
+    assert(RemoveDirectoryA(target));
+    assert(RemoveDirectoryA(dir));
+
+    const uint8_t args[] = "/c\0exit 0\0";
+    char err[256] = "";
+    int64_t pid = 0;
+    int64_t h = sts_proc_spawn(203, "cmd.exe", args, sizeof(args) - 1, NULL, 0, NULL,
+                               0, &pid, err, sizeof(err));
+    assert(h > 0 && pid > 0 && pid <= INT32_MAX);
+    int64_t deadline = sth_now_ms() + 5000;
+    for (;;) {
+        int64_t len = 0, left = deadline - sth_now_ms();
+        assert(left > 0);
+        uint8_t *ev = (uint8_t *)sth_wait(left, &len);
+        assert(ev != NULL);
+        int exited = len >= 14 && ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 203 &&
+                     ev[9] == STS_EV_PROC_EXIT;
+        if (exited) assert(read_i32_le(ev + 10) == 0);
+        sth_free(ev);
+        if (exited) break;
+    }
+    assert(sts_proc_close(h) == 1);
+    win_assert_pid_gone((int32_t)pid);
+    assert(sts_proc_kill((int32_t)pid, STS_SIG_KILL, 0) == -3);
+    assert(sts_proc_kill((int32_t)pid, STS_SIG_KILL, 1) == -3);
+
+    h = sts_proc_spawn(204, "cmd.exe", flood_args, sizeof(flood_args) - 1, NULL, 0, NULL,
+                       STS_PROC_PIPE_STDOUT, &pid, err, sizeof(err));
+    assert(h > 0 && pid > 0 && pid <= INT32_MAX);
+    assert(sts_proc_kill((int32_t)pid, STS_SIG_PROBE, 0) == 0);
+    assert(sts_proc_kill((int32_t)pid, STS_SIG_KILL, 1) == 0);
+    assert(sts_proc_close(h) == 1);
+    win_assert_pid_gone((int32_t)pid);
+    drain_queue();
+    printf("  [PASS] win symlinks + junctions + process termination\n");
+}
+
+typedef struct {
+    char path[1024];
+    wchar_t wide[1024];
+} WinReplicaPath;
+
+static WinReplicaPath win_replica_path(const char *parent, const char *name) {
+    WinReplicaPath p;
+    int n = snprintf(p.path, sizeof(p.path), "%s\\%s", parent, name);
+    assert(n > 0 && (size_t)n < sizeof(p.path));
+    assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p.path, -1, p.wide, 1024) > 0);
+    return p;
+}
+
+static void win_check_replica_dir(const WinReplicaPath *dir, int expected) {
+    WinReplicaPath p = *dir;
+    for (int i = 0; i < 2; i++) {
+        if (expected) assert_disk_space(p.path);
+        assert(sts_sync_dir(p.path, 0) == expected);
+        assert(sts_sync_dir(p.path, 1) == expected);
+        for (char *s = p.path; *s; s++) if (*s == '\\') *s = '/';
+    }
+}
+
+static void test_win_replica_dirs(void) {
+    char tmp[256];
+    win_make_temp_dir(tmp, sizeof(tmp));
+    WinReplicaPath data = win_replica_path(tmp, "station \xe7\x94\xa8\xe6\x88\xb7");
+    WinReplicaPath replicas = win_replica_path(data.path, "replicas");
+    WinReplicaPath ws = win_replica_path(replicas.path, "ws");
+    WinReplicaPath origin = win_replica_path(ws.path, "origin");
+    WinReplicaPath spool = win_replica_path(origin.path, ".spool");
+    WinReplicaPath files = win_replica_path(origin.path, "files");
+    WinReplicaPath gen = win_replica_path(origin.path, "mx6n7cah-11223344");
+    WinReplicaPath log = win_replica_path(gen.path, "log");
+    const WinReplicaPath *dirs[] = {&data, &replicas, &ws, &origin, &spool, &files, &gen, &log};
+    size_t count = sizeof(dirs) / sizeof(dirs[0]);
+    for (size_t i = 0; i < count; i++) assert(CreateDirectoryW(dirs[i]->wide, NULL));
+
+    assert(SetEnvironmentVariableW(L"STS_WIN_REPLICA_DATA", data.wide));
+    int64_t len = 0;
+    char *value = (char *)sts_env_get("STS_WIN_REPLICA_DATA", &len);
+    assert(value && len == (int64_t)strlen(data.path) && !memcmp(value, data.path, (size_t)len));
+    sts_free(value);
+    assert(SetEnvironmentVariableW(L"STS_WIN_REPLICA_DATA", NULL));
+
+    WinReplicaPath part = win_replica_path(spool.path, "1-2.part");
+    const WinReplicaPath *dest[] = {&files, &log};
+    for (int i = 0; i < 2; i++) {
+        WinReplicaPath out = win_replica_path(dest[i]->path, i ? "batch.ndjson.zst" : "object");
+        HANDLE h = CreateFileW(part.wide, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(h != INVALID_HANDLE_VALUE);
+        DWORD written = 0;
+        assert(WriteFile(h, "copy", 4, &written, NULL) && written == 4);
+        assert(CloseHandle(h));
+        assert(MoveFileW(part.wide, out.wide));
+        win_check_replica_dir(&spool, 1);
+        win_check_replica_dir(dest[i], 1);
+        assert(DeleteFileW(out.wide));
+    }
+    WinReplicaPath link = win_replica_path(replicas.path, "junction");
+    assert(sts_symlink_err(files.path, link.path, 2) == 0);
+    win_check_replica_dir(&link, 0);
+    assert(RemoveDirectoryW(link.wide));
+    while (count) {
+        count--;
+        assert(RemoveDirectoryW(dirs[count]->wide));
+    }
+    wchar_t wide_tmp[256];
+    assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, wide_tmp, 256) > 0);
+    assert(RemoveDirectoryW(wide_tmp));
+    printf("  [PASS] win replica directories and Unicode data path\n");
+}
+
 static void test_win_info(void) {
     drain_queue();
     assert(sts_os_kind() == 2);
@@ -392,6 +566,40 @@ static void test_win_info(void) {
     assert(usage != NULL && contains_substr(usage, (size_t)len, "\"footprint\":"));
     sts_free(usage);
 
+    char dir[256], path[320];
+    win_make_temp_dir(dir, sizeof(dir));
+    assert(sts_sync_dir(dir, 0) == 1);
+    assert(sts_sync_dir(dir, 1) == 1);
+    snprintf(path, sizeof(path), "%s", dir);
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    assert(sts_sync_dir(path, 0) == 1);
+    assert(sts_sync_dir(path, 1) == 1);
+    assert(sts_sync_dir("", 0) == 0);
+    assert(sts_sync_dir(NULL, 0) == 0);
+    snprintf(path, sizeof(path), "%s\\junction", dir);
+    char target[256];
+    win_make_temp_dir(target, sizeof(target));
+    assert(sts_symlink_err(target, path, 2) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(RemoveDirectoryA(path));
+    assert(RemoveDirectoryA(target));
+
+    assert_disk_space(dir);
+    snprintf(path, sizeof(path), "%s\\spool.part", dir);
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(file != INVALID_HANDLE_VALUE);
+    assert_disk_space(path);
+    for (char *p = path; *p; p++) {
+        if (*p == '\\') *p = '/';
+    }
+    assert_disk_space(path);
+    assert(CloseHandle(file));
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(DeleteFileA(path));
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(sts_disk_of(path, &len) == NULL && len == 0);
+    assert(RemoveDirectoryA(dir));
+
     assert(sts_signal_watch(401) == 1);
     assert(sts_signal_unwatch() == 1);
     printf("  [PASS] win env + machine/usage + signals\n");
@@ -401,7 +609,9 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_win_fs_watch();
     test_win_proc_and_pty();
+    test_win_symlink_and_proc_kill();
     test_win_info();
+    test_win_replica_dirs();
     test_js_lower_utf8();
     assert(sts_wait_detached_for_test(5000) == 1);
     printf("station_sys_test (windows): ALL PASSED\n");
@@ -1298,11 +1508,25 @@ static void test_machine_and_os_info(void) {
     assert(sts_is_executable("/tmp") == 0);
     assert(sts_is_executable("/nonexistent_sts_path_xyz") == 0);
 
-    char *disk = (char *)sts_disk_of("/tmp", &len);
-    assert(disk != NULL && len > 0);
-    assert(contains_substr(disk, (size_t)len, "\"free\":"));
-    assert(contains_substr(disk, (size_t)len, "\"total\":"));
-    sts_free(disk);
+    assert_disk_space("/tmp");
+    char path[] = "/tmp/sts_disk_XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert_disk_space(path);
+    assert(close(fd) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(unlink(path) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(sts_disk_of(path, &len) == NULL && len == 0);
+
+    char dir[256], link[320];
+    make_temp_dir(dir, sizeof(dir));
+    assert(sts_sync_dir(dir, 0) == 1);
+    snprintf(link, sizeof(link), "%s/link", dir);
+    assert(symlink("/tmp", link) == 0);
+    assert(sts_sync_dir(link, 0) == 0);
+    assert(unlink(link) == 0);
+    assert(rmdir(dir) == 0);
 
     char *ms = (char *)sts_machine_stats(&len);
     assert(ms != NULL && len > 0);

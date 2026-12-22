@@ -5,7 +5,7 @@
 // JavaScript counts them, letters folded in ASCII alone.
 import "base_codec"
 
-pub let WS_RECORDS_BATCH_MOST : Int = 200
+pub let WS_RECORDS_BATCH_MOST : Int = 1000
 pub let WS_RECORDS_BATCH_BYTES : Int = 262144
 pub let WS_RECORDS_ORGANIZE_BYTES : Int = 131072
 pub let WS_RECORDS_ORGANIZE_MOST : Int = 100
@@ -13,7 +13,7 @@ pub let WS_RECORDS_BODY_BYTES : Int = 4096
 pub let WS_RECORDS_READ_MOST : Int = 5000
 
 /// The kinds a member may write.
-pub fn records_kinds_known() -> Array[String] { ["remote_folder", "remote_item"] }
+pub fn records_kinds_known() -> Array[String] { ["remote_folder", "remote_item", "station_folder", "station_item"] }
 
 /// A row as one station gives it another, its body as the JSON text kept.
 pub struct WireRow {
@@ -200,6 +200,33 @@ pub fn record_body(kind : String, raw : base_codec::Json) -> Result[base_codec::
   if until_gone(raw) || (is_obj(target_raw) && until_gone(target_raw)) {
     return Err(refusal("a sign-in waiting to end is not kept as a bookmark", "untilGone"))
   }
+  if kind == "station_folder" {
+    let name = match trimmed(base_codec::json_get(raw, "name"), 80, "name", "badBody") { Ok(n) => n; Err(e) => return Err(e) }
+    let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
+    for key in ["note", "icon"] {
+      match base_codec::json_get(raw, key) {
+        None => ()
+        Some(Str(value)) => {
+          let text = js_trim(value)
+          let most = if key == "note" { 200 } else { 32 }
+          if units(text) > most { return Err(refusal(key + ": at most " + most.to_string() + " characters", "badBody")) }
+          if text != "" { out.push((key, base_codec::json_str(text))) }
+        }
+        _ => return Err(refusal(key + ": text", "badBody"))
+      }
+    }
+    return Ok(base_codec::json_obj(out))
+  }
+  if kind == "station_item" {
+    let out : Array[(String, base_codec::Json)] = []
+    for key in ["folderId", "station"] {
+      match text_of(raw, key) {
+        Some(s) if is_id(s) => out.push((key, base_codec::json_str(s)))
+        _ => return Err(refusal(key + ": an id", "badBody"))
+      }
+    }
+    return Ok(base_codec::json_obj(out))
+  }
   if kind == "remote_folder" {
     let name = match trimmed(base_codec::json_get(raw, "name"), 80, "name", "badName") { Ok(n) => n; Err(e) => return Err(e) }
     let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
@@ -215,7 +242,11 @@ pub fn record_body(kind : String, raw : base_codec::Json) -> Result[base_codec::
     return Ok(base_codec::json_obj(out))
   }
   if kind == "remote_item" {
-    let folder = match text_of(raw, "folderId") { Some(f) if is_id(f) => f; _ => return Err(refusal("folderId: a folder's id", "badFolder")) }
+    let folder = match base_codec::json_get(raw, "folderId") {
+      None | Some(Null) | Some(Str("")) => ""
+      Some(Str(f)) if is_id(f) => f
+      _ => return Err(refusal("folderId: a folder's id", "badFolder"))
+    }
     let title = match trimmed(base_codec::json_get(raw, "title"), 160, "title", "badTitle") { Ok(t) => t; Err(e) => return Err(e) }
     if !is_obj(target_raw) { return Err(refusal("target: a screen or a terminal", "badTarget")) }
     let station = match text_of(target_raw, "station") { Some(s) if is_id(s) => s; _ => return Err(refusal("target.station: a station's id", "badTarget")) }
@@ -269,7 +300,7 @@ pub fn record_ops(raw : base_codec::Json, owner : String) -> Result[Array[Record
       Some(Str(o)) if o == owner => ()
       _ => return Err(refusal("a row of another person is not written", "notYours"))
     }
-    let kind = match text_of(op, "kind") { Some(k) if records_kinds_known().contains(k) => k; _ => return Err(refusal("kind: remote_folder or remote_item", "badKind")) }
+    let kind = match text_of(op, "kind") { Some(k) if records_kinds_known().contains(k) => k; _ => return Err(refusal("kind: remote_folder, remote_item, station_folder or station_item", "badKind")) }
     let realm = match text_of(op, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => return Err(refusal("scope: team or personal", "badScope")) }
     let id = match text_of(op, "id") { Some(i) if is_id(i) => i; _ => return Err(refusal("id: 1 to 128 of A-Z a-z 0-9 _ . : -", "badId")) }
     if realm == "personal" && owner == "" { return Err(refusal("a personal row needs a person", "badScope")) }

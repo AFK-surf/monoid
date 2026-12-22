@@ -26,63 +26,52 @@ fn kept_write_gate_new() -> Mutex[Map[String, (Int, Int64, Int64)]] {
 }
 
 fn kept_write_begin(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  st.set(wk, (cur + 1, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    st.set(wk, (cur + 1, now_ms, seq + 1L))
+  })
 }
 
 fn kept_write_end(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  let next = if cur <= 1 { 0 } else { cur - 1 }
-  st.set(wk, (next, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    let next = if cur <= 1 { 0 } else { cur - 1 }
+    st.set(wk, (next, now_ms, seq + 1L))
+  })
 }
 
 // Returns `Some(seq_before)` if handover may inspect & transfer `key`, or `None` if an active write,
 // `HANDOVER_QUIET_MS` quiet window (when `accept_others` is true), or `taking` blocks it.
 fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, now_ms : Int64, accept_others : Bool) -> (Option[Int64], Int64) {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
-    let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
-    gate.unlock()
-    return (None, if rem > 0L { rem } else { 1L })
-  }
-  gate.unlock()
-  (Some(seq), 0L)
+  gate.with_lock(fn(st) {
+    let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 {
+      (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
+    } else if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
+      let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
+      (None, if rem > 0L { rem } else { 1L })
+    } else {
+      (Some(seq), 0L)
+    }
+  })
 }
 
 // Atomically renames `<ws_dir>/<origin>` to `<ws_dir>/.dropping-<origin>-<mono>` under the write gate
 // ONLY if `active == 0 && !taking && seq == seq_before`, so no concurrent `replica.put`/`replica.drop`
 // can race the rename; recursive removal then runs outside the gate.
 fn kept_write_try_claim_drop(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, seq_before : Int64, ws_dir : String) -> Option[String] {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return None
-  }
-  let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 || seq != seq_before {
-    gate.unlock()
-    return None
-  }
-  let src = ws_dir + "/" + origin
-  let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
-  let ok = station_sys::rename(src, dropping)
-  gate.unlock()
-  if ok { Some(dropping) } else { None }
+  gate.with_lock(fn(st) {
+    let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 || seq != seq_before {
+      None
+    } else {
+      let src = ws_dir + "/" + origin
+      let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
+      if station_sys::rename(src, dropping) { Some(dropping) } else { None }
+    }
+  })
 }
 
 fn keepers_for_origin(ws : String, origin : String, eligible : Array[String]) -> Array[String] {
@@ -252,6 +241,7 @@ fn holds_all_kept_with(
         match tg.head {
           Some(th) => {
             if th.to < mh.to { return false }
+            if !is_subset_file_map(mh.light(),th.light()) { return false }
             if th.partial && !mh.partial { return false }
             // (its own batches all there too; a head further on holds as much only where it goes on from this one's run;
             // one at the same point only where it names the same batches and files and at least these transcripts:
@@ -444,12 +434,23 @@ fn Copies::note_hand_backoff_set(self : Copies, key : String, should_key : Strin
 }
 
 // The stations a copy kept here may be handed to now, as `targets` takes them (copies.ts `#handEligible`): none
-// refusing copies or off the local network; this one too while it takes copies of others.
+// refusing copies or off the local network; this one too while it takes copies of others, once, whether `roster` names
+// it or not (the plane's `rosters` leaves this station out, copies.ts's roster has it).
 fn Copies::hand_eligible(self : Copies, roster : Array[String]) -> Array[String] {
+  let take_here = self.backup.accept_others && self.here != ""
   let eligible : Array[String] = []
+  let mut here_in = false
   for s in roster {
-    if (self.backup.accept_others && s == self.here) || (s != self.here && self.accepts.get(s) != Some(false) && !self.not_lan.contains(s)) { eligible.push(s) }
+    if s == self.here {
+      if take_here && !here_in {
+        eligible.push(s)
+        here_in = true
+      }
+    } else if self.accepts.get(s) != Some(false) && !self.not_lan.contains(s) {
+      eligible.push(s)
+    }
   }
+  if take_here && !here_in { eligible.push(self.here) }
   eligible
 }
 
@@ -474,8 +475,9 @@ fn Copies::hand_out_of(self : Copies, roster : Array[String], peer : String, f :
   if refused {
     self.accepts.set(peer, false)
     self.refused_at.set(peer, self.next)
+    self.publish_overview_snapshot()
   }
-  if !refused && f.why != host_mesh::NOT_LAN_WHY { return false }
+  if !refused && f.why != host_mesh::NOT_LAN_WHY && f.why != host_mesh::NOT_DIRECT_WHY { return false }
   !station_common::str_array_contains(self.hand_eligible(roster), peer)
 }
 

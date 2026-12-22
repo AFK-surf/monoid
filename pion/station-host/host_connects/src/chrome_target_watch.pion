@@ -75,14 +75,14 @@ fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::Can
 
 fn UserBrowserScreens::at_target(self : UserBrowserScreens, target : String) -> Option[UserBrowserTab] {
   if target == "" { return None }
-  let rows = self.tabs.lock()
-  let mut found = None
-  for key in rows.keys() {
-    let tab = rows[key]
-    if tab.target == target { found = Some(tab); break }
-  }
-  self.tabs.unlock()
-  found
+  self.tabs.with_lock(fn(rows) {
+    let mut found : Option[UserBrowserTab] = None
+    for key in rows.keys() {
+      let tab = rows[key]
+      if tab.target == target { found = Some(tab); break }
+    }
+    found
+  })
 }
 
 fn chrome_target_url(raw : String, fallback : String) -> String {
@@ -127,14 +127,15 @@ fn BrowserManager::created_chrome_tab(self : BrowserManager, w : World, process 
 fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, address : String, notice : ChromeTargetNotice) -> Unit {
   let chrome = self.chrome
   let process = match chrome.process { Some(process) if process.ws == address => process; _ => return }
+  let mut changed = false
   match notice {
     ChromeTargetCrashed(id, status) => {
       let _ = status
       let _ = chrome.known_targets.remove(id)
+      chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
-          chrome.users.tabs.lock().remove(tab.id)
-          chrome.users.tabs.unlock()
+          chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
         }
@@ -142,27 +143,45 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       } else {
         let _ = self.views.change_view("browser:"+id,"","end","")
       }
+      changed = true
     }
     ChromeTargetDestroyed(id) => {
       let _ = chrome.known_targets.remove(id)
+      chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
-          chrome.users.tabs.lock().remove(tab.id)
-          chrome.users.tabs.unlock()
+          chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
         }
         let _ = self.views.change_view("browser:"+tab.id,"","end","")
+      } else {
+        let _ = self.views.change_view("browser:"+id,"","end","")
       }
+      changed = true
     }
     ChromeTargetCreated(info) | ChromeTargetChanged(info) => {
-      if notice is ChromeTargetCreated(_) { self.created_chrome_tab(w,process,info) }
+      if notice is ChromeTargetCreated(_) {
+        self.created_chrome_tab(w,process,info)
+        changed = true
+      }
       if let Some(tab) = chrome.users.at_target(info.id) {
         let url = chrome_target_url(info.url,tab.url)
         let title = info.title
-        if title != tab.title || url != tab.url { let _ = chrome.put_user(UserBrowserTab::{..tab,url,title}) }
+        if title != tab.title || url != tab.url {
+          let _ = chrome.put_user(UserBrowserTab::{..tab,url,title})
+          changed = true
+        }
+      } else {
+        let updated = chrome.target_meta.with_lock(fn(rows) {
+          match rows.get(info.id) {
+            Some((old_title,old_url)) if old_title == info.title && old_url == info.url => false
+            _ => { rows.set(info.id,(info.title,info.url)); true }
+          }
+        })
+        if updated { changed = true }
       }
     }
   }
-  self.views.changed()
+  if changed { self.views.changed() }
 }

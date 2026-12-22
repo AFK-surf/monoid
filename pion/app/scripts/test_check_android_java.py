@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -49,7 +50,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
     (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
     (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string>'
+        '<color name="invar_notice">#FF5F6368</color></resources>\n',
         encoding="utf-8",
     )
 
@@ -65,7 +67,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         "package dev.mbui;\n"
         "final class CoreHost {\n"
         "  static {\n"
-        '    System.loadLibrary("mbui");\n'
+        '    System.loadLibrary("invar_android");\n'
         "  }\n"
         "  static native boolean startAlone(String cloud, boolean beta);\n"
         "  static native void stopAlone();\n"
@@ -85,7 +87,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     )
     (android_dir / "app/src/main/res/values").mkdir(parents=True)
     (android_dir / "app/src/main/res/values/app.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string>'
+        '<color name="invar_notice">#FFE5704A</color></resources>\n',
         encoding="utf-8",
     )
     (android_dir / "app/src/beta/res/values").mkdir(parents=True)
@@ -102,7 +105,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '                <action android:name="android.intent.action.MAIN" />\n'
         '            </intent-filter>\n'
         '        </activity>\n'
-        '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+        '        <meta-data android:name="dev.invar.env" android:value="${appEnv}" />\n'
         '    </application>\n'
         '</manifest>\n',
         encoding="utf-8",
@@ -124,7 +127,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
                     "beta": {
                         "applicationId": "fail.still.test.beta",
                         "res": ["app/src/beta/res"],
-                        "placeholders": {"appLabel": "Test Beta", "mbuiEnv": "MBUI_BETA=1"},
+                        "placeholders": {"appLabel": "Test Beta", "appEnv": "STILLFAIL_APP_BETA=1"},
                     }
                 },
             }
@@ -224,7 +227,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
@@ -318,7 +321,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             # Hermes's Java in the app's sources, R8 rules or lock fails closed in real android-pion.sh
             core_src = app_dir / "android/app/src/main/java/dev/mbui/CoreHost.java"
             good_core = core_src.read_text(encoding="utf-8")
-            core_src.write_text(good_core.replace('System.loadLibrary("mbui");', 'System.loadLibrary("fbjni");'),
+            core_src.write_text(good_core.replace('System.loadLibrary("invar_android");', 'System.loadLibrary("fbjni");'),
                                 encoding="utf-8")
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-java", "pion", "beta")
@@ -341,6 +344,30 @@ class CheckAndroidJavaTest(unittest.TestCase):
             )
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "pion", "beta")
+
+    def test_app_colours_override_the_name_invar_reads(self) -> None:
+        """The app's notification colour is given under the name Invar's host reads (R.color.invar_notice), over
+        Invar's grey, from the app's own resources as apk.json lists them; one under another name fails."""
+        app = Path(__file__).resolve().parent.parent
+        cfg_app = json.loads((app / "android" / "apk.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "res-invar" / "values").mkdir(parents=True)
+            (stage / "res-invar" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="invar_notice">#FF5F6368</color>\n</resources>\n', encoding="utf-8"
+            )
+            res = ["res-invar", *(os.path.relpath(app / "android" / r, stage) for r in cfg_app["res"])]
+            cfg = {"res": res}
+            MOD.check_app_colours(stage, cfg, {})
+            last = [MOD.res_colours((stage / r).resolve()).get("invar_notice") for r in res]
+            self.assertEqual([v for v in last if v][-1], "#FFE5704A")
+
+            (stage / "app-old" / "values").mkdir(parents=True)
+            (stage / "app-old" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="app_notice">#FFE5704A</color>\n</resources>\n', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(MOD.GateError, "invar_notice: none of the app's resources gives it"):
+                MOD.check_app_colours(stage, {"res": ["res-invar", "app-old"]}, {})
 
     def test_finalize_manifest_placeholders_activity_alias_and_merged_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,6 +419,15 @@ class CheckAndroidJavaTest(unittest.TestCase):
             if os.environ.get("CI") == "true" and sys.platform == "linux":
                 raise
             self.skipTest("Android compileSdk 36 + aapt2 + javac not installed on this host")
+
+        # Each javac exits after a handful of sources. Limit HotSpot compilation
+        # to its first tier for these short-lived JVMs only.
+        release = javac_bin.resolve().parents[1] / "release"
+        if release.is_file() and 'JVM_VARIANT="Hotspot"' in release.read_text(encoding="utf-8"):
+            options = os.environ.get("JAVA_TOOL_OPTIONS", "")
+            env = patch.dict(os.environ, JAVA_TOOL_OPTIONS=f"{options} -XX:TieredStopAtLevel=1")
+            env.start()
+            self.addCleanup(env.stop)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -446,7 +482,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
