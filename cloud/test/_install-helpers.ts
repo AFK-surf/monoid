@@ -73,7 +73,7 @@ export function machine(os: "mac" | "linux" | "wsl" = "mac", systemd = true, bas
   mkdirSync(home, { recursive: true });
   mkdirSync(stub);
   mkdirSync(join(release, "bin"), { recursive: true });
-  writeFileSync(join(release, "bin", "stillfail"), '#!/bin/sh\necho "${STILLFAIL_DATA:+data=$STILLFAIL_DATA }stillfail $*" >> "$HOME/said"\n', { mode: 0o755 });
+  writeFileSync(join(release, "bin", "stillfail"), '#!/bin/sh\necho "${STILLFAIL_DATA:+data=$STILLFAIL_DATA }stillfail $*" >> "$HOME/said"\n[ ! -f "$HOME/refuse" ] || exit 4\n', { mode: 0o755 });
   symlinkSync("stillfail", join(release, "bin", "ember"));
   writeFileSync(join(release, "VERSION"), "new\n");
   execFileSync("tar", ["-czf", join(root, "release.tar.gz"), "-C", join(root, "release"), "stillfail"]);

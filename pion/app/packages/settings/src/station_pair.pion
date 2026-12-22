@@ -60,7 +60,10 @@ fn pair_begin(core : Core, here : Here) -> Unit {
     match r {
       Ok(_) => ()
       Err(e) => {
-        adding.error.set(error_text(e))
+        // (a cloud from before codes, a self-hosted one say: the other ways, which it takes, at once)
+        let old = text(Some(e), "code") == "not_found"
+        adding.error.set(if old { tr("android-settings.station.pairOldCloud") } else { error_text(e) })
+        if old { adding.ways.set(true) }
         adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
       }
     }
@@ -100,8 +103,8 @@ fn pair_steps_node(v : view::View, core : Core, here : Here, close : () -> Unit,
       }
       "asking" => {
         let name = signals::untracked(fn() { text(now(), "name") })
-        adding.pair_name.set(name)
-        pair_machine_node(b, now, fn() { tr("android-settings.station.pairAsk") }, fn(w) { pair_name_field_node(w, name) })
+        adding.pair_names.set(holder, name)
+        pair_machine_node(b, now, fn() { tr("android-settings.station.pairAsk") }, fn(w) { pair_name_field_node(w, name, holder) })
         pair_facts_node(b, now)
         pair_use_node(b, core, here)
         // (why it could not be added: the machine waits on, the yes pressed again once that is put right)
@@ -209,12 +212,12 @@ fn pair_name_words_node(w : view::View, now : () -> Option[codec::Json]) -> Unit
 
 ///|
 /// What the machine will be called here, its own name till typed over: sent with 确认添加.
-fn pair_name_field_node(w : view::View, name : String) -> Unit {
+fn pair_name_field_node(w : view::View, name : String, holder : String) -> Unit {
   let field = ui::Field::new(text=name)
   ui::field(w, field, max_lines=1, enter_sends=true, label=signals::untracked(fn() { tr("android-settings.station.name") }), placeholder=name, size_by=fn() { ui::tree_theme().text_size(.Body).0 }, line_by=fn() { ui::tree_theme().text_size(.Body).1 }, colors_by=fn() {
     let th = ui::tree_theme()
     (th.fg, sf::theme().p.subtle, th.accent)
-  }, edited=fn(_) { adding.pair_name.set(utf16::trim(field.text(), chars=" \t\n\r")) })
+  }, edited=fn(_) { adding.pair_names.set(holder, utf16::trim(field.text(), chars=" \t\n\r")) })
   .grow(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail")
   .basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail")
   .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail")
@@ -302,12 +305,13 @@ fn pair_tab() -> Int {
 /// What is pressed now, in node `p`: 确认添加 where a machine asks to be let in, 获取新的配对码 where the code is over.
 fn pair_act_node(p : view::View, core : Core, here : Here) -> Unit {
   let asking = fn() { pair_stage(core, here) == "asking" }
+  let holder = pair_holder()
   let busy = fn() { is_doing(core, ["station.pairConfirm"], [("workspace", here.workspace)]) }
   sf::button_node(p, fn() { tr(if asking() { "android-settings.station.pairConfirm" } else { "android-settings.station.pairAgain" }) }, fn() {
     if signals::untracked(asking) {
       adding.error.set("")
       adding.own_step.set(false)
-      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(adding.pair_name.untracked())), ("tasks", if adding.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(signals::untracked(fn() { match adding.pair_names.get(holder) { Some(n) => n, None => "" } }))), ("tasks", if adding.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
         match r {
           Ok(_) => ()
           Err(e) => {

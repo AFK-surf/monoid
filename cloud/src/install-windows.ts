@@ -754,11 +754,50 @@ function EnsureRescue {
   }
 }
 
+# Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
+function JoinStation([string]$release) {
+  Say (__SAY(cloud.install.join))
+  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
+  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
+  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
+  $asked = $Token
+  while ($true) {
+    # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
+    if (IsCode $asked) {
+      try {
+        $hereSystem = Get-CimInstance Win32_ComputerSystem
+        $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
+        $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
+      } catch {}
+      $env:STILLFAIL_HERE_USER = $env:USERNAME
+    }
+    & (Join-Path $release 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $asked --stay --data $data @pin | Out-Host
+    $code = $LASTEXITCODE
+    # (a code the app did not know, 3: it said so; another one may be given)
+    if ($code -ne 3 -or -not (IsCode $asked)) { return $code }
+    $again = AskCode
+    if (-not $again) { return $code }
+    $asked = $again
+  }
+}
+# One running in a workspace already joins this one beside it as it runs, as install.sh does: refused, it is left as it
+# was; joined, the rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+$joining = [bool]$Token
+if ($joining -and $station) {
+  $kept = $null
+  try { $kept = Get-Content (Join-Path $data 'mesh\\cloud.json') -Raw | ConvertFrom-Json } catch {}
+  if ($kept -and $null -eq $kept.removed_at) {
+    $enrollCode = JoinStation $new
+    if ($enrollCode -ne 0) { exit $enrollCode }
+    $joining = $false
+  }
+}
+
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $Token -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $joining -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
@@ -832,7 +871,7 @@ if ($haveTask) {
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
 $handed = ''
-if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
+if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
@@ -1095,31 +1134,8 @@ try {
   Fail $_.Exception.Message
 }
 
-if ($Token) {
-  Say (__SAY(cloud.install.join))
-  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
-  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
-  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
-  try {
-    while ($true) {
-      # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
-      if (IsCode $Token) {
-        try {
-          $hereSystem = Get-CimInstance Win32_ComputerSystem
-          $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
-          $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
-        } catch {}
-        $env:STILLFAIL_HERE_USER = $env:USERNAME
-      }
-      & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
-      $enrollCode = $LASTEXITCODE
-      # (a code the app did not know, 3: it said so; another one may be given)
-      if ($enrollCode -ne 3 -or -not (IsCode $Token)) { break }
-      $again = AskCode
-      if (-not $again) { break }
-      $Token = $again
-    }
-  } catch {
+if ($joining) {
+  try { $enrollCode = JoinStation $app } catch {
     if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll failed: ' + $_.Exception.Message) }
     throw
   }

@@ -37,8 +37,8 @@ struct Adding {
   manual : signals::Signal[Bool]
   // the other ways shown
   ways : signals::Signal[Bool]
-  // what the machine that asks to be let in will be called
-  pair_name : signals::Signal[String]
+  // what the machine that asks to be let in will be called, as each window (pair_holder) has it typed
+  pair_names : sf::LiveMap[String, String]
 }
 
 ///|
@@ -182,7 +182,9 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
   })
   let made = fn() { adding.made.get() is Some(_) || pair_met(core, here) }
   // Save the current height before step switches (0 -> 2 -> 1) so the sheet animates to its new height.
-  v.reacts(at_start=false, fn() { (add_step(core, here), pair_stage(core, here), adding.manual.get(), adding.tasks.get(), adding.existing.get(), adding.ways.get()) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
+  // (`made` read first and always, not only where a step reads it: what is told of a change goes in the order it began
+  // to be read, and this must be told before the way back under it goes)
+  v.reacts(at_start=false, fn() { (adding.made.get() is Some(_), add_step(core, here), pair_stage(core, here), adding.manual.get(), adding.tasks.get(), adding.existing.get(), adding.ways.get()) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // (pressed: as tall as it is seen before what it shows changes, which the press does at once)
   let step_back = fn() {
     sf::panel_reshaped_node(v)

@@ -1058,7 +1058,7 @@ said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/nul
 # A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
 started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
-if [ -z "$token" ] && [ -z "$token_file" ] && [ -f "$station_json" ]; then
+if [ -f "$station_json" ]; then
   pid=$(said pid)
   # Still this station (a pid is reused once its process is gone): signals go to nothing else.
   if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
@@ -1179,6 +1179,59 @@ RUNIT
     fi
   fi
 }
+
+# Joins the workspace the token or the code is for, by the station's own command ($1).
+join_station() {
+  echo "${say("cloud.install.join")}"
+  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
+  if [ -n "$token_file" ]; then
+    set -- "$1" --token-file "$token_file"
+  else
+    set -- "$1" "$token"
+  fi
+  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
+  if is_code "$token"; then
+    case "$os" in
+      Darwin)
+        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
+        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
+        ;;
+      *)
+        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
+        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
+        # (the kernel keeps some of it: rounded up)
+        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
+        ;;
+    esac
+    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
+    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
+    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
+  fi
+  # (a code the app did not know, 3: it said so; another one may be given)
+  while :; do
+    enrolled=0
+    cli="$1"
+    shift
+    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
+    [ "$enrolled" = 0 ] && return 0
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || return 1
+    set -- "$cli" "$token"
+  done
+}
+# One running in a workspace already joins this one beside it as it runs, by the new release's command: a person may
+# take their time to say yes in the app, and what it does goes on meanwhile. Refused, it is left as it was; joined, the
+# rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+joining=""
+{ [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
+if [ -n "$joining" ] && [ -n "$pid" ]; then
+  if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
+    join_station "$tmp/stillfail/bin/stillfail" || exit 1
+    joining=""
+  else
+    pid=""
+  fi
+fi
 
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
 if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
@@ -1502,45 +1555,9 @@ ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "fai
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
 
-if [ -n "$token" ] || [ -n "$token_file" ]; then
-  echo "${say("cloud.install.join")}"
-  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  if [ -n "$token_file" ]; then
-    set -- --token-file "$token_file"
-  else
-    set -- "$token"
-  fi
-  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
-  if is_code "$token"; then
-    case "$os" in
-      Darwin)
-        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
-        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
-        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
-        ;;
-      *)
-        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
-        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
-        # (the kernel keeps some of it: rounded up)
-        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
-        ;;
-    esac
-    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
-    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
-    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
-  fi
-  # (a code the app did not know, 3: it said so; another one may be given)
-  while :; do
-    enrolled=0
-    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
-    [ "$enrolled" = 0 ] && break
-    if [ "$enrolled" = 3 ] && is_code "$token" && ask_code; then
-      set -- "$token"
-      continue
-    fi
-    rollback_restart "enroll failed"
-    exit 1
-  done
+if [ -n "$joining" ] && ! join_station "$app/bin/stillfail"; then
+  rollback_restart "enroll failed"
+  exit 1
 fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)

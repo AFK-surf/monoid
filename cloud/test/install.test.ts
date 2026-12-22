@@ -38,7 +38,7 @@ test("joining from a shell whose PATH lacks ~/.local/bin says how to run the com
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
   assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \{ \[ -n "\$pairing" \] \|\| \[ ! -f "\$cur\/mesh\/cloud.json" \]; \} && ! ask_code; then/);
-  assert.match(script, /if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  echo "加入 workspace…"/);
+  assert.match(script, /\{ \[ -z "\$token" \] && \[ -z "\$token_file" \]; \} \|\| joining=yes/);
 });
 
 test("given a pairing code the installer tells the app the machine is here, then enrolls with the code as it was given", () => {
@@ -93,9 +93,75 @@ test("the address a person types asks for the code even where a station is in an
   }
 });
 
+test("a running station joins one more workspace before it is stopped for its update, and refused goes on as it was", () => {
+  const m = machine();
+  const data = join(m.home, ".stillfail");
+  let pid = 0;
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1"}');
+    assert.equal(m.run().status, 0, "installed, with its service");
+    writeFileSync(join(data, "app", "VERSION"), "old\n");
+    const fake = join(m.root, "stillfail-station");
+    writeFileSync(fake, `#!/bin/sh\ntrap 'echo idle > "${data}/run/drained"; echo "station drained" >> "$HOME/said"' USR1\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8", env: { HOME: m.home, PATH: "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv }));
+    while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    mkdirSync(join(data, "run"), { recursive: true });
+    writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1, "channel": 1}`);
+
+    // Refused in the app: the release's own command says so (its exit 4); nothing was stopped or put in place.
+    writeFileSync(join(m.home, "refuse"), "");
+    writeFileSync(join(m.home, "said"), "");
+    const refused = m.run(["k7m-4x2"]);
+    assert.notEqual(refused.status, 0, refused.out);
+    assert.match(refused.said, /station enroll https:\/\/app\.still\.fail k7m-4x2 --stay/);
+    assert.doesNotMatch(refused.said, /launchctl (bootout|bootstrap)|station drained/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
+
+    // Let in: joined as it runs, then updated as any other time.
+    rmSync(join(m.home, "refuse"));
+    writeFileSync(join(m.home, "said"), "");
+    const joined = m.run(["k7m-4x2"]);
+    assert.equal(joined.status, 0, joined.out);
+    const lines = joined.said.split("\n");
+    const at = (what: RegExp) => lines.findIndex((l) => what.test(l));
+    assert.ok(at(/station enroll/) >= 0 && at(/station enroll/) < at(/station drained/) && at(/station drained/) < at(/launchctl bootout/), joined.said);
+    assert.equal(lines.filter((l) => /station enroll/.test(l)).length, 1, joined.said);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
+test("a station taken out of its workspace is stopped before it enrolls anew", () => {
+  const m = machine();
+  const data = join(m.home, ".stillfail");
+  let pid = 0;
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    mkdirSync(join(data, "run"), { recursive: true });
+    assert.equal(m.run(["A".repeat(43)]).status, 0);
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1","removed_at":1700000000}');
+    const fake = join(m.root, "stillfail-station");
+    writeFileSync(fake, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+    writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000}`);
+    writeFileSync(join(m.home, "said"), "");
+    const done = m.run(["A".repeat(43)]);
+    assert.equal(done.status, 0, done.out);
+    const lines = done.said.split("\n");
+    assert.ok(lines.findIndex((l) => /launchctl bootout/.test(l)) < lines.findIndex((l) => /station enroll/.test(l)), done.said);
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
 test("the installer passes only the enrollment file path to the station CLI", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /set -- --token-file "\$token_file"/);
+  assert.match(script, /set -- "\$1" --token-file "\$token_file"/);
   assert.doesNotMatch(script, /cat "\$token_file"/);
 });
 

@@ -1008,7 +1008,7 @@ let keyed_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 let adding : Adding = Adding::{
   manual: signals::signal(false, same=fn(a, b) { a == b }),
   ways: signals::signal(false, same=fn(a, b) { a == b }),
-  pair_name: signals::signal("", same=fn(a, b) { a == b }),
+  pair_names: sf::LiveMap::new(),
   workspace: signals::signal("", same=fn(a, b) { a == b }),
   existing: signals::signal(false, same=fn(a, b) { a == b }),
   tasks: signals::signal(false, same=fn(a, b) { a == b }),
@@ -1996,6 +1996,7 @@ let words_keys : String =
 "android-settings.station.pairJoining\u{1e}" +
 "android-settings.station.pairMaking\u{1e}" +
 "android-settings.station.pairMet\u{1e}" +
+"android-settings.station.pairOldCloud\u{1e}" +
 "android-settings.station.pairOs\u{1e}" +
 "android-settings.station.pairOver\u{1e}" +
 "android-settings.station.pairRun\u{1e}" +
@@ -4120,6 +4121,7 @@ let en_packed : String =
 "Joining\u{1e}" +
 "Getting a code\u{1e}" +
 "Connected:\u{1e}" +
+"This server doesn’t support codes yet. Add the station in one of the ways below\u{1e}" +
 "System\u{1e}" +
 "This code is no longer valid\u{1e}" +
 "Type this in that machine’s terminal:\u{1e}" +
@@ -6232,6 +6234,7 @@ let ja_packed : String =
 "参加しています\u{1e}" +
 "コードを取得しています\u{1e}" +
 "接続しました:\u{1e}" +
+"このサーバーはまだコードに対応していません。下の方法で追加してください\u{1e}" +
 "システム\u{1e}" +
 "このコードは無効になりました\u{1e}" +
 "そのマシンのターミナルに入力:\u{1e}" +
@@ -8344,6 +8347,7 @@ let ko_packed : String =
 "참여하는 중\u{1e}" +
 "코드를 받는 중\u{1e}" +
 "연결됨:\u{1e}" +
+"이 서버는 아직 코드를 지원하지 않습니다. 아래 방법으로 추가하세요\u{1e}" +
 "시스템\u{1e}" +
 "이 코드는 더 이상 유효하지 않습니다\u{1e}" +
 "그 기기의 터미널에 입력하세요:\u{1e}" +
@@ -10456,6 +10460,7 @@ let zh_packed : String =
 "正在加入\u{1e}" +
 "正在获取配对码\u{1e}" +
 "已连上：\u{1e}" +
+"这个服务器还不支持配对码，请用下面的方式添加\u{1e}" +
 "系统\u{1e}" +
 "配对码已失效\u{1e}" +
 "在那台机器的终端里输入：\u{1e}" +
@@ -12568,6 +12573,7 @@ let zh_tw_packed : String =
 "正在加入\u{1e}" +
 "正在取得配對碼\u{1e}" +
 "已連上：\u{1e}" +
+"這個伺服器還不支援配對碼，請用下面的方式新增\u{1e}" +
 "系統\u{1e}" +
 "配對碼已失效\u{1e}" +
 "在那台機器的終端機裡輸入：\u{1e}" +

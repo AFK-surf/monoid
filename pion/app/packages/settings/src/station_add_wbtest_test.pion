@@ -307,6 +307,56 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
 }
 
 ///|
+/// 添加 station's panel over a core whose pairing is `pairing` and whose calls `answer` answers, what was called in `calls`.
+fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, codec::Json)], answer : (String) -> Result[codec::Json, codec::Json]) -> ui::Tester {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  adding_reset([], false, workspace=here.workspace)
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let joinable = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "joinable" { joinable } else { (base.topic)(name, params) }
+  }, call: fn(name, params, back) {
+    calls.push((name, params))
+    back(answer(name))
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    add_station_body(root, core, here, true, fn() { () })
+    root.box(fn(f) { pair_act_node(f, core, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a cloud from before codes: the panel says so and offers the other ways at once" {
+  let t = pair_panel(signals::signal(codec::Json::Null), [], fn(name) {
+    if name == "station.pair" { Err(obj([("code", str("not_found")), ("message", str("not found"))])) } else { Ok(obj([])) }
+  })
+  if t.find(tr("android-settings.station.pairOldCloud")) is None { panic("why there is no code") }
+  t.tap_text(tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  if !adding.manual.get() { panic("the one-time command's steps") }
+  adding_reset([], false)
+}
+
+///|
+test "a machine is called what this window has typed, whatever another window's field holds" {
+  let calls : Array[(String, codec::Json)] = []
+  let asking = obj([("stage", str("asking")), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
+  let t = pair_panel(signals::signal(asking), calls, fn(_) { Ok(obj([])) })
+  adding.pair_names.set("window-elsewhere", "theirs")
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.pairConfirm"))
+  let yes = collections::arr_filter(calls, fn(c) { c.0 == "station.pairConfirm" })
+  if yes.length() != 1 || text(Some(yes[0].1), "name") != "studio" { panic("the name this window shows") }
+  adding_reset([], false)
+}
+
+///|
 test "what the host says of this machine's station: parsed once while the words stay the same, anew as they change" {
   reset()
   let raw = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}"
