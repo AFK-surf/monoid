@@ -799,7 +799,7 @@ fn delete_session_deferred_at(
   if let Some(c) = copies {
     if !c.deletions_open() { return Some(delete_during_shutdown()) }
   }
-  cancel_waiting(owner, key)
+  abandon_waiting(owner, key)
   if let Some(uc) = owner.cmft.counter {
     if !uc.is_dead() && !owner.rooms.has_usage_wait(key) && session_has_exclusive_transcripts(db, key) {
       let gen = uc.changed_seq(key)

@@ -316,8 +316,8 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
       // for its token as it is, where a parked one comes back to this entry as `KimiHanded` answers)
       owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row)
     },
-    fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[Unit, (Int, String)] {
-      resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending)
+    fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
+      resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending, restart_turn=turn)
     },
     owner.wall_ms(w),
   )
@@ -334,7 +334,7 @@ fn auto_resume_turn_with(
   turn : String,
   tid : Int64,
   reading : (Map[String, base_codec::Json]) -> Bool,
-  resume : (Map[String, base_codec::Json], String, Option[PendingInput]) -> Result[Unit, (Int, String)],
+  resume : (Map[String, base_codec::Json], String, Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)],
   at : Int64,
   park~ : Option[(String, Parked) -> Bool] = None,
 ) -> Unit {
@@ -351,17 +351,18 @@ fn auto_resume_turn_with(
   let keep = match park {
     Some(f) => f
     None => fn(profile : String, p : Parked) -> Bool {
-      let k = lend_key(profile, text_column(srow, "ws"))
-      let loan = owner.borrow.asking(k) || owner.borrow.copilot_asking.contains(k)
-      if loan { park_for_loan(owner, profile, text_column(srow, "ws"), key, turn, p) } else { park_for_login(owner, profile, key, turn, p) }
+      park_resume(owner, profile, text_column(srow, "ws"), key, turn, p)
     }
   }
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
   let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {
     match resume(srow, words, pending_input) {
-      Ok(_) => true
+      Ok(ResumeTurnOutcome::Waiting) => return
+      Ok(ResumeTurnOutcome::Started) => true
+      Ok(ResumeTurnOutcome::TerminalNotice) => false
       Err(why) => {
+        if is_transient_borrow_not_lent_error(why.1) && borrow_schedule_auto_resume(w_opt, db, owner, key, turn, tid, owner.mono_ms()) { return }
         match w_opt { Some(w) => io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume"); None => () }
         false
       }
@@ -369,17 +370,20 @@ fn auto_resume_turn_with(
   } else {
     false
   }
-  if !ok {
-    if turn != "" {
-      let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
-      let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
-      match owner.opener {
-        Some(tell) => tell(turn, key, "failed", said)
-        None => ()
-      }
+  borrow_forget(owner, key)
+  if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
+}
+
+fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
+  if turn != "" {
+    let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
+    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
+    match owner.opener {
+      Some(tell) => tell(turn, key, "failed", said)
+      None => ()
     }
-    owner.interrupted.set(key, true)
   }
+  owner.interrupted.set(key, true)
 }
 
 // (`words`: the config's, which the station says it in; none, the station's default language)
@@ -610,4 +614,10 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
     }
     _ => ()
   }
+}
+
+fn park_resume(owner : TurnOwner, profile : String, ws : String, key : String, turn : String, p : Parked) -> Bool {
+  let k = lend_key(profile, ws)
+  let loan = owner.borrow.asking(k) || owner.borrow.copilot_asking.contains(k)
+  if loan { park_for_loan(owner, profile, ws, key, turn, p) } else { park_for_login(owner, profile, key, turn, p) }
 }

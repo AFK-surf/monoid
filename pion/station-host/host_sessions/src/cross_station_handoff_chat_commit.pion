@@ -391,7 +391,7 @@ fn handle_native_chat_activate_done(
   if ok {
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     detach_warm_for_retry(owner, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
     told_rows(owner, [comma_session_row(key)])
@@ -584,7 +584,7 @@ fn handoff_finalize_recovered_chat_in_actor(
   if eff_ws != "" {
     let _ = handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)
   }
-  cancel_waiting(owner, sk)
+  abandon_waiting(owner, sk)
   detach_warm_for_retry(owner, sk)
   match remoting {
     Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)

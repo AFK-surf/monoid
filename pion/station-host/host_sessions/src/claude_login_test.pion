@@ -330,7 +330,7 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
       "t1",
       1L,
       fn(_row : Map[String, base_codec::Json]) -> Bool { reading },
-      fn(row : Map[String, base_codec::Json], words : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+      fn(row : Map[String, base_codec::Json], words : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
         resumed.push(text_column(row, "profile") + ":" + words)
         Err((500, "cannot plan the launch"))
       },
@@ -503,10 +503,10 @@ test "claude login: an auto-resume waiting for its login holds its account's pla
   let (store, db, owner, dir) = cl_two_accounts("hold-cap")
   let started : Array[String] = []
   let resume_a = fn(reading : Bool) -> Unit {
-    auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, fn(_r : Map[String, base_codec::Json]) -> Bool { reading }, fn(row : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+    auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, fn(_r : Map[String, base_codec::Json]) -> Bool { reading }, fn(row : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       started.push("sA")
       owner.active.set("sA", nac_fake_running(text_column(row, "profile"), "sA", 1L))
-      Ok(())
+      Ok(ResumeTurnOutcome::Started)
     }, CL_NOW)
   }
   let deliver = fn() -> Unit {
@@ -553,7 +553,7 @@ test "claude login: a place held for a login, stopped or handed over, is let go 
   station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-stop")
   let ok = fn(_r : Map[String, base_codec::Json]) -> Bool { true }
-  let never = fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] { panic("not resumed") }
+  let never = fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not resumed") }
   let settled : Array[String] = []
   let drain = fn() -> Unit {
     drain_waiting_login_starts_with(owner, fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(k : String, t : String, _e : Option[String], _f : TurnFailKind) -> Unit { settled.push(k + ":" + t) })
@@ -598,7 +598,7 @@ test "claude login: what cannot hold its place is not kept, an auto-resume left 
     "tA",
     1L,
     fn(_row : Map[String, base_codec::Json]) -> Bool { true },
-    fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+    fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       resumed.push("sA")
       Err((500, CLAUDE_LOGIN_WAITING))
     },
@@ -659,7 +659,7 @@ test "handover waits for the borrowed account in the right workspace before resu
   auto_resume_turn_with(
     None, db, owner, "s-open", "t1", 1L,
     fn(_row : Map[String, base_codec::Json]) -> Bool { true },
-    fn(_row : Map[String, base_codec::Json], _words : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] { panic("not lent yet") },
+    fn(_row : Map[String, base_codec::Json], _words : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not lent yet") },
     5000L,
   )
   debug_assert(owner.active["s-open"].profile == "cc", "held on its profile")

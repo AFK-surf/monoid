@@ -494,7 +494,7 @@ fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { s
 
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
-  cancel_waiting(owner,key)
+  disarm_waiting(owner, key)
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
   let (afresh_note, resume_id, plan_row, noted) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
   // (every turn's prompt said with when it is handed, once: actor.ts `prepareTurn` `timed`; `/compact` is a command)
@@ -909,7 +909,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
   let _ = owner.nudging.remove(key)
-  cancel_waiting(owner, key)
+  abandon_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
     owner.release_slot(key)
@@ -949,8 +949,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~)
+fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~)
   match result {
     Err(_) | Ok(ResumeTurnOutcome::TerminalNotice) => owner.release_slot(key)
     Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
@@ -959,7 +959,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   result
 }
 
-fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
@@ -974,7 +974,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
   if park_item.is_none() {
-    let intent = ResumeWake(thread, words, fail_on_plan_err, pending)
+    let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
     let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
     if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
     let profile = text_column(srow, "profile")
@@ -1126,10 +1126,26 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
 }
 
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None) -> Result[Unit, (Int, String)] {
-  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~)
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, restart_turn~)
   match result {
-    Ok(_) => Ok(())
+    Ok(outcome) => Ok(outcome)
+    Err((_, err)) if restart_turn != "" && is_share_not_lent_error(err) => {
+      let tried = borrow_resume_tried(owner, key, text_column(srow, "profile"))
+      match switch_unlent_profile(Some(w), db, owner, srow, key, err, tried, owner.wall_ms(w)) {
+        Some(updated) => {
+          // Keep the cut-off turn while the new account's login is in flight.
+          let profile = text_column(updated, "profile")
+          let ws = text_column(updated, "ws")
+          if owner.borrow.waits(w, owner, profile, text_column(updated, "runtime"), ws) || kimi_waiting(w, owner, updated) {
+            let work = ParkedResume(key, ResumeAfterRestart(restart_turn, thread))
+            if park_resume(owner, profile, ws, key, restart_turn, work) { return Ok(ResumeTurnOutcome::Waiting) }
+          }
+          resume_turn_checked(w, s, e, db, owner, updated, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, restart_turn~)
+        }
+        None => Err((500, err))
+      }
+    }
     Err(err) => Err(err)
   }
 }

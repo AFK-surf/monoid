@@ -385,7 +385,7 @@ pub fn retrying(turn : base_codec::Json) -> Bool {
 pub fn net_retrying(turn : base_codec::Json) -> Bool {
   opt_str_eq(sessions_core::str_of(sessions_core::jget(turn, "outcome")), "failed") &&
   opt_str_eq(sessions_core::str_of(sessions_core::jget(turn, "declared")), "waiting") &&
-  sessions_core::text_of(turn, "detail").starts_with("network:")
+  (sessions_core::text_of(turn, "detail").starts_with("network:") || sessions_core::text_of(turn, "detail").starts_with("borrow_not_lent:"))
 }
 
 /// A turn that hit a quota or rate limit and waits for its allowance to refill (`hub.ts` `takeRefill`).

@@ -543,6 +543,7 @@ fn ProfileDoor::drain_share_events_at(
         changed = true
       }
       host_upkeep::ShareEvent::HostRecovered(host) => {
+        borrow_host_recovered(w_opt, db, owner, host, owner.mono_ms())
         if self.recheck_borrowed(w_opt, Some(host)) > 0 { changed = true }
       }
       host_upkeep::ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req) => {

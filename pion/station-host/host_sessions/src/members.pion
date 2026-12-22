@@ -376,6 +376,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
         // (answered with its summary, as hub.ts `read(r, "summary", ...)`; its notifications go from the archiver's
         // other devices, hub.ts `chatSeen`)
         Ok(_) => {
+          borrow_forget(owner, key)
           cloud_notify_chat_seen(w,db,owner,key,0L,ask.viewer.email)
           op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
         }
