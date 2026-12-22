@@ -150,81 +150,175 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
 }
 
 ///|
+/// Package-private memo entry for a typed row: keeps both the un-overlaid `base` item and the station-overlaid `shown`
+/// item so steady frames with offline/reconnecting/updating stations reuse `shown` by `physical_equal`.
+struct TypedRowMemo {
+  raw : core_bus::TypedChatItem
+  base : ChatItem
+  offline : Option[String]
+  reconnecting : Option[String]
+  updating : Bool
+  shown : ChatItem
+}
+
+///|
+// monoid-process-global: package-private test counter for fallback map builds in typed_rows_again
+let typed_fallback_map_builds : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Station overlay entry for `station` from `said` (last write wins).
+fn typed_station_said(
+  station : String,
+  said : ImmArray[core_bus::TypedStationSaid],
+  said_map : Option[Map[String, core_bus::TypedStationSaid]],
+) -> Option[core_bus::TypedStationSaid] {
+  let n = said.length()
+  if n == 0 {
+    return Option::None
+  }
+  if n <= 4 {
+    let mut i = n - 1
+    while i >= 0 {
+      let s = said[i]
+      if s.station == station {
+        return Some(s)
+      }
+      i -= 1
+    }
+    Option::None
+  } else {
+    match said_map {
+      Some(m) => m.get(station)
+      Option::None => Option::None
+    }
+  }
+}
+
+///|
 /// Each row of `items` as the list draws it, taken from `was` where it is the row read last (the core's same row,
 /// `physical_equal`): looked for from where the last was found (a row come at the top shifts the rest by one), a few on.
 fn typed_rows_again(
   items : ImmArray[core_bus::TypedChatItem],
-  was : Array[(core_bus::TypedChatItem, ChatItem)],
+  was : Array[TypedRowMemo],
   at : Array[Int],
+  matched : Array[Int],
   index : signals::Ref[Option[Map[String, Int]]],
-  out : Array[(core_bus::TypedChatItem, ChatItem)],
+  said : ImmArray[core_bus::TypedStationSaid],
+  said_map : Option[Map[String, core_bus::TypedStationSaid]],
+  out : Array[TypedRowMemo],
 ) -> Unit {
   let n = was.length()
+  let has_said = said.length() > 0
+  let mut q_at = at[0]
+  let mut matched_n = matched[0]
   for t in items {
     let mut found = -1
-    let mut q = at[0]
-    while q < n && q < at[0] + 8 {
-      if physical_equal(was[q].0, t) {
+    let mut same_key = -1
+    let mut q = q_at
+    while q < n && q < q_at + 8 {
+      let w = was[q].raw
+      if physical_equal(w, t) {
         found = q
         break
+      }
+      // Do not break on same_key so adjacent duplicate keys in the 8-slot window can still hit physical_equal.
+      if same_key < 0 && w.id == t.id && w.station == t.station {
+        same_key = q
       }
       q += 1
     }
     // Share the fallback across days. A matching name alone cannot prove the row is unchanged.
-    if found < 0 && n > 0 {
+    if found < 0 && same_key < 0 && matched_n < n && n > 0 {
       let positions = match index.v {
         Some(m) => m
         None => {
+          typed_fallback_map_builds.v += 1
           let m : Map[String, Int] = Map::new()
-          for i, pair in was {
-            m.set(pair.0.station + "\u{1}" + pair.0.id, i)
+          for i, memo in was {
+            m.set(memo.raw.station + "\u{1}" + memo.raw.id, i)
           }
           index.v = Some(m)
           m
         }
       }
-      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].0, t) {
+      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].raw, t) {
         found = i
       }
     }
     if found >= 0 {
-      at[0] = found + 1
-      out.push(was[found])
+      q_at = found + 1
+      matched_n += 1
+      let m = was[found]
+      if !has_said {
+        if m.offline is Option::None && m.reconnecting is Option::None && !m.updating {
+          out.push(m)
+        } else {
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: Option::None, reconnecting: Option::None, updating: false, shown: m.base })
+        }
+      } else {
+        let mut off : Option[String] = Option::None
+        let mut rec : Option[String] = Option::None
+        let mut eff_upd = false
+        if typed_station_said(t.station, said, said_map) is Some(s) {
+          off = s.offline
+          rec = s.reconnecting
+          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+        }
+        if m.offline == off && m.reconnecting == rec && m.updating == eff_upd {
+          out.push(m)
+        } else {
+          let shown = if off is Option::None && rec is Option::None { m.base } else { station_on_said(m.base, off, rec, eff_upd) }
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: off, reconnecting: rec, updating: eff_upd, shown })
+        }
+      }
     } else {
-      out.push((t, chat_item_from_typed(t)))
+      if same_key >= 0 {
+        q_at = same_key + 1
+      }
+      let base = chat_item_from_typed(t)
+      if !has_said {
+        out.push(TypedRowMemo::{ raw: t, base, offline: Option::None, reconnecting: Option::None, updating: false, shown: base })
+      } else {
+        let mut off : Option[String] = Option::None
+        let mut rec : Option[String] = Option::None
+        let mut eff_upd = false
+        if typed_station_said(t.station, said, said_map) is Some(s) {
+          off = s.offline
+          rec = s.reconnecting
+          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+        }
+        let shown = if off is Option::None && rec is Option::None { base } else { station_on_said(base, off, rec, eff_upd) }
+        out.push(TypedRowMemo::{ raw: t, base, offline: off, reconnecting: rec, updating: eff_upd, shown })
+      }
     }
   }
+  at[0] = q_at
+  matched[0] = matched_n
 }
 
 ///|
-/// A row as its station's state makes it (station_on), of the stations the typed list says something of.
-fn station_on_typed(item : ChatItem, said : ImmArray[core_bus::TypedStationSaid]) -> ChatItem {
-  let mut i = said.length() - 1
-  while i >= 0 {
-    let s = said[i]
-    if s.station == item.station {
-      return station_on_said(item, s.offline, s.reconnecting, s.updating)
-    }
-    i -= 1
-  }
-  item
-}
-
-///|
-/// The chats' list as the core handed it typed (`snap`), each row made again only where it is not the row made last
-/// (`prev`): the list, and each row with what was made of it (for the next).
-pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core_bus::TypedChatItem, ChatItem)]) -> (ChatsView, Array[(core_bus::TypedChatItem, ChatItem)]) {
-  let read : Array[(core_bus::TypedChatItem, ChatItem)] = Array::with_capacity(snap.rows)
+/// The chats' list as the core handed it typed (`snap`), reusing row memos and station-overlaid `shown` items.
+fn chats_view_from_typed_memo(snap : core_bus::TypedChatsView, prev : Array[TypedRowMemo]) -> (ChatsView, Array[TypedRowMemo]) {
+  let read : Array[TypedRowMemo] = Array::with_capacity(snap.rows)
   let at = [0]
+  let matched = [0]
   let index : signals::Ref[Option[Map[String, Int]]] = signals::ref_new(None)
+  let said_map : Option[Map[String, core_bus::TypedStationSaid]] = if snap.stations_said.length() > 4 {
+    let m : Map[String, core_bus::TypedStationSaid] = Map::new()
+    for s in snap.stations_said {
+      m.set(s.station, s)
+    }
+    Some(m)
+  } else {
+    Option::None
+  }
   let days : Array[ChatDay] = Array::with_capacity(snap.days.length())
   for d in snap.days {
     let from = read.length()
-    typed_rows_again(d.items, prev, at, index, read)
+    typed_rows_again(d.items, prev, at, matched, index, snap.stations_said, said_map, read)
     let items : Array[ChatItem] = Array::with_capacity(d.items.length())
     for k in from..<read.length() {
-      let item = read[k].1
-      items.push(if snap.stations_said.length() == 0 { item } else { station_on_typed(item, snap.stations_said) })
+      items.push(read[k].shown)
     }
     let breaks : Array[(Int, String)] = []
     for b in d.day_breaks {
@@ -274,6 +368,29 @@ pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core
     projects_writable: snap.projects_writable,
     folders: snap.folders,
     grouped: snap.grouped,
+  }
+  (view, read)
+}
+
+///|
+/// The chats' list as the core handed it typed (`snap`), each row made again only where it is not the row made last
+/// (`prev`): the list, and each row with what was made of it (for the next).
+pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core_bus::TypedChatItem, ChatItem)]) -> (ChatsView, Array[(core_bus::TypedChatItem, ChatItem)]) {
+  let prev_memo : Array[TypedRowMemo] = Array::with_capacity(prev.length())
+  for pair in prev {
+    prev_memo.push(TypedRowMemo::{
+      raw: pair.0,
+      base: pair.1,
+      offline: Option::None,
+      reconnecting: Option::None,
+      updating: false,
+      shown: pair.1,
+    })
+  }
+  let (view, next_memo) = chats_view_from_typed_memo(snap, prev_memo)
+  let read : Array[(core_bus::TypedChatItem, ChatItem)] = Array::with_capacity(next_memo.length())
+  for m in next_memo {
+    read.push((m.raw, m.base))
   }
   (view, read)
 }
