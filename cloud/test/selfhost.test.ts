@@ -19,7 +19,7 @@ test("the config names none of still.fail's hosts: every name and key is read fr
     assert.match(config, new RegExp(`\\(name = "${name}", fromEnvironment = "${name}"\\)`), name);
   }
   // Each of the API's Durable Objects, SQLite where its migration says so; the relay's own is not there (it is iroh-relay).
-  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "OrgAudit"]) {
+  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus"]) {
     assert.match(config, new RegExp(`className = "${cls}", uniqueKey = "stillfail-cloud-${cls}", enableSql = true`), cls);
   }
   assert.doesNotMatch(config, /name = "org", worker|service = "org"/);
@@ -263,14 +263,14 @@ test("a workspace open to sign-in gives each the role the OpenID provider gives 
   }
 });
 
-test("the organization origin serves account org calls but no operator or personal workspace routes", async () => {
+test("the organization origin is rejected without the enterprise plugin", async () => {
   const h = await harness();
   try {
     const account = await h.login("alice");
     const get = (path: string) => h.fetchWorker("api", "https://org.relay.example" + path, { headers: { authorization: `Bearer ${account.access_token}` } });
-    assert.deepEqual(await (await get("/v1/orgs")).json(), { orgs: [] });
-    assert.equal((await get("/v1/admin/me")).status, 404);
-    assert.equal((await get("/v1/workspaces")).status, 404);
+    const res = await get("/v1/orgs");
+    assert.equal(res.status, 421);
+    assert.deepEqual(await res.json(), { error: "invalid_origin" });
   } finally {
     await h.close();
   }

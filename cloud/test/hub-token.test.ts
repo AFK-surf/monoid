@@ -15,7 +15,7 @@ import {
 import { HUB_KEY_ROTATION_GRACE_SEC } from "../src/directory/hub.ts";
 import { harness } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
-import { json, later, orgSetUp } from "./org-fixture.ts";
+import { json, later } from "./fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -366,77 +366,30 @@ test("Contract B: enterprise Hub JWT TTL (1800s), mixed personal continuity (432
   assert.equal(mVer.payload.org_exp, iamCap, "mixed ticket caps org_exp to min(iat+1800, iamExpiresAt)");
   assert.deepEqual(mVer.payload.org_workspaces, ["ws_o"]);
 
-  // End-to-end Miniflare DO check with org workspace + personal workspace + key rotation grace.
+  // End-to-end Miniflare DO check with personal workspace + key rotation grace.
   const h = await harness();
   try {
-    const { operator, org, olga, mia, sub } = await orgSetUp(h);
-    const wsOrg = (await json(olga("POST", `/v1/orgs/${org}/workspaces`, { name: "Corp" }))).id as string;
-    const wsOrg2 = (await json(olga("POST", `/v1/orgs/${org}/workspaces`, { name: "Corp Indefinite" }))).id as string;
+    const operator = h.as(await h.login("alice"), "admin");
+    const mia = h.as(await h.login("mia"));
     const wsPersonal = (await json(mia("POST", "/v1/workspaces", { name: "Mia Personal" }))).id as string;
-    const iamEnd = h.now() + 720;
-    await json(olga("POST", `/v1/orgs/${org}/workspaces/${wsOrg}/access`, {
-      principal_type: "user",
-      principal_id: sub.mia,
-      role: "member",
-      expires_at: iamEnd,
-    }));
-    await json(olga("POST", `/v1/orgs/${org}/workspaces/${wsOrg2}/access`, {
-      principal_type: "user",
-      principal_id: sub.mia,
-      role: "member",
-    }));
 
     await json(operator("POST", "/v1/admin/hub", { url: "https://hub.example.test/v1/hub/ws", mode: "allowlist" }));
-    await json(operator("POST", `/v1/admin/workspaces/${wsOrg}/hub`, { enabled: true }));
-    await json(operator("POST", `/v1/admin/workspaces/${wsOrg2}/hub`, { enabled: true }));
+    await json(operator("POST", `/v1/admin/workspaces/${wsPersonal}/hub`, { enabled: true }));
 
     const keys1 = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
 
-    // A. Pure multi-enterprise request (wsPersonal not yet enabled): exp = org_exp = iamEnd even though wsOrg2 has indefinite IAM.
-    const multiOrgRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk }));
-    const multiOrgJwt = verifyHubJwt(multiOrgRes.token, keys1.keys);
-    assert.deepEqual(new Set(multiOrgJwt.payload.workspaces), new Set([wsOrg, wsOrg2]));
-    assert.deepEqual(new Set(multiOrgJwt.payload.org_workspaces), new Set([wsOrg, wsOrg2]));
-    assert.equal(multiOrgJwt.payload.exp, iamEnd);
-    assert.equal(multiOrgJwt.payload.org_exp, iamEnd);
-    assert.equal(multiOrgRes.expires_at, iamEnd);
-    assert.equal(multiOrgRes.org_exp, iamEnd);
-
-    await json(operator("POST", `/v1/admin/workspaces/${wsPersonal}/hub`, { enabled: true }));
-
-    // B. Pure personal request.
     const pRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk, workspace: wsPersonal }));
     const pJwt = verifyHubJwt(pRes.token, keys1.keys);
     assert.equal(pJwt.payload.exp, pJwt.payload.iat + 43200);
     assert.equal("org_workspaces" in pJwt.payload, false);
     assert.equal("org_exp" in pJwt.payload, false);
 
-    // C. Pure single enterprise request capped by earlier IAM expires_at.
-    const oRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk, workspace: wsOrg }));
-    const oJwt = verifyHubJwt(oRes.token, keys1.keys);
-    assert.equal(oJwt.payload.exp, iamEnd);
-    assert.equal(oJwt.payload.org_exp, iamEnd);
-    assert.deepEqual(oJwt.payload.org_workspaces, [wsOrg]);
-    assert.equal(oRes.expires_at, iamEnd);
-    assert.equal(oRes.org_exp, iamEnd);
-    assert.deepEqual(oRes.org_workspaces, [wsOrg]);
-
-    // D. Mixed personal + multi-enterprise request preserves personal 43200s exp while capping org_exp to earliest IAM expiry.
-    const mxRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk }));
-    const mxJwt = verifyHubJwt(mxRes.token, keys1.keys);
-    assert.deepEqual(new Set(mxJwt.payload.workspaces), new Set([wsPersonal, wsOrg, wsOrg2]));
-    assert.deepEqual(new Set(mxJwt.payload.org_workspaces), new Set([wsOrg, wsOrg2]));
-    assert.equal(mxJwt.payload.exp, mxJwt.payload.iat + 43200);
-    assert.equal(mxJwt.payload.org_exp, iamEnd);
-    assert.equal(mxRes.expires_at, mxJwt.payload.iat + 43200);
-    assert.equal(mxRes.org_exp, iamEnd);
-
-    // D. Rotate signing key: previous key stays valid during 24h (86400s) grace window, dropped after.
+    // Rotate signing key: previous key stays valid during 24h (86400s) grace window, dropped after.
     await json(operator("POST", "/v1/admin/hub/rotate-key", {}));
     await later(h, 86400 - 10);
     const keysGrace = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
     assert.equal(keysGrace.keys.length, 2, "previous key remains published inside 86400s grace window");
-    verifyHubJwt(mxRes.token, keysGrace.keys);
+    verifyHubJwt(pRes.token, keysGrace.keys);
 
     await later(h, 20);
     const keysAfter = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { gardenOrigin } from "../src/garden.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
-import { connect, enroll, json, orgSetUp, orgWorkspace, stationKey } from "./org-fixture.ts";
+import { connect, enroll, stationKey } from "./fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const GARDEN = "https://monoid.garden";
@@ -275,40 +275,6 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   assert.equal((await owner("DELETE", root)).status, 200);
   const gone = await owner("GET", root);
   assert.equal(gone.status, 404);
-});
-
-test("Org oneway compute node never receives workspace garden token", async () => {
-  const garden = fakeGarden();
-  const h = await harness({ garden: { origin: GARDEN, respond: garden.respond } });
-  try {
-    const { org, sub, olga, mia } = await orgSetUp(h);
-    const pool = await json(olga("POST", `/v1/orgs/${org}/pools`, { name: "Compute" }));
-    const ws = await orgWorkspace(olga, org, "OrgGarden");
-    await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.mia, role: "admin" }));
-    const made = await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "runner-1", mode: "compute", pool: pool.id }));
-    const node = await stationKey();
-    assert.equal((await enroll(h, node, made.token, { caps: "org-oneway" })).status, 200);
-    await json(olga("PUT", `/v1/orgs/${org}/pools/${pool.id}/workspaces/${ws}`, {}));
-    const readNode = await connect(h, node, "org-oneway");
-
-    assert.equal((await mia("POST", `/v1/workspaces/${ws}/garden/connect`)).status, 200);
-    garden.state.tokenStatus = 200;
-    garden.state.tokenBody = {
-      access_token: TOKEN_1,
-      tenant_id: "ten_org",
-      tenant_slug: "acme-org",
-      principal_id: "prn_org",
-      handle: "org-bot",
-      token_id: "tok_org_1",
-    };
-    assert.equal((await mia("POST", `/v1/workspaces/${ws}/garden/finish`)).status, 200);
-
-    const frame = await readNode();
-    assert.equal(frame.garden, undefined);
-    assert.ok(!JSON.stringify(frame).includes(TOKEN_1));
-  } finally {
-    await h.close();
-  }
 });
 
 test("Safe-mode locked workspace omits garden for excluded stations and delivers once admitted, and truncates long CJK client_name to <=128 UTF-8 bytes", async () => {

@@ -44,7 +44,6 @@ const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
-export type { Directory } from "./local-enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -1067,6 +1066,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#feedback.toldFixed(station, ids);
   }
 }
+
+export class Directory extends CoreDirectory {}
 
 /** Each directory's calls since they were last kept, by `hour family`: counted in memory, so a call that only reads writes nothing. */
 const counted = new WeakMap<CoreDirectory, Map<string, number>>();

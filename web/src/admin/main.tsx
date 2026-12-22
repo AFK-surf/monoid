@@ -7,7 +7,6 @@ import "../styles/index.ts";
 import "@fontsource-variable/inter";
 import { NAME } from "../channel.ts";
 import { t } from "@stillfail/ui/i18n.ts";
-import { LOCAL_ADMIN_ENTERPRISE } from "./local-enterprise.tsx";
 import { show as showConsole } from "./app.tsx";
 import { render } from "preact";
 import { Button } from "@stillfail/ui/button.tsx";
@@ -17,7 +16,7 @@ const root = document.getElementById("app")!;
 const path = location.pathname.replace(/\/+$/, "");
 // (login/page.tsx isSignIn: the sign-in pages, loaded only there)
 if (path === "/login" || path === "/auth/callback") signIn();
-else void showConsole(root, LOCAL_ADMIN_ENTERPRISE);
+else void showConsole(root);
 
 /** The sign-in pages, their files fetched first: what failed said as it is (no words are here yet), tried again (↻) or
  * the page loaded again (⟳: a build since replaced, whose files are gone), never by itself. */

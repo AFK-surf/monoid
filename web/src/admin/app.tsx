@@ -12,8 +12,7 @@ import { signInFrom } from "../login/return-to.ts";
 import { signInAnother } from "../login/select-account.ts";
 import { ToastProvider } from "@stillfail/ui/toast.tsx";
 import { Button, WaitLine } from "../ui.tsx";
-import { AdminEnterpriseContext, setAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
-import { LOCAL_ADMIN_ENTERPRISE } from "./local-enterprise.tsx";
+import { AdminEnterpriseContext, NO_ADMIN_ENTERPRISE, setAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Console } from "./console.tsx";
 import { useAdminAccount } from "./account.ts";
 import { loadAccounts, retryAccounts, useAccounts, useRetired, useStorageFailure } from "./auth.ts";
@@ -147,7 +146,7 @@ function NoPermission() {
   );
 }
 
-export async function show(root: HTMLElement, enterprise: AdminEnterprisePlugin = LOCAL_ADMIN_ENTERPRISE): Promise<void> {
+export async function show(root: HTMLElement, enterprise: AdminEnterprisePlugin = NO_ADMIN_ENTERPRISE): Promise<void> {
   setAdminEnterprise(enterprise);
   followAppearance();
   startScrollbars();

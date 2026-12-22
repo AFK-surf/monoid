@@ -46,14 +46,11 @@ import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, r
 export { TelemetryLimiter } from "./tracing";
 export { Account } from "./account";
 import { cloudContext, cloudEnterprise, NO_CLOUD_ENTERPRISE, type CloudEnterprise } from "./enterprise";
-import { LOCAL_CLOUD_ENTERPRISE } from "./local-enterprise";
-export { Directory } from "./local-enterprise";
-export { CoreDirectory } from "./directory";
+export { CoreDirectory, Directory } from "./directory";
 export { LoginAttempt, LoginLimiter } from "./login";
 export { RelayLoad } from "./relay-load";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
-export { OrgAudit } from "./org-audit";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
@@ -131,7 +128,7 @@ export function createCloudWorker(enterprise: CloudEnterprise = NO_CLOUD_ENTERPR
   } satisfies ExportedHandler<Env>;
 }
 
-export default createCloudWorker(LOCAL_CLOUD_ENTERPRISE);
+export default createCloudWorker();
 
 /** The API's answer to `request` before HSTS (`fetch`). */
 async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

@@ -13,6 +13,32 @@
 # between clouds, cloud/src/move.ts). STILLFAIL_CI_NATIVE_R2=on lets monoid CI issue a temporary credential for the CI bucket.
 set -eu
 cd "$(dirname "$0")/.."
+# Refuse publishing enterprise-managed api/admin (or default parts, which include them) from the public core Worker in CI.
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  dry_run=0
+  check_only=0
+  has_part=0
+  has_enterprise_part=0
+  skip_next=0
+  for arg in "$@"; do
+    if [ "$skip_next" = 1 ]; then
+      skip_next=0
+      continue
+    fi
+    case "$arg" in
+      --dry-run) dry_run=1 ;;
+      --check) check_only=1 ;;
+      --google) skip_next=1 ;;
+      -*) ;;
+      api|admin) has_part=1; has_enterprise_part=1 ;;
+      *) has_part=1 ;;
+    esac
+  done
+  if [ "$dry_run" = 0 ] && [ "$check_only" = 0 ] && { [ "$has_enterprise_part" = 1 ] || [ "$has_part" = 0 ]; }; then
+    echo "::error::refusing to deploy enterprise-managed api/admin (or default parts) via .github/deploy.sh in CI; use .github/deploy-enterprise.sh" >&2
+    exit 2
+  fi
+fi
 # Only the static builds in deploy.py's static_build_commands need the root install.
 needs_root() {
   first=1
@@ -71,8 +97,23 @@ umask 022
 builds="$HOME/${STILLFAIL_CLOUD:-stillfail}-deploy/builds"
 mkdir -p "$builds"
 ln -s "$builds" "$dir/builds"
-# The API without keys.json would make new ones: everyone logged out, every station's grant distrusted.
-case " $* " in *" --dry-run "*) ;; *" api "*) [ -s "$dir/keys.json" ] || { echo "DEPLOY_KEYS_JSON is not set: not deploying the API"; exit 1; } ;; esac
+# The API and relay without keys.json would make new ones: everyone logged out, relay keys mismatched with the API.
+need_keys=0
+is_dry_or_check=0
+skip_next=0
+for arg in "$@"; do
+  if [ "$skip_next" = 1 ]; then skip_next=0; continue; fi
+  case "$arg" in
+    --dry-run|--check) is_dry_or_check=1 ;;
+    --google) skip_next=1 ;;
+    -*) ;;
+    api|relay) need_keys=1 ;;
+  esac
+done
+if [ "$is_dry_or_check" = 0 ] && [ "$need_keys" = 1 ] && [ ! -s "$dir/keys.json" ]; then
+  echo "DEPLOY_KEYS_JSON is not set: not deploying api/relay" >&2
+  exit 1
+fi
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || unset CLOUDFLARE_API_TOKEN
 export STILLFAIL_DEPLOY_DIR="$dir"
 

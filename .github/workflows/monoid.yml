@@ -28,6 +28,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
@@ -51,12 +53,44 @@ jobs:
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app > /dev/null
           PION_WASM_OPT="$T/binaryen-version_125/bin/wasm-opt" ESBUILD="$T/package/bin/esbuild" STILLFAIL_WEB_JS_MINIFY=1 \
             bash pion/app/scripts/web-app.sh
-      - name: Deploy ${{ inputs.parts }} to monoid
+      - id: parts
+        env:
+          RAW_PARTS: ${{ inputs.parts }}
+        run: |
+          set -f
+          has_relay=false
+          has_api=false
+          static_core=""
+          has_admin=false
+          for p in $RAW_PARTS; do
+            case "$p" in
+              relay) has_relay=true ;;
+              api) has_api=true ;;
+              admin) has_admin=true ;;
+              *) static_core="${static_core:+$static_core }$p" ;;
+            esac
+          done
+          echo "has_relay=$has_relay" >> "$GITHUB_OUTPUT"
+          echo "has_api=$has_api" >> "$GITHUB_OUTPUT"
+          echo "static_core_parts=$static_core" >> "$GITHUB_OUTPUT"
+          echo "has_admin=$has_admin" >> "$GITHUB_OUTPUT"
+      - name: Deploy relay to monoid
+        if: steps.parts.outputs.has_relay == 'true'
         env:
           STILLFAIL_CLOUD: monoid
           # (deploy.py `relay_access`: a deploy naming none turns the relay's tokens off, so the setting lives in a repository variable)
           STILLFAIL_RELAY_ACCESS: ${{ inputs.relay_access || vars.MONOID_RELAY_ACCESS }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          DEPLOY_KEYS_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.DEPLOY_KEYS_JSON || secrets.MONOID_DEPLOY_KEYS_JSON }}
+        run: sh .github/deploy.sh relay
+      - name: Deploy api to monoid
+        if: steps.parts.outputs.has_api == 'true'
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          STILLFAIL_CI_NATIVE_R2: 'on'
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
           DEPLOY_KEYS_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.DEPLOY_KEYS_JSON || secrets.MONOID_DEPLOY_KEYS_JSON }}
           FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
@@ -72,4 +106,18 @@ jobs:
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
-        run: sh .github/deploy.sh ${{ inputs.parts }}
+        run: sh .github/deploy-enterprise.sh api
+      - name: Deploy ${{ steps.parts.outputs.static_core_parts }} to monoid
+        if: steps.parts.outputs.static_core_parts != ''
+        env:
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: sh .github/deploy.sh ${{ steps.parts.outputs.static_core_parts }}
+      - name: Deploy admin to monoid
+        if: steps.parts.outputs.has_admin == 'true'
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: sh .github/deploy-enterprise.sh admin

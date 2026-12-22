@@ -6,7 +6,7 @@
 // same SQLite transaction, never the key itself.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { enroll, orgSetUp, orgWorkspace, refused, stationKey } from "./org-fixture.ts";
+import { enroll, refused, stationKey } from "./fixture.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -240,7 +240,7 @@ test("its owners turn operator provisioning off: operators are refused at once, 
   }
 });
 
-test("the operator's other limits hold: a missing workspace, another workspace's key, an org's guards", async () => {
+test("the operator's other limits hold: a missing workspace, another workspace's key", async () => {
   const h = await harness();
   try {
     const { bob, on, off, key } = await setUp(h);
@@ -251,20 +251,6 @@ test("the operator's other limits hold: a missing workspace, another workspace's
     const offKey = (await (await bob("POST", `/v1/workspaces/${off}/provision-keys`, { name: "Lab Key" })).json()) as { id: string; key: string };
     assert.deepEqual(await refused(ops("POST", `/v1/admin/workspaces/${on}/provision-keys/${offKey.id}/revoke`)), [404, "key_not_found"]);
     assert.equal((await withKey(h, offKey.key)("GET", "/v1/provision/verify")).status, 200, "another workspace's key untouched");
-
-    const { operator, org, olga } = await orgSetUp(h);
-    const orgOps = withKey(h, ((await (await operator("POST", "/v1/admin/keys/scoped", { name: "Org Ops", scopes: ["workspaces:provision"] })).json()) as { key: string }).key);
-    const ws = await orgWorkspace(olga, org, "Engineering");
-    await (await h.object("DIRECTORY", "primary")).sqlRun("UPDATE workspaces SET operator_provision = 1 WHERE id = ?", ws);
-    const path = `/v1/admin/workspaces/${ws}/provision-keys`;
-    assert.equal((await orgOps("GET", path)).status, 200);
-    assert.deepEqual(await refused(orgOps("POST", path, { name: "Fleet" })), [403, "org_managed_stations_only"]);
-    assert.equal((await olga("PATCH", `/v1/orgs/${org}`, { allow_byod_station: true })).status, 200);
-    const made = (await (await orgOps("POST", path, { name: "Fleet" })).json()) as { id: string; key: string };
-    assert.equal((await withKey(h, made.key)("GET", "/v1/provision/verify")).status, 200);
-    assert.equal((await operator("PATCH", `/v1/admin/orgs/${org}`, { status: "suspended" })).status, 200);
-    assert.deepEqual(await refused(orgOps("POST", path, { name: "Fleet 2" })), [403, "org_suspended"]);
-    assert.deepEqual(await refused(orgOps("POST", `${path}/${made.id}/revoke`)), [403, "org_suspended"]);
   } finally {
     await h.close();
   }

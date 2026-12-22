@@ -81,8 +81,6 @@
       { "name": "DIRECTORY", "class_name": "Directory" },
       // One per station, by its key: its presence socket, and whether it is enrolled (src/station.ts).
       { "name": "STATIONS", "class_name": "Station" },
-      // One per enterprise org, by its id: its audit log, written from the Directory's outbox (src/org-audit.ts).
-      { "name": "ORG_AUDIT", "class_name": "OrgAudit" },
       { "name": "LOGINS", "class_name": "LoginAttempt" },
       { "name": "LOGIN_LIMITS", "class_name": "LoginLimiter" },
       { "name": "TELEMETRY_LIMITS", "class_name": "TelemetryLimiter" },
@@ -105,6 +103,5 @@
     { "tag": "stillfail-v2", "new_sqlite_classes": ["RelayLoad"] },
     { "tag": "stillfail-v3", "new_sqlite_classes": ["ServiceStatus"] },
     { "tag": "stillfail-v4", "new_sqlite_classes": ["Station"] },
-    { "tag": "stillfail-v5", "new_sqlite_classes": ["OrgAudit"] },
   ],
 }

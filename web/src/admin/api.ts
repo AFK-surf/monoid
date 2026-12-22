@@ -6,7 +6,6 @@ import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { getAdminEnterprise } from "./enterprise.ts";
-import { ORG_ERROR_WORDS, orgAdminApi } from "./org-api.ts";
 import { afterWrite } from "./store.ts";
 import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
@@ -69,7 +68,7 @@ export function cloudError(code: string, status: number): ApiError {
 }
 
 /** The codes said in words (the test holds them to the core's). */
-export const CLOUD_WORDS: Readonly<Record<string, string>> = { ...WORDS, ...ORG_ERROR_WORDS, invalid_email: "core-misc.cloud.invalid_email" };
+export const CLOUD_WORDS: Readonly<Record<string, string>> = { ...WORDS, invalid_email: "core-misc.cloud.invalid_email" };
 
 /** Whether a failure may pass by itself (the network, the cloud's 5xx or 429): read again later; never a refusal. */
 export function passing(e: { code?: string; status?: number | undefined }): boolean {
@@ -184,7 +183,6 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
 
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
-  ...orgAdminApi(call, write),
   me: (sub: string) => call<{ email: string }>(sub, "GET", "/v1/admin/me"),
   /** With `beta`, whoever redeems it is let into the test channel too; each with its sign-up link on the web app. */
   createCode: (sub: string, note: string, days: number, beta = false) =>
