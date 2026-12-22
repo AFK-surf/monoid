@@ -300,13 +300,13 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
           match base_codec::json_parse(ln) {
             Ok(j) => {
               let op = match base_codec::json_get(j, "op") { Some(Str(v)) => v; _ => "" }
-              if op == "write" {
+              if op == "leave" || op == "done" {
+                host_runtime::cancel(runner_stop)
+              } else if op == "write" {
                 let raw_b64 = match base_codec::json_get(j, "data") { Some(Str(v)) => v; _ => "" }
                 match base_codec::base64_decode_strict(raw_b64) {
                   Some(decoded) => {
                     let _ = steer_rx.send(decoded.to_string())
-                    let _ = tcp_write(w, cfd, "{\"op\":\"exit\"}\n")
-                    host_runtime::cancel(runner_stop)
                   }
                   None => ()
                 }
@@ -362,9 +362,12 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(got_ho.contains("waiting on work you started (60 seconds)"), "adopted steer text: " + got_ho)
 
+    // Keep the fake runner socket open until rig2.close() sends `leave` (or EOF), matching real
+    // stillfail-runner: closing after an early `exit` frame while peer.pid == getpid() races
+    // runner_close_fds() into waiting 6 s on our own PID (3 s exit handle + 3 s wait_pid_exited).
+    rig2.close()
     host_runtime::cancel(runner_stop)
     let _ = station_sys::unlink(sock_path)
-    rig2.close()
   })
 }
 
