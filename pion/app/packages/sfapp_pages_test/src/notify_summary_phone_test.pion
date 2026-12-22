@@ -1,0 +1,11 @@
+import "sfapptest"
+
+///|
+test "phone notification rows keep the Bell summary readable at large text sizes" {
+  for scale in [1.0, 1.6] {
+    let t = sfapptest::screen_in("settings-notify-denied", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=scale, loc="src/sfapp_pages_test/notify_summary_phone_test.pion@stillfail")
+    if t.find("Bell") is Option::None { panic("The Bell delivery method must be present") }
+    if !(t.audit() == []) { panic("notify summary audit failed: " + t.audit().join(" | ")) }
+    if !(t.squeeze_faults() == []) { panic("notify summary squeeze failed: " + t.squeeze_faults().join(" | ")) }
+  }
+}

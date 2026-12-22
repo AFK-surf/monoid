@@ -595,7 +595,7 @@ pub fn kind_row_node(parent : view::View, title : () -> String, sum : () -> Stri
       }, loc="src/controls/notify_node.pion@ui")
       |> ignore
       top.box(fn(end) {
-        end.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui") |> ignore
+        end.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui").shrink(.Is(1.0), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
         words_node(end, sum, fn() { notify_kind_sum }, loc="src/controls/notify_node.pion@ui").cuts(.Is(true), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/notify_node.pion@ui")
         |> ignore
         icon_node(end, "chevron-right", notify_kind_chevron, .By(fn() { theme().p.muted }), name_now=fn() {
