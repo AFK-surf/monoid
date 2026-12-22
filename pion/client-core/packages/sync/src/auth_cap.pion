@@ -75,6 +75,8 @@ pub struct AuthGenTracker {
   mut account_key : String
   mut epoch_advance_missed : Bool
   mut auth_epoch_bumper : Option[() -> Int64]
+  mut auth_epoch_allocator : Option[() -> Int64]
+  mut auth_epoch_tx_committed : Option[(Int64) -> Unit]
   // (the connection's protected writes held to what they say they were asked under: `store.ts` `setAuthEnforced`,
   // one for the connection whichever account's core a call reaches)
   mut call_auth_enforced : Bool
@@ -104,6 +106,8 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
     account_key: "",
     epoch_advance_missed: false,
     auth_epoch_bumper: None,
+    auth_epoch_allocator: None,
+    auth_epoch_tx_committed: None,
     call_auth_enforced: false,
     auth_handshake_sent: false,
     global_gen: 1,
@@ -363,6 +367,32 @@ pub fn AuthGenTracker::set_account_key(self : AuthGenTracker, key : String) -> U
 pub fn AuthGenTracker::account_key(self : AuthGenTracker) -> String { self.account_key }
 
 pub fn AuthGenTracker::set_auth_epoch_bumper(self : AuthGenTracker, f : Option[() -> Int64]) -> Unit { self.auth_epoch_bumper = f }
+
+pub fn AuthGenTracker::has_auth_epoch_bumper(self : AuthGenTracker) -> Bool { self.auth_epoch_bumper.is_some() }
+
+pub fn AuthGenTracker::set_auth_epoch_tx(
+  self : AuthGenTracker,
+  allocator : Option[() -> Int64],
+  on_committed : Option[(Int64) -> Unit],
+) -> Unit {
+  self.auth_epoch_allocator = allocator
+  self.auth_epoch_tx_committed = on_committed
+}
+
+pub fn AuthGenTracker::allocate_tx_auth_epoch(self : AuthGenTracker) -> Int64 {
+  match self.auth_epoch_allocator {
+    Some(f) => f()
+    None => 0L
+  }
+}
+
+pub fn AuthGenTracker::note_tx_auth_epoch_committed(self : AuthGenTracker, epoch : Int64) -> Unit {
+  if epoch <= 0L { return }
+  match self.auth_epoch_tx_committed {
+    Some(f) => f(epoch)
+    None => ()
+  }
+}
 
 pub fn AuthGenTracker::advance_auth_epoch(self : AuthGenTracker) -> Unit {
   match self.auth_epoch_bumper {

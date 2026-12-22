@@ -548,6 +548,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     return Err("account_db_stale: " + sub + "'s database was signed out while it was staged")
   }
   let new_db = st.new_db
+  let staged_ep = db_auth_epoch(new_db)
   let _ = store::put_account_doc(new_db, "conn_seq", sess.device_conn_seq.to_string())
   let (synced_prefs, synced_mirror_ok) : (Option[base_codec::Json], Bool) = if !sess.prefs_unread[0] {
     let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true)
@@ -570,7 +571,11 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
-  slot_dev(sess).core.auth.set_account_key(runtime_account_key(sess))
+  let dev = slot_dev(sess)
+  if staged_ep > dev.device_auth_epoch || staged_ep > g_last_device_auth_epoch[0] {
+    note_runtime_auth_epoch_tx_committed(dev, staged_ep)
+  }
+  dev.core.auth.set_account_key(runtime_account_key(sess))
   let _ = sess.core.replay_pending_me(sub, session)
   if new_db.is_read_only() || !synced_mirror_ok {
     sess.core.set_prefs_override(synced_prefs)

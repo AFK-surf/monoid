@@ -469,7 +469,11 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
     done[0] = true
     self.lock_wait_over(wait)
     if logs.length() > 0 && self.moved_read_stands(f) {
-      let _ = self.keep_moved_logs(ws, logs)
+      let now_secs = self.rt.now().to_double() / 1000.0
+      match self.keep_moved_logs_tx(ws, logs, now_secs) {
+        Ok((_, true, made_opt)) => self.refresh_moved_effective(ws, now_secs_opt=Some(now_secs), tx_epoch_committed=true, made_opt=made_opt)
+        _ => ()
+      }
     }
     k()
   }
