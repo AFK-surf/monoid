@@ -592,7 +592,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
   let tg = db.table_generation("thread")
   for pair in key_ids {
     let key = pair.0
-    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key)) is Some(text) {
+    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key)) is Some(text) {
       if card_array(parsed_opt(Some(text))) is Some(xs) {
         let mut i = 0
         while i + 1 < xs.length() {
