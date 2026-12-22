@@ -922,9 +922,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             found = set(path_re.findall(code))
             # Expand the suite references in this job, including the matrix and the engine loops.
             names = re.findall(r"load_suite ([\w-]+:[\w-]+)", code)
-            if 'load_suite "e2e:$SHARD"' in code:
-                names.extend("e2e:" + shard for shard in re.findall(r"- shard: (\S+)", code)
-                             if not shard.startswith("blackbox-"))
+            if job_name == "station-host-e2e":
+                self.assertIn('load_suite "e2e:$suite"', code)
+                shards = re.findall(r"- shard: (\S+)(?:\n +suites: (.+))?", code)
+                self.assertCountEqual(
+                    [f"{job_name} ({shard})" for shard, _ in shards],
+                    planner.GROUP_RUNS[expected_key],
+                )
+                for shard, group in shards:
+                    if not shard.startswith("blackbox-"):
+                        names.extend("e2e:" + name for name in (group or shard).split())
+                self.assertCountEqual(names, [name for name in suites if name.startswith("e2e:")])
             if 'node "$helper" list engines: > "$RUNNER_TEMP/engines"' in code:
                 names.extend(name for name in suites if name.startswith("engines:"))
             for name in names:

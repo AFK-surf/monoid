@@ -2236,7 +2236,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
         }
       }
-      for (shard of job === "station-host-e2e" ? ["faults-0", "moves-0", "blackbox-0"] : [""]) {
+      for (shard of job === "station-host-e2e" ? ["faults", "moves-0", "blackbox-0"] : [""]) {
         for (const step of steps) check(step);
       }
     }

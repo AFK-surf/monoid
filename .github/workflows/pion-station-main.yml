@@ -1285,7 +1285,7 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. All seven shards download the Linux host built once by station-host-linux-bin.
+  # integration contracts. All shards download the Linux host built once by station-host-linux-bin.
   # What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
@@ -1296,9 +1296,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Keep the longest files first in each checked-out shard so all three workers start busy.
-          - shard: faults-0
-          - shard: faults-1
+          # Share setup. Each checked-out suite keeps its own runner and TAP checks.
+          - shard: faults
+            suites: faults-0 faults-1
           - shard: moves-0
           - shard: moves-1
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
@@ -1431,6 +1431,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           SHARD: ${{ matrix.shard }}
+          SUITES: ${{ matrix.suites }}
           MODE: ${{ matrix.mode }}
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
@@ -1438,9 +1439,13 @@ jobs:
           NEED_RESCUE=false
           if [ "${MODE:-}" != blackbox ]; then
             source /dev/stdin <<< "$TAP_SUITES"
-            load_suite "e2e:$SHARD"
-            for f in "${suite_args[@]}"; do
-              if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+            read -ra suites <<< "${SUITES:-$SHARD}"
+            for suite in "${suites[@]}"; do
+              load_suite "e2e:$suite"
+              printf '%s\0' "${suite_args[@]}" > "$RUNNER_TEMP/$suite.argv"
+              for f in "${suite_args[@]}"; do
+                if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+              done
             done
           fi
           NEED_CLI=false
@@ -1542,28 +1547,40 @@ jobs:
               monitor=(python3 "$progress.py" "$((JOB_END - 10))")
               preload="./$progress.mjs"
             fi
-            ${monitor[@]+"${monitor[@]}"} env ${unit_env[@]+"${unit_env[@]}"} \
-              STILLFAIL_MB_STATION_BIN="$host_bin" \
-              STILLFAIL_PION_READER="$reader_bin" \
-              STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
-              STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-              STILLFAIL_RESCUE_BIN="$rescue_bin" \
-              bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-              node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
-              "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
+            runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
+            mesh_native="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
+            # Keep socket paths short even when ci-node-tmp cannot use tmpfs.
+            if [ -z "$unit_tmp" ]; then unit_tmp="$(mktemp -d /tmp/e2e-XXXXXX)"; fi
+            # Run one suite at a time. Each uses all four cores and the same job deadline.
+            for i in "${!suites[@]}"; do
+              suite=${suites[i]}
+              mkdir "$unit_tmp/$i"
+              mapfile -d '' -t suite_args < "$RUNNER_TEMP/$suite.argv"
+              status=0
+              ${monitor[@]+"${monitor[@]}"} env TMPDIR="$unit_tmp/$i" \
+                STILLFAIL_MB_STATION_BIN="$host_bin" \
+                STILLFAIL_PION_READER="$reader_bin" \
+                STILLFAIL_RUNNER="$runner_bin" \
+                STILLFAIL_MESH_NATIVE="$mesh_native" \
+                STILLFAIL_RESCUE_BIN="$rescue_bin" \
+                bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
+                node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
+                "${suite_args[@]}" > "$RUNNER_TEMP/$suite.tap" || status=$?
+              if [ "$status" -eq 0 ]; then
+                verify_suite "e2e:$suite" "$RUNNER_TEMP/$suite.tap" || status=$?
+              fi
+              echo "$suite status=$status"
+              if [ "$rc" -eq 0 ]; then rc=$status; fi
+            done
             if [ "$rc" -ne 0 ]; then
-              cat "$RUNNER_TEMP/e2e.tap" || true
+              for suite in "${suites[@]}"; do
+                echo "=== $suite ==="
+                cat "$RUNNER_TEMP/$suite.tap" || true
+              done
             fi
           fi
           at "suites ended"
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          if [ "${MODE:-}" != blackbox ]; then
-            verify_suite "e2e:$SHARD" "$RUNNER_TEMP/e2e.tap" || {
-              rc=$?
-              cat "$RUNNER_TEMP/e2e.tap" || true
-              exit "$rc"
-            }
-          fi
+          exit "$rc"
       - name: Keep the shard's black-box evidence for people to read (the gate above decided)
         if: always() && !cancelled() && matrix.mode == 'blackbox'
         continue-on-error: true
