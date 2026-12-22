@@ -89,6 +89,7 @@ const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
  * written as nine), one workspace's. */
 export const RE_USER_ITEM = /^\/v1\/admin\/users\/([^/]{1,2400})$/;
 export const RE_WS_ITEM = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})$/;
+export const RE_WS_DEVICES = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/devices$/;
 const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh-token", "token", "token/revoke"]);
 
 /**
@@ -108,6 +109,7 @@ export function adminRouteScope(method: string, path: string): AdminRouteScope |
       path === "/v1/admin/locks" ||
       RE_USER_ITEM.test(path) ||
       RE_WS_ITEM.test(path) ||
+      RE_WS_DEVICES.test(path) ||
       path === "/v1/admin/hub/load" ||
       path === "/v1/admin/client-metrics"
     ) {
@@ -241,6 +243,7 @@ export function adminRouteTemplate(path: string): string {
     if (path.endsWith("/ui-config")) return "/v1/admin/workspaces/:id/ui-config";
     return "/v1/admin/workspaces/:id/hub";
   }
+  if (RE_WS_DEVICES.test(path)) return "/v1/admin/workspaces/:id/devices";
   if (RE_WS_ITEM.test(path) || path.startsWith("/v1/admin/workspaces/")) return "/v1/admin/workspaces/:id";
   if (RE_FEEDBACK_MUTATE.test(path)) return path.endsWith("/status") ? "/v1/admin/feedback/:id/status" : "/v1/admin/feedback/:id/reply";
   if (RE_FEEDBACK_ITEM.test(path)) return "/v1/admin/feedback/:id";

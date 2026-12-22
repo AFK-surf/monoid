@@ -657,6 +657,22 @@ export class DirectoryLocks {
     return { devices };
   }
 
+  /** Operator read-only view of all devices that asked for credentials in the workspace in the last 31 days, plus its current members. */
+  adminDevices(workspace: string): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+    if (!this.#db.one("SELECT id FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
+    this.flushDevices(true);
+    const devices = this.#db.rows(
+      `SELECT d.sub, COALESCE(u.email, '') AS email, d.device, d.base, d.kind, d.label, d.first_seen, d.last_seen FROM devices d LEFT JOIN users u ON u.sub = d.sub
+        WHERE d.workspace = ? AND d.last_seen >= ? AND d.sub IN (SELECT sub FROM members WHERE workspace = ?) ORDER BY d.sub, d.last_seen DESC`,
+      workspace, nowSeconds() - 31 * 86400, workspace,
+    ) as unknown as DeviceView[];
+    const members = this.#db.rows(
+      `SELECT m.sub, COALESCE(u.email, '') AS email, m.role FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.sub`,
+      workspace,
+    ) as unknown as { sub: string; email: string; role: Role }[];
+    return { devices, members };
+  }
+
   /** A member's new device asks to be confirmed into the lock: its owners and admins, and the member's other devices, are told. */
   async requestLock(sub: string, workspace: string, input: Record<string, unknown>): Promise<LockRequestView> {
     this.#db.role(sub, workspace);
