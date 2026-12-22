@@ -1139,6 +1139,24 @@ fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Optio
   }
 }
 
+pub fn HubClientPool::route_url(self : HubClientPool, workspace : String) -> Option[String] {
+  self.routes.get(workspace)
+}
+
+pub fn HubClientPool::connectors_refused(self : HubClientPool, workspace : String) -> Bool {
+  match self.routes.get(workspace) {
+    Some(url) => self.refused_urls.contains(url)
+    None => false
+  }
+}
+
+pub fn HubClientPool::connectors_unsupported(self : HubClientPool, workspace : String) -> Bool {
+  match self.active_link(workspace) {
+    Some(link) => link.welcomed && !link.connectors
+    None => false
+  }
+}
+
 pub fn HubClientPool::connectors_available(self : HubClientPool, workspace : String) -> Bool {
   match self.active_link(workspace) {
     Some(link) => link.connectors && link.pending_rosters == 0

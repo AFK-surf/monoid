@@ -74,13 +74,99 @@ fn hcw_disconnect_ws(h : Harness) -> Unit {
   let _ = h.rt.run_ready()
 }
 
-fn hcw_hub_row(id : String) -> String {
+fn hcw_hub_row(id : String, state : String = "connected", enabled : Bool = true) -> String {
   "{\"connectId\":\""
   + id
-  + "\",\"kind\":\"slack\",\"state\":\"connected\",\"enabled\":true,\"leaseHeld\":true,\"revision\":1,\"fingerprint\":\"fp\",\"autoStation\":true,\"allowlist\":[]}"
+  + "\",\"kind\":\"slack\",\"state\":\""
+  + state
+  + "\",\"enabled\":"
+  + (if enabled { "true" } else { "false" })
+  + ",\"leaseHeld\":true,\"revision\":1,\"fingerprint\":\"fp\",\"autoStation\":true,\"allowlist\":[]}"
 }
 
-test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loading with 0 stations and recovers" {
+fn hcw_find_item(view : base_codec::Json, station : String, id : String) -> Option[base_codec::Json] {
+  for item in present::cj_arr(view, "items") {
+    if present::cj_string(item, "station") == Some(station)
+    && present::cj_string(present::cj_at(item, "connect"), "id") == Some(id) {
+      return Some(item)
+    }
+  }
+  None
+}
+
+fn hcw_item_state(item : base_codec::Json) -> (Option[String], Option[String]) {
+  let conn = present::cj_at(item, "connect")
+  (
+    present::cj_string(conn, "presence"),
+    present::cj_string(present::cj_at(conn, "connection"), "state"),
+  )
+}
+
+fn hcw_hub_available(view : base_codec::Json) -> Bool {
+  base_codec::json_get(view, "hubConnectorsAvailable") is Some(base_codec::Json::Bool(true))
+}
+
+fn hcw_ws_reply_for(h : Harness, ws_id : Int, text : String) -> Unit {
+  let _ = h.rt.run_ready()
+  for call in h.held {
+    if !call.taken && call.op == "ws.next" && base_codec::json_get(call.args, "id") is Some(base_codec::Json::Num(n, _)) && n.to_int() == ws_id {
+      call.taken = true
+      h.sh.answer(call.id, base_codec::json_obj([("text", base_codec::json_str(text))]))
+      let _ = h.rt.run_ready()
+      return
+    }
+  }
+  panic("missing Hub ws.next for socket " + ws_id.to_string())
+}
+
+fn hcw_connect_hub_ws(
+  h : Harness,
+  url : String,
+  ws_id : Int,
+  workspaces : Array[String],
+  caps : String = "[\"streams-v1\",\"connectors\"]",
+) -> Unit {
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else {
+    panic("no Hub grant requested")
+  }
+  let ws_json : Array[String] = []
+  for ws in workspaces { ws_json.push("\"" + ws + "\"") }
+  h.reply(
+    grant,
+    200,
+    "{\"hub_url\":\""
+    + url
+    + "\",\"client_id\":\"test\",\"token\":\"grant-"
+    + ws_id.to_string()
+    + "\",\"workspaces\":["
+    + ws_json.join(",")
+    + "]}",
+  )
+  let open = take_hub_ws_call(h, "ws.open", url=url)
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(ws_id))]))
+  hcw_ws_reply_for(h, ws_id, "{\"type\":\"challenge\",\"nonce\":\"nonce-" + ws_id.to_string() + "\"}")
+  let hello = take_hub_ws_call(h, "ws.send")
+  h.sh.answer(hello.id, base_codec::json_obj([]))
+  hcw_ws_reply_for(h, ws_id, "{\"type\":\"welcome\",\"caps\":" + caps + "}")
+  let rosters : Array[String] = []
+  for _ in workspaces {
+    rosters.push(hub_ws_sent(h, "client.stations"))
+  }
+  for roster in rosters {
+    let ws = if roster.starts_with("s:") { roster.slice(2, roster.length()) } else { IT_WS1 }
+    hcw_ws_reply_for(
+      h,
+      ws_id,
+      "{\"type\":\"client.stations.ok\",\"id\":\""
+      + roster
+      + "\",\"workspace\":\""
+      + ws
+      + "\",\"stations\":[]}",
+    )
+  }
+}
+
+test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reconnecting with 0 stations and recovers" {
   let url = "ws://localhost:8000/v1/hub/ws"
   let h = Harness::new(hub_key=true)
   let sess = signed_in_session(h)
@@ -97,6 +183,11 @@ test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loadi
   let initial = emitted_view(81L)
   let initial_wait = present::cj_at(initial, "wait")
   hcw_must(present::cj_arr(initial, "items").length() == 1, "initial Hub row present")
+  hcw_must(hcw_hub_available(initial), "initial hubConnectorsAvailable true")
+  match hcw_find_item(initial, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("online"), Some("connected")), "initial Hub row online")
+    None => panic("missing initial hub-bot row")
+  }
   hcw_must(!present::cj_true(initial_wait, "reading"), "not reading after initial connect.list.ok")
   hcw_must(!present::cj_true(initial_wait, "empty"), "not empty with Hub row")
 
@@ -104,26 +195,49 @@ test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loadi
   hcw_disconnect_ws(h)
   let disconnected = emitted_view(81L, previous=initial)
   let disc_wait = present::cj_at(disconnected, "wait")
+  hcw_must(present::cj_arr(disconnected, "items").length() == 1, "Hub row retained during disconnect")
+  hcw_must(!hcw_hub_available(disconnected), "hubConnectorsAvailable false during disconnect")
+  match hcw_find_item(disconnected, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("busy"), Some("reconnecting")), "retained Hub row marked reconnecting")
+    None => panic("retained hub-bot row vanished on disconnect")
+  }
   hcw_must(present::cj_true(disc_wait, "reading"), "disconnect flips wait.reading true: " + emitted_text())
   hcw_must(present::cj_string(disc_wait, "text").unwrap_or("").contains("Monoid Hub"), "wait.text names Monoid Hub")
   hcw_must(!present::cj_true(disc_wait, "empty"), "wait.empty stays false while reconnecting")
 
+  // Reconnect completes handshake, but before fresh connect.list.ok arrives the retained snapshot must stay stale/reconnecting.
   pion_rt_test_emitted_clear()
   h.rt.advance(2000)
   let _ = h.rt.run_ready()
   hcw_connect_hub(h, url, 18)
   let second = hub_ws_sent(h, "connect.list")
-  hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + second + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
-  let recovered = emitted_view(81L, previous=disconnected)
+  let handshaked = emitted_view(81L, previous=disconnected)
+  hcw_must(present::cj_arr(handshaked, "items").length() == 1, "Hub row retained while post-reconnect connect.list is in flight")
+  hcw_must(!hcw_hub_available(handshaked), "hubConnectorsAvailable stays false before fresh connect.list.ok")
+  match hcw_find_item(handshaked, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("busy"), Some("reconnecting")), "row stays reconnecting before connect.list.ok")
+    None => panic("hub-bot row vanished before connect.list.ok")
+  }
+  hcw_must(present::cj_true(present::cj_at(handshaked, "wait"), "reading"), "wait.reading stays true before connect.list.ok")
+
+  // Fresh connect.list.ok replaces the retained row with live data.
+  pion_rt_test_emitted_clear()
+  hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + second + "\",\"connects\":[" + hcw_hub_row("hub-bot-fresh") + "]}")
+  let recovered = emitted_view(81L, previous=handshaked)
   let rec_wait = present::cj_at(recovered, "wait")
-  hcw_must(present::cj_arr(recovered, "items").length() == 1, "Hub row returns after reconnect")
+  hcw_must(present::cj_arr(recovered, "items").length() == 1, "fresh Hub row present after reconnect")
+  hcw_must(hcw_hub_available(recovered), "hubConnectorsAvailable restored after connect.list.ok")
+  match hcw_find_item(recovered, "hub", "hub-bot-fresh") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("online"), Some("connected")), "fresh Hub row online")
+    None => panic("fresh hub-bot-fresh row missing after reconnect")
+  }
   hcw_must(!present::cj_true(rec_wait, "reading"), "wait.reading clears after reconnect")
   hcw_must(!present::cj_true(rec_wait, "empty"), "wait.empty stays false with Hub row")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
 }
 
-test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loading with 1 online station and recovers" {
+test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reconnecting with 1 online station and recovers" {
   let url = "ws://localhost:8000/v1/hub/ws"
   let h = Harness::new(hub_key=true)
   let sess = signed_in_session(h)
@@ -152,7 +266,12 @@ test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loadi
   hcw_disconnect_ws(h)
   let disconnected = emitted_view(82L, previous=initial)
   let disc_wait = present::cj_at(disconnected, "wait")
-  hcw_must(present::cj_arr(disconnected, "items").length() == 1, "station row remains while Hub reconnects")
+  hcw_must(present::cj_arr(disconnected, "items").length() == 2, "station and retained Hub row remain while Hub reconnects")
+  hcw_must(!hcw_hub_available(disconnected), "hubConnectorsAvailable false while Hub reconnects")
+  match hcw_find_item(disconnected, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("busy"), Some("reconnecting")), "retained Hub row marked reconnecting with online station")
+    None => panic("retained hub-bot row missing with online station")
+  }
   hcw_must(present::cj_true(disc_wait, "reading"), "wait.reading true with online station")
   hcw_must(present::cj_string(disc_wait, "text").unwrap_or("").contains("Monoid Hub"), "wait.text names Monoid Hub")
   hcw_must(!present::cj_true(disc_wait, "empty"), "wait.empty false")
@@ -166,6 +285,11 @@ test "hub_connect_wait_retry: transient Hub WS disconnect shows Monoid Hub loadi
   let recovered = emitted_view(82L, previous=disconnected)
   let rec_wait = present::cj_at(recovered, "wait")
   hcw_must(present::cj_arr(recovered, "items").length() == 2, "station and Hub rows both restored")
+  hcw_must(hcw_hub_available(recovered), "hubConnectorsAvailable restored")
+  match hcw_find_item(recovered, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("online"), Some("connected")), "Hub row online after recovery")
+    None => panic("hub-bot row missing after recovery")
+  }
   hcw_must(!present::cj_true(rec_wait, "reading") && !present::cj_true(rec_wait, "empty"), "wait cleared after recovery")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
@@ -372,6 +496,212 @@ test "hub_connect_wait_retry: auth boundary, disconnect, and stop cleanly cancel
   sess3.core.stop()
   h3.rt.advance(30000)
   hcw_must(!hcw_has_pending_send(h3, "connect.list"), "stop() cancelled connect.list retry timer")
+  clear_hub_pool(sess3)
+  let _ = h3.rt.run_ready()
+}
+
+test "hub_connect_wait_retry: retained snapshot clears on terminal states and stays fail-closed" {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  let url2 = "ws://localhost:8001/v1/hub/ws"
+  let me = me_json("u-a", [IT_WS1])
+
+  // 1. Token 403 refusal after reconnect clears retained Hub rows.
+  let h1 = Harness::new(hub_key=true)
+  let sess1 = signed_in_session(h1)
+  read_me(h1, sess1)
+  rsm_answer_me(h1, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h1, IT_WS1, [])
+  hcw_connect_hub(h1, url, 71)
+  let list1 = hub_ws_sent(h1, "connect.list")
+  hub_ws_reply(h1, "{\"type\":\"connect.list.ok\",\"id\":\"" + list1 + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  pion_rt_test_emitted_clear()
+  send(h1, sess1, "{\"id\":91,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let v1 = emitted_view(91L)
+  hcw_must(present::cj_arr(v1, "items").length() == 1, "loaded before refusal")
+  pion_rt_test_emitted_clear()
+  hcw_disconnect_ws(h1)
+  let v1_disc = emitted_view(91L, previous=v1)
+  hcw_must(present::cj_arr(v1_disc, "items").length() == 1, "retained before refusal")
+  // connect.hubUpsert settings patch must fail closed while snapshot is retained/stale.
+  pion_rt_test_emitted_clear()
+  send(h1, sess1, "{\"id\":910,\"call\":\"connect.hubUpsert\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-bot\",\"revision\":1,\"config\":{\"settings\":{\"botName\":\"X\"}}}}")
+  hcw_must(emitted_text().contains("hub_connector_changed"), "hubUpsert fails closed while reconnecting: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  h1.rt.advance(2000)
+  let _ = h1.rt.run_ready()
+  guard h1.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(refuse_grant) else { panic("no retry grant requested") }
+  h1.reply(refuse_grant, 403, "{\"error\":\"forbidden\"}")
+  let v1_ref = emitted_view(91L, previous=v1_disc)
+  hcw_must(present::cj_arr(v1_ref, "items").length() == 0, "403 refusal clears retained Hub rows")
+  hcw_must(!present::cj_true(present::cj_at(v1_ref, "wait"), "reading"), "403 refusal clears wait.reading")
+  hcw_must(present::cj_true(present::cj_at(v1_ref, "wait"), "empty"), "403 refusal settles empty")
+  clear_hub_pool(sess1)
+  let _ = h1.rt.run_ready()
+
+  // 2. Reconnect welcome without "connectors" cap clears retained Hub rows.
+  let h2 = Harness::new(hub_key=true)
+  let sess2 = signed_in_session(h2)
+  read_me(h2, sess2)
+  rsm_answer_me(h2, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h2, IT_WS1, [])
+  hcw_connect_hub(h2, url, 72)
+  let list2 = hub_ws_sent(h2, "connect.list")
+  hub_ws_reply(h2, "{\"type\":\"connect.list.ok\",\"id\":\"" + list2 + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  pion_rt_test_emitted_clear()
+  send(h2, sess2, "{\"id\":92,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let v2 = emitted_view(92L)
+  pion_rt_test_emitted_clear()
+  hcw_disconnect_ws(h2)
+  let v2_disc = emitted_view(92L, previous=v2)
+  hcw_must(present::cj_arr(v2_disc, "items").length() == 1, "retained before welcome without connectors")
+  pion_rt_test_emitted_clear()
+  h2.rt.advance(2000)
+  let _ = h2.rt.run_ready()
+  hcw_connect_hub(h2, url, 73, caps="[\"streams-v1\"]")
+  let v2_nocap = emitted_view(92L, previous=v2_disc)
+  hcw_must(present::cj_arr(v2_nocap, "items").length() == 0, "missing connectors cap clears retained Hub rows")
+  hcw_must(!present::cj_true(present::cj_at(v2_nocap, "wait"), "reading"), "missing connectors cap clears wait.reading")
+  hcw_must(present::cj_true(present::cj_at(v2_nocap, "wait"), "empty"), "missing connectors cap settles empty")
+  clear_hub_pool(sess2)
+  let _ = h2.rt.run_ready()
+
+  // 3. Disabled row stays disabled/offline during disconnect; offline directory claim does not duplicate retained Hub row;
+  //    post-reconnect connect.list error keeps retained row with wait.failing; empty connect.list.ok clears it;
+  //    auth boundary, URL change, and route removal clear retained rows immediately.
+  let h3 = Harness::new(hub_key=true)
+  let sess3 = signed_in_session(h3)
+  read_me(h3, sess3)
+  rsm_answer_me(h3, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h3, IT_WS1, [IT_ST1, IT_ST2])
+  let station1 = IT_WS1 + "/" + IT_ST1
+  sess3.station_online.set(station1, true)
+  let down3 = IT_WS1 + "/" + IT_ST2
+  sess3.core.outbox.tell(sync::CoreEvent::ConnectionChanged(down3, sync::ConnectionState::Disconnected("fixture offline")))
+  let _ = drain_and_emit(sess3)
+  h3.overviews.set(
+    station1,
+    "{\"profiles\":[],\"connects\":[],\"connectDirectory\":[{\"id\":\"hub-bot\",\"origin\":\"" + IT_ST2 + "\",\"local\":\"hub-bot@" + IT_ST2 + "\",\"holder\":\"" + IT_ST2 + "\",\"kind\":\"slack\",\"name\":\"Moved bot\",\"mode\":\"multi-session\",\"epoch\":1}]}",
+  )
+  hcw_connect_hub(h3, url, 74)
+  let list3 = hub_ws_sent(h3, "connect.list")
+  hub_ws_reply(
+    h3,
+    "{\"type\":\"connect.list.ok\",\"id\":\""
+    + list3
+    + "\",\"connects\":["
+    + hcw_hub_row("hub-bot")
+    + ","
+    + hcw_hub_row("hub-off", state="disabled", enabled=false)
+    + "]}",
+  )
+  pion_rt_test_emitted_clear()
+  send(h3, sess3, "{\"id\":93,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h3, sess3, "{\"id\":94,\"subscribe\":{\"topic\":\"connect\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"hub\",\"id\":\"hub-bot\"}}")
+  let v3 = emitted_view(93L)
+  let d3 = emitted_view(94L)
+  hcw_must(present::cj_arr(v3, "items").length() == 2, "two Hub rows and no duplicate offline claim initially")
+  hcw_must(hcw_hub_available(d3) && present::cj_true(d3, "hubCanManage"), "detail starts available and manageable")
+
+  pion_rt_test_emitted_clear()
+  hcw_disconnect_ws(h3)
+  let v3_disc = emitted_view(93L, previous=v3)
+  let d3_disc = emitted_view(94L, previous=d3)
+  hcw_must(present::cj_arr(v3_disc, "items").length() == 2, "no duplicate offline claim while Hub row is retained")
+  hcw_must(!hcw_hub_available(d3_disc) && !present::cj_true(d3_disc, "hubCanManage"), "detail disables flags while reconnecting")
+  hcw_must(present::cj_string(present::cj_at(d3_disc, "connect"), "presence") == Some("busy"), "detail marks retained connect reconnecting")
+  hcw_must(present::cj_string(present::cj_at(present::cj_at(d3_disc, "connect"), "connection"), "state") == Some("reconnecting"), "detail connection state reconnecting")
+  match hcw_find_item(v3_disc, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("busy"), Some("reconnecting")), "enabled row marked reconnecting")
+    None => panic("enabled hub-bot missing")
+  }
+  match hcw_find_item(v3_disc, "hub", "hub-off") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("offline"), Some("disabled")), "disabled row stays disabled on disconnect")
+    None => panic("disabled hub-off missing")
+  }
+
+  // Reconnect hits connect.list error: retained rows stay visible with failing entry, then empty ok clears them.
+  pion_rt_test_emitted_clear()
+  h3.rt.advance(2000)
+  let _ = h3.rt.run_ready()
+  hcw_connect_hub(h3, url, 75)
+  let list3_err = hub_ws_sent(h3, "connect.list")
+  hub_ws_reply(h3, "{\"type\":\"error\",\"id\":\"" + list3_err + "\",\"error\":\"list boom\"}")
+  let v3_err = emitted_view(93L, previous=v3_disc)
+  hcw_must(present::cj_arr(v3_err, "items").length() == 2, "retained rows remain on post-reconnect connect.list error")
+  hcw_must(!hcw_hub_available(v3_err), "hubConnectorsAvailable stays false on post-reconnect error")
+  hcw_must(present::cj_arr(present::cj_at(v3_err, "wait"), "failing").length() == 1, "wait.failing populated on post-reconnect error")
+
+  pion_rt_test_emitted_clear()
+  h3.rt.advance(2000)
+  let _ = h3.rt.run_ready()
+  let list3_empty = hub_ws_sent(h3, "connect.list")
+  hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_empty + "\",\"connects\":[]}")
+  let v3_empty = emitted_view(93L, previous=v3_err)
+  hcw_must(present::cj_arr(v3_empty, "items").length() == 1, "empty list replaces retained Hub rows so offline claim shows once")
+  hcw_must(hcw_hub_available(v3_empty), "hubConnectorsAvailable true on empty fresh list")
+
+  // Load row again, then bump_workspace clears the loaded Hub row immediately.
+  let _ = sess3.core.auth.bump_workspace(IT_WS1)
+  let list3_reloaded = hub_ws_sent(h3, "connect.list")
+  hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_reloaded + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  pion_rt_test_emitted_clear()
+  let _ = sess3.core.auth.bump_workspace(IT_WS1)
+  let v3_bump = emitted_view(93L, previous=v3_empty)
+  hcw_must(present::cj_arr(v3_bump, "items").length() == 1 && hcw_find_item(v3_bump, "hub", "hub-bot").is_none(), "bump_workspace hides old Hub row immediately")
+  let list3_after_bump = hub_ws_sent(h3, "connect.list")
+  hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_after_bump + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let v3_after_bump = emitted_view(93L, previous=v3_bump)
+  hcw_must(hcw_find_item(v3_after_bump, "hub", "hub-bot").is_some(), "fresh row returns after bump_workspace")
+
+  // Switching Hub URL clears the retained row immediately.
+  guard sess3.hub_pool is Some(pool3) else { panic("missing hub_pool") }
+  let url2_routes : Map[String, String] = Map::new()
+  url2_routes.set(IT_WS1, url2)
+  pion_rt_test_emitted_clear()
+  pool3.configure(url2_routes)
+  let v3_url2 = emitted_view(93L, previous=v3_after_bump)
+  hcw_must(hcw_find_item(v3_url2, "hub", "hub-bot").is_none(), "Hub URL switch clears old Hub row immediately")
+
+  // Restore original URL, add sibling workspace on same URL (retains row), then remove route (clears row).
+  let url1_routes : Map[String, String] = Map::new()
+  url1_routes.set(IT_WS1, url)
+  pool3.configure(url1_routes)
+  pool3.probe_connectors(IT_WS1, auth_gen=sess3.core.auth.workspace_auth_gen(IT_WS1))
+  let _ = h3.rt.run_ready()
+  hcw_connect_hub_ws(h3, url, 76, [IT_WS1])
+  let list3_u1 = hub_ws_sent(h3, "connect.list")
+  hcw_ws_reply_for(h3, 76, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_u1 + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let v3_u1 = emitted_view(93L, previous=v3_url2)
+  hcw_must(hcw_find_item(v3_u1, "hub", "hub-bot").is_some(), "Hub row loaded on url1")
+
+  let sibling_routes : Map[String, String] = Map::new()
+  sibling_routes.set(IT_WS1, url)
+  sibling_routes.set(IT_WS2, url)
+  pion_rt_test_emitted_clear()
+  pool3.configure(sibling_routes)
+  let v3_sib = emitted_view(93L, previous=v3_u1)
+  match hcw_find_item(v3_sib, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("busy"), Some("reconnecting")), "sibling route rebuild retains Hub row as reconnecting")
+    None => panic("sibling route rebuild dropped Hub row")
+  }
+  hcw_must(!hcw_hub_available(v3_sib), "hubConnectorsAvailable false during sibling route rebuild")
+  pool3.probe_connectors(IT_WS1, auth_gen=sess3.core.auth.workspace_auth_gen(IT_WS1))
+  let _ = h3.rt.run_ready()
+  hcw_connect_hub_ws(h3, url, 77, [IT_WS1, IT_WS2])
+  let list3_sib = hub_ws_sent(h3, "connect.list")
+  hcw_ws_reply_for(h3, 77, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_sib + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let v3_sib_ok = emitted_view(93L, previous=v3_sib)
+  match hcw_find_item(v3_sib_ok, "hub", "hub-bot") {
+    Some(item) => hcw_must(hcw_item_state(item) == (Some("online"), Some("connected")), "Hub row returns online after sibling rebuild")
+    None => panic("Hub row missing after sibling rebuild")
+  }
+
+  pion_rt_test_emitted_clear()
+  pool3.configure(Map::new())
+  let v3_removed = emitted_view(93L, previous=v3_sib_ok)
+  let d3_removed = emitted_view(94L, previous=d3_disc)
+  hcw_must(hcw_find_item(v3_removed, "hub", "hub-bot").is_none(), "route removal clears Hub row immediately")
+  hcw_must(d3_removed is base_codec::Json::Null, "route removal clears Hub detail immediately")
   clear_hub_pool(sess3)
   let _ = h3.rt.run_ready()
 }
