@@ -141,6 +141,10 @@ fn classic_words(parent : view::View, text : () -> String, style : ui::TextStyle
 }
 
 ///|
+/// A card's note's lines balanced, no word or two left on the last one (a switch row's note is).
+let classic_note_even : ui::TextStyle = ui::text_style(balance=true)
+
+///|
 fn classic_count_pill_node(parent : view::View, count : () -> Int) -> Unit {
   parent.show(at_once=true, fn() { count() > 0 }, fn(slot) {
     slot.box(fn(pill) {
@@ -172,48 +176,11 @@ fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () ->
     wrap.padding(.By(fn() { (0.0, 0.0, 0.0, if wide() { 16.0 } else { 12.0 }) }), loc="src/sfpages/classic.pion@stillfail") |> ignore
     wrap.box(fn(card) {
       sf::settings_card_shell_node(card)
-      card.padding(.By(fn() { if wide() { (18.0, 14.0, 18.0, 14.0) } else { (16.0, 12.0, 16.0, 12.0) } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
-      card.pick(wide, fn(body, is_wide) {
-        if is_wide {
-          body.box(fn(row) {
-            row.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-            row.box(fn(left) {
-              left.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(3.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-              sf::words_node(left, all_title, fn() { sf::theme().rows.title }, loc="src/sfpages/classic.pion@stillfail") |> ignore
-              sf::words_node(left, all_note, fn() { sf::theme().rows.note }, loc="src/sfpages/classic.pion@stillfail") |> ignore
-            }, loc="src/sfpages/classic.pion@stillfail")
-            |> ignore
-            row.box(fn(end) {
-              end.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-              classic_count_pill_node(end, count)
-              sf::switch_node(end, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
-            }, loc="src/sfpages/classic.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/classic.pion@stillfail")
-          |> ignore
-        } else {
-          body.box(fn(col) {
-            col.gap(.Is(4.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-            col.box(fn(top) {
-              top.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-              top.box(fn(t) {
-                t.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-                sf::words_node(t, all_title, fn() { sf::theme().rows.title }, loc="src/sfpages/classic.pion@stillfail") |> ignore
-              }, loc="src/sfpages/classic.pion@stillfail")
-              |> ignore
-              classic_count_pill_node(top, count)
-              top.box(fn(sw) {
-                sw.shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-                sf::switch_node(sw, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
-              }, loc="src/sfpages/classic.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/classic.pion@stillfail")
-            |> ignore
-            sf::words_node(col, all_note, fn() { sf::theme().rows.note }, loc="src/sfpages/classic.pion@stillfail") |> ignore
-          }, loc="src/sfpages/classic.pion@stillfail")
-          |> ignore
-        }
-      }, loc="src/sfpages/classic.pion@stillfail")
+      card.padding(.By(fn() { if wide() { (16.0, 10.0, 16.0, 10.0) } else { (16.0, 16.0, 16.0, 16.0) } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::control_row_node(card, all_title, fn(end) {
+        classic_count_pill_node(end, count)
+        sf::switch_node(end, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
+      }, note=all_note, in_words=true, loc="src/sfpages/classic.pion@stillfail")
     }, loc="src/sfpages/classic.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/classic.pion@stillfail")
@@ -254,19 +221,22 @@ fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : (
   let note = fn() { sf::t(classic_desc_key(id)) }
   parent.box(fn(card) {
     sf::settings_card_shell_node(card)
-    card.padding(.Is((10.0, 10.0, 10.0, 14.0)), loc="src/sfpages/classic.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    card.padding(.Is((sf::picture_card_in, sf::picture_card_in, sf::picture_card_in, 16.0)), loc="src/sfpages/classic.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
     classic_stage_node(card, id, on)
     card.box(fn(body) {
-      body.padding(.Is((6.0, 12.0, 6.0, 0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      body.padding(.Is((16.0 - sf::picture_card_in, 12.0, 16.0 - sf::picture_card_in, 0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      // (as every setting's row: its switch in the middle of its title's line, on a line of its own where the two do
+      // not fit, its note 2 under it)
       body.box(fn(hdr) {
-        hdr.wraps(.Is(Some(4.0)), loc="src/sfpages/classic.pion@stillfail").row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-        hdr.box(fn(t) {
-          t.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-          sf::words_node(t, title, fn() { sf::theme().rows.title }, loc="src/sfpages/classic.pion@stillfail") |> ignore
-        }, loc="src/sfpages/classic.pion@stillfail")
-        |> ignore
+        hdr.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(view::Lies::End), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        let name = sf::words_node(hdr, title, fn() { sf::theme().rows.title }, loc="src/sfpages/classic.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail")
+        // (wide there is always room for both: measured once, in what the switch leaves it)
+        if sf::look_node(hdr) is .Wide {
+          name.basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }
         hdr.box(fn(s) {
-          s.shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          // (as high as its track alone: its room for the hand reaches past the line)
+          s.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail").height(.Is(Some(sf::switch_size(sf::look_node(s)).1)), loc="src/sfpages/classic.pion@stillfail") |> ignore
           sf::switch_node(s, on, fn(next) {
             let target_sub = signals::untracked(sub)
             settings::set_classic(core, id, next, sub=target_sub)
@@ -275,7 +245,7 @@ fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : (
         |> ignore
       }, loc="src/sfpages/classic.pion@stillfail")
       |> ignore
-      sf::words_node(body, note, fn() { sf::theme().rows.note }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::words_node(body, note, fn() { sf::theme().rows.note.then(classic_note_even) }, loc="src/sfpages/classic.pion@stillfail").margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
     }, loc="src/sfpages/classic.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/classic.pion@stillfail")
@@ -284,11 +254,7 @@ fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : (
 
 ///|
 fn classic_stage_corner() -> Double {
-  let least = match ui::tree_corner_roots_now().fit {
-    Some(f) => f.least
-    Option::None => 6.0
-  }
-  collections::cmp_maximum(least, paint::concentric(sf::page_card_corner(), 10.0))
+  sf::picture_card_corner()
 }
 
 ///|
@@ -309,8 +275,8 @@ fn classic_stage_node(parent : view::View, id : String, on : () -> Bool) -> Unit
     .points(.Is(false))
     .says(.Is(Option::None), loc="src/sfpages/classic.pion@stillfail")
     .radius(.By(classic_stage_corner), loc="src/sfpages/classic.pion@stillfail")
-    .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/classic.pion@stillfail")
-    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { if sf::comma_look() { sf::theme().p.sidebar } else { sf::theme().p.bg } }), loc="src/sfpages/classic.pion@stillfail")
+    .edge(.By(fn() { if sf::comma_look() { (0.0, 0L) } else { (sf::surface_edge_w(), sf::theme().p.line) } }), loc="src/sfpages/classic.pion@stillfail")
     |> ignore
     match id {
       "stopOnEmpty" => classic_stage_stop_on_empty(stage, on)

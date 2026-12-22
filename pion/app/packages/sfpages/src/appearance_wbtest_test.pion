@@ -472,9 +472,7 @@ test "Comma Studio standalone appearance reveals theme and scheme changes only a
       if ui::reveal_spreading() { panic("reveal did not finish") }
     }
     for pick in [("默认", "信号浅"), ("信号浅", "信号浅"), ("信号浅", "自定义")] {
-      t.click(.Button, label="选择主题: " + pick.0)
-      t.run_for(ui::move_most_ms)
-      t.click(.MenuItemRadio, label=pick.1)
+      t.click(.Radio, label=pick.1)
       check_spread(pick.0 != pick.1, pick.0 + " to " + pick.1)
     }
     for scheme in ["深色", "浅色"] {

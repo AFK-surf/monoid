@@ -58,27 +58,32 @@ pub fn experimental_node(v : view::View, core : settings::Core, _here : () -> se
     out.push(AGY_FILE_INPUT_KEY)
     out
   }
-  sf::page_node(v, fn() { sf::t("web-pages.experimental.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.experimental.lead") }, // (a list card of its items on a wide page, a section each on a narrow one)
-    fn() { sf::settings_keys(width, keys()) }, fn(b, key) { sf::settings_block(b, key, keys, fn(r, k) { experimental_item(r, core, k) }, loc="src/sfpages/experimental.pion@stillfail") })
+  sf::page_node(v, fn() { sf::t("web-pages.experimental.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.experimental.lead") }, // (its items on one card at every width, as 通用's and 外观's)
+    fn() { ["settings"] }, fn(b, _key) {
+      sf::group_node(b, fn(g) {
+        g.each(keys, fn(k) { k }, fn(r, k) {
+          let id = k.untracked()
+          r.show(fn() { sf::look_node(r) is .Narrow && keys()[0] != id }, fn(l) { sf::card_rule_node(l) }, loc="src/sfpages/experimental.pion@stillfail")
+          experimental_item(r, core, id)
+        }, loc="src/sfpages/experimental.pion@stillfail")
+      }, loc="src/sfpages/experimental.pion@stillfail")
+  })
 }
 
 ///|
 fn experimental_item(v : view::View, core : settings::Core, id : String) -> Unit {
   if id == "christmasRecap:replay" {
-    match sf::look_node(v) {
-      sf::Look::Wide => sf::setting_link_node(v, fn() { sf::t("web-main.recap.replay") }, fn() { "" }, fn() { sfnoel::recap_open_manual() }, loc="src/sfpages/experimental.pion@stillfail")
-      .Narrow => sf::group_node(v, fn(g) { sf::link_row_node(g, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, loc="src/sfpages/experimental.pion@stillfail") }, loc="src/sfpages/experimental.pion@stillfail")
-    }
+    sf::card_link_node(v, fn() { sf::t("web-main.recap.replay") }, fn() { "" }, fn() { sfnoel::recap_open_manual() }, loc="src/sfpages/experimental.pion@stillfail")
   } else if id == AGY_FILE_INPUT_KEY {
     v.box(fn(at) {
-      sf::setting_link_node(at, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_summary(core) }, fn() {
+      sf::card_link_node(at, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_summary(core) }, fn() {
         let (x, y, w, h) = at.placed_window_now()
         agy_file_input_panel(core, .At(x, y, w, h))
       }, note=fn() { sf::t("web-pages.agyFileInput.description") }, loc="src/sfpages/experimental.pion@stillfail")
     }, loc="src/sfpages/experimental.pion@stillfail")
     |> ignore
   } else {
-    sf::setting_switch_node(v, fn() { sf::t("web-pages.experimental." + id + ".title") }, fn() { settings::experimental_on(core, id) }, fn(on) { settings::set_experimental(core, id, on) }, note=fn() { sf::t("web-pages.experimental." + id + ".description") }, loc="src/sfpages/experimental.pion@stillfail")
+    sf::card_switch_node(v, fn() { sf::t("web-pages.experimental." + id + ".title") }, fn() { settings::experimental_on(core, id) }, fn(on) { settings::set_experimental(core, id, on) }, note=fn() { sf::t("web-pages.experimental." + id + ".description") }, loc="src/sfpages/experimental.pion@stillfail")
   }
 }
 

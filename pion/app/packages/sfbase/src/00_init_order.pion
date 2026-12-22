@@ -7506,6 +7506,7 @@ let words_keys : String =
 "web-pages.settings.garden.unbound\u{1e}" +
 "web-pages.settings.garden.workspace\u{1e}" +
 "web-pages.settings.group.access\u{1e}" +
+"web-pages.settings.group.more\u{1e}" +
 "web-pages.settings.group.run\u{1e}" +
 "web-pages.settings.group.who\u{1e}" +
 "web-pages.settings.group.work\u{1e}" +
@@ -7606,6 +7607,7 @@ let words_keys : String =
 "web-pages.settings.title\u{1e}" +
 "web-pages.settings.usage.failed\u{1e}" +
 "web-pages.settings.usage.title\u{1e}" +
+"web-pages.settings.workspace.headLine\u{1e}" +
 "web-pages.settings.workspace.name\u{1e}" +
 "web-pages.settings.workspace.renamed\u{1e}" +
 "web-pages.signIn.again\u{1e}" +
@@ -12960,7 +12962,8 @@ let en_packed : String =
 "Monoid Garden\u{1e}" +
 "Not connected\u{1e}" +
 "Workspace\u{1e}" +
-"Security and secrets\u{1e}" +
+"Security and data\u{1e}" +
+"More\u{1e}" +
 "Running and connections\u{1e}" +
 "Account and workspace\u{1e}" +
 "Work and tools\u{1e}" +
@@ -13061,6 +13064,7 @@ let en_packed : String =
 "Settings\u{1e}" +
 "Couldn't load usage: {error}\u{1e}" +
 "Usage\u{1e}" +
+"{people}, {stations}\nYour role: {role}\u{1e}" +
 "Name\u{1e}" +
 "Renamed\u{1e}" +
 "Sign in again\u{1e}" +
@@ -18403,7 +18407,8 @@ let ja_packed : String =
 "Monoid Garden\u{1e}" +
 "未接続\u{1e}" +
 "ワークスペース\u{1e}" +
-"セキュリティと認証情報\u{1e}" +
+"セキュリティとデータ\u{1e}" +
+"その他\u{1e}" +
 "実行と接続\u{1e}" +
 "アカウントとワークスペース\u{1e}" +
 "作業とツール\u{1e}" +
@@ -18504,6 +18509,7 @@ let ja_packed : String =
 "設定\u{1e}" +
 "使用量を読み込めませんでした：{error}\u{1e}" +
 "使用量\u{1e}" +
+"{people}、{stations}\nあなたの役割：{role}\u{1e}" +
 "名前\u{1e}" +
 "名前を変更しました\u{1e}" +
 "再度サインイン\u{1e}" +
@@ -23846,7 +23852,8 @@ let ko_packed : String =
 "Monoid Garden\u{1e}" +
 "연결 안 됨\u{1e}" +
 "워크스페이스\u{1e}" +
-"보안 및 자격 증명\u{1e}" +
+"보안 및 데이터\u{1e}" +
+"더보기\u{1e}" +
 "실행 및 연결\u{1e}" +
 "계정 및 워크스페이스\u{1e}" +
 "작업 및 도구\u{1e}" +
@@ -23947,6 +23954,7 @@ let ko_packed : String =
 "설정\u{1e}" +
 "사용량을 불러올 수 없습니다: {error}\u{1e}" +
 "사용량\u{1e}" +
+"{people}, {stations}\n내 역할: {role}\u{1e}" +
 "이름\u{1e}" +
 "이름 변경됨\u{1e}" +
 "다시 로그인\u{1e}" +
@@ -29289,7 +29297,8 @@ let zh_packed : String =
 "Monoid Garden\u{1e}" +
 "未连接\u{1e}" +
 "工作区\u{1e}" +
-"安全与凭据\u{1e}" +
+"安全与数据\u{1e}" +
+"更多\u{1e}" +
 "运行与连接\u{1e}" +
 "账号与工作区\u{1e}" +
 "工作与工具\u{1e}" +
@@ -29390,6 +29399,7 @@ let zh_packed : String =
 "设置\u{1e}" +
 "无法获取用量：{error}\u{1e}" +
 "用量\u{1e}" +
+"{people}，{stations}\n你是 {role}\u{1e}" +
 "名称\u{1e}" +
 "已重命名\u{1e}" +
 "重新登录\u{1e}" +
@@ -34732,7 +34742,8 @@ let zh_tw_packed : String =
 "Monoid Garden\u{1e}" +
 "未連線\u{1e}" +
 "工作區\u{1e}" +
-"安全與憑證\u{1e}" +
+"安全與資料\u{1e}" +
+"更多\u{1e}" +
 "執行與連接\u{1e}" +
 "帳號與工作區\u{1e}" +
 "工作與工具\u{1e}" +
@@ -34833,6 +34844,7 @@ let zh_tw_packed : String =
 "設定\u{1e}" +
 "無法取得用量：{error}\u{1e}" +
 "用量\u{1e}" +
+"{people}，{stations}\n你是 {role}\u{1e}" +
 "名稱\u{1e}" +
 "已重新命名\u{1e}" +
 "重新登入\u{1e}" +

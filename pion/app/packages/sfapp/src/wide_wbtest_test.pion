@@ -2090,16 +2090,16 @@ test "wide: words with no face chosen are set in the desktop app's face (Inter, 
 }
 
 ///|
-test "wide: the workspace's page as on a phone: its name its title, who you are there; 成员 and those waiting, 添加成员 at the title's end, a person pressed for what can be done; 中继; leaving and deleting in red, asked first" {
+test "wide: the workspace's page as on a phone: its mark and name at its head, who you are there; 成员 and those waiting, 添加成员 at their heading's end, a person pressed for what can be done; 中继; leaving and deleting in red, asked first" {
   new_run()
   let page = settings::fixture_page("settings-workspace")
   let src = sffixture::fixture("settings")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1000.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2113:11-2113:102@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1100.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2113:11-2113:102@stillfail")
   sfbase::open_setting(page)
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2117: expected true") }
-  if !(t.find("你是Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
+  if !(t.find("你是 Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
   if !(t.find("成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2119: expected true") }
   if !(t.query(.Button, label="添加成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2120: expected true") }
   if !(t.find("管理员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2121: a role at its row's end") }
@@ -3144,8 +3144,8 @@ test "大屏: a settings row pressed, its page opened as one change: the setting
     sfbase::app.nav.pages() |> ignore
     seen.push(sfdesk::side_place())
   }, loc="src/sfapp/wide_wbtest.mbt:3137:14-3140:5@stillfail")
-  // (each row by its link: 安全 is in its group's heading 安全与凭据 too)
-  for row in ["密钥", "安全"] {
+  // (each row by its link)
+  for row in ["外观", "通用"] {
     match t.query(.Link, label=row) {
       Some(n) => t.tap(n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0)
       Option::None => { panic("abort: fail at wide_wbtest.mbt:3144: " + ("no \{row} in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
@@ -3154,8 +3154,8 @@ test "大屏: a settings row pressed, its page opened as one change: the setting
   }
   stop()
   match sfbase::app.nav.top() {
-    .Setting(settings::Route::Security) => ()
-    _ => { panic("abort: fail at wide_wbtest.mbt:3151: not 安全 after its row") }
+    .Setting(settings::Route::General) => ()
+    _ => { panic("abort: fail at wide_wbtest.mbt:3151: not 通用 after its row") }
   }
   if !(collections::arr_filter(seen, fn(p) { p != "settings" }) == []) { panic("assert_eq failed at wide_wbtest.mbt:3153: \{repr_array(collections::arr_map(seen, fn(e) { utf16::debug_quote(e) }))}") }
 }
