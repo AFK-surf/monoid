@@ -508,12 +508,14 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if tname == "prefs" && frame_refreshes_may(sess) {
         let mut queued = 0
         let had_own = sess.refreshes.own_from >= 0
+        let outer_steps_own = slot_dev(sess).telemetry.steps.own_ran
         if !had_own {
           if sess.refreshes.epoch != sess.core.account_epoch {
             sess.refreshes.let_go()
             sess.refreshes.epoch = sess.core.account_epoch
           }
           sess.refreshes.own_from = sess.refreshes.waiting.length()
+          slot_dev(sess).telemetry.steps.own_ran = 0
         }
         for i in 0..<followers.length() {
           if !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
@@ -532,6 +534,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         if !had_own {
           sess.refreshes.own_from = -1
           sess.refreshes.own_ran = 0
+          slot_dev(sess).telemetry.steps.own_ran = outer_steps_own
         }
       } else {
         for i in 0..<followers.length() {
