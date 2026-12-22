@@ -41,6 +41,62 @@ test "exec needs a single action and a pinned destination" {
   if !(exec_options(["t", "exec", "--jsonl", "--capabilities"]) is Ok(_)) { panic("probe needs no account") }
 }
 
+test "exec lists models for one target and accepts an override only on a new chat" {
+  let list = options_for(["--models"])
+  if list.mode != "--models" || list.request != "" { panic("listing needs no request") }
+  for bad in [
+    ["--models", "--request", "r"],
+    ["--models", "--new"],
+    ["--new", "--request", "r", "--model", "m"],
+    ["--new", "--runtime", "a", "--request", "r"],
+    ["--session", "chat:k", "--request", "r", "--runtime", "a", "--model", "m"],
+    ["--attach", "r", "--runtime", "a", "--model", "m"],
+    ["--stop", "r", "--runtime", "a", "--model", "m"],
+    ["--models", "--runtime", "a", "--model", "m"],
+  ] {
+    let argv = ["t", "exec", "--jsonl", "--data-dir", "d", "--account", "a", "--workspace", "w", "--station", "w/s"]
+    for a in bad { argv.push(a) }
+    if exec_options(argv) is Ok(_) { panic("unexpected model arguments") }
+  }
+  if exec_options(["t", "exec", "--jsonl", "--data-dir", "d", "--models"]) is Ok(_) { panic("no target") }
+}
+
+test "exec lists only available pairs and keeps the default profile out of explicit choices" {
+  let pick = json(#|{"value":{"runtime":"old","model":"base","effort":"high","profile":"private"},"runtimesMissing":["missing"],"options":[
+    #|{"model":"m/v","name":"Model","runtimes":["one","two","missing"],"accounts":{"one":["private"]}},
+    #|{"model":"elsewhere","runtimes":["one"],"availability":"borrowable"},
+    #|{"model":"disabled","runtimes":["two"],"unrunnable":true},{"model":"","runtimes":["acp"]}]}
+  )
+  let pairs = exec_models(pick)
+  if pairs.length() != 2 || words(pairs[0], "runtime") != "one" || words(pairs[1], "runtime") != "two" ||
+  words(pairs[1], "model") != "m/v" || words(pairs[1], "name") != "Model" || codec::Json::Array(pairs).stringify().contains("private") { panic("model list") }
+  let explicit = options_for(["--new", "--request", "r", "--runtime", "two", "--model", "m/v"])
+  guard exec_create_params(explicit, pick) is Ok(params) else { panic("valid pair") }
+  let args = obj(params)
+  if params.length() != 3 || words(args, "station") != "w/s" || words(args, "runtime") != "two" || words(args, "model") != "m/v" { panic("wrong override") }
+  let unavailable = options_for(["--new", "--request", "r", "--runtime", "missing", "--model", "m/v"])
+  if !(exec_create_params(unavailable, pick) is Err("model_unavailable")) { panic("fallback") }
+  guard exec_create_params(options_for(["--new", "--request", "r"]), pick) is Ok(original) else { panic("default") }
+  let base = obj(original)
+  if words(base, "model") != "base" || words(base, "profile") != "private" || words(base, "effort") != "high" { panic("lost defaults") }
+}
+
+test "exec binds a new chat's runtime and model to the request across replay" {
+  let selected = options_for(["--new", "--request", "a", "--runtime", "one", "--model", "m"])
+  guard exec_record(selected, "input", codec::Json::Null) is Ok(r) else { panic("create") }
+  r.delivery = "first"
+  let replay = request_for(["--attach", "a"], "", r.snapshot())
+  let saved = replay.snapshot()
+  if !(exec_record(selected, "input", saved) is Ok(_)) { panic("same choice") }
+  for args in [
+    ["--new", "--request", "a"],
+    ["--new", "--request", "a", "--runtime", "one", "--model", "other"],
+    ["--new", "--request", "a", "--runtime", "two", "--model", "m"],
+  ] {
+    if !(exec_record(options_for(args), "input", saved) is Err("conflict")) { panic("changed choice") }
+  }
+}
+
 test "exec reserves an ID for exactly one target and input" {
   let r = new_input()
   let saved = r.snapshot()

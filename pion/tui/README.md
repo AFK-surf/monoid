@@ -27,7 +27,20 @@ client=(monoid-tui exec --jsonl --data-dir "$dir" --account "$account"
 "${client[@]}" --stop "$next"
 ```
 
-Send up to 4 MiB of UTF-8 on stdin, then close it. New chats use the station’s model selection in this client. Use the canonical session key from the receipt for follow-ups. Wait for one request to finish before sending another to that chat.
+Send up to 4 MiB of UTF-8 on stdin, then close it. Use the canonical session key from the receipt for follow-ups. Wait for one request to finish before sending another to that chat.
+
+## Choose a model for one new chat
+
+By default, new chats use the station’s model selection in this client. If `--capabilities` reports `"models":true`, you can override that selection for one new chat.
+
+```bash
+"${client[@]}" --models
+"${client[@]}" --new --request "$request" --runtime "$runtime" --model "$model" < question.txt
+```
+
+`--models` reads the station’s options without a prompt or request ID. The `models` event includes the current `default` and a `models` array. Each entry has a display `name`, a `runtime` and a `model` ID. Take both IDs from the same entry.
+
+Use both flags together only on `--new`. The client leaves the saved default unchanged. If the pair is unavailable, the client returns `model_unavailable` before it creates a chat. Refresh the list and choose again. Reuse a request ID only with the original choice. Omit both flags for follow-ups, replay and cancellation.
 
 ## Output and recovery
 
