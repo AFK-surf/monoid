@@ -555,7 +555,7 @@ pub fn restate_queued_card(
           None => 1L
         }
         let updated_card = base_codec::json_stringify(merge_outcome_into_card(msg.card, item.field, item.outcome_json))
-        let _ = t.run(
+        let _ = t.run_thread_entry(
           "INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,client,card,at)" +
           " VALUES(?1,?2,'edit',?3,NULL,?4,?5,?6,?7,?8,NULL,NULL,?9,?10)",
           [
@@ -570,6 +570,7 @@ pub fn restate_queued_card(
             base_codec::json_str(updated_card),
             sql_db::int64_to_json(now_ms),
           ],
+          item.thread,
         )?
         Ok(("applied", Some(RestateApplied::{
           thread: item.thread,

@@ -82,7 +82,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "lock.joinStation" | "lock.open" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.renew" |
     "lock.restartOwn" | "lock.returnToLinear" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
     "loginSession.revoke" | "machineLogin.again" | "machineLogin.answer" | "machineLogin.browser" | "machineLogin.cancel" |
-    "machineLogin.code" | "machineSessions.continue" | "mcpServers.reload" | "memory.create" |
+    "machineLogin.code" | "local.give" | "machineSessions.continue" | "mcpServers.reload" | "memory.create" |
     "memory.put" | "move.back" | "move.start" | "move.pause" | "move.resume" | "move.stop" |
     "password.approve" | "password.connect" | "password.deny" | "password.disconnect" | "password.saveFromVault" |
     "password.setEnabled" | "password.setSettings" | "password.sync" | "password.unlock" | "permissions.request" |
@@ -114,7 +114,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
-    "workspace.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
+    "workspace.create" | "org.createProvisionKey" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)

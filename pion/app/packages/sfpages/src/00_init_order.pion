@@ -5701,7 +5701,7 @@ fn ring_room_style() -> ui::Style {
 let working_cells_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: model_triple.mbt:28:1:23:23
-let triple : Triple = Triple::{ open: "", shown: 0, accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
+let triple : Triple = Triple::{ open: "", open_gens: Map::new(), shown: 0, accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
 
 // origin: model_triple.mbt:106:1:34:34
 let triple_ahead : TripleAhead = TripleAhead::{ lease: Option::None, of: "", wait: Option::None }
@@ -5943,11 +5943,6 @@ fn triple_who_room() -> ui::Style {
   style_kept("triple_who_room", fn() { ui::style(row=true, w=sf::grow, align=.ACenter, justify=.JStart, gap=.S2) })
 }
 
-// origin: model_triple.mbt:3569:1:36:36
-fn triple_mode_room() -> ui::Style {
-  style_kept("triple_mode_room", fn() { triple_who_room().then(ui::css("justify=JBetween")) })
-}
-
 // origin: model_triple.mbt:3574:1:38:38
 fn triple_to_all_rule() -> ui::Style {
   css_kept("w=Full py=S1_5")
@@ -6005,6 +6000,20 @@ let triple_who_amber : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium
 // origin: model_triple.mbt:3640:1:38:38
 let triple_who_red : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false, w=.Cut)
 
+///|
+/// A setting's name on its line in a sheet (triple_run_line).
+let triple_line_name : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
+
+///|
+/// What is picked of it at the line's end; an account's in its warning's ink.
+let triple_cell_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, max_lines=2)
+
+///|
+let triple_cell_amber : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.WarnInk, max_lines=2)
+
+///|
+let triple_cell_red : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Danger, max_lines=2)
+
 // origin: model_triple.mbt:3644:1:38:38
 fn triple_dropped_box() -> ui::Style {
   css_kept("w=Full pb=S1_5")
@@ -6041,6 +6050,10 @@ let triple_flat_most : Int = 12
 // origin: model_triple.mbt:3673:1:34:34
 let triple_sheet_rows : Double = 11.5
 
+///|
+/// How many rows of a sheet's first list show at once at the most: the cut one says there is more.
+let triple_first_sheet_rows : Double = 4.75
+
 // origin: model_triple.mbt:3678:1:32:32
 fn triple_apart() -> ui::Style {
   css_kept("w=Full py=S1")
@@ -6053,7 +6066,7 @@ fn triple_room() -> ui::Style {
 
 // origin: model_triple.mbt:3689:1:39:39
 fn triple_effort_block() -> ui::Style {
-  css_kept("row w=Full pl=S2_5 pt=S0_5 pb=S0_5 gap=S3 align=ACenter")
+  css_kept("w=Full px=S2_5 pt=S2 pb=S1_5")
 }
 
 // origin: model_triple.mbt:3693:1:34:34
@@ -6066,6 +6079,9 @@ fn triple_accounts_rule() -> ui::Style {
 
 // origin: model_triple.mbt:3702:1:31:31
 let triple_panel_w : Double = 520.0
+
+// How wide the account's chip at the panel's foot may be: half the panel's first level, its name cut short past it.
+let triple_who_most : Double = triple_panel_w / 2.0
 
 // origin: model_triple.mbt:3706:1:36:36
 let triple_panel_w_many : Double = 660.0
@@ -19512,7 +19528,7 @@ let folder_loose_head_at : ui::Style = ui::style(radius=.Exact(0.0))
 let folder_head_least : Double = 28.0
 let folder_head_touch_least : Double = 44.0
 
-// (the unclassified's inline hairline row on a desktop: 2pt top/bottom around 24pt keys so hover pills never touch adjacent rows)
+// (the unclassified's inline hairline row on a desktop: 2pt top/bottom padding around 24pt keys inside the 28pt row; compact_row_apart separates adjacent rows)
 let folder_loose_inline_side : ui::Style = ui::css("row w=Full pt=S0_5 pb=S0_5 align=ACenter")
 
 // (the hairline over the unclassified, apart from the folders over it and from its heading)

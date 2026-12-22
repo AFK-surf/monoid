@@ -549,3 +549,345 @@ test "outflow touches: all_outflow_sessions reports the written keys or discards
   db.close()
   lw_rm(dir)
 }
+
+fn scc_probe(db : sql_db::Db, now : Int64) -> (Int, Int, Int) {
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut rows = 0
+  let mut counts = 0
+  let mut scans = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], n : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+      scans += 1
+      rows += n
+    }
+    if sql == "SELECT COUNT(*) AS n FROM threads" { counts += 1 }
+  }))
+  let got = readops_chats::search_chat_list_at(db, args, now)
+  db.set_query_observer(None)
+  debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "overflow matches uncached bytes")
+  (scans, rows, counts)
+}
+
+test "search_chats_cache: thread overflow stops stepping, counts after writes and recovers at the exact cap" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-many")
+  scc_ok(db.run("WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<17000) INSERT INTO threads(surface,channel,thread_ts,title,created_at) SELECT 'ember','CHAT','more-'||i,'ordinary',i FROM x", []), "seed")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16385, 0), "stopped after the first excess row")
+  debug_assert(readops_chats::search_chats_kept_files() == 0, "no corpus")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_opened_view_session("UPDATE sessions SET title='renamed' WHERE key='s-1'", [], "s-1", false), "session")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "session writes do not change the thread cap")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "thread")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 1), "only count")
+  scc_ok(db.run("DELETE FROM threads WHERE id>16484", []), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16384, 1), "exactly at cap")
+  debug_assert(readops_chats::search_chats_kept_files() == 1, "cache recovered")
+  db.close()
+}
+
+test "search_chats_cache: byte overflow skips the tail, expires after shrink and drops a growing refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-long")
+  let grow = "UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=101"
+  scc_ok(db.run(grow, []), "grow")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 1, 0), "no tail")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='small' WHERE id=101", [], 101L), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 6, 0), "refill")
+  let hits = readops_chats::search_chats_cache_counts().2
+  scc_ok(db.run_outflow_thread(grow, [], 101L), "grow again")
+  let _ = scc_probe(db, SCC_NOW)
+  debug_assert(readops_chats::search_chats_kept_files() == 0 && scc_probe(db, SCC_NOW) == (0, 0, 0), "no old corpus")
+  debug_assert(readops_chats::search_chats_cache_counts().2 == hits, "overflow refresh and reuse are not hits")
+  db.close()
+}
+
+test "search_chats_cache: eight cold readers share one fill and return the oracle bytes" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-race")
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let ready : Channel[Bool] = Channel::new(8)
+  let start : Channel[Bool] = Channel::new(8)
+  let finished : Channel[Bool] = Channel::new(8)
+  let scans = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<8 {
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+            let _ = scans.fetch_add(1)
+          }
+        }))
+        let _ = ready.send(true)
+        debug_assert(start.recv_timeout(10000L) == Ok(Some(true)), "start")
+        let result = readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW)
+        let _ = finished.send(match result { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false })
+        reader.close()
+      })
+    }
+    for _ in 0..<8 { debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "ready") }
+    for _ in 0..<8 { let _ = start.send(true) }
+    for _ in 0..<8 { debug_assert(finished.recv_timeout(10000L) == Ok(Some(true)), "reader completed") }
+  })
+  debug_assert(scans.load() == 1, "one SQL fill")
+  db.close()
+}
+
+test "search_chats_cache: sparse edits shorten oversized text before direct fill and refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-sparse")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(8388609)) WHERE thread=102 AND n=1", []), "large original")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','lin@example.com','shortened message',2100,1)",
+    [], 102L,
+  ), "short edit")
+  let args = scc_args([("query", base_codec::json_str("shortened"))])
+  for i in 0..<2 {
+    if i == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=102", [], 102L), "refresh")
+    }
+    readops_chats::set_search_chats_cache_off(true)
+    let want = match readops_chats::search_chat_list_at(db, args, SCC_NOW) {
+      Ok(v) => sql_db::stringify_json(v)
+      Err(_) => panic("oracle")
+    }
+    readops_chats::set_search_chats_cache_off(false)
+    let mut direct = 0
+    let mut merged = 0
+    let mut overlay = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("typeof(t.project)") {
+        if sql.contains("FROM merged") { merged += 1 } else { direct += 1 }
+      }
+      if sql.contains("AS first_text") && sql.contains("entries_edits") { overlay += 1 }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(direct == 1 && merged == 0 && overlay == 1, "direct with sparse edits")
+    debug_assert(readops_chats::search_chats_kept_files() == 1, "edited text fits")
+    debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "edited bytes")
+  }
+  db.close()
+}
+
+test "search_chats_cache: checkpointed fill, refresh and overflow read text before timestamps" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-checkpoint")
+  debug_assert(db.set_journal_wal().is_ok(), "WAL")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(17000)) || ' checkpointword' WHERE thread=101 AND n=2", []), "overflow pages")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','sam@example.com','checkpointword edited',2100,1)",
+    [], 102L,
+  ), "sparse edit")
+  // No message joins for 107. Its stamp ties 101 at 1200, but its said is 0.
+  scc_ok(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(107,'chat','CHAT','t-107','checkpointword',1200,'s-1')", []), "empty chat")
+  let args = scc_args([("query", base_codec::json_str("checkpointword"))])
+  // A PRAGMA through sql_db invalidates the touch rings. Checkpoint on a separate
+  // connection so the named thread write still drives an incremental refresh.
+  let writer = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("open checkpoint connection")
+  }
+  debug_assert(writer.exec("PRAGMA schema_version").is_ok(), "open WAL")
+  for phase in 0..<3 {
+    if phase == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "refresh")
+    }
+    if phase == 2 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=104", [], 104L), "overflow cache")
+    }
+    let checkpoint = writer.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+    debug_assert(checkpoint.rc == 0 && checkpoint.log_frames == 0 && checkpoint.checkpointed_frames == 0, "checkpoint")
+    let mut observed = false
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("AS first_text") && sql.contains("COALESCE(e.at") {
+        let text_at = sql.index_of("e.text")
+        debug_assert(text_at >= 0 && text_at < sql.index_of("COALESCE(e.at"), "read text before at: " + sql)
+        let corpus = sql.contains("typeof(t.project)")
+        let refresh = sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)")
+        if phase == (if !corpus { 2 } else if refresh { 1 } else { 0 }) { observed = true }
+      }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(observed, "direct scan phase " + phase.to_string())
+    let threads = match got {
+      Ok(v) => prop(v, "threads")
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    debug_assert(cl_extract_ids(threads) == [102L, 101L, 107L], "stamp and said order")
+    let rows = values(threads)
+    debug_assert(field(rows[0], "firstText") == "checkpointword edited", "edited first")
+    debug_assert(field(prop(rows[0], "lastMessage"), "text") == "checkpointword edited", "edited last")
+    debug_assert(field(rows[1], "firstText") == "deploy alpha step", "distinct first")
+    debug_assert(field(prop(rows[1], "lastMessage"), "text").ends_with(" checkpointword"), "large last")
+    debug_assert(prop(rows[2], "lastMessage") is base_codec::Json::Null, "no last message")
+  }
+  writer.close()
+  db.close()
+}
+
+test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : World) {
+  station_sys::set_world(w)
+  let db = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open memory db: " + e.message)
+  }
+  let sql = "SELECT NULL, '', X'', CAST(X'610062' AS TEXT), X'00010002', 'café😀İSTANBULΟΔΥΣΣΕΥΣ', X'FF00FE'"
+  let stmt = match db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => panic("prepare: " + e.message)
+  }
+  debug_assert(stmt.step() == sqlite_ffi::SQLITE_ROW, "row")
+  let len_buf = sqlite_ffi::alloc_len_buf()
+
+  // Multi-byte UTF-8 and repeated reads first so len_buf holds non-zero before NULL/empty checks.
+  let utf8_want = "café😀İSTANBULΟΔΥΣΣΕΥΣ"
+  let utf8_bytes = utf8_want.to_bytes()
+  for _ in 0..<3 {
+    debug_assert(stmt.column_text(5) == utf8_want, "utf8 text repeat")
+    debug_assert(stmt.column_text_with(5, len_buf) == utf8_want, "utf8 text_with repeat")
+    debug_assert(stmt.column_text_bytes(5) == utf8_bytes, "utf8 text_bytes repeat")
+    debug_assert(stmt.column_text_bytes_with(5, len_buf) == utf8_bytes, "utf8 text_bytes_with repeat")
+  }
+  let raw_blob = Bytes::new(3)
+  raw_blob[0] = 0xFF as Byte
+  raw_blob[1] = 0x00 as Byte
+  raw_blob[2] = 0xFE as Byte
+  for _ in 0..<3 {
+    debug_assert(stmt.column_blob(6) == raw_blob, "raw blob repeat")
+    debug_assert(stmt.column_blob_with(6, len_buf) == raw_blob, "raw blob_with repeat")
+  }
+
+  // SQL NULL
+  debug_assert(stmt.column_text(0) == "", "null text")
+  debug_assert(stmt.column_text_with(0, len_buf) == "", "null text_with")
+  debug_assert(stmt.column_text_bytes(0) == Bytes::new(0), "null text_bytes")
+  debug_assert(stmt.column_text_bytes_with(0, len_buf) == Bytes::new(0), "null text_bytes_with")
+  debug_assert(stmt.column_blob(0) == Bytes::new(0), "null blob")
+  debug_assert(stmt.column_blob_with(0, len_buf) == Bytes::new(0), "null blob_with")
+
+  // Empty string and empty blob
+  debug_assert(stmt.column_text(1) == "", "empty text")
+  debug_assert(stmt.column_text_with(1, len_buf) == "", "empty text_with")
+  debug_assert(stmt.column_text_bytes(1) == Bytes::new(0), "empty text_bytes")
+  debug_assert(stmt.column_text_bytes_with(1, len_buf) == Bytes::new(0), "empty text_bytes_with")
+  debug_assert(stmt.column_blob(2) == Bytes::new(0), "empty blob")
+  debug_assert(stmt.column_blob_with(2, len_buf) == Bytes::new(0), "empty blob_with")
+
+  // Embedded NUL in text and blob
+  let nul_text = Bytes::new(3)
+  nul_text[0] = 0x61 as Byte
+  nul_text[1] = 0x00 as Byte
+  nul_text[2] = 0x62 as Byte
+  debug_assert(stmt.column_text_bytes(3) == nul_text, "nul text_bytes")
+  debug_assert(stmt.column_text_bytes_with(3, len_buf) == nul_text, "nul text_bytes_with")
+  debug_assert(stmt.column_text(3) == nul_text.to_string(), "nul text")
+  debug_assert(stmt.column_text_with(3, len_buf) == nul_text.to_string(), "nul text_with")
+
+  let nul_blob = Bytes::new(4)
+  nul_blob[0] = 0x00 as Byte
+  nul_blob[1] = 0x01 as Byte
+  nul_blob[2] = 0x00 as Byte
+  nul_blob[3] = 0x02 as Byte
+  debug_assert(stmt.column_blob(4) == nul_blob, "nul blob")
+  debug_assert(stmt.column_blob_with(4, len_buf) == nul_blob, "nul blob_with")
+
+  // Finalized/stale handle returns empty without freeing invalid memory
+  let _ = stmt.finalize()
+  debug_assert(stmt.column_text(5) == "", "stale text")
+  debug_assert(stmt.column_text_with(5, len_buf) == "", "stale text_with")
+  debug_assert(stmt.column_text_bytes(5) == Bytes::new(0), "stale text_bytes")
+  debug_assert(stmt.column_text_bytes_with(5, len_buf) == Bytes::new(0), "stale text_bytes_with")
+  debug_assert(stmt.column_blob(6) == Bytes::new(0), "stale blob")
+  debug_assert(stmt.column_blob_with(6, len_buf) == Bytes::new(0), "stale blob_with")
+
+  sqlite_ffi::free_ptr(len_buf)
+  let _ = db.close()
+}
+
+test "search_chats_cache: uncached fallback matches cache across every field, cross-field spaces, Unicode folding and large text" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-fallback-parity")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-uniqsess','chat','s-uniqsess','claude','cc','/w','tok-u',100,100,'ws-a','MemberStart UniqMemberTok','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-nulltitle','chat','s-nulltitle','claude','cc','/w','tok-n',100,100,'ws-a',NULL,'claude-opus-5','lin@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(201,'chat','CHAT','t-201','Head UniqTitleEnd','UniqAutoStart UniqAutoEnd','lin@example.com',3000,'s-uniqsess',NULL,'p'),\n" +
+      "(202,'chat','CHAT','t-202','NullSeamEnd',NULL,'lin@example.com',3001,'s-nulltitle',NULL,'p'),\n" +
+      "(203,'chat','CHAT','t-203','UniTitleEnd İSTANBUL','ΟΔΥΣΣΕΥΣ AutoTail','lin@example.com',3002,'s-uniqsess',NULL,'p')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(201,'s-uniqsess','chat',10),\n" +
+      "(202,'s-nulltitle','chat',20),\n" +
+      "(203,'s-uniqsess','chat',30)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(201,1,'message','201.1','person','lin@example.com','UniqFirstStart UniqFirstEnd',3100),\n" +
+      "(201,2,'message','201.2','agent','s-uniqsess','UniqSaidStart UniqSaidEnd',3200),\n" +
+      "(202,1,'message','202.1','person','lin@example.com','NullSeamStart',3300),\n" +
+      "(203,1,'message','203.1','person','lin@example.com','ΟΔΥΣΣΕΥΣ First',3400),\n" +
+      "(203,2,'message','203.2','agent','s-uniqsess','İSTANBUL SaidEnd',3500)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed parity rows")
+  let queries : Array[(String, String)] = [
+    ("title", "uniqtitleend"),
+    ("auto_title", "uniqautostart"),
+    ("first_text", "uniqfirststart"),
+    ("first_text_hit", "uniqfirstend"),
+    ("member_title", "uniqmembertok"),
+    ("said", "uniqsaidstart"),
+    ("session", "s-uniqsess"),
+    ("seam_title_auto", "uniqtitleend uniqautostart"),
+    ("seam_auto_first", "uniqautoend uniqfirststart"),
+    ("seam_first_member", "uniqfirstend memberstart"),
+    ("seam_member_said", "uniqmembertok uniqsaidstart"),
+    ("seam_said_session", "uniqsaidend s-uniqsess"),
+    ("seam_null_gap", "nullseamend nullseamstart"),
+    ("seam_double_space_miss", "nullseamend  nullseamstart"),
+    ("unicode_istanbul", jscase::lower("İSTANBUL")),
+    ("unicode_sigma", jscase::lower("ΟΔΥΣΣΕΥΣ")),
+    ("unicode_cross_seam", jscase::lower("İSTANBUL ΟΔΥΣΣΕΥΣ")),
+    ("single_miss", "nosuchtokenanywhere"),
+    ("multi_miss", "uniqtitleend nope"),
+  ]
+  // Check both cached and uncached paths (also covers filtered uncached batch_texts branch).
+  for q in queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1)), ("project", base_codec::json_str("p"))]), SCC_NOW, q.0 + "+proj")
+  }
+  // Large-text boundary: title exceeds SEARCH_CORPUS_MAX_BYTES so cached path falls back to uncached.
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) || ' largetailtok' WHERE id=201", [], 201L), "grow 201")
+  let large_queries : Array[(String, String)] = [
+    ("large_hit_tail", "largetailtok"),
+    ("large_cross_seam", "largetailtok uniqautostart"),
+  ]
+  for q in large_queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+  }
+  db.close()
+}

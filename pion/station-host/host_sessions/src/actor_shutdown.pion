@@ -7,21 +7,21 @@ import "sql_db"
 
 // Small lifecycle helpers factored out of `actor.pion` to keep the actor file within the 800-line budget.
 
-fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
-  match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
+fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64, db : Option[sql_db::Db] = None) -> Unit {
+  match passwords { Some(service) => service.archive(key,now_ms=now,db=db); None => () }
 }
 
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
     cancel_model_switch(owner,key)
-    cancel_waiting(owner,key)
+    abandon_waiting(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)
     owner.cmft.drop(key)
     let _ = owner.tags_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
-    remoting.archived(key)
-    release_archived_passwords(passwords,key,clock_now_ms(w))
+    remoting.archived(key,db=Some(db))
+    release_archived_passwords(passwords,key,clock_now_ms(w),db=Some(db))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)
     match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
     enroll_withdraw_session(db, remoting.box, key, clock_now_ms(w))
@@ -67,7 +67,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
     HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
-    StateWriteDone(_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
+    StateWriteDone(_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
     CcDone(done) => finish_cc(done.completion)

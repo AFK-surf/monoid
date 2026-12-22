@@ -9,10 +9,11 @@ A schedule is one job (stillfail-jobs) in the chat that asked for it, which the 
 process waits between runs. Set it up in one turn, without asking how: pick what the request leaves open and say it in
 the confirmation.
 
-Do not use crontab, launchd, systemd timers, Windows Task Scheduler, or your runtime's scheduler (Claude Code's
-CronCreate, /loop, ScheduleWakeup; Codex automations): nobody sees them in still.fail, they cannot wake you in this
-chat, they outlive or die apart from it, and a runtime's scheduler lives only as long as your process, which the
-station ends when the chat is idle. A `waiting` turn's seconds are not a timer either.
+Prefer still.fail jobs over crontab, launchd, systemd timers, Windows Task Scheduler, or a runtime's own scheduler
+(Claude Code's CronCreate, /loop, ScheduleWakeup; Codex automations): OS/runtime schedulers are not visible in
+still.fail, cannot wake this chat, and runtime schedulers stop when the station ends an idle process. If the user
+explicitly asks for an OS-level scheduler, confirm that trade-off with them first. A `waiting` turn's seconds are not
+a timer either.
 
 ## 1. Start it
 

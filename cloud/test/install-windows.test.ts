@@ -945,6 +945,39 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
 });
 
+test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal startedAt=0", async (t) => {
+  const scripts = [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")];
+  const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
+  for (const script of scripts) {
+    assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
+    assert.ok(script.includes("if (-not $Token -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
+    assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
+    assert.ok(script.includes(`if (${handoff})`));
+    assert.ok(script.includes("if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue))"));
+  }
+  await t.test("RollbackRestart checks launcher receipts in PowerShell", { skip: !powershell && "no PowerShell" }, async () => {
+    const fn = /^function StartedReady.*$/m.exec(scripts[0]!)![0];
+    const result = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-Command", `
+$ErrorActionPreference = 'Stop'
+${fn}
+foreach ($json in @('{"startedAt":0}', '{"startedAt":"0"}', '{}', '{"startedAt":null}', '{"startedAt":-1}')) {
+  if (StartedReady ($json | ConvertFrom-Json)) { throw $json }
+}
+if (StartedReady $null) { throw 'null receipt' }
+if (-not (StartedReady ('{"startedAt":1700000000000}' | ConvertFrom-Json))) { throw 'ready' }
+$started = 1700000000000
+$now = '{"startedAt":0}' | ConvertFrom-Json
+$now | Add-Member -NotePropertyName pid -NotePropertyValue $PID
+if (${handoff}) { throw 'idle launcher accepted' }
+$started = 0
+$now.startedAt = 1700000099999
+if (-not (${handoff})) { throw 'recovery rejected' }
+`]);
+    assert.equal(result.status, 0, result.stderr);
+  });
+});
+
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];

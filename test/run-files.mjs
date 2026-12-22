@@ -14,6 +14,7 @@ import { spec } from "node:test/reporters";
 
 const LONG = [
   "test/native-missing-plan.test.ts", // 36
+  "test/station-pion-bundle.test.ts", // PRs and merge groups compare keys with the merge base. This took over 126 s on CI.
   "test/release-deltas.test.ts", // 23
   "test/g3-gate-plan.test.ts", // 21
   "test/gen-carried.test.ts", // 18

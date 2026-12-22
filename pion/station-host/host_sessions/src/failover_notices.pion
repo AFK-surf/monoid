@@ -464,11 +464,27 @@ fn after_session_configured_with(
     Ok(Some(r)) => r
     _ => return
   }
+  if eff.before.profile != eff.after.profile {
+    for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
+      if item.key == key {
+        borrow_forget(owner, key)
+        if has_pending_delivery(db, key, notices=Some(owner.notices)) && on_deliver is Some(deliver) {
+          deliver(key)
+          return
+        }
+        if on_resume is Some(resume) && resume(srow, item.tid, station_drivers::RESUME_AFTER_RESTART) { return }
+        manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
+        return
+      }
+    }
+  }
   if text_column(last, "outcome") != "failed" { return }
   let detail = text_column(last, "detail")
   let declared = text_column(last, "declared")
   let is_overloaded_retry = detail.starts_with("overloaded") && declared == "waiting"
-  let is_network_retry = detail.starts_with("network:") && declared == "waiting"
+  let is_borrow_retry = detail.starts_with("borrow_not_lent:") && declared == "waiting"
+  if is_borrow_retry { clear_failed_input(owner, key) }
+  let is_network_retry = (detail.starts_with("network:") || is_borrow_retry) && declared == "waiting"
   let is_rate_limit = detail.starts_with("rate_limit")
   if !is_rate_limit && !is_overloaded_retry && !is_network_retry { return }
   let words = if is_overloaded_retry {

@@ -1,3 +1,4 @@
+import "readops_core"
 import "host_native"
 import "base_codec"
 import "host_http"
@@ -249,6 +250,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   }
   let tok = ask.token()
   self.register_member(tok, client)
+  if resumes { self.samples.followers.resumed = true }
   self.listened = events_now()
   if let Some(lh) = live_host { attach_member_live_subs(self, tok, client, ask, lh) }
   true
@@ -322,6 +324,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,noping:noping,live:live})
   if !noping { self.samples.followers.local_ping.add(token) }
   follow_keys(self.samples.followers.local_live, token, live)
+  if resumes { self.samples.followers.resumed = true }
   self.listened = events_now()
   self.local_listened = true
   token
@@ -478,7 +481,13 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
   first.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
   let resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
-  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } }; first.write_string("event: replay-end\ndata: {}\n\n") }
+  if resumes {
+    let slim = match base_codec::json_parse(headers) { Ok(h) => header_ci_opt(h, "stillfail-shared-slim") == Some("1"); _ => false }
+    for e in self.log.after(since.unwrap_or("")) {
+      if self.replays(viewer,lang,e) { first.write_string(if slim { slim_shared_frame(e.text, None) } else { e.text }) }
+    }
+    first.write_string("event: replay-end\ndata: {}\n\n")
+  }
   // Read afresh: where the log is, an id alone. Coming back, none: what comes on it says where it is, and
   // `stillfail-head` with `replay-end` where the replay ended (events.ts `open`).
   if !resumes {
@@ -629,26 +638,39 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
   }
 }
 
+// A logged frame always has one data line. Reuse its id, including on replay.
+fn slim_shared_frame(text : String, live : Option[base_codec::Json]) -> String {
+  let marker = "\nevent: chat-shared\ndata: "
+  let at = text.index_of(marker)
+  if at < 0 || !text.ends_with("\n\n") { return text }
+  let start = at + marker.length()
+  let row = match live {
+    Some(v) => v
+    None => match base_codec::json_parse(text.slice(start, text.length() - 2)) { Ok(v) => v; _ => return text } // cap: read all data between the SSE header and final blank line
+  }
+  text.slice(0, start) + base_codec::json_stringify(readops_core::shared_slim_row(row)) + "\n\n" // cap: keep the id and event prefix
+}
+
 // Appends what is told to the log and tells it to each stream it is for.
 fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json, of : Option[String]) -> Unit {
   self.notify_status()
   let logged = self.log.append(name,base_codec::json_stringify(data),to,events_now(),of)
   let same_members : Array[Int64] = []
+  let compact_members : Array[Int64] = []
+  let mut compact = ""
   for token in self.clients.keys() {
     let c = self.clients[token]
     if !self.reaches(c.ask.viewer,c.lang,to) { continue }
-    if c.compat.full {
-      same_members.push(token)
-    } else {
-      let piece = project_sse_piece(c.compat, logged.text)
-      if piece == logged.text {
-        same_members.push(token)
-      } else {
-        let _ = c.ask.try_more(piece, false)
-      }
-    }
+    let slim = name == "chat-shared" && c.compat.shared_slim
+    if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
+    let frame = if slim { compact } else { logged.text }
+    let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }
+    if piece != frame { let _ = c.ask.try_more(piece, false) }
+    else if slim { compact_members.push(token) }
+    else { same_members.push(token) }
   }
   self.to_members(same_members, logged.text)
+  self.to_members(compact_members, compact)
   if self.local_clients.length() > 0 {
     let viewer = self.local_viewer()
     let reached : Array[Int64] = []

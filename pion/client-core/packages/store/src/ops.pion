@@ -780,6 +780,16 @@ pub fn parse_conn_seq_raw(raw : String) -> Int64 {
   }
 }
 
+pub fn parse_auth_epoch_raw(raw : String) -> Int64 {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "authEpoch") {
+      Some(base_codec::Json::Num(n, repr)) => parse_safe_conn_json_num(n, repr)
+      _ => 0L
+    }
+    _ => 0L
+  }
+}
+
 /// Read `account_doc("conn_seq")`, compute strictly monotonic next `conn_seq`, persist back, and return it.
 pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
   let prev : Int64 = match get_account_doc(db, "conn_seq") {
@@ -888,7 +898,7 @@ pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> 
   let stmt = if !has_overview {
     "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
   } else {
-    "SELECT s.address, s.kind, " + overview_fields_sql(db) + ", s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", NULL" +
+    "SELECT s.address, s.kind, s.json, s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", " + overview_fields_json_sql(db) +
     " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
   }
   match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {

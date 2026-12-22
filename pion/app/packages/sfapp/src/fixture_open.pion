@@ -203,7 +203,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       open_letters(src, r, 7.0)
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
-    "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
+    "chat-agent" | "chat-agent-move" | "chat-handoff-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
     "chat-job-remote" => open_job(src, r, "j-pack")
     "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
     // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
@@ -870,7 +870,7 @@ pub fn open_mode(mode : String) -> Unit {
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
       "newchat-preset-model-station" => sfpages::new_chat_ask("station")
       "newchat-borrow-model" => sfpages::new_chat_ask("model")
-      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" =>
+      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" | "newchat-providers-model-full" | "newchat-providers-model-full-long" | "newchat-providers-model-full-plain" =>
       sfpages::new_chat_ask("model")
       _ => ()
     }
@@ -1105,8 +1105,13 @@ fn open_play_fixture(mode : String) -> Unit {
 ///|
 /// STILLFAIL_FIXTURE=service…: the first row's chat, its service's page over it.
 fn open_service_fixture(mode : String) -> Unit {
+  // (its page not come yet; asked for, nothing there to answer it: over the phone's page, and beside a chat)
+  sfbase::service_undrawn.v = mode.ends_with("service-loading") || mode == "chat-service-side-loading"
+  if mode == "service-unanswered" || mode == "chat-service-side-unanswered" {
+    sfbase::service_page_for("ws1/st1", "j-web").unanswered.set(Some(("/", "")))
+  }
   match mode {
-    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-marks" | "service-marks-dark" => {
+    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-loading" | "service-unanswered" | "service-marks" | "service-marks-dark" => {
       sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
       sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
       if mode == "service-sized" {

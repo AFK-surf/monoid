@@ -38,7 +38,7 @@ import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
-import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier, isMonoidConsoleVm } from "../ops/disk.ts";
+import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, type DiskSpace, diskEvery, diskFree, diskLow, diskSoft, diskTier, isMonoidConsoleVm } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
@@ -244,7 +244,7 @@ export type AgentsParts = {
   /// people and agents name (ops/places.ts); null where there is no helper for them.
   helperFiles?: HelperFiles | null;
   /// Subscribes to periodic local disk-tier samples from `relieving()`.
-  onDiskTier(fn: (tier: DiskTier) => void): () => void;
+  onDiskSpace(fn: (tier: DiskSpace) => void): () => void;
   /// Runs `fn` as the station stops, once the agents' door took its last request and before the sessions are handed
   /// over (a part whose state those requests read lets it go then, not before: comma/module.ts). At once if it closed.
   onDoorClosed(fn: () => Promise<void>): void;
@@ -1490,9 +1490,9 @@ export const AgentsLive = (control: Control) =>
       });
       upkeep.start();
 
-      const diskTierListeners = new Set<(tier: DiskTier) => void>();
-      const notifyDiskTier = (tier: DiskTier) => {
-        for (const fn of diskTierListeners) {
+      const diskSpaceListeners = new Set<(tier: DiskSpace) => void>();
+      const notifyDiskSpace = (tier: DiskSpace) => {
+        for (const fn of diskSpaceListeners) {
           try {
             fn(tier);
           } catch (error) {
@@ -1512,8 +1512,10 @@ export const AgentsLive = (control: Control) =>
           const now = hub.now();
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
-          notifyDiskTier(tier);
-          remote.setDiskTier(tier);
+          if (disk !== null) {
+            notifyDiskSpace(disk);
+            remote.setDiskSpace(disk);
+          }
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
             if (hub.cloudArchive && (lastCloudPressureKickAt === null || now < lastCloudPressureKickAt ||
@@ -1614,7 +1616,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, onDoorClosed: (fn) => { if (doorWasClosed) void fn().catch(() => {}); else afterDoorClosed.push(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskSpace: (fn) => { diskSpaceListeners.add(fn); return () => void diskSpaceListeners.delete(fn); }, onDoorClosed: (fn) => { if (doorWasClosed) void fn().catch(() => {}); else afterDoorClosed.push(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

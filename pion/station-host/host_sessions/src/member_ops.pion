@@ -90,6 +90,9 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
   if ask.method == "GET" && path == "/usage" {
     return Some(get_usage(db, owner, ask, pairs))
   }
+  if ask.method == "GET" && (path == "/usage/recap" || path == "/usage/recap/") {
+    return Some(get_usage_recap(db, owner, ask, pairs))
+  }
   if ask.method == "GET" && path == "/resources" {
     let copied : Map[String, String] = Map::new()
     for k in owner.names.keys() { match owner.names.get(k) { Some(v) => copied.set(k, v); None => () } }

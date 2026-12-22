@@ -55,6 +55,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
+    Some(core_bus::TypedView::UsageRecap(_)) => "usageRecap;" + head.stringify()
     Some(core_bus::TypedView::WsRecords(_)) => "wsRecords;" + head.stringify()
     Some(core_bus::TypedView::StationRecords(_)) => "stationRecords;" + head.stringify()
     Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
@@ -326,6 +327,34 @@ test "a kept workload shows its buckets when the subscription reopens" {
   let again = c.subscribe("usageWorkload")
   guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::UsageWorkload(w)) else { panic("kept workload") }
   if again.version != -2 || w.buckets[0].label != "noon" { panic("kept buckets") }
+  tw_off()
+}
+
+test "a kept usageRecap shows its typed arrays when the subscription reopens" {
+  let c = Client::new(fn(_) { })
+  c.keep(fn(name, _) { if name == "usageRecap" { 8 } else { 0 } })
+  c.show_kept(fn(name) { name == "usageRecap" })
+  tw_on()
+  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
+  let s = c.subscribe("usageRecap")
+  let j = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(false)),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.5)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([base_codec::json_obj([("title", base_codec::json_str("Opus 5.5")), ("share", base_codec::json_num(0.5)), ("costText", base_codec::json_str("$50")), ("tokensText", base_codec::json_str("1M"))])])),
+    ("topChats", base_codec::json_arr([])),
+  ])
+  let snap = core_bus::typed_usage_recap_from_base(j)
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::UsageRecap(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !c.receive(mark) { panic("first recap") }
+  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::UsageRecap(v)) else { panic("first recap typed") }
+  if !physical_equal(v, snap) || head.stringify() != "{\"year\":2026,\"reading\":false}" { panic("partial recap") }
+  c.unsubscribe(s)
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
+  let again = c.subscribe("usageRecap")
+  guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::UsageRecap(w)) else { panic("kept recap") }
+  if again.version != -2 || w.models[0].title != "Opus 5.5" || w.daily_bars.length() != 1 { panic("kept recap arrays") }
   tw_off()
 }
 

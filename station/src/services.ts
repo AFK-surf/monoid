@@ -60,6 +60,41 @@ import { StationParts } from "./parts.ts";
 import { wall } from "./ops/fibers.ts";
 
 
+/// Tells the screens to who follows the station as they change, each workspace its own (`screens`), until the station stops
+/// or the returned function is called. While a first look goes on (`ScreenHub.first`) the changes are told as one after it:
+/// the list is always read as it is told.
+export function tellScreens(events: EventStreams, screens: ScreenHub, store: StationStore): () => void {
+  const over = new AbortController();
+  let waiting = false;
+  const tell = () =>
+    events.screens((lang) => {
+      const { browser, entries } = screens.listedEntries(lang);
+      return (viewer: InWorkspace) => ({
+        ...(browser ? { browser: true } : {}),
+        screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
+      });
+    });
+  const unwatch = screens.onChange(() => {
+    if (waiting || !events.tellsScreens()) return;
+    screens.told();
+    const first = screens.first(over.signal);
+    if (first === null) return tell();
+    waiting = true;
+    void first.then(() => {
+      waiting = false;
+      if (!over.signal.aborted) tell();
+    });
+  });
+  const off = () => {
+    over.abort();
+    unwatch();
+    unstop();
+  };
+  // (the screens let go of as the station stops are not gone: a list without them, kept for who comes back, would say so)
+  const unstop = screens.whenStopping(off);
+  return off;
+}
+
 /// Where the station keeps its data, and the release it runs from.
 /// `beforeStore`: what is done before the store first opens (a lost station's chats taken back: replica/restore.ts,
 /// given by main.ts).
@@ -277,14 +312,6 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       const config = yield* StationConfig;
       const known = yield* Effect.acquireRelease(Effect.sync(() => new KnownNames(data, () => config.raw())), (known) => Effect.sync(() => known.close()));
       let events!: EventStreams;
-      const emitScreens = () =>
-        events.screens((lang) => {
-          const { browser, entries } = screens.listedEntries(lang);
-          return (viewer: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
-          });
-        });
       events = new EventStreams({
         readers,
         said: (thread, entries, lang) => spokenIn(lang, () => entryViews(apiOf(view, config.raw(), known), thread, entries)),
@@ -305,6 +332,7 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
         seer: (of) => seerOf(store, of),
         handover: { file: eventsHandoverFile(data), previous },
         workspaces: () => cloud.state.memberships().map((m) => ({ workspace: m.workspace, home: m.home })),
+        resumed: () => screens.told(),
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.
@@ -316,7 +344,7 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       }));
       // The screens as they change, and who is on them (`screens`).
       yield* Effect.acquireRelease(
-        Effect.sync(() => screens.onChange(() => emitScreens())),
+        Effect.sync(() => tellScreens(events, screens, store)),
         (off) => Effect.sync(off),
       );
       return events;

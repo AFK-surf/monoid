@@ -81,9 +81,11 @@ fn format_search_groups(raw : String, station_id : String = "") -> String {
                     let text = field(h, "text")
                     let link = field(h, "link")
                     let chat = field(h, "chat")
+                    let handed = prop(h, "handedOver") is Bool(true)
                     let mut line = "- "
                     if title != "" { line = line + title }
                     else if chat != "" { line = line + chat }
+                    if handed { line = line + " [handed over]" }
                     if snippet != "" { line = line + ": " + snippet }
                     else if text != "" { line = line + ": " + text }
                     if link != "" { line = line + " " + link }
@@ -343,6 +345,10 @@ struct ConnectApiJob {
   save_files : Bool
   method_arg : String
   params_raw : String
+  file_path : String
+  file_field : String
+  file_name : String
+  mime : String
   slack_channel : String
   slack_thread_ts : String
   identity : String
@@ -558,10 +564,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CmftMcp(job)) => job.run(w, s)
           Some(CopiesAsked(job)) => job.run(w)
           Some(MachineAsked(job)) => job.run(w)
-          Some(MemberScreens(job)) => job.run(w)
-          Some(ScreenSnapshot(job)) => job.run(w)
+          Some(MemberScreens(job)) => job.run(w, stop_tok)
+          Some(ScreenSnapshot(job)) => job.run(w, stop_tok)
           Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
-          Some(ScreenTool(job)) => job.run(w)
+          Some(ScreenTool(job)) => job.run(w, stop_tok)
           Some(SessionPreview(job)) => job.run(w)
           Some(NoticeReport(job)) => job.run(w)
           Some(TellFixed(stop,data,box)) => match tell_fixed_for_station(w,stop,data,box) {

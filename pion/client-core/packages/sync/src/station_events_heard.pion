@@ -396,11 +396,17 @@ pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch
   }
 }
 
+// (never past frames held unwritten, `heard_held`: offered again once they are written)
 fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Unit {
   match keep {
-    Some(id) => match self.heard_store(id) {
-      sql::SqlResult::Err(_) => self.cursor.forget_kept()
-      sql::SqlResult::Ok(_) => ()
+    Some(id) =>
+    if self.heard_held() {
+      self.cursor.forget_kept()
+    } else {
+      match self.heard_store(id) {
+        sql::SqlResult::Err(_) => self.cursor.forget_kept()
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     None => ()
   }

@@ -180,6 +180,7 @@ function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): M
 
 export async function harness(
   options: {
+    openCore?: boolean;
     relay?: string;
     origin?: string;
     persist?: string;
@@ -327,6 +328,7 @@ export async function harness(
   const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host;
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const apiBindings: Record<string, unknown> = {
+        ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
@@ -564,7 +566,10 @@ export async function harness(
           bindings: apiBindings as any,
           r2Buckets: ["RELEASES"],
           durableObjects: {
-            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "OrgAudit"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT"][i], { className, useSQLite: true }])),
+            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS"][i], { className, useSQLite: true }])),
+            ...(options.openCore
+              ? { DIRECTORY: { className: "OpenDirectory", useSQLite: true } }
+              : { ORG_AUDIT: { className: "OrgAudit", useSQLite: true } }),
             RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
             RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
           },
@@ -575,6 +580,7 @@ export async function harness(
 
   const reusable = Boolean(
     (process.env.NODE_TEST_CONTEXT || process.env.STILLFAIL_CLOUD_POOL_WORKER) &&
+    !options.openCore &&
     !warmSlot?.busy &&
     !options.persist &&
     !options.port &&

@@ -54,6 +54,22 @@ fn enter_self_heal(w : World, s : State, t : Int64) -> Unit {
   s.heal_delay = earlier(s.heal_delay * 2L, s.times.heal_backoff_max)
 }
 
+fn replace_idle(w : World, s : State, upgrade : Bool) -> Bool {
+  if !upgrade || s.stopping || s.current.id != 0 || s.next.id != 0 || s.retiring.id != 0 || s.checking.id != 0 {
+    return false
+  }
+  s.c.cache = []
+  reset_heal(s)
+  s.restart = never
+  forget(s.c.run + "handoff-failed")
+  let e = station(w, s.c, "run")
+  if e.kind == "" || e.kind == "none" {
+    failure(w, s, "cannot run stillfail-station-pion after update")
+    enter_self_heal(w, s, now())
+  } else { launch(w, s, false) }
+  true
+}
+
 fn finish_heal_retry(w : World, s : State, a : Child) -> Unit {
   a.heal_trial = false
   forget(s.c.run + "engine-circuit-breaker.json")

@@ -108,6 +108,7 @@ pub fn start() -> Bool {
   core::track(fn(what) { ui::runtime().outside_start(what) }, fn(t) { ui::runtime().outside_end(t) })
   // (a topic already shown waits while a finger drags, taken whole as it stops: core's drag_defer.pion. Not in
   // `listen`: a replay takes every message as it comes)
+  core::set_restart_auth_scheduler(Some(fn(ms, run) { ui::runtime().after(ms, run, who="core: restart auth") }))
   core::set_drag_flush_scheduler(Some(fn(ms, run) { ui::runtime().after(ms, run, who="core: drag flush") }))
   let cloud = ui::env("STILLFAIL_APP_CLOUD")
   // (a core on the test channel says so, Host::beta: its build's env STILLFAIL_APP_BETA=1, youdid.wtf's and still.fail preview's,

@@ -117,6 +117,10 @@ fn Plane::dispatch_drop_streams(self : Plane, inbox : PlaneInbox) -> Unit {
       self.stream_cut(token, st)
       continue
     }
+    if let Some(a) = self.members.local.get(token) {
+      self.local_cut(token, a)
+      continue
+    }
     match self.hub.members.get(token) {
       Some(id) => {
         if let Some(hst) = self.hub.streams.get(id) {
@@ -137,6 +141,7 @@ fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
 }
 
 fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String, gone : Option[AtomicInt] = None) -> Unit {
+  if self.local_stream_open(token, status, headers, first) { return }
   match self.hub.members.get(token) {
     Some(id) => { self.hub_result(self.hub.streams[id],status,headers,first,false,true); return }
     None => ()
@@ -286,6 +291,7 @@ fn Plane::stream_zstd_pushed(self : Plane, token : Int64, finishing : Bool, d : 
 }
 
 fn Plane::stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Unit {
+  if self.local_stream_more(token, text, end) { return }
   match self.hub.members.get(token) {
     Some(id) => { self.hub_result(self.hub.streams[id],0,"",text,end,false); return }
     None => ()
@@ -401,6 +407,7 @@ fn Plane::streams_held(self : Plane, door : Door, promoted : Bool = false) -> Un
 }
 
 fn Plane::member_ready_when_drained(self : Plane, token : Int64) -> Unit {
+  if self.members.local.contains(token) { self.member_ready(token); return }
   match self.hub.members.get(token) {
     Some(id) => {
       let st = self.hub.streams[id]

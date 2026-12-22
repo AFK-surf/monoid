@@ -60,7 +60,7 @@ let DEFAULT_CALL_POLICY : CallPolicy = CallPolicy::new(None)
 fn call_policy(call_name : String) -> CallPolicy {
   match call_name {
     "settings.set" => CallPolicy::new(Some("settings"))
-    "prefs.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::ByPatchKeys, device_prefs_write=true)
+    "prefs.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, yield_first=true, drain_mode=CallDrainMode::OwnMarkYield, prefs_follower_mode=PrefsFollowerMode::ByPatchKeys, device_prefs_write=true)
     "client.device" => CallPolicy::new(Some("prefs"))
     "keys.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::None, device_prefs_write=true)
     "files.tabs" => CallPolicy::new(Some("prefs"), prefs_follower_mode=PrefsFollowerMode::FilesTabsOnly, device_prefs_write=true)
@@ -265,7 +265,7 @@ fn drain_wake_call(sess : RuntimeSession) -> Unit {
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
 /// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
-fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false, reread_tried : Bool = false) -> Unit {
+fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false, reread_tried : Bool = false, profiles_yield : Option[() -> Bool] = None) -> Unit {
   // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
   // to, or one signed out, before the core answers anything of it.
   match req {
@@ -346,9 +346,22 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => DEFAULT_CALL_POLICY
   }
   let defer_overlay_push = sess.live_sync_enabled && (refresh_info is Some(("chats", _)) || policy.defer_overlay_push)
+  if req is protocol::CoreRequest::Unsubscribe(id, _, keep) && drop_deferred(sess, id) {
+    if !quiet && keep { emit_with_gen(protocol::CoreEvent::Unsubscribed(id, None), Some(protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None })) }
+    return
+  }
+  let yielding = !quiet && req is protocol::CoreRequest::Subscribe(_, t, _, _, _, _) && (t.name == "profilesOverview" || (t.name == "profiles" && t.param("rows").is_none()))
+  if yielding { sess.core.set_profiles_yield(Some(profiles_yield.unwrap_or(fn() { app_waits() }))) }
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push)
   })
+  if yielding {
+    sess.core.set_profiles_yield(None)
+    if sess.core.take_profiles_yielded() && req is protocol::CoreRequest::Subscribe(id, _, _, _, _, _) {
+      if profiles_yield.is_none() { sess.deferred_subs.push((id, req)) } else { sess.deferred_subs.insert(0, (id, req)) }
+      return
+    }
+  }
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
@@ -386,6 +399,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     }
     None => false
   }
+  if profiles_yield.is_some() { return }
   // A workspace change reconciles its stations after the drain. Refresh again against the new view.
   let epoch = sess.core.account_epoch
   let whole : Option[Array[String]] = match refresh_info {
@@ -478,6 +492,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           let threads : Map[String, Bool] = Map::new()
           threads.set(sync::chat_thread_key(station, thread), true)
           emit_topic_refresh(sess, tname, touched_threads=Some(threads))
+        } else if policy.yield_first && tname == "prefs" && call_ok && !reread_tried && app_waits() && frame_refreshes_may(sess) {
+          drop_queued_whole_refresh(sess, tname)
+          refresh_later(sess, tname)
         } else {
           emit_topic_refresh(sess, tname, changed_keys=ck)
           if ck.is_none() { drop_queued_whole_refresh(sess, tname) }
@@ -507,7 +524,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           queued += 1
         }
         if queued > 0 {
-          let _ = run_frame_refreshes(sess)
+          let _ = run_frame_refreshes(sess, yield_first=policy.yield_first)
         }
         if !had_own {
           sess.refreshes.own_from = -1

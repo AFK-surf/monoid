@@ -80,16 +80,17 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
 fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() ||
   (q.allow_moved_offered && moved_offered_peer(store, self_id, q.workspace, q.peer, secs).is_some()) ||
-  rig_exchange_allowed(store, q, secs)
+  (q.bootstrap_peer && (q.method == "" || bootstrap_person_method(q.method) || (q.allow_rig && store.rig_in(q.workspace).is_some() && (q.method == "rig.added" || q.method == "rig.proof"))) && bootstrap_waiting_peer(store, self_id, q.workspace, q.peer, secs)) ||
+  rig_exchange_allowed(store, self_id, q, secs)
 }
 
-fn rig_exchange_allowed(store : station_cloud::CloudStore, q : Exchange, secs : Int64) -> Bool {
+fn rig_exchange_allowed(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   if !q.allow_rig { return false }
   if rig_peer(store, q.workspace, q.peer, secs).is_some() { return true }
   if eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() {
     return q.method == "" || store.rig_in(q.workspace).is_some() || restricted_method(store, q.workspace, secs, q.method)
   }
-  q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some())
+  q.bootstrap_peer && (bootstrap_rig_pinning_peer(store, self_id, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some())
 }
 
 fn may_notify(store : station_cloud::CloudStore, ws : String, method : String, secs : Int64) -> Bool {
@@ -190,14 +191,81 @@ fn eligible_rig_peer(store : station_cloud::CloudStore, ws : String, id : String
   None
 }
 
-/// Control-plane peer allowed to bootstrap `rig.added`/`rig.proof` while this rig's workspace lock is unpinned/waiting.
-fn bootstrap_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
-  if !store.peers_current || store.removed() { return false }
-  for m in store.memberships(secs.to_double()) {
-    if m.workspace != ws || m.rig.is_none() { continue }
-    if !(waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none())) { continue }
-    for peer in m.peers {
-      if station_common::json_str_field(peer, "id") == Some(id) { return true }
+/// Whether the control plane's unfiltered roster lists `id` as another station of `ws`, intentionally excluding
+/// oneway workspaces (stricter than Node `Cloud.planePeerIn`).
+fn plane_peer_in(store : station_cloud::CloudStore, self_id : String, ws : String, id : String) -> Bool {
+  let st = match store.state { Some(s) => s; None => return false }
+  if st.workspace == "" || store.removed() || ws == "" || id == "" || id == self_id { return false }
+  let peers = if ws == st.workspace {
+    if st.access == "oneway" { return false }
+    store.roster_peers(None)
+  } else {
+    let mut found : Option[Array[base_codec::Json]] = None
+    for j in st.joined {
+      if j.workspace == ws {
+        if j.access == "oneway" { return false }
+        found = Some(j.peers)
+        break
+      }
+    }
+    match found { Some(ps) => ps; None => return false }
+  }
+  for peer in peers {
+    if station_common::json_str_field(peer, "id") == Some(id) { return true }
+  }
+  false
+}
+
+/// Control-plane peer allowed to bootstrap moved-lock state (`Cloud.bootstrapPeer` `"waiting"`) while this full
+/// station or rig is still syncing a pinned moved chain (`syncing_moved`), excluding peers already removed by an
+/// in-force removal once `!eff.waiting`.
+fn bootstrap_waiting_peer(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() || !plane_peer_in(store, self_id, ws, id) { return false }
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let now_d = secs.to_double()
+  if !store.syncing_moved(now_d, ws=ws_opt) { return false }
+  match store.locked(now_d, ws=ws_opt) {
+    Some(eff) if !eff.waiting => {
+      match moved_out_of(store, ws, ws_opt, id, now_d, collect_hashes=false) {
+        MovedOutCheck::NotRemoved => ()
+        MovedOutCheck::Removed(_) | MovedOutCheck::Unknown => return false
+      }
+    }
+    _ => ()
+  }
+  true
+}
+
+/// Control-plane peer allowed to bring `rig.added`/`rig.proof` to a home or joined rig while its lock is
+/// unpinned, pending (`mesh/lock-pending.json`), or missing its chain (never while `syncing_moved`, so removed
+/// moved-workspace peers cannot bypass `bootstrap_waiting_peer`).
+fn bootstrap_rig_pinning_peer(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() || store.rig_in(ws).is_none() || !plane_peer_in(store, self_id, ws, id) { return false }
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let now_d = secs.to_double()
+  if store.syncing_moved(now_d, ws=ws_opt) { return false }
+  if ws_opt.is_some() {
+    let left = store.left_out(ws, now_d)
+    if left == Some("unpinned") || left == Some("pending") { return true }
+  }
+  if waiting_for_lock(store, ws, secs) { return true }
+  match store.membership(ws, now_d) {
+    Some(m) => m.locked && store.chain(ws=Some(ws)).is_none()
+    None => false
+  }
+}
+
+/// Whether `id` may reach this station in any home or joined workspace solely for bootstrap sync (inspecting
+/// `store.state` directly so unfiltered control-plane peers and `left_out` joined rigs are not dropped).
+fn bootstrap_peer_any(store : station_cloud::CloudStore, self_id : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() || id == "" || id == self_id { return false }
+  let st = match store.state { Some(s) => s; None => return false }
+  if st.workspace == "" { return false }
+  if bootstrap_waiting_peer(store, self_id, st.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, st.workspace, id, secs) { return true }
+  for j in st.joined {
+    if j.workspace == "" || j.workspace == st.workspace { continue }
+    if bootstrap_waiting_peer(store, self_id, j.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, j.workspace, id, secs) {
+      return true
     }
   }
   false

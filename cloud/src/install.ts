@@ -726,6 +726,12 @@ fi
 # and STILLFAIL_RELEASE_SHA256 then that tar's. Only an installer from this one on is handed one: the station that made
 # it runs the installer it carries, which hands it on to the new release's own, with the same hash.
 tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
+# Refuse to replace an existing station runtime with an incomplete archive (for example, a test stub missing
+# station/, NODE_VERSION, and node/bin/node) before handing off or swapping out the live app/.
+if [ -d "$app/station" ] && [ ! -d "$tmp/stillfail/station" ] && [ ! -f "$tmp/stillfail/NODE_VERSION" ] && [ ! -x "$tmp/stillfail/node/bin/node" ]; then
+  echo "Refusing to replace $app with an incomplete release (missing station/, NODE_VERSION, and node/bin/node)." >&2
+  exit 1
+fi
 # The release checked so is installed by its own installer (bin/install.<lang>.sh in it, scripts/installers.ts): what
 # it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
 lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
@@ -1019,6 +1025,8 @@ is_our_station_pid() {
 # Read running station state AFTER acquiring install.lock so a queued installer never acts on a stale pre-lock PID.
 station_json="$cur/run/station.json"
 said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
+# A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
+started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
 if [ -z "$token" ] && [ -z "$token_file" ] && [ -f "$station_json" ]; then
   pid=$(said pid)
@@ -1143,7 +1151,7 @@ RUNIT
 }
 
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
-if [ -n "$pid" ] && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
   ensure_rescue
   cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
@@ -1246,11 +1254,12 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   echo "${say("cloud.install.handoff.start")}"
   is_our_station_pid "$pid" && kill -USR2 "$pid" || true
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
-  for _ in $(seq 1 180); do
+  handoff_wait="\${STILLFAIL_HANDOFF_WAIT:-180}"
+  for _ in $(seq 1 "$handoff_wait"); do
     sleep 1
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
-    if [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    if started_ready "$cur_started" && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
       [ "$cur_pid" = "$pid" ] && handed=yes
       break
     fi
@@ -1276,7 +1285,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
     exit 1
   elif [ -f "$data/run/handoff-failed" ]; then
     echo "${say("cloud.install.handoff.failed", { why: '$(cat "$data/run/handoff-failed")' })}" >&2
-  elif [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+  elif started_ready "$cur_started" && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
     # It went down mid-way and its service started the new release with a verified live PID: done, the usual way.
     handed=restarted
     rm -rf "$app.old" "$data/app.before-replace"
@@ -1485,7 +1494,7 @@ wait_station_ready() {
   for _ in $(seq 1 "$ws_wait"); do
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
-    if [ -n "$cur_started" ] && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    if started_ready "$cur_started" && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
       return 0
     fi
     case "$ws_mode" in

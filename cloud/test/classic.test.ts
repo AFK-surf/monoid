@@ -57,6 +57,7 @@ const ZERO_SWITCHES = {
   composerOpen: 0,
   escStop: 0,
   instantReply: 0,
+  modelInstant: 0,
   stopOnEmpty: 0,
   workingStop: 0,
 };
@@ -66,6 +67,7 @@ const ZERO_LOG_SWITCHES = {
   "log.switch_composerOpen": 0,
   "log.switch_escStop": 0,
   "log.switch_instantReply": 0,
+  "log.switch_modelInstant": 0,
   "log.switch_stopOnEmpty": 0,
   "log.switch_workingStop": 0,
 };
@@ -75,6 +77,7 @@ const ZERO_SPAN_SWITCHES = {
   "stillfail.classic.switch.composerOpen": 0,
   "stillfail.classic.switch.escStop": 0,
   "stillfail.classic.switch.instantReply": 0,
+  "stillfail.classic.switch.modelInstant": 0,
   "stillfail.classic.switch.stopOnEmpty": 0,
   "stillfail.classic.switch.workingStop": 0,
 };
@@ -590,12 +593,12 @@ test("classic mode persists counts and pushes events when DIRECTORY_SOCKETS=prim
     const dir = await h.object("DIRECTORY", "primary");
     const sock = await listen(h, aliceTokens.access_token);
 
-    assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { instantReply: true } })).status, 200);
-    assert.deepEqual(await sock.take(), [{ type: "classic", classic: { instantReply: true }, rev: 1 }]);
+    assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { instantReply: true, modelInstant: true } })).status, 200);
+    assert.deepEqual(await sock.take(), [{ type: "classic", classic: { instantReply: true, modelInstant: true }, rev: 1 }]);
     const stats = plain(await dir.classicAdoptionStats());
     assert.equal(stats.users_total, 1);
     assert.equal(stats.users_enabled, 1);
-    assert.deepEqual(stats.switches, { ...ZERO_SWITCHES, instantReply: 1 });
+    assert.deepEqual(stats.switches, { ...ZERO_SWITCHES, instantReply: 1, modelInstant: 1 });
 
     sock.ws.close();
   } finally {

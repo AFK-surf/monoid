@@ -430,11 +430,12 @@ test("a release out, as the repository's releasing workflows say, is told to eve
     assert.equal(await send(await token({}, "https://elsewhere.example")), 401);
     await expect(on, {}, "refused");
     assert.equal(await send(await token({})), 200);
+    assert.equal(await send(await token({ workflow_ref: "o/r/.github/workflows/beta-station.yml@refs/heads/main" })), 200);
     assert.equal(await send(await token({ workflow_ref: "o/r/.github/workflows/stable.yml@refs/heads/main" })), 200);
     // The repository renamed: known by its id, its workflows under the new name.
     assert.equal(await send(await token({ workflow_ref: "elsewhere/r/.github/workflows/pipeline.yml@refs/heads/main" })), 401);
     assert.equal(await send(await token({ repository: "o/renamed", workflow_ref: "o/renamed/.github/workflows/pipeline.yml@refs/heads/main" })), 200);
-    await expect(on, { alice: [{ type: "release" }, { type: "release" }, { type: "release" }], bob: [{ type: "release" }, { type: "release" }, { type: "release" }] }, "told");
+    await expect(on, { alice: [{ type: "release" }, { type: "release" }, { type: "release" }, { type: "release" }], bob: [{ type: "release" }, { type: "release" }, { type: "release" }, { type: "release" }] }, "told");
     assert.deepEqual(await (await h.object("DIRECTORY", "primary")).waiting(), [], "a hint, kept in no outbox");
   } finally {
     await h.close();

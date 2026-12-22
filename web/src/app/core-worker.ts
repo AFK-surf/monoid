@@ -74,14 +74,20 @@ export class CoreWorker<W extends WorkerLike> {
     w?.terminate();
   }
 
-  resume(rejoin: () => void): void {
+  #rejoinSeq = 0;
+  #nextRejoinId(): string {
+    return `r-${++this.#rejoinSeq}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  resume(rejoin: (rejoinId: string) => void): void {
     if (!this.#suspended) return;
     this.#suspended = false;
     if (!this.#make) return;
     try {
       this.#current = this.#make();
-      rejoin();
-      this.rejoined();
+      const id = this.#nextRejoinId();
+      rejoin(id);
+      this.rejoined(id);
     } catch (error) {
       this.#end();
       throw error;
@@ -134,10 +140,10 @@ export class CoreWorker<W extends WorkerLike> {
   }
 
   /** The page's core asked again (shown again from the back/forward cache): reconnect and hand any waiting accounts again. */
-  rejoined(): void {
+  rejoined(rejoinId?: string): void {
     const w = this.#current;
     if (w) {
-      w.postMessage({ join: true });
+      w.postMessage(rejoinId ? { join: true, rejoinId } : { join: true });
       this.#handover.rejoin((m) => w.postMessage(m));
     }
   }

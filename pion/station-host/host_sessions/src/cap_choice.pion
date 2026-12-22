@@ -72,7 +72,7 @@ fn cap_alternative(
   match select_profile_with_config(
     w, db, owner, cfg, home, now, rt, model, optional(text_column(row, "ws")),
     if target == "" { listed } else { [target] }, [profile], true, only_paid=true,
-    exclude_key=text_column(row, "key"), moving=true, cap_from=account, cap_failed~, new_chat~, keep_default=text_column(row, "model") == "", require_ultrafast=text_column(row, "speed") == "ultrafast",
+    exclude_key=text_column(row, "key"), moving=true, cap_from=account, cap_failed~, new_chat~, keep_default=text_column(row, "model") == "", speed=text_column(row, "speed"),
   ) {
     Ok(p) => Some(p)
     Err(_) => None

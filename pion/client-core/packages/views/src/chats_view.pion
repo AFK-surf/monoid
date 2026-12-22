@@ -621,6 +621,8 @@ pub fn project_chats(
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
   answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
+  personal_collapsed : Bool = false,
+  out_personal_loose : Option[Array[PersonalLooseSummary]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -639,6 +641,7 @@ pub fn project_chats(
     Some(pg) if filter.group_by_project && filter.project.is_none() && !filter.unclassified => Some(pg)
     _ => None
   }
+  let open_reader = if personal_collapsed { reader } else { paging }
   let utc_offset_min = (tz_offset_ms / 60000.to_int64()).to_int()
   let multi_station = stations.length() > 1
   let station_addrs : Array[String] = []
@@ -654,7 +657,7 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
   // (the Arc list's reads its own: a list by time of the same filter, beside it, shows another window of them, and
   // each made after the other would let go of what the other read)
-  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + (match reader { Some(pg) if pg.arc => "\u{3}arc"; _ => arc_apart_sig(arc_apart) })
+  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + (match reader { Some(pg) if pg.arc => if personal_collapsed { "\u{3}arc\u{3}closed" } else { "\u{3}arc" }; _ => arc_apart_sig(arc_apart) })
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
   if list.db_id != db.id {
@@ -677,22 +680,24 @@ pub fn project_chats(
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
   if tag_changes.length() == 0 && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
-  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(paging, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
+  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(open_reader, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
-        list.open_take(paging)
+        list.open_take(open_reader)
+        emit_personal_loose(out_personal_loose, list.personal_loose)
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
         if gen >= 0L && list.window.is_some() { list.window_gen = gen }
         list.clear_told()
-        list.open_take(paging)
+        list.open_take(open_reader)
+        emit_personal_loose(out_personal_loose, list.personal_loose)
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (_, Some(_)) if outbox_empty => match list.body_again(db, station_addrs, marks, row_openers, prepare_body, out_unknown_runtimes) {
-        Some(body) => { if changed_keys.is_none() { list.group_window = previous }; list.open_take(paging); return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length())) }
+        Some(body) => { if changed_keys.is_none() { list.group_window = previous }; list.open_take(open_reader); emit_personal_loose(out_personal_loose, list.personal_loose); return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length())) }
         None => ()
       }
       _ => ()
@@ -809,7 +814,8 @@ pub fn project_chats(
   if !outbox_empty || pending_shown > 0 || changing_by_station.length() > 0 { list.refill = None }
   let totals : Map[String, GroupCounts] = Map::new()
   // Without station buckets the group read can also supply the list count.
-  let groups_first = filter.group_by_project && !db.verified_tables.contains("chat_counts")
+  let need_totals = filter.group_by_project || personal_collapsed
+  let groups_first = need_totals && !db.verified_tables.contains("chat_counts")
   if groups_first {
     match list.group_totals(db, wq, store_filter, 0, totals) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -820,12 +826,13 @@ pub fn project_chats(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
-  if filter.group_by_project && !groups_first {
+  if need_totals && !groups_first {
     match list.group_totals(db, wq, store_filter, total, totals) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
   }
+  let loose_sum = if personal_collapsed { Some(personal_loose_from_totals(totals)) } else { None }
   // (opening a group costs the groups after it none of the window: its share is added, and said for `sync` to keep)
   let first = match paging {
     Some(pg) => {
@@ -862,18 +869,23 @@ pub fn project_chats(
         }
       }
     }
-    None => match list.window_rows(db, wq, store_filter, total,
-      if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => {
-        for i in 0..<rs.length() {
-          cands.push((rs[i], false))
+    None => if personal_collapsed {
+      list.window = Some([])
+      if gen >= 0L { list.window_gen = gen }
+    } else {
+      match list.window_rows(db, wq, store_filter, total,
+        if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => {
+          for i in 0..<rs.length() {
+            cands.push((rs[i], false))
+          }
         }
       }
     }
   }
   // (the chat open, kept alive in its group: read apart from the window, `ListReads::open_cand`)
-  match paging { Some(pg) => match list.open_cand(db, wq, store_filter, pg, station_addrs, cands) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => list.open_extra = false }
+  match open_reader { Some(pg) => match list.open_cand(db, wq, store_filter, pg, station_addrs, cands) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => list.open_extra = false }
   match store::query_chat_overlaid_with(arc_prefetched, db, store::ChatWindowQuery::{
     stations: station_addrs,
     mine: mine_only,
@@ -1020,6 +1032,7 @@ pub fn project_chats(
   }
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
+  let apart_group_rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)] = []
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
   for item in selected {
     let (wr, apart, idx_fp) = item
@@ -1156,9 +1169,8 @@ pub fn project_chats(
       if apart {
         if arc_extra_in(arc_threads, arc_sessions, wr.station, wr.id, entry.thread) { extra_shown += 1 }
         total += 1
-        if filter.group_by_project {
-          let (asks, toned) = chat_asks(db, wr)
-          group_totals_add_row(totals, entry.row, entry.last_active, Some(asks), toned=Some(toned))
+        if filter.group_by_project || personal_collapsed {
+          apart_group_rows.push((wr, entry.row, entry.last_active))
         }
       }
       projected.push(ProjectedItem::{
@@ -1171,6 +1183,15 @@ pub fn project_chats(
         place: station_place(stations, wr.station),
         ord: wr.ord,
       })
+    }
+  }
+  if apart_group_rows.length() > 0 {
+    let flags = if apart_group_rows.length() == 1 { [chat_asks(db, apart_group_rows[0].0)] } else { batch_chat_asks(db, apart_group_rows) }
+    for i in 0..<apart_group_rows.length() {
+      let (wr, row, last_active) = apart_group_rows[i]
+      let (asks, toned) = flags[i]
+      if filter.group_by_project { group_totals_add_row(totals, row, last_active, Some(asks), toned=Some(toned)) }
+      if loose_sum is Some(s) { s.extra.set(wr.station + "/" + wr.id, (Some(asks), Some(toned))) }
     }
   }
   memo.whole = whole_sig
@@ -1232,9 +1253,8 @@ pub fn project_chats(
       )
       if !eff_arch && chat_row_matches(row_json, filter) {
         total += 1
-        if filter.group_by_project {
-          group_totals_add_row(totals, row_json, eff_last, Some(false))
-        }
+        if filter.group_by_project { group_totals_add_row(totals, row_json, eff_last, Some(false)) }
+        if loose_sum is Some(s) { s.extra.set(st_brief.address + "/" + rid, (Some(false), None)) }
         projected.push(ProjectedItem::{
           station: st_brief.address,
           id: rid,
@@ -1285,9 +1305,8 @@ pub fn project_chats(
         continue
       }
       total += 1
-      if filter.group_by_project {
-        group_totals_add_row(totals, row, p_at, Some(false))
-      }
+      if filter.group_by_project { group_totals_add_row(totals, row, p_at, Some(false)) }
+      if loose_sum is Some(s) { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
       projected.push(ProjectedItem::{
         station: st_brief.address,
         id: row_id,
@@ -1305,7 +1324,7 @@ pub fn project_chats(
 
   sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
-  if paging.is_none() && window_limit >= 0 && projected.length() > window_limit + extra_shown {
+  if paging.is_none() && !personal_collapsed && window_limit >= 0 && projected.length() > window_limit + extra_shown {
     let kept : Array[ProjectedItem] = []
     for i in 0..<(window_limit + extra_shown) {
       kept.push(projected[i])
@@ -1451,6 +1470,10 @@ pub fn project_chats(
   } else { None }
   list.moves = moves
   list.group_by_project = filter.group_by_project
+  list.personal_collapsed = personal_collapsed
+  if personal_collapsed { list.open_take(open_reader) }
+  list.personal_loose = loose_sum
+  emit_personal_loose(out_personal_loose, loose_sum)
   // (a row answered here is shown over its record as an unsent message is: made again each read till its record says so)
   list.had_outbox = !outbox_empty || answered_rows > 0
   list.asking = asking

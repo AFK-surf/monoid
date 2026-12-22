@@ -38975,6 +38975,810 @@
           "schedulerPlugin": "example.sched_model_router"
         }
       }
+    },
+    {
+      "name": "speed-before-health",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "plain",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "full",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "health": {
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 1
+              }
+            },
+            {
+              "id": "open",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "health": {
+                "circuit": "open"
+              }
+            },
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "quick"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "lacks": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "lacks": "CIRCUIT_OPEN"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "quick",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "plain",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "plain does not support ultrafast for m"
+            },
+            {
+              "targetId": "*",
+              "accountId": "full",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "full does not support ultrafast for m"
+            },
+            {
+              "targetId": "*",
+              "accountId": "open",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "open does not support ultrafast for m"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-wrong-model",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "plain",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "missing"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "quick",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "quick does not support ultrafast for missing"
+            },
+            {
+              "targetId": "*",
+              "accountId": "plain",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "plain does not support ultrafast for missing"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "any",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-default-model",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "empty",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": []
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "quick"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "quick",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "empty",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "empty does not support ultrafast"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-fast-runtimes",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "sub",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "other",
+              "runtime": "claude",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "unsupported",
+              "runtime": "agy",
+              "hostStationId": "node-a"
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "fast",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        },
+        {
+          "path": "decision.candidates.*.accountId",
+          "has": "sub"
+        },
+        {
+          "path": "decision.candidates.*.accountId",
+          "has": "other"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "other",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "other",
+              "tier": "any",
+              "score": 235
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "sub",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "unsupported",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "unsupported (agy) does not support speed fast"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "other",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "sub",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-unknown",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "turbo",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "quick",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "quick does not support speed turbo"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "any",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-rule",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "priority",
+              "match": {
+                "speed": [
+                  "ultrafast"
+                ]
+              },
+              "tiers": [
+                {
+                  "name": "priority",
+                  "pool": "dedicated"
+                }
+              ]
+            },
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ],
+          "pools": [
+            {
+              "name": "dedicated",
+              "members": [
+                "node-b"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            },
+            {
+              "id": "node-b",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "dedicated",
+              "runtime": "codex",
+              "hostStationId": "node-b",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "dedicated"
+        },
+        {
+          "path": "decision.selected.targetId",
+          "eq": "node-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-b",
+            "accountId": "dedicated",
+            "tier": "priority",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-b",
+              "accountId": "dedicated",
+              "tier": "priority",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "priority",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "priority",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-b",
+              "accountId": "dedicated",
+              "tier": "priority",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
     }
   ]
 }

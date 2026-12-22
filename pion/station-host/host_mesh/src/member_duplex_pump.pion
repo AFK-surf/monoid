@@ -111,6 +111,7 @@ pub fn ReverseBiOpener::open(
               reverse_reqs: None,
               media:None,
               media_token:0L,
+              asked_at: clock_monotonic_us(),
             })
           }
           Ok(Some(Err(e))) => return Err(e)
@@ -172,6 +173,7 @@ pub fn ReverseBiOpener::open(
           reverse_reqs: None,
           media:None,
           media_token:0L,
+          asked_at: clock_monotonic_us(),
         })
       }
       Ok(Some(Err(e))) => return Err(e)
@@ -201,6 +203,9 @@ pub struct MemberDuplexOpen {
   reverse_reqs : Option[Channel[ReverseBiReq]]
   media : Option[Channel[Bool]]
   media_token : Int64
+  // When it was asked (the monotonic clock): what its client waits for its answer is counted from here, whatever is
+  // waited for before it is served.
+  pub asked_at : Int64
 }
 
 pub fn MemberDuplexOpen::reverse_opener(self : MemberDuplexOpen) -> ReverseBiOpener {
@@ -445,6 +450,7 @@ pub fn open_member_duplex_channel(
     reverse_reqs: None,
     media:None,
     media_token:0L,
+    asked_at: clock_monotonic_us(),
   }
   Ok((open, in_box, plane_done, inbox))
 }

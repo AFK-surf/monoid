@@ -691,7 +691,11 @@ fn SparkShow::update(self : SparkShow, e : Map[String, threep::Uniform], cam : t
     }
   }
   let mm = f.pos
-  let s = if p { 1.0 } else { kk(1.15, 1.81, d) * (1.0 - kk(-0.29, 0.05, d - oe_)) }
+  let s = if p {
+    1.0
+  } else {
+    (if f.entry is Some(_) { 1.0 } else { kk(1.15, 1.81, d) }) * (1.0 - kk(-0.29, 0.05, d - oe_))
+  }
   a(mm.x, mm.y, mm.z - 0.617, f.size * 3.23, xn_, s * 0.71, -1.0)
   if !p && b >= 0.0 {
     fireworks(a, b, pa_, g, h)

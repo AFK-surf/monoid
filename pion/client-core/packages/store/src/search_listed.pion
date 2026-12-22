@@ -9,10 +9,14 @@ fn search_chat_excluded(alias : String, exclude : String) -> String {
   " AND NOT EXISTS (SELECT 1 FROM json_each(" + alias + ".json, '$.agents') AS a WHERE a.type = 'object' AND json_extract(a.value, '$.key') = " + exclude + ")))"
 }
 
-pub fn sql_search_listed_chats() -> String {
+fn sql_search_listed_chats_with(extra : String) -> String {
   "SELECT station, archived, id, thread, last_active, json FROM chat AS c " +
   "WHERE c.station = ?1 AND c.archived = 0 AND c.id > ?2 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " +
-  search_chat_excluded("c", "?3") + " ORDER BY c.id LIMIT ?4"
+  search_chat_excluded("c", "?3") + extra + " ORDER BY c.id LIMIT ?4"
+}
+
+pub fn sql_search_listed_chats() -> String {
+  sql_search_listed_chats_with("")
 }
 
 /// The latest `?3` unarchived chats of stations `?1` that `where` takes, read in `chat_recent`'s order: the unpinned and
@@ -60,8 +64,13 @@ pub fn sql_search_chat_target() -> String {
   "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
 }
 
-pub fn search_chat_target(db : sql::Sql, station : String, id : String) -> Option[SearchChatHit] {
-  search_chat_first(db, sql_search_chat_target(), [sql::SqlParam::Text(station), sql::SqlParam::Text(id)])
+pub fn search_chat_target(db : sql::Sql, station : String, id : String, mine_only~ : Bool = false) -> Option[SearchChatHit] {
+  let stmt = if mine_only {
+    sql_search_chat_target() + " AND mine = 1"
+  } else {
+    sql_search_chat_target()
+  }
+  search_chat_first(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(id)])
 }
 
 pub fn sql_search_chat_pk() -> String {
@@ -146,6 +155,59 @@ pub fn search_thread_projects(db : sql::Sql, keys : Array[(String, Int)]) -> Map
   }
 }
 
+/// Resolve `mine` for `(station, thread)` hits in one bounded read. Missing rows stay absent (fail closed).
+pub fn search_threads_mine(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, Bool] {
+  let out : Map[Int, Bool] = Map::new()
+  if keys.length() == 0 { return out }
+  let params = [search_thread_keys(keys)]
+  let read = fn(index : String) {
+    let stmt = "SELECT k.key, (SELECT c.mine FROM chat AS c " + index +
+    "WHERE c.station = k.value ->> 0 AND c.thread = k.value ->> 1 " +
+    "ORDER BY c.archived, c.ord, c.id LIMIT 1) FROM json_each(?1) AS k"
+    db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_int64(1) {
+        Some(mine) => out.set(r.col_int(0), mine == 1L)
+        None => ()
+      }
+      true
+    })
+  }
+  match read("INDEXED BY chat_thread ") {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => {
+      out.clear()
+      match read("") {
+        sql::SqlResult::Ok(_) => out
+        sql::SqlResult::Err(_) => Map::new()
+      }
+    }
+  }
+}
+
+/// Resolve `mine` for `(station, chat_id)` hits via primary-key seeks. Missing rows stay absent (fail closed).
+pub fn search_chat_ids_mine(db : sql::Sql, keys : Array[(String, String)]) -> Map[Int, Bool] {
+  let out : Map[Int, Bool] = Map::new()
+  if keys.length() == 0 { return out }
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_str(k.1)]))
+  }
+  let stmt = "SELECT k.key, coalesce(" +
+  "(SELECT c.mine FROM chat AS c WHERE c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1), " +
+  "(SELECT c.mine FROM chat AS c WHERE c.station = k.value ->> 0 AND c.archived = 1 AND c.id = k.value ->> 1)) " +
+  "FROM json_each(?1) AS k"
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks)))], fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_int64(1) {
+      Some(mine) => out.set(r.col_int(0), mine == 1L)
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => Map::new()
+  }
+}
+
 pub fn sql_search_chat_threads_last_active() -> String {
   "SELECT k.key, " + search_thread_first("last_active") + " FROM json_each(?1) AS k"
 }
@@ -182,27 +244,47 @@ fn search_words_json(words : Array[String]) -> sql::SqlParam {
 }
 
 pub fn search_listed_chat_page(
-  db : sql::Sql, station : String, after : String, exclude : String, limit : Int,
+  db : sql::Sql, station : String, after : String, exclude : String, limit : Int, mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[SearchChatHit]] {
-  rows_typed(db, sql_search_listed_chats(), [
+  let stmt = sql_search_listed_chats_with(if mine_only { " AND c.mine = 1" } else { "" })
+  rows_typed(db, stmt, [
     sql::SqlParam::Text(station), sql::SqlParam::Text(after), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit),
   ], search_chat_hit_of)
 }
 
-pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int, project : Option[String] = None) -> sql::SqlResult[Array[SearchChatHit]] {
+pub fn search_listed_recent(
+  db : sql::Sql, stations : Array[String], exclude : String, limit : Int,
+  project : Option[String] = None, mine_only~ : Bool = false,
+) -> sql::SqlResult[Array[SearchChatHit]] {
+  let mine_sql = if mine_only { "c.mine = 1 AND " } else { "" }
   match project {
-    Some(name) => return rows_typed(db, sql_search_recent_with("coalesce(c.project, '') = ?4 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2")), [
+    Some(name) => return rows_typed(db, sql_search_recent_with(mine_sql + "coalesce(c.project, '') = ?4 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2")), [
       search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit), sql::SqlParam::Text(name),
     ], search_chat_hit_of)
     None => ()
   }
-  rows_typed(db, sql_search_listed_recent(), [
+  let stmt = if mine_only {
+    sql_search_recent_with("c.mine = 1 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2"))
+  } else {
+    sql_search_listed_recent()
+  }
+  rows_typed(db, stmt, [
     search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit),
   ], search_chat_hit_of)
 }
 
-pub fn search_picker_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
-  rows_typed(db, sql_search_picker_recent(), [
+pub fn search_picker_recent(
+  db : sql::Sql, stations : Array[String], exclude : String, limit : Int, mine_only~ : Bool = false,
+) -> sql::SqlResult[Array[SearchChatHit]] {
+  let stmt = if mine_only {
+    sql_search_recent_with(
+      "c.mine = 1 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
+      " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1",
+    )
+  } else {
+    sql_search_picker_recent()
+  }
+  rows_typed(db, stmt, [
     search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit),
   ], search_chat_hit_of)
 }

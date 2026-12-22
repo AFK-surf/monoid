@@ -20,7 +20,7 @@ let SCHED_PLACE_BODY_MOST : Int = 65536
 
 // What of a member's request pion/sched takes: what names the chat to place, never what would loosen the policy
 // for it (tolerations, a station or account named or left out) nor who asked (the viewer, `requester`).
-let SCHED_PLACE_FIELDS : ImmArray[String] = ["key","source","connectId","presetId","project","channel","runtime","model"]
+let SCHED_PLACE_FIELDS : ImmArray[String] = ["key","source","connectId","presetId","project","channel","runtime","model","speed"]
 
 // Whether workspace `ws` keeps a scheduling policy in force (members' overviews say it: `schedulingEnforced`, so a
 // new chat by automatic assignment is asked of a station though none took itself on the allowlist). One that cannot be
@@ -51,7 +51,15 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
   }
   let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("event",base_codec::json_str("place")),("requester",base_codec::json_str(v.email))]
   for f in SCHED_PLACE_FIELDS {
-    match prop(asked,f) { Str(s) if s != "" => out.push((f,base_codec::json_str(s))); _ => () }
+    match prop(asked,f) {
+      Str(s) => {
+        let value = if f == "speed" { s.trim() } else { s }
+        if value == "" { continue }
+        if f == "speed" && !["standard","fast","ultrafast"].contains(value) { return Err("speed must be standard, fast or ultrafast") }
+        out.push((f,base_codec::json_str(value)))
+      }
+      _ => ()
+    }
   }
   match prop(asked,"stickyStation") {
     Str(s) if s != "" => out.push(("prefer",base_codec::json_obj([("stickyStation",base_codec::json_str(s))])))

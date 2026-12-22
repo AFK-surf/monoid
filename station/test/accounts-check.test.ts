@@ -24,6 +24,7 @@ test("google-vertex checkProfile refuses non-service-account JSON and accepts va
   const asked = t.mock.method(globalThis, "fetch", () => Promise.reject(new Error("asked")));
   const badJson = await checkProfile({ ...base, runtime: "agy", kind: "api-provider", key: "not-json", via: { provider: "google-vertex" } });
   assert.equal(badJson.state, "failed");
+  assert.equal(badJson.reason, "auth");
   assert.match(badJson.detail, /服务账号 JSON/);
   const wrongType = await checkProfile({
     ...base,
@@ -497,3 +498,24 @@ test("small models that do not think come first", () => {
 });
 
 void temp;
+
+test("profile failures distinguish configuration, rejected credentials and transient HTTP errors", async () => {
+  const missing = await checkProfile({ ...base, kind: "api-provider", via: { provider: "missing" } });
+  assert.equal(missing.reason, "config");
+  let status = 401;
+  const p = await provider(() => ({ status, body: {} }));
+  try {
+    const via = { provider: "kimi-code" };
+    for (status of [401, 403, 408, 429, 503]) {
+      const rejected = status === 401 || status === 403;
+      const result = await checkProfile({ ...base, kind: "anthropic-api", urls: { ...URLS, anthropic: p.base } });
+      assert.equal(result.state, "failed");
+      assert.equal(result.reason, rejected ? "auth" : "transient");
+      const oauth = await checkProfile({ ...base, kind: "api-provider", via, login: true, urls: { ...URLS, kimiApi: p.base } });
+      assert.equal(oauth.state, rejected ? "login" : "unknown");
+      assert.ok(!("reason" in oauth));
+    }
+  } finally {
+    await p.close();
+  }
+});

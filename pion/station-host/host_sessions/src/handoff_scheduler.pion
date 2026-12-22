@@ -22,7 +22,7 @@ fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
   HandoffLocal::{ input:base_codec::json_stringify(input), account:text_column(row,"profile") }
 }
 
-fn handoff_request(key : String, here : String, reason : String, runtime : String, model : String, account : String, connect : String, surface : String, channel : String, ts : String) -> base_codec::Json {
+fn handoff_request(key : String, here : String, reason : String, runtime : String, model : String, account : String, connect : String, surface : String, channel : String, ts : String, speed~ : String = "") -> base_codec::Json {
   let session = base_codec::json_obj([
     ("key",base_codec::json_str(key)),("surface",base_codec::json_str(surface)),
     ("connect",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),("threadTs",base_codec::json_str(ts)),
@@ -34,6 +34,9 @@ fn handoff_request(key : String, here : String, reason : String, runtime : Strin
     ("connectId",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),
     ("runtime",base_codec::json_str(runtime)),("model",base_codec::json_str(model)),("session",session),
   ]
+  let sp = speed.trim()
+  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  if route_speed != "" { fields.push(("speed",base_codec::json_str(route_speed))) }
   if account != "" { fields.push(("currentAccountId",base_codec::json_str(account))) }
   base_codec::json_obj(fields)
 }

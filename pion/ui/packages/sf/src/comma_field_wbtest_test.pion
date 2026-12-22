@@ -61,9 +61,9 @@ test "solid input and textarea keep the skin's border, ring and placeholder in b
           t.run_for(ui::move_most_ms)
           if t.focused() is None || !editor.focus_shown() { panic("keyboard focus") }
         }
-        check("focus", if comma { (2.0, c.border_brand) } else { hot }, if comma { (comma_ui::focus_ring_width(), 0.0, comma_ui::focus_ink_brand()) } else { none })
+        check("focus", if comma { (1.0, c.border_brand) } else { hot }, none)
         bad.set(true)
-        check("invalid focus", if comma { (2.0, c.border_error_solid) } else { hot }, if comma { (comma_ui::focus_ring_width(), 0.0, comma_ui::focus_ink_error()) } else { none })
+        check("invalid focus", if comma { (1.0, c.border_error_solid) } else { hot }, none)
         t.move_to(590.0, 350.0)
         bad.set(false)
         off.set(true)
@@ -92,6 +92,77 @@ test "solid input and textarea keep the skin's border, ring and placeholder in b
         }
         t.dispose()
       }
+    }
+  }
+  set_dark(Option::None)
+  set_comma_look(false)
+}
+
+///|
+test "field_box_decorate draws resting border, full-frame IBeam cursor, click focus ring, and disabled guard" {
+  for comma in [false, true] {
+    for dark in [false, true] {
+      let off = signals::signal(false)
+      let f = ui::Field::new()
+      let typed : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = primitive_scene(comma, Look::Wide, fn(root) {
+        set_dark(Some(dark))
+        root.box(fn(box) {
+          box
+          .row(.Is(true), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .width(.Is(Some(240.0)), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .height(.Is(Some(32.0)), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .padding(.Is((12.0, 0.0, 4.0, 0.0)), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          |> ignore
+          let live = fn() { !off.get() }
+          let has_editor = signals::signal(false)
+          let writing = fn() { has_editor.get() && live() && collections::opt_unwrap(typed.v).focused() }
+          field_box_decorate(box, f, writing, disabled=fn() { off.get() }, solid=false, radius=fn() { if comma { comma_control_corner } else { 8.0 } })
+          let ed = ui::field(box, f, placeholder="Code", font_size=13.0, line=20.0, max_lines=1, enter_sends=true)
+          .grow(.Is(1.0), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .basis(.Is(Some(0.0)), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/comma_field_wbtest_test.pion@ui")
+          .presses(.By(live))
+          .focusable(.By(live), keys=0)
+          .cursor(.By(fn() { Some(if off.get() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+          typed.v = Some(ed)
+          has_editor.set(true)
+        }, loc="src/controls/comma_field_wbtest_test.pion@ui")
+        |> ignore
+      })
+      let c = comma_ui::colors()
+      let check_frame = fn(state : String, edge : (Double, Int64), ring : (Double, Double, Int64)) {
+        t.run_for(ui::move_most_ms)
+        let frames = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w > 200.0 && d.h >= 30.0 && d.h <= 34.0 && d.edge.0 > 0.0 })
+        if frames.length() != 1 { panic("field_box_decorate missing frame \{state} comma=\{comma} dark=\{dark}: got \{frames.length()}") }
+        let d = frames[0]
+        if d.edge != edge || d.ring != ring { panic("field_box_decorate \{state} comma=\{comma} dark=\{dark}: " + edges_said(t)) }
+      }
+      let none = (0.0, 0.0, 0L)
+      let rest = if comma { (1.0, c.border_primary) } else { field_edge(hot=false, solid=false) }
+      let hot = field_edge(hot=true, solid=false)
+      check_frame("rest", rest, none)
+      let rects = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w > 200.0 && d.h >= 30.0 && d.h <= 34.0 && d.edge.0 > 0.0 })
+      let rect = rects[0]
+      let pad_x = rect.x + 4.0
+      let pad_y = rect.y + 4.0
+      t.move_to(pad_x, pad_y)
+      t.run_for(ui::move_most_ms)
+      if t.cursor() != view::Cursor::IBeam { panic("field_box_decorate padding cursor comma=\{comma} dark=\{dark}: got \{t.cursor().to_string()}") }
+      check_frame("hover", hot, none)
+      t.tap(pad_x, pad_y)
+      let editor = collections::opt_unwrap(typed.v)
+      if !editor.focused() { panic("field_box_decorate padding click did not focus comma=\{comma} dark=\{dark}") }
+      check_frame("click focus", if comma { (1.0, c.border_brand) } else { hot }, none)
+      editor.tree.focus_to(None) |> ignore
+      off.set(true)
+      t.move_to(pad_x, pad_y)
+      t.run_for(ui::move_most_ms)
+      if t.cursor() != view::Cursor::NotAllowed { panic("field_box_decorate disabled cursor comma=\{comma} dark=\{dark}: got \{t.cursor().to_string()}") }
+      t.tap(pad_x, pad_y)
+      if editor.focused() { panic("field_box_decorate disabled click focused comma=\{comma} dark=\{dark}") }
+      t.dispose()
     }
   }
   set_dark(Option::None)

@@ -248,9 +248,10 @@ fn ServeRunner::read_path(
     Ok(None) => ()
     Err(e) => return Err(e)
   }
+  let slim = header_ci(req_headers, "stillfail-shared-slim") == Some("1")
   let routed = match posted {
-    Some((body, runtimes)) => changed_read(route, pairs, who.viewer, lang, body, runtimes)
-    None => route_read(route, pairs, who.viewer, lang)
+    Some((body, runtimes)) => changed_read(route, pairs, who.viewer, lang, body, runtimes, slim~)
+    None => route_read(route, pairs, who.viewer, lang, slim~)
   }
   let (op, args_raw) = match routed {
     Route::Read(op, args) => (op, args)
@@ -321,7 +322,7 @@ fn ServeRunner::read_path(
         }
         if param_is(pairs, "shared", "1") {
           let rt_csv = readops_core::sorted_runtimes_csv(runtimes)
-          let tag = readops_core::s1a_etag("shared", who.viewer, lang + "\u{0}" + rt_csv, text)
+          let tag = readops_core::s1a_etag("shared", who.viewer, readops_core::shared_scope(lang, rt_csv, slim), text)
           if readops_core::if_none_match_hit(inm, tag) {
             return Ok(Done::Tagged(304, tag, ""))
           }

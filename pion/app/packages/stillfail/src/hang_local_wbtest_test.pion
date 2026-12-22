@@ -299,6 +299,30 @@ test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s 
 }
 
 ///|
+test "severe hang reports mark hidden stalls and have no peak limit" {
+  for counted in [true, false] {
+    for ms in [1999.0, 2000.0, 34009.0, 60000.0, 60001.0] {
+      let h = local_hang(.Stall, ms, ms)
+      for allowed in [true, false] {
+        let context = "counted=\{counted} stall_ms=\{ms} allowed=\{allowed}"
+        if raises_hang_peak(ms, counted, 0.0) != (counted && ms <= 60000.0) {
+          panic("wrong peak decision: " + context)
+        }
+        let report = hang_error_message(h, counted, fn() { allowed })
+        if allowed && ms >= 2000.0 {
+          guard report is Some(message) else { panic("missing report: " + context) }
+          let base = "page=Chat stall_ms=\{ms.to_int()} passes=0 cause=stall"
+          let expected = if counted { base } else { base + " hidden=1" }
+          if message != expected { panic("wrong report: " + context + " got " + message) }
+        } else if report is Some(_) {
+          panic("unexpected report: " + context)
+        }
+      }
+    }
+  }
+}
+
+///|
 test "only hangs counted in the foreground summary set its peak" {
   let previous = max_hang_ms.v
   max_hang_ms.v = 0.0
@@ -1556,4 +1580,64 @@ test "a summary's window says what the bus's reads grew by in it, never the runn
   // (the bus's reads of a window read by the summary as core::bus_decode_fg_ms_total grows)
   let bus_start = signals::ref_new(core::bus_decode_fg_ms_total())
   if hang_window_ms(core::bus_decode_fg_ms_total(), bus_start) != 0.0 { panic("bus window with no read") }
+}
+
+///|
+test "hang summary keeps the slow drag effects together and omits missing counters and outliers" {
+  let s = sealed_summary(0, 0.0, [])
+  let w = core::DragFxWorst::{
+    wall_ms: 8.256, cpu_ms: 4.124, vcsw: 0, icsw: 2, majf: 3, kind: "cap", subs: 4, items: 5, topic: "chats",
+  }
+  let attrs = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(w)))
+  attr_is(attrs, "drag_fx_ms", 8.26)
+  attr_is(attrs, "drag_fx_cpu_ms", 4.12)
+  attr_is(attrs, "drag_fx_vcsw", 0.0)
+  attr_is(attrs, "drag_fx_icsw", 2.0)
+  attr_is(attrs, "drag_fx_majf", 3.0)
+  attr_is(attrs, "drag_fx_subs", 4.0)
+  attr_is(attrs, "drag_fx_items", 5.0)
+  guard collections::ordered_map_get_mapkey(attrs, "drag_fx_kind") is Some(codec::Json::String("cap")) else { panic("missing kind") }
+  guard collections::ordered_map_get_mapkey(attrs, "drag_fx_topic") is Some(codec::Json::String("chats")) else { panic("missing topic") }
+  let missing = core::DragFxWorst::{ ..w, wall_ms: 4.0, cpu_ms: -1.0, vcsw: -1, icsw: -1, majf: -1 }
+  let partial = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(missing)))
+  attr_is(partial, "drag_fx_ms", 4.0)
+  for k in ["drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf"] {
+    if collections::ordered_map_contains_mapkey(partial, k) { panic(k) }
+  }
+  for ms in [3.99, hang_outlier_ms + 1.0] {
+    let skipped = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..w, wall_ms: ms })))
+    for k in ["drag_fx_ms", "drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_kind", "drag_fx_subs", "drag_fx_items", "drag_fx_topic"] {
+      if collections::ordered_map_contains_mapkey(skipped, k) { panic(k) }
+    }
+  }
+}
+
+///|
+test "an unsent hang summary drains the slow drag effects too" {
+  let quiet = sealed_summary(0, 0.0, [])
+  if hang_summary_should_send(quiet) { panic("expected quiet window") }
+  core::serve(fn(_) { }) |> ignore
+  core::set_drag_flush_scheduler(Some(fn(_, _) { }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+  let sub = core::subscribe("chats")
+  let update = "{\"id\":\{sub.id},\"value\":{},\"conn\":7,\"authGen\":2}"
+  core::receive(update, Option::None)
+  let clock = signals::ref_new(0.0)
+  for sent in [true, false] {
+    core::set_wire_moving()
+    core::receive(update, Option::None)
+    if !core::has_drag_deferred() { panic("nothing deferred") }
+    hostapi::work_noted_by(Some((fn() { clock.v = clock.v + 5.0; clock.v }, fn(_, _) { })))
+    core::flush_drag_deferred()
+    hostapi::work_noted_by(Option::None)
+    if sent {
+      guard core::take_drag_fx_worst() is Some(_) else { panic("no baseline effects") }
+    } else {
+      report_hang_summary(quiet)
+      if core::take_drag_fx_worst() is Some(_) { panic("effects crossed windows") }
+    }
+  }
+  core::clear_wire_moving()
+  core::set_drag_flush_scheduler(Option::None)
+  core::serve_end()
 }

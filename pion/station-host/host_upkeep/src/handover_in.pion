@@ -429,7 +429,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(git_available(w, self.stop))),("usage",base_codec::json_bool(true)),
     ("rows",base_codec::json_str("batched")),("rowsBody",base_codec::json_bool(true)),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
-    ("shownChats",base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("cutOffLetBe",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
+    ("shownChats",base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("cutOffLetBe",base_codec::json_bool(true)),("localGits",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
   ]))
 }
 

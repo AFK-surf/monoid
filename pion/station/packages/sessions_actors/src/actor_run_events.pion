@@ -340,7 +340,11 @@ pub fn ActorsGen::hear_words(self : ActorsGen, a : Actor, event : base_codec::Js
           a.saying = Some((id, next))
           let trimmed = next.trim()
           if trimmed != "" {
+            let had = a.last_said != ""
             a.last_said = trimmed
+            if !had && !a.posted {
+              self.mirror(a)
+            }
           }
         }
       }

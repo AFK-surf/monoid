@@ -388,12 +388,9 @@ fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_co
     Ok(slot) => slot.db
     Err(e) => return Err(e)
   }
-  match store::get_account_doc(db, "me") {
-    sql::SqlResult::Ok(Some(t)) =>
-    match base_codec::json_parse(t) {
-      base_codec::JsonParseResult::Ok(v) => Ok(Some(v))
-      base_codec::JsonParseResult::Err(_) => Err("/v1/me kept does not read")
-    }
+  match store::get_account_doc_json(db, "me") {
+    sql::SqlResult::Ok(Some(Ok(v))) => Ok(Some(v))
+    sql::SqlResult::Ok(Some(Err(_))) => Err("/v1/me kept does not read")
     sql::SqlResult::Ok(None) if db.temporary => Err("account database unavailable")
     sql::SqlResult::Ok(None) => Ok(None)
     sql::SqlResult::Err(e) => Err(e.to_string())

@@ -908,6 +908,14 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }
     }
     let plan = fn() { settings::text(account(), "planText") }
+    let move_action = col.memo(fn() { sfpages::chat_station_move_of(src, r) })
+    let move_waiting : signals::Signal[Bool] = signals::signal(false)
+    let move_label = fn() {
+      match move_action() {
+        Some(act) => sfpages::chat_station_move_label(act)
+        Option::None => ""
+      }
+    }
     sf::quiet_card_node(col, fn(list) {
       list.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
         guard said is Some((address, name, emoji, icon)) else { return }
@@ -1070,7 +1078,47 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         })
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
-    }, last=fn() { true }, loc="src/sfapp/sheets.pion@stillfail")
+    }, last=fn() { move_action() is Option::None }, loc="src/sfapp/sheets.pion@stillfail")
+    // Chat-level move/handoff action kept outside `label_w` so its full phrase never widens the detail labels above.
+    col.show(fn() { move_action() is Some(_) }, at_once=true, fn(m) {
+      m.padding(.Is((0.0, sf::panel_card_in, 0.0, 0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      sf::quiet_card_node(m, fn(list) {
+        sf::quiet_row_node(list, move_label, look=sf::quiet_row_top, press=fn() {
+          if move_waiting.untracked() {
+            return
+          }
+          guard signals::untracked(move_action) is Some(act) else { return }
+          sfpages::open_chat_station_move(src, r, act, from=sf::at_point(0.0, 0.0), on_wait=fn(w) { move_waiting.set(w) }, before_pick=close)
+        }, fn(row) {
+          row.box(fn(i) {
+            sf::quiet_first_line(i)
+            sf::icon_node(i, "move", info_icon, .By(fn() { sf::theme().p.text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+          }, loc="src/sfapp/sheets.pion@stillfail")
+          |> ignore
+          row.box(fn(w) {
+            w
+            .grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
+            |> ignore
+            sf::words_node(w, move_label, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=true) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+          }, loc="src/sfapp/sheets.pion@stillfail")
+          |> ignore
+          row.box(fn(c) {
+            sf::quiet_first_line(c)
+            c.pick(at_once=true, fn() { move_waiting.get() }, fn(t, busy) {
+              if busy {
+                sf::spinner_node(t, size=info_icon, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+              } else {
+                sf::row_chevron_node(t, loc="src/sfapp/sheets.pion@stillfail")
+              }
+            }, loc="src/sfapp/sheets.pion@stillfail")
+          }, loc="src/sfapp/sheets.pion@stillfail")
+          |> ignore
+        }, loc="src/sfapp/sheets.pion@stillfail")
+        |> ignore
+      }, last=fn() { true }, loc="src/sfapp/sheets.pion@stillfail")
+    }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }

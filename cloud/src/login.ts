@@ -914,12 +914,12 @@ export class LoginLimiter extends DurableObject<Env> {
   }
 }
 
-async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk") {
+async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc") {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
 }
 
-export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<{ ok: boolean; retryAfter: number }> {
+export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<{ ok: boolean; retryAfter: number }> {
   return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
     API_KEY_RATE.windowSec,
     API_KEY_RATE.maxReq,
@@ -928,7 +928,7 @@ export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | 
   );
 }
 
-export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<void> {
+export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<void> {
   await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
 }
 

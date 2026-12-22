@@ -1,0 +1,151 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn ll_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn ll_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ ..host_mesh::local_viewer(), workspace: ws, home }
+}
+
+test "a login is taken up once, where it is signed in, readable and on no profile" {
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true},{\"runtime\":\"codex\",\"loggedIn\":true,\"usable\":false}]") { Arr(xs) => xs; _ => [] }
+  if local_logins_due(ll_json("{}"), logins) != ["claude"] { panic("the readable one alone") }
+  if local_logins_due(ll_json("{\"localLogins\":[\"claude\"]}"), logins).length() != 0 { panic("one its person removed stays removed") }
+  if local_logins_due(ll_json("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true}]}"), logins).length() != 0 { panic("one a profile is on already") }
+}
+
+test "a login taken up for this machine's own chats serves no workspace joined later, till it is given" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-logins-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-claude"] { panic("not taken up") }
+  if take_local_logins(w, dir, logins).length() != 0 { panic("taken up twice") }
+  let one = fn() -> base_codec::Json { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0] }
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let p = one()
+  if !profile_serves_ws(p, Some(host_mesh::LOCAL_WORKSPACE), Some(home)) { panic("not for this machine's own chats") }
+  if profile_serves_ws(p, Some(home), Some(home)) || profile_serves_ws(p, None, Some(home)) { panic("the home workspace runs on it") }
+  if profile_allowed_in_workspace(p, home, home) { panic("told to the home workspace") }
+  if profile_allowed_in_pace(p, ll_viewer(home, true), home) { panic("its pace shown in the home workspace") }
+  if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE).is_some() { panic("given by its own space") }
+  if give_local_login(w, dir, "claude", home) != Some("machine-claude") { panic("not given") }
+  if !profile_serves_ws(one(), Some(home), Some(home)) { panic("still kept from it") }
+  aas_rm(dir)
+}
+
+test "one taken off and used again here is this machine's own chats' alone, as before; asked in a workspace it is that one's" (w : World) {
+  let _ = station_sys::set_world(w)
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let list = "[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true}]"
+  for ws in [host_mesh::LOCAL_WORKSPACE, home] {
+    let dir = station_sys::tmpdir() + "/sf-local-again-" + clock_monotonic_us().to_string()
+    let _ = station_sys::mkdir_p(dir)
+    let body = asked_profile_body("{\"runtime\":\"claude\",\"localOnly\":" + (if ws == home { "true" } else { "false" }) + "}", ws)
+    if finish_adopt_machine_profile_id(w, dir, "claude", list, body_raw=body) != Ok("machine-claude") { panic("not used again") }
+    let p = values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0]
+    if profile_serves_ws(p, Some(home), Some(home)) != (ws == home) { panic("whose it is, asked in " + ws) }
+    aas_rm(dir)
+  }
+}
+
+test "this machine's own chats are none of a workspace's, its home one's neither" {
+  let local = base_codec::json_str(host_mesh::LOCAL_WORKSPACE)
+  let home = ll_viewer("01ARZ3NDEKTSV4RRFFQ69G5FAV", true)
+  if sees_ws(home, local) { panic("the home workspace reads them") }
+  if !sees_ws(host_mesh::local_viewer(), local) { panic("their own person does not") }
+  if sees_ws(host_mesh::local_viewer(), base_codec::json_null()) { panic("the home workspace's rows read here") }
+}
+
+test "take_local_logins writes profiles and localLogins in one config update" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-atomic-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  let before = host_upkeep::config_generation()
+  let made = take_local_logins(w, dir, logins)
+  let delta = host_upkeep::config_generation() - before
+  let cfg = base_codec::json_obj(read_config_obj(w, dir))
+  let profiles = values(prop(cfg, "profiles"))
+  let taken = string_items(prop(cfg, "localLogins"))
+  aas_rm(dir)
+  debug_assert(made == ["machine-claude"], "expected machine-claude adopted")
+  debug_assert(delta == 1, "expected exactly 1 config write, got " + delta.to_string())
+  debug_assert(profiles.length() == 1 && field(profiles[0], "id") == "machine-claude" && prop(profiles[0], "localOnly") is Bool(true), "expected localOnly profile")
+  debug_assert(taken == ["claude"], "expected localLogins [claude], got " + base_codec::json_stringify(prop(cfg, "localLogins")))
+}
+
+test "adopt_machine_profile_config records localLogins atomically and only on success when requested" {
+  let run = fn(initial : String, record : Bool, write_ok : Bool) -> (Result[String, (Int, String)], Int, Int, base_codec::Json) {
+    let calls : Array[Int] = [0]
+    let writes : Array[Int] = [0]
+    let saved : Array[base_codec::Json] = [ll_json(initial)]
+    let r = adopt_machine_profile_config(
+      "/unused",
+      "machine-claude",
+      "claude",
+      "Claude Code",
+      ll_json("{\"localOnly\":true}"),
+      "",
+      "already",
+      fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+        calls[0] = calls[0] + 1
+        let fs = match ll_json(initial) { Obj(kvs) => kvs; _ => [] }
+        match change(fs) {
+          Ok(true) => {
+            if !write_ok { return Err("disk full") }
+            writes[0] = writes[0] + 1
+            saved[0] = base_codec::json_obj(fs)
+            Ok(())
+          }
+          Ok(false) => Ok(())
+          Err(e) => Err(e)
+        }
+      },
+      record_local_login=record,
+    )
+    (r, calls[0], writes[0], saved[0])
+  }
+  // record_local_login=true writes profiles and localLogins in a single callback.
+  let (r1, c1, w1, s1) = run("{}", true, true)
+  debug_assert(r1 == Ok("machine-claude") && c1 == 1 && w1 == 1, "expected 1 call and 1 write")
+  debug_assert(values(prop(s1, "profiles")).length() == 1, "expected 1 profile")
+  debug_assert(string_items(prop(s1, "localLogins")) == ["claude"], "expected [claude]")
+  // Existing runtime in localLogins is not duplicated.
+  let (r2, c2, w2, s2) = run("{\"localLogins\":[\"claude\"]}", true, true)
+  debug_assert(r2 == Ok("machine-claude") && c2 == 1 && w2 == 1, "expected 1 call and 1 write for dedup")
+  debug_assert(string_items(prop(s2, "localLogins")) == ["claude"], "expected deduplicated [claude]")
+  // Duplicate profile fails with 409 without writing or modifying localLogins.
+  let (r3, c3, w3, s3) = run("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\"}]}", true, true)
+  debug_assert(r3 == Err((409, "already")) && c3 == 1 && w3 == 0, "expected 409 without write")
+  debug_assert(base_codec::json_get(s3, "localLogins").is_none(), "expected localLogins untouched on 409")
+  // Write failure returns 500 without persisting profiles or localLogins.
+  let (r4, c4, w4, s4) = run("{}", true, false)
+  debug_assert(r4 == Err((500, "disk full")) && c4 == 1 && w4 == 0, "expected 500 without write")
+  debug_assert(values(prop(s4, "profiles")).length() == 0 && base_codec::json_get(s4, "localLogins").is_none(), "expected nothing persisted on write error")
+  // Default record_local_login=false does not touch localLogins.
+  let (r5, c5, w5, s5) = run("{}", false, true)
+  debug_assert(r5 == Ok("machine-claude") && c5 == 1 && w5 == 1, "expected 1 call and 1 write for default")
+  debug_assert(values(prop(s5, "profiles")).length() == 1 && base_codec::json_get(s5, "localLogins").is_none(), "expected localLogins omitted when false")
+  // Explicit default parameter omission matches false.
+  let calls6 : Array[Int] = [0]
+  let saved6 : Array[base_codec::Json] = [ll_json("{}")]
+  let r6 = adopt_machine_profile_config(
+    "/unused",
+    "machine-claude",
+    "claude",
+    "Claude Code",
+    ll_json("{}"),
+    "",
+    "already",
+    fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+      calls6[0] = calls6[0] + 1
+      let fs : Array[(String, base_codec::Json)] = []
+      match change(fs) { Ok(_) => { saved6[0] = base_codec::json_obj(fs); Ok(()) }; Err(e) => Err(e) }
+    },
+  )
+  debug_assert(r6 == Ok("machine-claude") && calls6[0] == 1 && base_codec::json_get(saved6[0], "localLogins").is_none(), "expected omitted default not to write localLogins")
+}

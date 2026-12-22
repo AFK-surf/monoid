@@ -239,7 +239,7 @@ fn create_chat_in_db(
     let (cap,warning) = created_context(args,model,Some(jtext(use_rt)),data~,selected=effective_model)?
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
-    set_created_chat_options(t,key,args,model,cap,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
+    set_created_chat_options(t,key,jtext(use_rt),args,model,cap,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""
@@ -392,8 +392,10 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
       match addressed_thread(db, caller, name, ws_arg)? {
         Some(r) => Some(r)
         None => db.first(
-          // Home wins even without a membership. Skip dangling memberships if there is no home.
-          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.id=COALESCE((SELECT id FROM threads WHERE home=s.key ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=s.key ORDER BY m.thread DESC LIMIT 1)) WHERE c.key=?1",
+          // Native chats prefer their home CHAT thread; platform sessions (Feishu/Slack/etc.)
+          // prefer their primary platform thread so an auxiliary CHAT vault/card thread with
+          // `home = s.key` never shadows the main platform conversation.
+          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.id=CASE WHEN COALESCE(s.connect,'') NOT IN ('','chat','ember','stillfail','channel') AND s.key NOT LIKE 'chat:%' AND s.key NOT LIKE 'ember:%' THEN COALESCE((SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread JOIN sessions s2 ON s2.key=m.session WHERE m.session=?2 AND j.surface NOT IN ('chat','stillfail','ember') AND j.surface NOT LIKE 'chat@%' AND j.surface NOT LIKE 'stillfail@%' AND j.surface NOT LIKE 'ember@%' ORDER BY CASE WHEN s2.key=s2.connect||':'||j.channel||':'||j.thread_ts THEN 0 WHEN s2.key LIKE '%:'||j.channel||':'||j.thread_ts THEN 1 ELSE 2 END, CASE WHEN m.connect=s2.connect THEN 0 ELSE 1 END, CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.thread DESC LIMIT 1),(SELECT id FROM threads WHERE home=?2 ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=?2 ORDER BY m.thread DESC LIMIT 1)) ELSE COALESCE((SELECT id FROM threads WHERE home=?2 ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=?2 ORDER BY m.thread DESC LIMIT 1)) END WHERE c.key=?1",
           [caller, name_arg, ws_arg],
         )?
       }
@@ -807,7 +809,14 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
     let target_key = linked_target.unwrap_or(stripped_target)
     match db.first("SELECT ws FROM sessions WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)",[base_codec::json_str(target_key)])? {
       Some(sr) => {
-        let target_ws = optional(text_column(sr,"ws")).unwrap_or(home_ws)
+        let raw_ws = optional(text_column(sr,"ws"))
+        if sql_db::handed_ws_matches(raw_ws, caller_ws) {
+          return Err(reject(handed_configure_refusal(HandedChatInfo::{ key: target_key, station: "", there: "" }, action="archive")))
+        }
+        if sql_db::coming_ws_matches(raw_ws, caller_ws) {
+          return Err(reject("unknown chat"))
+        }
+        let target_ws = raw_ws.unwrap_or(home_ws)
         if target_ws != caller_ws {
           return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
         }

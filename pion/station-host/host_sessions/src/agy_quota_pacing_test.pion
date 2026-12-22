@@ -144,3 +144,24 @@ test "agy_quota_pacing a changed login settles queued lent health and refuses ma
   debug_assert(!gate.in_flight_quota.contains("a1") && gate.waiters.length() == 0,"no stranded health requests")
   debug_assert(door.tokens.quota_waiters.length() == 0 && door.tokens.agy.active.is_none() && ajq_drain_pool_jobs(pool).length() == 0,"no stale job submitted")
 }
+
+test "agy_quota_pacing a full pool releases queued automatic and manual check tickets" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("agy-full")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ps = pacing_profiles()
+  debug_assert(door.submit_quota("a0", ps[0], None), "occupy lane")
+  let active = ajq_drain_pool_jobs(pool)[0]
+  debug_assert(door.submit_check_any("a1", base_codec::json_stringify(ps[1]), false, "", ""), "queue automatic")
+  let (ticket, _) = door.tokens.begin_check("a2")
+  debug_assert(door.submit(CheckAnyByPerson("a2", base_codec::json_stringify(ps[2]), false, ticket, "", "", false), None), "queue manual")
+  pool.held.store(pool.most)
+  door.release_agy(db, active.ask, 1000L, Some((503, "busy")))
+  debug_assert(door.tokens.checks.is_empty(), "both refused tickets released")
+  debug_assert(door.tokens.check_dispatched_at.is_empty(), "dispatch times released")
+  pool.held.store(0)
+  for id in ["a1", "a2"] { keep_checked_at(db, id, check_result_at(1L, "failed", "outage", None, None), "", false, 1L) }
+  debug_assert(door.retry_due_transient_checks(db, [ps[1], ps[2]], QUOTA_EVERY_MS + 1L, Map::new()) && door.tokens.checks.length() == 2, "both retry")
+  rl_rm_tree(dir)
+}

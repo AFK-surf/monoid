@@ -552,6 +552,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
   ], { doc: "What a station's search finds of its machine (`Overview.search`)." }),
   StationNetwork: struct([
     ["congestion", "String", { doc: "The saved congestion controller: cubic (default) or experimental bbr." }],
+    ["canEdit", opt("bool"), { doc: "The viewer manages the station: may change it (`network.set`)." }],
   ], { doc: "A station's advanced network settings, read when it starts." }),
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],

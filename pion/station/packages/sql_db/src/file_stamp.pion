@@ -167,15 +167,15 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
   if !self.can_check_external_stamp() {
     return None
   }
+  // A rename can leave this handle reading the old file at a path that now names a different database.
+  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
+  let file_key = match self.opened_file_key {
+    Some(k) if file_stamp_key_for_path(self.path) == Some(k) => k
+    _ => return None
+  }
   if !self.raw.autocommit() && self.in_read_snapshot {
     return self.read_snap_ext_token
   }
-  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
-  let file_key = match file_stamp_key_for_path(self.path) {
-    Some(k) => k
-    None => return None
-  }
-  self.file_stamp_key = file_key
   let cur = match file_stamp_read(self.path) {
     Some(s) => s
     None => return None
@@ -275,7 +275,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
 /// `(expected_file_key, expected_ext_gen)` was captured. Re-checks `file_id` (defending
 /// against inode replacement) and compares the live `stq_file_stamp`.
 pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ext_gen : Int) -> Bool {
-  if !self.can_check_external_stamp() {
+  if !self.can_check_external_stamp() || self.opened_file_key != Some(expected_file_key) {
     return false
   }
   for _ in 0..<2 {
@@ -322,51 +322,28 @@ fn stamp_finished(st : FileStampState, cur : Option[FileStamp], keep : Bool) -> 
   }
 }
 
-/// Whether `sql` mentions `TEMP`, `TEMPORARY`, or `ATTACH` outside string literals, indicating
-/// this connection may subsequently write to non-main tables whose `total_changes()` cannot
-/// prove a main-file commit.
+/// Only inspect DDL and batches. In addition to CREATE TEMP, a quoted
+/// schema name before a dot can put an object in temp. Comments, including
+/// quotes and semicolons inside them, are trivia to control_tokens.
 fn sql_creates_temp_or_attach(sql : String) -> Bool {
-  let (w0, p0) = tg_next_word(sql, sql_trivia(sql, 0))
-  if w0 == "attach" {
-    return true
-  }
-  if w0 == "create" {
-    let (w1, _) = tg_next_word(sql, sql_trivia(sql, p0))
-    if w1 == "temp" || w1 == "temporary" {
-      return true
+  if sql_starts(sql, "attach") { return true }
+  if !sql.contains(";") && !sql_starts(sql, "create") { return false }
+  // Avoid tokenizing large batches of main schema definitions.
+  let mut candidate = false
+  for i in 0..<sql.length() {
+    let c = sql.code_unit_at(i) | 32
+    if (c == 116 && (sql_word_at(sql, i, "temp") || sql_word_at(sql, i, "temporary"))) ||
+    (c == 97 && sql_word_at(sql, i, "attach")) {
+      candidate = true
+      break
     }
   }
-  // Multi-statement SQL may contain CREATE TEMP / ATTACH after `;`: scan keywords outside quotes.
-  if sql.contains(";") {
-    let n = sql.length()
-    let mut i = 0
-    while i < n {
-      let u = sql.code_unit_at(i)
-      if u == 39 || u == 34 || u == 96 {
-        i += 1
-        while i < n {
-          if sql.code_unit_at(i) == u {
-            if i + 1 < n && sql.code_unit_at(i + 1) == u {
-              i += 2
-              continue
-            }
-            i += 1
-            break
-          }
-          i += 1
-        }
-        continue
-      }
-      if tg_is_ident(u) {
-        let start = i
-        while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
-        let w = tg_ascii_lower(sql.slice(start, i))
-        if w == "temp" || w == "temporary" || w == "attach" {
-          return true
-        }
-        continue
-      }
-      i += 1
+  if !candidate { return false }
+  for row in control_tokens(sql) {
+    for i in 0..<row.length() {
+      let (word, quoted) = row[i]
+      if !quoted && (word == "attach" || word == "temp" || word == "temporary") { return true }
+      if word == "temp" && i + 1 < row.length() && row[i + 1].0 == "." { return true }
     }
   }
   false
@@ -394,16 +371,7 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
   if self.file_commit_active || FILE_STAMPS_ACTIVE.load() == 0 {
     return
   }
-  if self.file_stamp_key == "" {
-    if !file_stamp_eligible_path(self.path) {
-      return
-    }
-    match file_stamp_key_for_path(self.path) {
-      Some(k) => self.file_stamp_key = k
-      None => return
-    }
-  }
-  let key = self.file_stamp_key
+  let key = match self.opened_file_key { Some(k) => k; None => return }
   let mut hit = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
@@ -430,6 +398,8 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
   }
 }
 
+// Never mix a reserved history snapshot CTAS with main writes in one
+// transaction. The commit counters below describe the whole connection.
 fn Db::end_file_commit(self : Db, succeeded : Bool) -> Unit {
   if !self.file_commit_active { return }
   let key = self.file_commit_key

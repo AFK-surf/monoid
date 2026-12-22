@@ -22,6 +22,15 @@ let r2 : Double = 27.68
 ///| `Yi`: seconds of the blend from the cover's idle pose into the film.
 let yi : Double = 1.36
 
+///| Seconds of the C1 Hermite forward glide from cover idle into the settled film pose at `b2[5]`.
+let cover_entry_span : Double = 4.55
+
+fn hermite(p0 : Double, m0 : Double, p1 : Double, m1 : Double, u : Double) -> Double {
+  let u2 = u * u
+  let u3 = u2 * u
+  (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * m0 + (-2.0 * u3 + 3.0 * u2) * p1 + (u3 - u2) * m1
+}
+
 ///| An `entry`: the cover idle clock at the press and the film time it started.
 struct Entry {
   idle : Double
@@ -213,7 +222,38 @@ fn idle_pose(i : Double, e : Double, t : Double) -> Pose {
 fn rn(i : Double, e : Double, t : Double, n : LightString, s : Option[Entry]) -> Pose {
   match s {
     Some(en) =>
-    if i < en.start + yi {
+    if en.start <= 0.001 {
+      let c = i - en.start
+      if c <= 0.0 {
+        return idle_pose(en.idle + c, e, t)
+      }
+      if c < cover_entry_span {
+        let span = cover_entry_span
+        let u = c / span
+        let eps = 0.002
+        let p0 = idle_pose(en.idle, e, t)
+        let p0_a = idle_pose(en.idle - eps, e, t)
+        let p0_b = idle_pose(en.idle + eps, e, t)
+        let t1 = en.start + span
+        let p1 = rn(t1, e, t, n, None)
+        let p1_a = rn(t1 - eps, e, t, n, None)
+        let p1_b = rn(t1 + eps, e, t, n, None)
+        let k_tan = span / (2.0 * eps)
+        let x = hermite(p0.pos.x, (p0_b.pos.x - p0_a.pos.x) * k_tan, p1.pos.x, (p1_b.pos.x - p1_a.pos.x) * k_tan, u)
+        let mut y = hermite(p0.pos.y, (p0_b.pos.y - p0_a.pos.y) * k_tan, p1.pos.y, (p1_b.pos.y - p1_a.pos.y) * k_tan, u)
+        let z = hermite(p0.pos.z, (p0_b.pos.z - p0_a.pos.z) * k_tan, p1.pos.z, (p1_b.pos.z - p1_a.pos.z) * k_tan, u)
+        let size = hermite(p0.size, (p0_b.size - p0_a.size) * k_tan, p1.size, (p1_b.size - p1_a.size) * k_tan, u)
+        let mut bank = hermite(p0.bank, (p0_b.bank - p0_a.bank) * k_tan, p1.bank, (p1_b.bank - p1_a.bank) * k_tan, u)
+        let mut pitch = hermite(p0.pitch, (p0_b.pitch - p0_a.pitch) * k_tan, p1.pitch, (p1_b.pitch - p1_a.pitch) * k_tan, u)
+        let yaw = hermite(p0.yaw, (p0_b.yaw - p0_a.yaw) * k_tan, p1.yaw, (p1_b.yaw - p1_a.yaw) * k_tan, u)
+        let s_arc = (mt * u).sin()
+        let arc = s_arc * s_arc * t
+        y = y + 0.32 * arc
+        bank = bank - 0.08 * arc
+        pitch = pitch + 0.05 * arc
+        return pose(ge(x, y, z), size, bank, pitch, yaw, 0.0)
+      }
+    } else if i < en.start + yi {
       let c = i - en.start
       let h = idle_pose(en.idle + c, e, t)
       if c <= 0.0 {

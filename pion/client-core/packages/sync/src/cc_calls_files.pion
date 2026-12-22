@@ -10,7 +10,6 @@
 import "base_codec"
 import "protocol"
 import "sql"
-import "store"
 import "views"
 
 /// The active phone offer reads through the same shared station parts as other file consumers.
@@ -301,8 +300,8 @@ fn ClientCore::station_is_accounts(self : ClientCore, st : String) -> Bool {
   if ws.length() == 0 {
     return false
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(_)) => true
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k.text.is_some()
     _ => false
   }
 }

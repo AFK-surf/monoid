@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash, verify } from "node:crypto";
 const { HOME: data, TEST_ORIGIN: origin, STILLFAIL_RELEASE_KEYS: trusted } = process.env;
-const platform = "linux-" + process.arch;
+const platform = (process.platform === "darwin" ? "darwin-" : "linux-") + process.arch;
 const script = data + "/app/bin/install.en.sh";
 assert.deepEqual(process.argv.slice(2), ["station-plan", "--origin", origin, "--platform", platform,
   "--channel", "stable", "--lang", "en", "--current-build", "16818", "--script", script,

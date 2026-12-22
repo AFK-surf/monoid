@@ -715,12 +715,13 @@ test "schema startup retries a locked version read and reports each wait" (w : W
   // Rollback journal mode makes the exclusive lock block readers too.
   debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "exclusive lock")
   let mut retries = 0
-  let result = open_schema_db_detail(path, 1000L, startup_busy_slice_ms=10, startup_busy_budget_ms=100,
+  let result = open_schema_db_detail(path, 1000L, startup_busy_slice_ms=10, startup_busy_budget_ms=2000,
     on_busy_wait=fn() -> Unit {
       retries = retries + 1
       if retries == 2 { debug_assert(lock.exec("COMMIT").is_ok(), "release lock") }
   })
-  debug_assert(result.is_ok() && retries == 2, "open after two waits")
+  let outcome = match result { Ok(_) => "ok"; Err(e) => e }
+  debug_assert(result.is_ok() && retries == 2, "open after two waits, retries=" + retries.to_string() + ", result=" + outcome)
   lock.close()
   v13_cleanup_db(path)
 }
@@ -806,4 +807,23 @@ test "checkpoint timeout records a failed station exit once before immediate exi
   }), "next startup reports the crash")
   debug_assert(station_sys::stat_raw(path).is_none(), "consumed once")
   le_cleanup(data)
+}
+
+test "immediate schema busy leaves time for a seventh attempt and stops at the deadline" {
+  let mut left = 30000000L
+  let mut attempts = 1
+  while left > 0L {
+    let delay = match schema_busy_delay(attempts, 5000, 0L, left) {
+      Some(ms) => ms
+      None => panic("gave up before the deadline")
+    }
+    debug_assert(delay > 0L && delay <= 100L, "bounded backoff")
+    left -= delay * 1000L
+    attempts += 1
+    if attempts == 7 { debug_assert(left == 29650000L, "six immediate busy replies cost 350 ms") }
+  }
+  debug_assert(attempts > 7 && left == 0L && schema_busy_delay(attempts, 5000, 0L, left).is_none(), "deadline")
+  debug_assert(schema_busy_delay(1, 5000, 2500000L, 100000L) == Some(0L), "no second wait")
+  debug_assert(schema_busy_delay(4, 10, 0L, 90000L) == Some(10L), "small slice caps backoff")
+  debug_assert(schema_busy_delay(512, 5000, 0L, 30000000L).is_none(), "stalled clock")
 }

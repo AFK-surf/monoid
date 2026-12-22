@@ -1293,9 +1293,24 @@ test "Slice 2B-1 R2: fresh me visibility, bidirectional me->ws merge, bind_accou
     base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "non-array ways_off rejected")
     _ => panic("parse json")
   }
-  let good_opt = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"emoji\":\"🚀\",\"icon\":null,\"relays\":[\"https://r1\"],\"ways_off\":[\"relay\"]}]}")
+  let good_opt = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":0,\"emoji\":\"🚀\",\"icon\":null,\"relays\":[\"https://r1\"],\"ways_off\":[\"relay\"]}]}")
   match good_opt {
     base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_ok(), "valid optional fields accepted")
+    _ => panic("parse json")
+  }
+  let bad_frac_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":1.5}]}")
+  match bad_frac_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "fractional rigs rejected")
+    _ => panic("parse json")
+  }
+  let bad_neg_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":-1}]}")
+  match bad_neg_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "negative rigs rejected")
+    _ => panic("parse json")
+  }
+  let bad_str_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":\"1\"}]}")
+  match bad_str_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "non-number rigs rejected")
     _ => panic("parse json")
   }
 
@@ -1428,6 +1443,8 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
   ))
   core.downloads.serial += 1
   core.downloads.put(Download::{
+    purpose: "save",
+    persist: true,
     serial: core.downloads.serial,
     id: "chat\n" + ULID_WS1 + "/st-1\nchat:c-alice\nalice-secret-2.pdf",
     station: ULID_WS1 + "/st-1",

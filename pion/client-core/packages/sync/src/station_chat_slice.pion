@@ -603,7 +603,7 @@ fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
   let mut need : Option[base_codec::Json] = None
   for field in fields {
     match field.0 {
-      "answered" => has_answered = true
+      "answered" | "answeredBy" => has_answered = true
       "card" => card = Some(field.1)
       "decision" => decision = Some(field.1)
       "need" => need = Some(field.1)
@@ -639,7 +639,7 @@ fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
   let kept : Array[(String, base_codec::Json)] = []
   for field in fields {
     match field.0 {
-      "answered" => ()
+      "answered" | "answeredBy" => ()
       "decision" => if !drop_decision { kept.push(("decision", decision.unwrap_or(field.1))) }
       "card" => kept.push(("card", card.unwrap_or(field.1)))
       "need" => kept.push(("need", need.unwrap_or(field.1)))
@@ -653,10 +653,17 @@ fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
 fn opened_parts(db : sql::Sql, id : String, arch : Int, row : base_codec::Json, old : String, texts : Option[OpenedTexts], local : Bool) -> (base_codec::Json, Option[String]) {
   let row = slim_chat_asks(row)
   let value = base_codec::json_get(row, "opened")
-  if local && value.is_none() { return (row, None) }
+  let counts = base_codec::json_get(row, "openedCounts")
+  if local && value.is_none() && counts.is_none() { return (row, None) }
   let had = old.contains("\"~opened\"") || old.contains("\"opened\"")
-  if value.is_none() && !j_has(row, "~opened") && !had { return (row, None) }
-  let slim = j_without_keys(row, ["opened", "~opened"])
+  if value.is_none() && counts.is_none() && !had && !j_has(row, "~opened") &&
+  !j_has(row, "openedDigest") && !j_has(row, "~openedDigest") { return (row, None) }
+  let slim = j_without_keys(row, ["opened", "~opened", "openedCounts", "openedDigest", "~openedDigest"])
+  if value.is_none() && counts is Some(base_codec::Json::Arr(ns)) && ns.length() == 3 &&
+  ns[0] is base_codec::Json::Num(n, _) && n > 0.0 {
+    let marked = j_set_field(slim, "~opened", base_codec::json_arr(ns))
+    return (j_set_field(marked, "~openedDigest", base_codec::json_str(j_str(row, "openedDigest"))), None)
+  }
   let xs = match value { Some(base_codec::Json::Arr(items)) => items; _ => [] }
   if xs.length() == 0 { return (slim, if had { Some("") } else { None }) }
   let sliced = xs.length() == 3 && physical_equal(xs[0], SLICE_TAG)

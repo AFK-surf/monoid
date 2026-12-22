@@ -38,6 +38,7 @@ pub struct NewFix {
   pub mut context : String
   pub mut made : Int
   pub mut reading : Int
+  pub mut full : Bool
   pub mut crowded : Bool
   pub mut tall : Bool
   pub mut ultrafast : Bool
@@ -628,6 +629,23 @@ fn fix_runtime_short(runtime : String) -> String {
 // moved to 00_init_order.pion: fix_forgotten
 
 ///|
+/// The configurations starred (`pick.like {combo:true}`), each by fix_combo_key.
+let fix_pinned : Array[String] = []
+
+///|
+/// The configuration a call or a row says, by fix_combo_key.
+fn fix_combo_said(p : Option[codec::Json]) -> String {
+  let s = fn(k : String) {
+    match settings::field(p, k) {
+      Some(codec::Json::String(v)) => v
+      Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
+      _ => ""
+    }
+  }
+  fix_combo_key(s("model"), s("runtime"), s("effort"), s("context"))
+}
+
+///|
 /// A configuration by what it is: its model, runtime, effort and context (its tokens in digits, "" its whole window).
 fn fix_combo_key(model : String, runtime : String, effort : String, context : String) -> String {
   model + "\u{1}" + runtime + "\u{1}" + effort + "\u{1}" + context
@@ -638,7 +656,8 @@ fn fix_combo_key(model : String, runtime : String, effort : String, context : St
 /// ways (Opus 5.5 at its whole window and kept to 300K; GPT-6 Astra 中 and 高), and one of a model the `-liked` modes
 /// and the tests star (Sonnet 5, Kimi For Coding), whichever is starred; those taken out (`pick.forget`:
 /// fix_forgotten) left out, at most four of them, a fifth coming in the place of one taken out. Each `selected` while it is exactly what is drafted.
-fn fix_combos() -> codec::Json {
+fn fix_combos(pins? : Bool) -> codec::Json {
+  let pins = match pins { Some(b) => b, None => false }
   let n = new_fix
   if n.station_models { return codec::Json::Array([]) }
   let effort_word = fn(e : String) {
@@ -655,9 +674,12 @@ fn fix_combos() -> codec::Json {
   } else {
     [("claude-opus-5-5", "claude", "high", 0), ("gpt-6", "codex", "medium", 0), ("claude-opus-5-5", "claude", "high", 300), ("claude-sonnet-5", "claude", "low", 0), ("gpt-6", "codex", "high", 0)]
   }
-  // (at most four, as the core's: one taken out, the next of them in its place)
-  let kept = collections::arr_filter(all, fn(c) { !fix_forgotten.contains(fix_combo_key(c.0, c.1, c.2, if c.3 > 0 { "\{c.3 * 1000}" } else { "" })) })
-  codec::Json::Array(collections::arr_map((if kept.length() > 4 { collections::array_slice_clamp(kept, 0, 4) } else { kept }), fn(c) {
+  // (one used here never, starred as the panel was changed to it)
+  if pins && !n.crowded { all.push(("gpt-6", "codex", "low", 0)) }
+  // (at most four, as the core's: one taken out, the next of them in its place; those starred apart, every one)
+  let key = fn(c : (String, String, String, Int)) { fix_combo_key(c.0, c.1, c.2, if c.3 > 0 { "\{c.3 * 1000}" } else { "" }) }
+  let kept = collections::arr_filter(all, fn(c) { fix_pinned.contains(key(c)) == pins && !fix_forgotten.contains(fix_combo_key(c.0, c.1, c.2, if c.3 > 0 { "\{c.3 * 1000}" } else { "" })) })
+  codec::Json::Array(collections::arr_map((if kept.length() > 4 && !pins { collections::array_slice_clamp(kept, 0, 4) } else { kept }), fn(c) {
     let (model, runtime, effort, context) = c
     let o = Some(fix_model(model))
     let parts = []
@@ -671,6 +693,14 @@ fn fix_combos() -> codec::Json {
     let tokens = if context > 0 { "\{context * 1000}" } else { "" }
     codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(model)), ("runtime", codec::Json::String(runtime)), ("effort", codec::Json::String(effort)), ("fast", codec::Json::Null), ("context", if context > 0 { codec::Json::Number((context * 1000).to_double(), Option::None) } else { codec::Json::Null }), ("name", codec::Json::String(settings::text(o, "name"))), ("text", codec::Json::String(parts.join(" · "))), ("selected", (if (n.d_model == model && n.d_runtime == runtime && n.d_effort == effort && n.d_context == tokens) { codec::Json::True } else { codec::Json::False }))]))
   }))
+}
+
+///|
+/// Whether what is drafted in the control `p` asks of is not what it holds: a preset's with no model holds none, though
+/// its panel lights one (as the core's `changed`).
+fn fix_pick_unsaved(p : Option[codec::Json]) -> Bool {
+  let n = new_fix
+  !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of").starts_with("connect-new:preset") && preset_model_cleared.v && n.d_model != ""))
 }
 
 ///|
@@ -697,7 +727,7 @@ pub fn fix_pick() -> codec::Json {
     codec::Json::Object(o)
   }
   let result : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("options", fix_pick_options(fix_shown_models())), (// (the configurations used most, starred or not)
-    "combos", fix_combos()), (// (every model starred, one of the configurations used most or not)
+    "combos", fix_combos()), ("pins", fix_combos(pins=true)), (// (every model starred, one of the configurations used most or not)
     "liked", codec::Json::Array(collections::arr_map(n.liked, fn(x) { codec::Json::String(x) }))), (// (the makers of its models, in their order, as the core says them)
     "makers", {
       let makers : Array[(String, String, Int)] = []
@@ -793,6 +823,11 @@ pub fn fix_pick() -> codec::Json {
       }
       _ => codec::Json::String("")
   }), ("accountText", codec::Json::String("")), ("accountNote", codec::Json::String("")), ("accountWarn", codec::Json::False), ("saveText", codec::Json::String(""))]))
+  // (everything that goes with a model there to set)
+  if n.full && result is codec::Json::Object(o) {
+    o.set("runtimes", codec::Json::Array([codec::Json::String("claude"), codec::Json::String("opencode")]))
+    o.set("fastAvailable", codec::Json::True)
+  }
   if n.station_models && result is codec::Json::Object(o) {
     o.set("otherStations", (if n.other_stations { codec::Json::True } else { codec::Json::False }))
   }
@@ -1284,7 +1319,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     "pick.set" | "pick.save" => {
-      if settings::field(p, "clear") is Some(codec::Json::True) && settings::text(p, "of") == "connect-new:preset" {
+      if settings::field(p, "clear") is Some(codec::Json::True) && settings::text(p, "of").starts_with("connect-new:preset") {
         preset_model_cleared.v = true
       }
       match settings::field(p, "open") {
@@ -1299,7 +1334,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           n.d_profiles.clear()
           for id in n.profiles { n.d_profiles.push(id) }
           n.d_none = false
-          n.other_stations = false
+          if settings::flag(p, "open") { n.other_stations = false }
         }
         _ => ()
       }
@@ -1368,10 +1403,15 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           _ => ()
         }
       }
+      if name == "pick.set" && settings::flag(p, "canSave") {
+        let can_save = !n.borrow && fix_pick_unsaved(p)
+        f.changed()
+        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
+      }
       if name == "pick.save" {
-        let changed = !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of") == "connect-new:preset" && preset_model_cleared.v && n.d_model != ""))
+        let changed = fix_pick_unsaved(p)
         if changed {
-          if settings::text(p, "of") == "connect-new:preset" { preset_model_cleared.v = false }
+          if settings::text(p, "of").starts_with("connect-new:preset") { preset_model_cleared.v = false }
           n.model = n.d_model
           n.runtime = n.d_runtime
           n.effort = n.d_effort
@@ -1382,12 +1422,29 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           n.profiles = n.d_profiles.copy()
         }
         f.changed()
-        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })]))))
+        let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })])
+        // (a control of something being made says what it keeps, as the core: the pool's without an account)
+        if changed && settings::text(p, "of").starts_with("connect-new:") && settings::field(Some(fix_pick()), "value") is Some(codec::Json::Object(kept)) {
+          let kept = kept.copy()
+          if settings::text(p, "of") == "connect-new:preset-auto" {
+            kept.remove("profile")
+            kept.remove("profiles")
+          }
+          said.set("value", codec::Json::Object(kept))
+        }
+        return Some(Ok(codec::Json::Object(said)))
       }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     "pick.like" => {
+      if settings::flag(p, "combo") {
+        let key = fix_combo_said(p)
+        collections::arr_retain(fix_pinned, fn(k) { k != key })
+        if settings::flag(p, "liked") { fix_pinned.push(key) }
+        f.changed()
+        return Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+      }
       take("model", fn(s) {
         collections::arr_retain(n.liked, fn(m) { m != s })
 
@@ -1399,16 +1456,11 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     "pick.forget" => {
-      let s = fn(k : String) {
-        match settings::field(p, k) {
-          Some(codec::Json::String(v)) => v
-          Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
-          _ => ""
-        }
-      }
-      fix_forgotten.push(fix_combo_key(s("model"), s("runtime"), s("effort"), s("context")))
+      let back = settings::items(p, "back")
+      for x in back { collections::arr_retain(fix_forgotten, fn(k) { k != fix_combo_said(Some(x)) }) }
+      if back.is_empty() { fix_forgotten.push(fix_combo_said(p)) }
       f.changed()
-      Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("gone", codec::Json::Array([params]))]))))
     }
     "pick.defaultTui" => {
       n.default_tui = settings::field(p, "tui") is Some(codec::Json::True)

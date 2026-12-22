@@ -29,9 +29,12 @@ function runShell(cwd: string, temp: string, script: string, ...args: string[]) 
 test("the workflow uses the checked-out suites and keeps all non-blackbox shards disjoint", t => {
   assert.doesNotMatch(workflow, /grep -Fx\s+['"]?(?:# pass )?\d/);
   assert.doesNotMatch(e2e, /^\s*(?:pass|files):|matrix\.(?:pass|files)/m);
-  const shards = [...e2e.matchAll(/- shard: (\S+)/g)].map(m => m[1]!);
-  assert.deepEqual(shards, ["faults-0", "faults-1", "moves-0", "moves-1", "blackbox-0", "blackbox-1", "blackbox-2"]);
-  const names = shards.filter(s => !s.startsWith("blackbox-")).map(s => "e2e:" + s);
+  const shards = [...e2e.matchAll(/- shard: (\S+)(?:\n +suites: (.+))?/g)];
+  assert.deepEqual(shards.map(m => m[1]), ["faults", "moves-0", "moves-1", "blackbox-0", "blackbox-1", "blackbox-2"]);
+  assert.ok(e2e.includes("SUITES: ${{ matrix.suites }}"));
+  const names = shards.filter(m => !m[1]!.startsWith("blackbox-"))
+    .flatMap(m => (m[2] ?? m[1]!).split(" ")).map(s => "e2e:" + s);
+  assert.deepEqual(names, ["e2e:faults-0", "e2e:faults-1", "e2e:moves-0", "e2e:moves-1"]);
   const files = names.flatMap(name => suites[name]!.files);
   for (const name of names) assert.ok(suites[name]!.files.length > 0, name);
   assert.equal(new Set(files).size, files.length);
@@ -46,8 +49,8 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
     assert.equal(original.status, 0, original.stderr);
     assert.match(original.stdout, /\.test\.ts$/m);
   }
-  assert.match(e2e, /load_suite "e2e:\$SHARD"[\s\S]*?rescue\.test\.ts[\s\S]*?acquire-pipeline-natives\.sh/);
-  assert.match(e2e, /verify_suite "e2e:\$SHARD"/);
+  assert.match(e2e, /load_suite "e2e:\$suite"[\s\S]*?rescue\.test\.ts[\s\S]*?acquire-pipeline-natives\.sh/);
+  assert.match(e2e, /verify_suite "e2e:\$suite"/);
   const direct = (command: string) => [...jobs.matchAll(new RegExp(command + " ([\\w-]+:[\\w-]+)", "g"))].map(m => m[1]!).sort();
   const loaded = direct("load_suite");
   assert.deepEqual(loaded, direct("verify_suite"));
@@ -179,8 +182,8 @@ test("old heads use existing files and require a nonempty, consistent run", t =>
   check("token:claude-token", "", false);
 });
 
-// Exercise the workflow command, including its real EXIT trap, in a checkout with one suite.
-function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count") {
+// Exercise the workflow command, including its real EXIT trap, in a checkout with one or two suites.
+function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count", paired = false) {
   const dir = scratch(t);
   const file = "fixture.test.mjs";
   const progress = "pion/station-host/tests/e2e/ci-progress";
@@ -192,7 +195,11 @@ function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count"
   // The helper reads its manifest relative to import.meta.url.
   writeFileSync(join(dir, helper), readFileSync(helper));
   const manifest = join(dir, dirname(helper), "ci-tap-suites.json");
-  writeFileSync(manifest, JSON.stringify({ "e2e:fixture": { files: [file], pass: mode === "wrong-count" ? 2 : 1 } }));
+  writeFileSync(manifest, JSON.stringify({
+    "e2e:fixture": { files: [file], pass: !paired && mode === "wrong-count" ? 2 : 1 },
+    "e2e:second": { files: ["rescue.test.ts"], pass: mode === "wrong-count" ? 2 : 1 },
+  }));
+  writeFileSync(join(dir, "rescue.test.ts"), 'import test from "node:test"; test("second case", () => true);');
   writeFileSync(join(dir, "scripts/native.ts"), 'console.log(".")');
   writeFileSync(join(dir, file), `import test from "node:test";
     test("fixture case", () => ${mode === "hang" ? "new Promise(() => setInterval(() => {}, 60000))" : "true"});`);
@@ -203,6 +210,8 @@ if [[ "$1" == scripts/native.ts ]]; then
   exit 0
 fi
 if [[ "$1" == --import ]]; then
+  echo "$TMPDIR $STILLFAIL_TEST_HUNG $STILLFAIL_RESCUE_BIN" >> "$RUNNER_TEMP/runs"
+  if [[ "$*" == *rescue.test.ts* ]]; then exec "$REAL_NODE" "$@"; fi
   case "$FIXTURE" in
     hang)
       # A missed hook and a malformed record must not hide the real hung child or change the exit code.
@@ -216,6 +225,7 @@ EOF
 fi
 exec "$REAL_NODE" "$@"
 `, { mode: 0o755 });
+  const prepare = e2e.slice(e2e.indexOf("          NEED_RESCUE=false"), e2e.indexOf("          NEED_CLI=false"));
   const trap = e2e.match(/^ +trap .*ci-node-tmp\.sh --leave .* EXIT$/m)![0];
   const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
   assert.ok(body.includes('monitor=(python3 "$progress.py" "$((JOB_END - 10))")'));
@@ -226,16 +236,28 @@ exec "$REAL_NODE" "$@"
     export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1" FIXTURE="$2"
     SHARD=fixture NEED_RESCUE=false MODE=fixture host_bin='' reader_bin='' rc=0
     unit_env=() unit_tmp="$RUNNER_TEMP/unit"
-    mkdir "$unit_tmp"
+    if [ "${paired}" = true ]; then unit_tmp=""; else mkdir "$unit_tmp"; fi
     ${trap}
     at() { :; }
-    load_suite e2e:fixture
+    SUITES="${paired ? "fixture second" : ""}"
+    ${prepare}
     # The monitor samples two seconds before timeout. Allow three seconds for a loaded runner to start Node.
     JOB_END=$(( $(date +%s) + 10 + ${mode === "hang" ? 5 : 30} ))
     if false; then :; else
     ${body}`, process.execPath, mode);
   assert.equal(existsSync(join(dir, "unit")), false, result.stderr);
-  return { ...result, tap: readFileSync(join(dir, "e2e.tap"), "utf8") };
+  if (paired) {
+    const runs = readFileSync(join(dir, "runs"), "utf8").trim().split("\n").map(line => line.split(" "));
+    assert.equal(runs.length, 2);
+    for (const field of [0, 1]) assert.equal(new Set(runs.map(run => run[field])).size, 2);
+    for (const run of runs) {
+      assert.equal(run[2], "./stillfail-rescue");
+      const fallback = dirname(run[0]!);
+      assert.match(fallback, /^\/tmp\/e2e-/);
+      assert.equal(existsSync(fallback), false, fallback);
+    }
+  }
+  return { ...result, tap: readFileSync(join(dir, "fixture.tap"), "utf8") };
 }
 
 const linux = { skip: process.platform !== "linux" };
@@ -286,6 +308,16 @@ test("station e2e reports file times separately and still checks the TAP counts"
   assert.equal(wrong.status, 1);
   assert.match(wrong.stderr, /expected 2 passed/);
   assert.match(wrong.stdout, /# pass 1/);
+});
+
+test("paired suites share rescue setup, isolate scratch files and report both logs on either failure", linux, t => {
+  const first = runShard(t, "fail", true);
+  assert.equal(first.status, 37, first.stderr);
+  assert.match(first.stdout, /not ok 1 - fixture failure[\s\S]*ok 1 - second case/);
+  const second = runShard(t, "wrong-count", true);
+  assert.equal(second.status, 1, second.stderr);
+  assert.match(second.stderr, /expected 2 passed/);
+  assert.match(second.stdout, /ok 1 - fixture case[\s\S]*ok 1 - second case/);
 });
 
 test("station e2e keeps a failed command's status and prints its TAP", linux, t => {

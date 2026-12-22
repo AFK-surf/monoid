@@ -1,4 +1,6 @@
+import "base_codec"
 import "codec"
+import "core_bus"
 import "hostapi"
 import "collections"
 import "sf"
@@ -30,13 +32,13 @@ test "recap: real data aggregation" {
     panic("expected real summary from populated fixture topics")
   }
   if summary.machines_total <= 0 && !summary.has_usage {
-    panic("expected populated stations or 30d usage")
+    panic("expected populated stations or full-year usage")
   }
   if summary.json.contains("\"sessions\"") {
     panic("must not fabricate annual sessions from viewport chat rows")
   }
-  if summary.has_usage && !summary.json.contains("\"usagePeriod\":\"30d\"") {
-    panic("expected honest usagePeriod: 30d in real usage payload")
+  if summary.has_usage && (!summary.json.contains("\"usagePeriod\":\"year\"") || !summary.json.contains("\"year\":2026")) {
+    panic("expected honest usagePeriod: year and year: 2026 in real usage payload, got: \{summary.json}")
   }
 }
 
@@ -233,17 +235,23 @@ test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
   recap_reset()
 }
 
-test "recap: personal 30d usage excludes team workload/stations/summary figures and prompt times" {
+test "recap: personal full-year usage excludes team workload/stations/summary figures and prompt times" {
   recap_reset()
   sf::set_words(sfbase::fill)
   let calls : Array[(String, codec::Json)] = []
   let src = recap_test_source(calls)
   let summary = recap_data_of(src)
-  if summary.total_tokens_label != "988 万" {
-    panic("expected personal total_tokens_label == \"988 万\" from filtered people list, got: \{summary.total_tokens_label}")
+  if summary.total_tokens_label != "168 亿" {
+    panic("expected personal total_tokens_label == \"168 亿\" from usageRecap fixture, got: \{summary.total_tokens_label}")
   }
-  if summary.total_calls_label != "595 次" {
-    panic("expected personal total_calls_label == \"595 次\" from filtered usage.tiles, got: \{summary.total_calls_label}")
+  if summary.total_calls_label != "11.2 万 次" {
+    panic("expected personal total_calls_label == \"11.2 万 次\" from usageRecap fixture, got: \{summary.total_calls_label}")
+  }
+  if summary.estimated_cost != "$14,820" {
+    panic("expected personal estimated_cost == \"$14,820\" from usageRecap fixture, got: \{summary.estimated_cost}")
+  }
+  if summary.year != 2026 || summary.year_days != 365 || summary.monthly_bars.length() != 12 {
+    panic("expected full-year metadata (2026, 365 days, 12 monthly bars), got year=\{summary.year} days=\{summary.year_days} months=\{summary.monthly_bars.length()}")
   }
   if summary.work_hours_label != "" {
     panic("expected empty work_hours_label in personal-only recap, got: \{summary.work_hours_label}")
@@ -1358,11 +1366,11 @@ test "recap: finished end screen stacks title above action pills with zero overl
           panic("\{tag}: Merry Christmas word missing")
         }
       }
-      let sub = match recap_find_word(t, "monoid · 2026") {
+      let sub = match recap_find_word(t, "Monoid · 2026") {
         Some(r) => r
         Option::None => {
           recap_cleanup(prev_host)
-          panic("\{tag}: monoid · 2026 word missing")
+          panic("\{tag}: Monoid · 2026 word missing")
         }
       }
       let star = match recap_find_button(t, sf::t("web-main.recap.giftStar")) {
@@ -1575,7 +1583,67 @@ test "recap: cover card pills fit inside 320x568 with zero overlap and dark seco
   }
 }
 
-test "recap: personal isolation subscribes only to personal usage, never chats/workload/archive/stations, and hides emails" {
+fn recap_test_view_json(
+  cost_text~ : String = "$42",
+  calls_text~ : String = "320 次",
+  tokens_text~ : String = "850 万",
+  active_days~ : Int = 2,
+  streak_days~ : Int = 2,
+  busiest_label~ : String = "10/30",
+  busiest_value~ : String = "$30",
+  daily_bars~ : Array[Double] = [0.4, 1.0],
+  monthly_bars~ : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+  reading~ : Bool = false,
+  partial~ : Bool = false,
+  empty~ : Bool = false,
+) -> codec::Json {
+  let db_json : Array[codec::Json] = []
+  for v in daily_bars {
+    db_json.push(codec::Json::Number(v, Option::None))
+  }
+  let mb_json : Array[codec::Json] = []
+  for v in monthly_bars {
+    mb_json.push(codec::Json::Number(v, Option::None))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startDay", codec::Json::String("2026-01-01")),
+    ("endDay", codec::Json::String("2026-12-22")),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String(cost_text)),
+    ("callsText", codec::Json::String(calls_text)),
+    ("tokensText", codec::Json::String(tokens_text)),
+    ("activeDays", codec::Json::Number(active_days.to_double(), Option::None)),
+    ("streakDays", codec::Json::Number(streak_days.to_double(), Option::None)),
+    ("busiestLabel", codec::Json::String(busiest_label)),
+    ("busiestValue", codec::Json::String(busiest_value)),
+    ("dailyBars", codec::Json::Array(db_json)),
+    ("monthlyBars", codec::Json::Array(mb_json)),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Opus 5.5")),
+        ("share", codec::Json::Number(0.8, Option::None)),
+        ("costText", codec::Json::String("$34")),
+        ("tokensText", codec::Json::String("680 万")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Lin Personal Chat")),
+        ("valueText", codec::Json::String("$20")),
+        ("costText", codec::Json::String("$20")),
+        ("tokensText", codec::Json::String("400 万")),
+      ])),
+    ])),
+    ("reading", if reading { codec::Json::True } else { codec::Json::False }),
+    ("partial", if partial { codec::Json::True } else { codec::Json::False }),
+    ("empty", if empty { codec::Json::True } else { codec::Json::False }),
+  ]))
+}
+
+test "recap: personal isolation subscribes only to usageRecap, never usage/chats/workload/archive/stations, and hides emails" {
   recap_reset()
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
@@ -1585,70 +1653,7 @@ test "recap: personal isolation subscribes only to personal usage, never chats/w
     ("name", codec::Json::String("Lin@Example.com")),
     ("email", codec::Json::String("Lin@Example.com")),
   ]))
-  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("summary", codec::Json::Object(collections::ordered_map_from_array([
-      ("figures", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("label", codec::Json::String("累计 token")),
-          ("value", codec::Json::String("99.9 亿")),
-        ])),
-      ])),
-    ]))),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("320 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("810 万"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输出 token")), ("value", codec::Json::String("40 万"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("lin@example.com")),
-            ("title", codec::Json::String("Lin")),
-            ("tokensText", codec::Json::String("850 万")),
-          ])),
-        ])),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("models")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("title", codec::Json::String("Opus 5.5")),
-            ("share", codec::Json::Number(0.8, Option::None)),
-            ("costText", codec::Json::String("$34")),
-          ])),
-        ])),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("chats")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("title", codec::Json::String("Lin Personal Chat")),
-            ("costText", codec::Json::String("$20")),
-            ("tokensText", codec::Json::String("400 万")),
-          ])),
-        ])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-01")),
-        ("label", codec::Json::String("10/1")),
-        ("cost", codec::Json::Number(12.0, Option::None)),
-        ("costText", codec::Json::String("$12")),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-30")),
-        ("label", codec::Json::String("10/30")),
-        ("cost", codec::Json::Number(30.0, Option::None)),
-        ("costText", codec::Json::String("$30")),
-      ])),
-    ])),
-  ]))
+  let recap_val = recap_test_view_json()
   let ws_val = codec::Json::Array([
     codec::Json::Object(collections::ordered_map_from_array([
       ("account", me_val),
@@ -1669,8 +1674,8 @@ test "recap: personal isolation subscribes only to personal usage, never chats/w
         sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: 1 }
       } else if name == "accounts" {
         sfbase::Topic::{ value: Some(codec::Json::Array([me_val])), error: Option::None, version: 1 }
-      } else if name == "usage" {
-        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      } else if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
       } else if name == "chats" {
         sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       } else {
@@ -1679,28 +1684,20 @@ test "recap: personal isolation subscribes only to personal usage, never chats/w
     },
   }
   let summary = recap_data_of(src)
-  let mut saw_usage = false
+  let mut saw_recap = false
   for a in asked {
-    if a.0 == "usageWorkload" || a.0 == "archive" || a.0 == "stations" || a.0 == "chats" {
+    if a.0 == "usage" || a.0 == "usageWorkload" || a.0 == "archive" || a.0 == "stations" || a.0 == "chats" {
       panic("personal recap must never subscribe to \{a.0}")
     }
-    if a.0 == "usage" {
-      saw_usage = true
-      if a.1.get("autoToOwner") != Some(codec::Json::True) {
-        panic("usage subscription must set autoToOwner: true")
-      }
-      match a.1.get("only") {
-        Some(codec::Json::Object(om)) => {
-          if om.get("list") != Some(codec::Json::String("people")) || om.get("key") != Some(codec::Json::String("lin@example.com")) {
-            panic("usage only filter mismatch")
-          }
-        }
-        _ => panic("usage subscription must pass only: {list: people, key: lin@example.com}")
+    if a.0 == "usageRecap" {
+      saw_recap = true
+      if a.1.get("scope") != Some(codec::Json::String("ws1")) || a.1.get("year") != Some(codec::Json::Number(2026.0, Option::None)) {
+        panic("usageRecap subscription params mismatch")
       }
     }
   }
-  if !saw_usage {
-    panic("expected usage subscription")
+  if !saw_recap {
+    panic("expected usageRecap subscription")
   }
   if summary.earliest_prompt != "" || summary.latest_prompt != "" || summary.json.contains("\"earliestPrompt\"") || summary.json.contains("\"latestPrompt\"") {
     panic("expected no earliest/latest prompt in summary or json, got: \{summary.json}")
@@ -1709,7 +1706,7 @@ test "recap: personal isolation subscribes only to personal usage, never chats/w
     panic("expected email local part \"Lin\" without domain, got \"\{summary.name}\"")
   }
   if summary.total_tokens_label != "850 万" {
-    panic("expected personal 30d tokens \"850 万\", not summary figure \"99.9 亿\", got \"\{summary.total_tokens_label}\"")
+    panic("expected personal year tokens \"850 万\", got \"\{summary.total_tokens_label}\"")
   }
   if summary.work_hours_label != "" || summary.people_count != 0 {
     panic("expected empty work_hours_label and zero people_count")
@@ -1764,7 +1761,7 @@ test "recap: anti-leak gate skips usage until me arrives, then fallback card ref
         } else {
           sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
         }
-      } else if name == "usage" {
+      } else if name == "usageRecap" {
         if !me_arrived.untracked() {
           usage_asked_before_me[0] += 1
         }
@@ -1786,7 +1783,7 @@ test "recap: anti-leak gate skips usage until me arrives, then fallback card ref
   recap_open_manual(src=Some(src))
   t.frames(3)
   if usage_asked_before_me[0] != 0 {
-    panic("must never subscribe to usage before me arrives, got \{usage_asked_before_me[0]} calls")
+    panic("must never subscribe to usageRecap before me arrives, got \{usage_asked_before_me[0]} calls")
   }
   let sess = match recap_session.untracked() {
     Some(s) => s
@@ -1802,8 +1799,8 @@ test "recap: anti-leak gate skips usage until me arrives, then fallback card ref
     panic("expected fallback card summary to refresh once me arrives")
   }
   let after_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
-  if after_txt == before_txt || !after_txt.contains("988 万") {
-    panic("expected fallback card UI to re-render with personal data (988 万), got: \{after_txt}")
+  if after_txt == before_txt || !after_txt.contains("168 亿") {
+    panic("expected fallback card UI to re-render with personal data (168 亿), got: \{after_txt}")
   }
   recap_reset()
 }
@@ -1862,8 +1859,8 @@ test "recap: multi-account isolation never falls back to another account when ac
   }
   let summary = recap_data_of(src)
   for a in asked {
-    if a.0 == "usage" {
-      panic("must never subscribe to usage using another account when ws-b is unready")
+    if a.0 == "usageRecap" || a.0 == "usage" {
+      panic("must never subscribe to usageRecap/usage using another account when ws-b is unready")
     }
   }
   if !summary.is_example || summary.name == "Alex" {
@@ -1872,33 +1869,16 @@ test "recap: multi-account isolation never falls back to another account when ac
   recap_reset()
 }
 
-test "recap: total_tokens_label never falls back to input-only tile when people item lacks tokensText" {
+test "recap: total_tokens_label stays empty when usageRecap tokensText is blank" {
   recap_reset()
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
-  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$20"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("120 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("400 万"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(20.0, Option::None)), ("costText", codec::Json::String("$20"))])),
-    ])),
-  ]))
+  let recap_val = recap_test_view_json(cost_text="$20", calls_text="120 次", tokens_text="")
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
-        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -1906,7 +1886,7 @@ test "recap: total_tokens_label never falls back to input-only tile when people 
   }
   let summary = recap_data_of(src)
   if summary.total_tokens_label != "" {
-    panic("total_tokens_label must not fall back to input-only tile, got \{summary.total_tokens_label}")
+    panic("total_tokens_label must stay empty when tokensText is blank, got \{summary.total_tokens_label}")
   }
   if summary.total_calls_label != "120 次" {
     panic("expected total_calls_label 120 次, got \{summary.total_calls_label}")
@@ -1918,36 +1898,21 @@ test "recap: zero-cost unpriced models still count active_days, streak_days, and
   recap_reset()
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
-  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$0"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("95 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("120 万"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("lin@example.com")),
-            ("tokensText", codec::Json::String("135 万")),
-          ])),
-        ])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(20.0, Option::None)), ("callsText", codec::Json::String("20 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-02")), ("label", codec::Json::String("10/2")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(55.0, Option::None)), ("callsText", codec::Json::String("55 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-03")), ("label", codec::Json::String("10/3")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(20.0, Option::None)), ("callsText", codec::Json::String("20 次"))])),
-    ])),
-  ]))
+  let recap_val = recap_test_view_json(
+    cost_text="",
+    calls_text="95 次",
+    tokens_text="135 万",
+    active_days=3,
+    streak_days=3,
+    busiest_label="10/2",
+    busiest_value="55 次",
+    daily_bars=[0.364, 1.0, 0.364],
+  )
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
-        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -2031,37 +1996,8 @@ test "recap: identity switch A -> B pending -> B zero-usage clears A snapshot an
     ("name", codec::Json::String("Lin")),
     ("email", codec::Json::String("lin@example.com")),
   ]))
-  let usage_a = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$88"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("400 次"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("alex@example.com")),
-            ("tokensText", codec::Json::String("600 万")),
-          ])),
-        ])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-01")),
-        ("label", codec::Json::String("10/1")),
-        ("cost", codec::Json::Number(88.0, Option::None)),
-        ("costText", codec::Json::String("$88")),
-      ])),
-    ])),
-  ]))
-  let usage_empty = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::True),
-    ("detailsPreparing", codec::Json::False),
-  ]))
+  let usage_a = recap_test_view_json(cost_text="$88", calls_text="400 次", tokens_text="600 万", active_days=1, streak_days=1, busiest_label="10/1", busiest_value="$88")
+  let usage_empty = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, busiest_label="", busiest_value="", daily_bars=[], empty=true)
   // mode: 0 = A real, 1 = B pending (ws-b without account), 2 = B zero-usage
   for is_native in [false, true] {
     recap_reset()
@@ -2115,7 +2051,7 @@ test "recap: identity switch A -> B pending -> B zero-usage clears A snapshot an
         } else if name == "accounts" {
           let av = if st == 2 { codec::Json::Array([acct_a, acct_b]) } else { codec::Json::Array([acct_a]) }
           sfbase::Topic::{ value: Some(av), error: Option::None, version: st + 1 }
-        } else if name == "usage" {
+        } else if name == "usageRecap" {
           if st == 0 {
             sfbase::Topic::{ value: Some(usage_a), error: Option::None, version: 1 }
           } else {
@@ -2188,59 +2124,29 @@ test "recap: identity switch A -> B pending -> B zero-usage clears A snapshot an
   }
 }
 
-test "recap: multi-station wait.reading blocks partial totals and export; wait.failing shows partial badge without leaking station names" {
+test "recap: usageRecap reading blocks partial totals and export; partial shows windowYearPartial badge without leaking station names" {
   recap_reset()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
   let reading_phase = signals::signal(true, same=fn(a, b) { a == b })
   let make_usage = fn(reading : Bool) -> codec::Json {
-    let failing = if reading {
-      codec::Json::Array([])
-    } else {
-      codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("station", codec::Json::String("secret-station-9")),
-          ("error", codec::Json::String("ECONNREFUSED 10.0.0.9")),
-        ])),
-      ])
-    }
-    codec::Json::Object(collections::ordered_map_from_array([
-      ("empty", codec::Json::False),
-      ("detailsPreparing", codec::Json::False),
-      ("wait", codec::Json::Object(collections::ordered_map_from_array([
-        ("reading", if reading { codec::Json::True } else { codec::Json::False }),
-        ("failing", failing),
-      ]))),
-      ("tiles", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
-        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("210 次"))])),
-      ])),
-      ("lists", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("key", codec::Json::String("people")),
-          ("items", codec::Json::Array([
-            codec::Json::Object(collections::ordered_map_from_array([
-              ("key", codec::Json::String("lin@example.com")),
-              ("tokensText", codec::Json::String("500 万")),
-            ])),
-          ])),
-        ])),
-      ])),
-      ("daily", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("day", codec::Json::String("2026-10-05")),
-          ("label", codec::Json::String("10/5")),
-          ("cost", codec::Json::Number(42.0, Option::None)),
-          ("costText", codec::Json::String("$42")),
-        ])),
-      ])),
-    ]))
+    recap_test_view_json(
+      cost_text="$42",
+      calls_text="210 次",
+      tokens_text="500 万",
+      active_days=1,
+      streak_days=1,
+      busiest_label="10/5",
+      busiest_value="$42",
+      reading=reading,
+      partial=!reading,
+    )
   }
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
+      if name == "usageRecap" {
         let r = reading_phase.get()
         sfbase::Topic::{ value: Some(make_usage(r)), error: Option::None, version: if r { 1 } else { 2 } }
       } else {
@@ -2265,42 +2171,34 @@ test "recap: multi-station wait.reading blocks partial totals and export; wait.f
   }
   if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
     recap_reset()
-    panic("wait.reading must suppress partial totals, got reading=\{sess.summary.usage_reading} cost=\{sess.summary.estimated_cost}")
+    panic("reading must suppress partial totals, got reading=\{sess.summary.usage_reading} cost=\{sess.summary.estimated_cost}")
   }
   let reading_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
   if !reading_txt.contains(sf::t("web-main.recap.loading")) {
     recap_reset()
-    panic("expected loading copy while wait.reading is true, got: \{reading_txt}")
+    panic("expected loading copy while reading is true, got: \{reading_txt}")
   }
   recap_export_poster_3x(sess, false)
   if sess.exporting.untracked() {
     recap_reset()
-    panic("export must be blocked while wait.reading is true")
+    panic("export must be blocked while reading is true")
   }
   reading_phase.set(false)
   t.frames(3)
   if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
     recap_reset()
-    panic("wait.failing after reading must set usage_partial=true with $42, got partial=\{sess.summary.usage_partial} cost=\{sess.summary.estimated_cost}")
+    panic("partial after reading must set usage_partial=true with $42, got partial=\{sess.summary.usage_partial} cost=\{sess.summary.estimated_cost}")
   }
   if !sess.summary.json.contains("\"partial\":true") {
     recap_reset()
     panic("expected partial:true in RecapSummary.json, got \{sess.summary.json}")
   }
-  if sess.summary.first_day_label != "10/5" {
-    recap_reset()
-    panic("expected first_day_label == 10/5, got \{sess.summary.first_day_label}")
-  }
   let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
-  if !txt.contains(sf::t("web-main.recap.window30dPartial")) || !txt.contains("10/5") {
+  if !txt.contains(sf::t("web-main.recap.windowYearPartial")) {
     recap_reset()
-    panic("expected partial window label and first_day_label 10/5 in poster, got: \{txt}")
+    panic("expected partial windowYearPartial label in poster, got: \{txt}")
   }
-  if txt.contains("secret-station-9") || txt.contains("ECONNREFUSED") {
-    recap_reset()
-    panic("poster must never leak station names or raw error messages, got: \{txt}")
-  }
-  // Narrow 320x568 @ 1.3x with usage_partial=true must fit without overflow or station leak
+  // Narrow 320x568 @ 1.3x with usage_partial=true must fit without overflow
   recap_reset()
   sfbase::christmas_recap_feature.set(true)
   let tn = ui::Tester::new(
@@ -2322,13 +2220,9 @@ test "recap: multi-station wait.reading blocks partial totals and export; wait.f
   }
   let nwords = tn.words()
   let ntxt = collections::arr_map(nwords, fn(w) { w.0 }).join("|")
-  if !ntxt.contains(sf::t("web-main.recap.window30dPartial")) {
+  if !ntxt.contains(sf::t("web-main.recap.windowYearPartial")) {
     recap_reset()
-    panic("partial 320x568@1.3x missing window30dPartial, got: \{ntxt}")
-  }
-  if ntxt.contains("secret-station-9") || ntxt.contains("ECONNREFUSED") {
-    recap_reset()
-    panic("partial 320x568@1.3x leaked station name or raw error: \{ntxt}")
+    panic("partial 320x568@1.3x missing windowYearPartial, got: \{ntxt}")
   }
   for it in nwords {
     let (lbl, rx, _, rw, _, alpha) = it
@@ -2340,44 +2234,24 @@ test "recap: multi-station wait.reading blocks partial totals and export; wait.f
   recap_reset()
 }
 
-test "recap: real unpriced cost null keeps estimated_cost empty, reads calls from tiles[1], and keeps Hero 1 calls subtitle" {
+test "recap: real unpriced cost empty keeps estimated_cost empty and keeps Hero 1 tokens + calls subtitle" {
   recap_reset()
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
-  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("未计价"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("55 次"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("100 万"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("lin@example.com")),
-            ("tokensText", codec::Json::String("135 万")),
-          ])),
-        ])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-02")),
-        ("label", codec::Json::String("10/2")),
-        ("cost", codec::Json::Number(0.0, Option::None)),
-        ("calls", codec::Json::Number(55.0, Option::None)),
-        ("callsText", codec::Json::String("55 次调用")),
-      ])),
-    ])),
-  ]))
+  let recap_val = recap_test_view_json(
+    cost_text="",
+    calls_text="55 次",
+    tokens_text="135 万",
+    active_days=1,
+    streak_days=1,
+    busiest_label="10/2",
+    busiest_value="55 次",
+  )
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
-        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -2385,10 +2259,10 @@ test "recap: real unpriced cost null keeps estimated_cost empty, reads calls fro
   }
   let summary = recap_data_of(src)
   if summary.estimated_cost != "" {
-    panic("unpriced tiles[0] must keep estimated_cost empty, got \{summary.estimated_cost}")
+    panic("unpriced costText must keep estimated_cost empty, got \{summary.estimated_cost}")
   }
   if summary.total_calls_label != "55 次" {
-    panic("expected total_calls_label == 55 次 from tiles[1], got \{summary.total_calls_label}")
+    panic("expected total_calls_label == 55 次, got \{summary.total_calls_label}")
   }
   let t = ui::Tester::new(
     fn(_) { },
@@ -2435,7 +2309,7 @@ test "recap: native 3D year view fits 320x568@1.3x and 768x800@1.0x with zero ov
       }
     }
     let mut txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
-    for want in ["$50", "988 万", "林"] {
+    for want in ["$14,820", "168 亿", "林"] {
       if !txt.contains(want) {
         recap_cleanup(prev_host)
         panic("\{tag}: expected personal data word \"\{want}\" in year view, got: \{txt}")
@@ -2460,7 +2334,7 @@ test "recap: native 3D year view fits 320x568@1.3x and 768x800@1.0x with zero ov
       panic("\{tag}: year action pills outside viewport (\{w}x\{h}): back=(\{back_btn.0},\{back_btn.1},\{back_btn.2},\{back_btn.3}) save=(\{save_btn.0},\{save_btn.1},\{save_btn.2},\{save_btn.3})")
     }
     let ticks_in_clip = fn(tester : ui::Tester) -> Bool {
-      for tick_lbl in ["10/1", sf::t("web-main.recap.today")] {
+      for tick_lbl in [sf::t("web-main.recap.monthJan"), sf::t("web-main.recap.today")] {
         let mut ok = false
         for it in tester.words() {
           let (lbl, _, ry, _, rh, alpha) = it
@@ -2479,13 +2353,13 @@ test "recap: native 3D year view fits 320x568@1.3x and 768x800@1.0x with zero ov
       t.frames(4)
       txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
     }
-    if !txt.contains("10/1") || !txt.contains(sf::t("web-main.recap.today")) {
+    if !txt.contains(sf::t("web-main.recap.monthJan")) || !txt.contains(sf::t("web-main.recap.today")) {
       recap_cleanup(prev_host)
-      panic("\{tag}: expected bottom heatmap ticks (10/1 & today) reachable in year view, got: \{txt}")
+      panic("\{tag}: expected bottom heatmap ticks (monthJan & today) reachable in year view, got: \{txt}")
     }
     if w == 320.0 && !ticks_in_clip(t) {
       recap_cleanup(prev_host)
-      panic("\{tag}: scrolled bottom ticks (10/1 & today) not inside visible clip [40.0, \{back_btn.1 + 0.5}]")
+      panic("\{tag}: scrolled bottom ticks (monthJan & today) not inside visible clip [40.0, \{back_btn.1 + 0.5}]")
     }
     recap_cleanup(prev_host)
   }
@@ -2505,42 +2379,9 @@ test "recap: same-account reload real -> wait.reading -> confirmed empty clears 
       ("loaded", codec::Json::True),
     ])),
   ])
-  let usage_real = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$88"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("400 次"))])),
-    ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("alex@example.com")),
-            ("tokensText", codec::Json::String("600 万")),
-          ])),
-        ])),
-      ])),
-    ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-01")),
-        ("label", codec::Json::String("10/1")),
-        ("cost", codec::Json::Number(88.0, Option::None)),
-        ("costText", codec::Json::String("$88")),
-      ])),
-    ])),
-  ]))
-  let usage_wait = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True), ("failing", codec::Json::Array([]))]))),
-  ]))
-  let usage_empty = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::True),
-    ("detailsPreparing", codec::Json::False),
-  ]))
+  let usage_real = recap_test_view_json(cost_text="$88", calls_text="400 次", tokens_text="600 万", active_days=1, streak_days=1, busiest_label="10/1", busiest_value="$88")
+  let usage_wait = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, daily_bars=[], reading=true)
+  let usage_empty = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, daily_bars=[], empty=true)
   for is_native in [false, true] {
     recap_reset()
     sfbase::christmas_recap_feature.set(true)
@@ -2562,7 +2403,7 @@ test "recap: same-account reload real -> wait.reading -> confirmed empty clears 
           sfbase::Topic::{ value: Some(ws_a), error: Option::None, version: 1 }
         } else if name == "accounts" {
           sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
-        } else if name == "usage" {
+        } else if name == "usageRecap" {
           let v = if st == 0 { usage_real } else if st == 1 { usage_wait } else { usage_empty }
           sfbase::Topic::{ value: Some(v), error: Option::None, version: st + 1 }
         } else {
@@ -2771,52 +2612,29 @@ test "recap: missing pinned workspace or pending prefs/workspaces never borrows 
   recap_reset()
 }
 
-test "recap: structured usage.partial with empty wait.failing shows partial badge without station names, and usage.historyReading blocks export" {
+test "recap: structured usageRecap partial and reading flags control badge and export" {
   recap_reset()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
   let hist_reading = signals::signal(true, same=fn(a, b) { a == b })
   let make_usage = fn(hr : Bool) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([
-      ("empty", codec::Json::False),
-      ("detailsPreparing", codec::Json::False),
-      ("historyReading", if hr { codec::Json::True } else { codec::Json::False }),
-      ("partial", codec::Json::True),
-      ("wait", codec::Json::Object(collections::ordered_map_from_array([
-        ("reading", codec::Json::False),
-        ("failing", codec::Json::Array([])),
-      ]))),
-      ("notes", codec::Json::Array([codec::Json::String("secret-offline-station 离线")])),
-      ("tiles", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
-        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("210 次"))])),
-      ])),
-      ("lists", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("key", codec::Json::String("people")),
-          ("items", codec::Json::Array([
-            codec::Json::Object(collections::ordered_map_from_array([
-              ("key", codec::Json::String("lin@example.com")),
-              ("tokensText", codec::Json::String("500 万")),
-            ])),
-          ])),
-        ])),
-      ])),
-      ("daily", codec::Json::Array([
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("day", codec::Json::String("2026-10-05")),
-          ("label", codec::Json::String("10/5")),
-          ("cost", codec::Json::Number(42.0, Option::None)),
-          ("costText", codec::Json::String("$42")),
-        ])),
-      ])),
-    ]))
+    recap_test_view_json(
+      cost_text="$42",
+      calls_text="210 次",
+      tokens_text="500 万",
+      active_days=1,
+      streak_days=1,
+      busiest_label="10/5",
+      busiest_value="$42",
+      reading=hr,
+      partial=true,
+    )
   }
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
+      if name == "usageRecap" {
         let hr = hist_reading.get()
         sfbase::Topic::{ value: Some(make_usage(hr)), error: Option::None, version: if hr { 1 } else { 2 } }
       } else {
@@ -2841,105 +2659,225 @@ test "recap: structured usage.partial with empty wait.failing shows partial badg
   }
   if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
     recap_reset()
-    panic("historyReading: true must set usage_reading=true and suppress totals")
+    panic("reading: true must set usage_reading=true and suppress totals")
   }
   recap_export_poster_3x(sess, false)
   recap_export_poster_3x(sess, true)
   if sess.exporting.untracked() {
     recap_reset()
-    panic("historyReading: true must block save and copy")
+    panic("reading: true must block save and copy")
   }
   hist_reading.set(false)
   t.run_for(ui::move_most_ms)
   if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
     recap_reset()
-    panic("usage.partial with empty wait.failing must set usage_partial=true with $42")
+    panic("usageRecap partial must set usage_partial=true with $42")
   }
   let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
-  if !txt.contains(sf::t("web-main.recap.window30dPartial")) || txt.contains("secret-offline-station") {
+  if !txt.contains(sf::t("web-main.recap.windowYearPartial")) {
     recap_reset()
-    panic("expected window30dPartial without station name leak, got: \{txt}")
+    panic("expected windowYearPartial, got: \{txt}")
   }
   recap_reset()
 }
 
-test "recap: unpriced active day (cost=0, calls>0) stays lit (>= 0.05) alongside priced peak day while inactive day stays 0.0" {
+test "recap: normalized English copy, 53x7 vector heatmap, and 320x568@1.3x zero overflow/corner faults" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
+  // Verify normalized English catalog entries
+  for pair in [
+    ("web-main.recap.invitation", "{year}, Together"),
+    ("web-main.recap.start", "Start the Christmas Recap"),
+    ("web-main.recap.thisYear", "This Year"),
+    ("web-main.recap.again", "Watch Again"),
+    ("web-main.recap.giftStar", "Star Us on GitHub"),
+    ("web-main.recap.bentoBusiest", "Peak Day"),
+    ("web-main.recap.bentoModelDist", "Models"),
+    ("web-main.recap.windowYear", "Full Year"),
+    ("web-main.recap.windowYearPartial", "Full Year · Partial"),
+    ("web-main.recap.cap09", "And you said “Hold on, I'm just asking.”"),
+    ("web-main.recap.cap11", "Into “done!”"),
+    ("web-main.recap.cap14", "Give me a star on GitHub too."),
+  ] {
+    let got = sf::t(pair.0)
+    if got != pair.1 {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en i18n mismatch for \{pair.0}: expected \"\{pair.1}\", got \"\{got}\"")
+    }
+  }
+  let src = recap_test_source([])
+  let summary = recap_data_of(src)
+  // 53x7 GPU vector heatmap produces <= 6 merged paint::Shape buckets
+  let shapes = recap_year_heatmap_shapes(summary.daily_bars, summary.start_weekday, summary.year_days, 424.0, 2.0)
+  if shapes.is_empty() || shapes.length() > 6 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("expected 1..6 merged heatmap shapes, got \{shapes.length()}")
+  }
+  let leap_shapes = recap_year_heatmap_shapes(summary.daily_bars, 1, 366, 424.0, 2.0)
+  if leap_shapes.is_empty() || leap_shapes.length() > 6 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("expected 1..6 merged leap-year heatmap shapes, got \{leap_shapes.length()}")
+  }
+  // Render English fallback poster at 320x568 @ 1.3x and verify zero overflow & zero corner_faults
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      sf::set_language(Some("en"))
+      sf::set_words(sfbase::fill)
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=320.0,
+    h=568.0,
+    platform=2,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2650@stillfail",
+  )
+  t.set_font_scale(1.3)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  if !t.words_over_now().is_empty() {
+    let msg = t.words_over_now().join("; ")
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("en 320x568@1.3x words_over_now: \{msg}")
+  }
+  if !t.corner_faults().is_empty() {
+    let msg = t.corner_faults().join("; ")
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("en 320x568@1.3x corner_faults: \{msg}")
+  }
+  let words = t.words()
+  let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+  for want in ["2026 Christmas Recap", "Full Year", "Peak Day", "Total Tokens", "Models", "Jan", "Today", "112K calls"] {
+    if !txt.contains(want) {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en poster missing \"\{want}\", got: \{txt}")
+    }
+  }
+  for it in words {
+    let (lbl, rx, _, rw, _, alpha) = it
+    if alpha > 0.05 && (rx < -0.5 || rx + rw > 320.5) {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+    }
+  }
+  sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: dynamic window resize 1280x800 -> 390x844 -> 320x568 updates poster layout with zero overflow or corner faults" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2780@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  for sz in [(390.0, 844.0), (320.0, 568.0)] {
+    let (w, h) = sz
+    t.resize(w, h)
+    t.frames(2)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("resize \{w}x\{h} words_over_now: \{msg}")
+    }
+    if !t.corner_faults().is_empty() {
+      let msg = t.corner_faults().join("; ")
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("resize \{w}x\{h} corner_faults: \{msg}")
+    }
+    for it in t.words() {
+      let (lbl, rx, _, rw, _, alpha) = it
+      if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5) {
+        sf::set_language(Option::None)
+        recap_reset()
+        panic("resize \{w}x\{h} horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+      }
+    }
+  }
+  sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthlyBars and partial-empty shows usageUnavailable" {
+  recap_reset()
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
   let base = recap_test_source([])
-  let usage_mixed = codec::Json::Object(collections::ordered_map_from_array([
-    ("empty", codec::Json::False),
-    ("detailsPreparing", codec::Json::False),
-    ("tiles", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::String("$100"))])),
-      codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::String("200 次"))])),
+  let head = recap_test_view_json(
+    cost_text="$14,820",
+    calls_text="112K calls",
+    tokens_text="16.8B",
+    active_days=268,
+    streak_days=42,
+    busiest_label="11/24",
+    busiest_value="$248",
+    daily_bars=[],
+    monthly_bars=[],
+  )
+  let full_base = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.5), base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Opus 5.5")),
+        ("share", base_codec::json_num(0.6)),
+        ("costText", base_codec::json_str("$8,892")),
+        ("tokensText", base_codec::json_str("10.1B")),
+      ]),
     ])),
-    ("lists", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("key", codec::Json::String("people")),
-        ("items", codec::Json::Array([
-          codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("lin@example.com")),
-            ("tokensText", codec::Json::String("120 万")),
-          ])),
-        ])),
-      ])),
+    ("topChats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Typed Bus Refactor")),
+        ("valueText", base_codec::json_str("$1,200")),
+        ("tokensText", base_codec::json_str("1.4B")),
+        ("costText", base_codec::json_str("$1,200")),
+      ]),
     ])),
-    ("daily", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-01")),
-        ("label", codec::Json::String("10/1")),
-        ("cost", codec::Json::Number(100.0, Option::None)),
-        ("calls", codec::Json::Number(185.0, Option::None)),
-        ("costText", codec::Json::String("$100")),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-02")),
-        ("label", codec::Json::String("10/2")),
-        ("cost", codec::Json::Number(0.0, Option::None)),
-        ("calls", codec::Json::Number(15.0, Option::None)),
-        ("callsText", codec::Json::String("15 次")),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-03")),
-        ("label", codec::Json::String("10/3")),
-        ("cost", codec::Json::Number(0.0, Option::None)),
-        ("calls", codec::Json::Number(0.0, Option::None)),
-      ])),
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("day", codec::Json::String("2026-10-04")),
-        ("label", codec::Json::String("10/4")),
-        ("cost", codec::Json::Number(0.01, Option::None)),
-        ("calls", codec::Json::Number(2.0, Option::None)),
-        ("costText", codec::Json::String("$0.01")),
-      ])),
-    ])),
-  ]))
+  ])
+  let snap = core_bus::typed_usage_recap_from_base(full_base)
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
+  }
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
-      if name == "usage" {
-        sfbase::Topic::{ value: Some(usage_mixed), error: Option::None, version: 1 }
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
     },
   }
-  let s = recap_data_of(src)
-  if s.daily_bars.length() != 4 {
-    panic("expected 4 daily_bars, got \{s.daily_bars.length()}")
+  let summary = recap_data_of(src)
+  sfbase::chats_typed_lookup.v = was
+  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()}")
   }
-  if s.daily_bars[0] != 1.0 {
-    panic("expected peak priced day bar == 1.0, got \{s.daily_bars[0]}")
-  }
-  if s.daily_bars[1] < 0.05 {
-    panic("expected unpriced active day (cost=0, calls=15) bar >= 0.05, got \{s.daily_bars[1]}")
-  }
-  if s.daily_bars[2] != 0.0 {
-    panic("expected inactive day (cost=0, calls=0) bar == 0.0, got \{s.daily_bars[2]}")
-  }
-  if s.daily_bars[3] < 0.05 {
-    panic("expected tiny priced day (cost=0.01) bar >= 0.05, got \{s.daily_bars[3]}")
-  }
-  if s.active_days != 3 {
-    panic("expected active_days == 3, got \{s.active_days}")
-  }
+  sf::set_language(Option::None)
+  recap_reset()
 }

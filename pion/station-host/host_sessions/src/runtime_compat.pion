@@ -19,6 +19,7 @@ struct RuntimeCompat {
   supported : Array[String]
   supports_services : Bool
   full : Bool
+  shared_slim : Bool
   vocabulary : String
 }
 
@@ -79,6 +80,7 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
     supported: supported,
     supports_services: supports_services,
     full: all_known && supports_services,
+    shared_slim: header_ci_opt(heads, "stillfail-shared-slim") == Some("1"),
     vocabulary: vocab,
   }
 }

@@ -858,3 +858,64 @@ test "小屏: chat info sheet project row folder icon and chevron align with Sta
     _ => { { panic("abort: fail at decide_wbtest.mbt:818: no tree") } }
   }
 }
+
+///|
+test "小屏: 归档当前对话回到上一个路由，不跳到其他对话" {
+  let errs : Array[String] = []
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "home")
+  // Tap a listed chat so `listed` holds siblings, just like a phone user entering from Home.
+  t.tap_text("整理发布清单")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.pages().length() == 2) { panic("setup: expected [Home, Chat], got depth \{sfbase::app.nav.pages().length()}") }
+  t.click(.Button, label=sfbase::tr("common.more"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.chat.archive"))
+  t.run_for(ui::move_most_ms)
+  let archived = named(calls, "chat.archive")
+  if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" {
+    panic("expected one archive call for s-c1")
+  }
+  if sfbase::app.nav.pages() != [.Home] {
+    let top_s = match sfbase::app.nav.top() { .Chat(r) => "Chat(\{r.session})", .Home => "Home", _ => "other" }
+    errs.push("home menu archive: expected [Home], got top=\{top_s}, depth=\{sfbase::app.nav.pages().length()}")
+  }
+
+  // From a nested route [Home, Chat(s-c2), Chat(s-c1)], both menu archive and top-bar archive return to Chat(s-c2).
+  for via_bar in [false, true] {
+    let calls : Array[Made] = []
+    let t = decide_core(calls, "home")
+    let prev = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "上一个对话", station_name: "Willow" }
+    let cur = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    t.tap_text("整理发布清单")
+    t.run_for(ui::move_most_ms)
+    sfbase::app.nav.replace_above(1, [.Chat(prev), .Chat(cur)])
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages().length() != 3 { panic("setup: expected depth 3") }
+    if via_bar {
+      t.click(.Button, label=sfbase::tr("android-chat.archive"))
+    } else {
+      t.click(.Button, label=sfbase::tr("common.more"))
+      t.run_for(ui::move_most_ms)
+      t.tap_text(sf::t("web-main.chat.archive"))
+    }
+    t.run_for(ui::move_most_ms)
+    let archived = named(calls, "chat.archive")
+    if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" {
+      errs.push("via_bar=\{via_bar}: expected one archive call for s-c1, got \{archived.length()}")
+      continue
+    }
+    let pages = sfbase::app.nav.pages()
+    let ok = pages.length() == 2 && pages[0] == .Home && (match pages[1] {
+      .Chat(r) => r.station == prev.station && r.session == prev.session
+      _ => false
+    })
+    if !ok {
+      let top_s = match sfbase::app.nav.top() { .Chat(r) => "Chat(\{r.session})", .Home => "Home", _ => "other" }
+      errs.push("via_bar=\{via_bar}: expected [Home, s-c2], got depth=\{pages.length()}, top=\{top_s}")
+    }
+  }
+  if errs.length() > 0 {
+    panic(errs.join(" | "))
+  }
+}

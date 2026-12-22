@@ -1,0 +1,39 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+test "station network can edit controls the congestion picker and falls back on older stations" {
+  let check = fn(network : codec::Json, manager : Bool, editable : Bool, managed_note : Bool) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    settings::station_network_open.set("ws1/st1", true)
+    let t = station_part_tester(fn(p) {
+      station_network_node(p, core, "ws1/st1", fn() { Some(network) }, manager)
+    }, w=390.0, h=600.0, platform=2)
+    t.run_for(ui::move_most_ms)
+    let managed = sf::t("web-pages.stations.network.orgManaged")
+    let note = sf::t("web-pages.stations.network.note")
+    if t.find(managed).is_some() != managed_note { panic("unexpected organization notice visibility") }
+    if t.find(note).is_some() == managed_note { panic("unexpected network note visibility") }
+    let (x, y) = collections::opt_unwrap(t.find(sf::t("web-pages.stations.network.cubic")))
+    let alternative = sf::t("web-pages.stations.network.bbr")
+    if t.find(alternative).is_some() { panic("picker already open") }
+    t.tap(x, y)
+    t.run_for(ui::move_most_ms)
+    if t.find(alternative).is_some() != editable { panic("unexpected network picker access") }
+  }
+  let current = ("congestion", settings::str("cubic"))
+  check(settings::obj([current, ("canEdit", codec::Json::False)]), true, false, true)
+  check(settings::obj([current, ("canEdit", codec::Json::True)]), false, true, false)
+  check(settings::obj([current]), true, true, false)
+  check(settings::obj([current]), false, false, false)
+}

@@ -247,28 +247,18 @@ test("the API says HSTS to a request that came over HTTPS, forwarded or answered
   }
 });
 
-test("a forwarded organization sign-in returns to the guest console, which serves only its own calls", async () => {
+test("a forwarded organization origin is rejected without the enterprise plugin while public sign-in stays on the guest host", async () => {
   const org = "https://org.still.fail";
   const h = await harness({ origin: "https://app.monoid.build", guests: guests.map((g) => ({ ...g, org })), forwardSecret: SECRET });
   try {
     const start = new URLSearchParams({ state: "o".repeat(43), redirect_uri: org + "/auth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
     const path = "/v1/auth/google/start?" + start;
     const begin = await h.fetch(path, { redirect: "manual", headers: forwarded(org) });
-    assert.equal(begin.headers.get("location"), GUEST + path);
-    const afk = "/v1/auth/afk/start?" + start;
-    assert.equal((await h.fetch(afk, { redirect: "manual", headers: forwarded(org) })).headers.get("location"), GUEST + afk);
-    const methods = await h.fetch("/v1/auth/methods", { headers: forwarded(org) });
-    assert.equal(methods.status, 200);
-    assert.deepEqual(await methods.json(), { afk: false, afk_name: "AFK", google: true, apple: false, email: false, password: false });
+    assert.equal(begin.status, 421);
+    assert.deepEqual(await begin.json(), { error: "invalid_origin" });
     const google = await h.fetch(path, { redirect: "manual", headers: forwarded() });
     assert.equal(google.status, 302);
     assert.equal(new URL(google.headers.get("location")!).searchParams.get("redirect_uri"), GUEST + "/v1/auth/google/callback");
-    const tokens = await h.login();
-    const headers = { authorization: `Bearer ${tokens.access_token}`, ...forwarded(org) };
-    assert.equal((await h.fetch("/v1/me", { headers, method: "DELETE" })).status, 404);
-    assert.equal((await h.fetch("/v1/me", { headers })).status, 200);
-    assert.equal((await h.fetch("/v1/orgs", { headers })).status, 200);
-    assert.equal((await h.fetch("/v1/workspaces", { headers })).status, 404);
   } finally {
     await h.close();
   }

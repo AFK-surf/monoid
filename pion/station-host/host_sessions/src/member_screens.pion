@@ -61,9 +61,9 @@ fn member_screen_verb_route(closable : Bool, owner : String, method : String, pa
   ""
 }
 
-fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
+// `stop` is the station's: a wait for adb ends with it.
+fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::CancelToken) -> host_http::Reply {
   let ask = self.ask
-  let stop = host_runtime::CancelToken::new()
   let words = host_upkeep::config_lang(w,self.data)
   let parts = self.path.split("/")
   if host_connects::is_android_screen_close(ask.method,self.path) {
@@ -83,6 +83,8 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   let sources = match sources { Ok(shown) => shown; Err(e) => return said(503,e) }
   if self.path == "/screens" && ask.method == "GET" {
     let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
+    // (a device is not missing from the first list read after a cold start: its first look is waited for, a little)
+    self.connects.android_look(w,stop)
     return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder)))
   }
   let raw = parts[2]
@@ -125,7 +127,7 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   said(404,words.tr("station.screen.notFound",[]))
 }
 
-fn MemberScreens::run(self : MemberScreens, w : World) -> Unit {
-  let rep = self.read(w)
+fn MemberScreens::run(self : MemberScreens, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let rep = self.read(w,stop)
   self.ask.answer(rep.status,"application/json",rep.body)
 }

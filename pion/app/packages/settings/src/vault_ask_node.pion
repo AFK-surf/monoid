@@ -119,6 +119,20 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let comma = foot && (match comma { Some(c) => c, None => false })
   let words_at = foot && !comma
 
+  let fallback_answer : signals::Signal[Option[(String, Answer)]] = signals::signal(Option::None)
+  let raw_answer = answer
+  let answer = fn() {
+    let raw = raw_answer()
+    match raw {
+      Option::Some(.Approve(_)) =>
+      match fallback_answer.get() {
+        Option::Some((req, a)) if req == request() => Option::Some(a)
+        _ => raw
+      }
+      _ => raw
+    }
+  }
+
   let lasts = fn() {
     match answer() {
       Some(.Approve(l)) => l
@@ -244,9 +258,14 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       match res {
         Err(e) => {
           vault_pending.remove(r, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+          let code = text(Some(e), "code")
+          if yes && (code == "vault_no_key" || code == "vault_not_set_up") {
+            fallback_answer.set(Some((r, if code == "vault_not_set_up" { .SetUp } else { .NoKey })))
+          }
           (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
         }
         Ok(_) => {
+          fallback_answer.set(Option::None)
           vault_pending.remove(r, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           vault_typed.remove(r + "/secret", loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           vault_typed.remove(r + "/username", loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -447,12 +466,20 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   // answer to give then, so never both): that the vault keeps it as well, which is what the agent that asked is given
   // from, never a second copy made unsaid. One node for either: a chat's card is made of no more than it was.
   let card_line = fn() {
-    match vault_line_words(answer()) {
-      "" => if can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET { tr("web-pages.plugins.bitwarden.saveAlsoVault") } else { "" }
-      words => words
+    match answer() {
+      // (with the button to it right under: only what is so, the button saying what to do, never the two ways twice)
+      Option::Some(.NoKey) if has_acts() => tr("android-settings.vault.noKey")
+      a =>
+      match vault_line_words(a) {
+        "" => if can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET { tr("web-pages.plugins.bitwarden.saveAlsoVault") } else { "" }
+        words => words
+      }
     }
   }
-  v.show(fn() { card_line() != "" }, fn(s) {
+  // In Comma's look, that line with the button to it: the start of the answer's own line (beside its buttons where
+  // the card has the room, over them where not), as a token's field is, never a line of its own over a line of buttons
+  let line_in_zone = fn() { comma && answer() is Option::Some(.NoKey) && has_acts() }
+  v.show(fn() { card_line() != "" && !line_in_zone() }, fn(s) {
     if foot {
       ask_tray_note_node(s, card_line, standalone=fn() { !has_foot_row() }, words_in=comma)
     } else {
@@ -479,15 +506,20 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       Option::None => false
     }
   }
+  // for all the person's chats on its station, where it offers that: a row to tick over the buttons, on the card itself
+  // (ticked, approved for the chat as long as the request asked, the item shared so first by the core); a card with no
+  // such offer made of no more than it was
+  let ticks = fn() { offers_mine() && answer() is Some(.Approve(_)) }
+  let zone_stacked = fn() { multi_line() || ticks() }
   let field_part = fn(zone : view::View) {
     zone.show(fn() { typing() is Some(_) }, fn(s) {
       if comma {
-        // (at least as wide as a pasted key reads in, the line's room left over its own; across the zone where it is more
-        // than one line)
+        // (at least as wide as a pasted key reads in, the line's room left over its own; when stacked in a column,
+        // stretch across the zone without a huge min_width that would blow up intrinsic sizing)
         s
-        .basis(.Is(Some(vault_comma_field_least)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-        .min_width(.By(fn() { if multi_line() { Some(vault_comma_zone_whole) } else { Option::None } }), within=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-        .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .basis(.By(fn() { if zone_stacked() { Option::None } else { Some(vault_comma_field_least) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .grow(.By(fn() { if zone_stacked() { 0.0 } else { vault_comma_field_grow } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
       } else {
         s.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
@@ -498,10 +530,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         p.box(fn(b) {
           sf::style_node(b, fn() { ask_typed() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           if user {
-            sf::input_node(b, field_of("/username"), placeholder=tr("android-settings.vault.ask.typed.username"), disabled=under, solid=solid_field, card_words=words_at, inset?=field_in, words?=field_words, small=comma, high?=field_high, edited=fn(_) { keep("/username") })
+            sf::input_node(b, field_of("/username"), placeholder=signals::untracked(fn() { tr("android-settings.vault.ask.typed.username") }), disabled=under, solid=solid_field, card_words=words_at, inset?=field_in, words?=field_words, small=comma, high?=field_high, edited=fn(_) { keep("/username") })
             |> ignore
           }
-          let words = tr("android-settings.vault.ask.typed." + kind)
+          let words = signals::untracked(fn() { tr("android-settings.vault.ask.typed." + kind) })
           if kind == "file" {
             // (the button the same before and after, the card as wide (ask_card_room_most): what was picked comes in
             // beside it, the row no higher)
@@ -629,9 +661,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let primary = fn(p : view::View, kind : Int) {
     if kind == 1 {
       // (kept only in a vault that is on here: run setup directly on Vault, or navigate to Vault from a chat)
-      let open_setup = match on_set_up {
-        Some(f) => f
-        Option::None => fn() { (core.push)(Route::Vault) }
+      let open_setup = fn() {
+        fallback_answer.set(Option::None)
+        match on_set_up {
+          Some(f) => f()
+          Option::None => (core.push)(Route::Vault)
+        }
       }
       sf::button_node(p, fn() { tr("android-settings.vault.turnOn") }, open_setup, tone=.Primary, card_words=words_at, pad_x?=comma_pad_x, min_width?=comma_min_w, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
@@ -645,6 +680,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           (flag(lock, "locked") && (!flag(me, "confirmed") || flag(me, "ownLock"))))
       }
       sf::button_node(p, fn() { if join() { tr("web-pages.security.trustGo") } else { tr("web-pages.vault.approve.authorize") } }, fn() {
+        fallback_answer.set(Option::None)
         match on_trust {
           Some(go) if signals::untracked(join) => go()
           _ => (core.push)(Route::Vault)
@@ -731,18 +767,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
   }
-  // for all the person's chats on its station, where it offers that: a row to tick over the buttons, on the card itself
-  // (ticked, approved for the chat as long as the request asked, the item shared so first by the core); a card with no
-  // such offer made of no more than it was
-  let ticks = fn() { offers_mine() && answer() is Some(.Approve(_)) }
   let answer_part = fn(zone : view::View) {
     zone.show(has_foot_row, fn(s) {
       if comma {
-        // (in the zone, as wide as it is after the field, all of a line of its own (its row to tick over it, alone); a
-        // line's room left the field's)
+        // (in the zone, as wide as it is after the field; when stacked in a column, no vertical flex grow)
         s
-        .min_width(.By(fn() { if ticks() { Some(vault_comma_zone_whole) } else { Option::None } }), within=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .grow(.By(fn() { if zone_stacked() { 0.0 } else { 1.0 } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
       } else {
         s.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
@@ -809,12 +839,22 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     v.show(fn() { typing() is Some(_) || has_foot_row() }, fn(z) {
       z
       .width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .row(.Is(true), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .wraps(.Is(Some(vault_comma_zone_gap)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      .row(.By(fn() { !zone_stacked() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      .wraps(.By(fn() { if zone_stacked() { Option::None } else { Some(vault_comma_zone_gap) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       .gap(.Is(vault_comma_zone_gap), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      .lines_up(.By(fn() { if zone_stacked() { Option::None } else { Some(.Middle) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       .margin(.By(fn() { if typing() is Some(_) { vault_comma_zone_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
+      // (the line where a field would be, its words on the words' rail: as wide as its words on one line, so where
+      // they and the buttons have not the room together the buttons go under them, kept in the card's foot corner,
+      // never beside words broken over two lines)
+      z.show(line_in_zone, fn(s) {
+        s
+        .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .padding(.Is((vault_comma_field_in, 0.0, 0.0, 0.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        |> ignore
+        sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       field_part(z)
       answer_part(z)
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")

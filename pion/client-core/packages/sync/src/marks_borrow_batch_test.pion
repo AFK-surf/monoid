@@ -511,6 +511,7 @@ test "borrow batch: mixed Codex Ultrafast offers leave memoized labels and width
 
 test "borrow batch: a warm first lender stops the panel before any further SQL" {
   let (core, dbs) = pnb_open()
+  core.choose_keep_station(OPS_WS, "st1")
   pbp_cold(core)
   let panel = fn() -> String { base_codec::json_stringify(cf_panel(core, pcs_address(1))) }
   let expected = panel()

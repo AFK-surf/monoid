@@ -308,7 +308,7 @@ export const script = (calls: [string, string][]) =>
 
 export const line = (stream: MeshStream, value: unknown) => stream.write(Buffer.from(JSON.stringify(value) + "\n"));
 
-export type Answer = { status: number; json: any; text: string };
+export type Answer = { status: number; json: any; text: string; headers?: Record<string, string> };
 
 /// One station, as the launcher runs it.
 export class Station {
@@ -368,7 +368,7 @@ export class Station {
     const text = (await reader.rest()).toString();
     let json: any = null;
     try { json = JSON.parse(text || "null"); } catch {}
-    return { status: head.status, json, text };
+    return { status: head.status, json, text, headers: head.headers ?? {} };
   }
 
   db(readOnly = true) {
@@ -533,9 +533,23 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  async connect(s: Station, role = "owner", ws = "w1") {
+  async connect(s: Station, role = "owner", ws = "w1", viewer?: { sub?: string; email?: string; name?: string }) {
     const now = Math.floor(Date.now() / 1000);
-    const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws, role, device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
+    const credential = this.grant.credential(
+      { typ: "stillfail-member+jwt" },
+      {
+        iss: "stillfail-cloud",
+        sub: viewer?.sub ?? "u1",
+        email: viewer?.email ?? "ada@x.com",
+        name: viewer?.name ?? "Ada",
+        ws,
+        role,
+        device: this.client.id(),
+        sid: "s1",
+        iat: now,
+        exp: now + 3600,
+      },
+    );
     const old = s.conn as Connection | undefined;
     if (old) {
       try { old.close?.(0, "reconnecting"); } catch {}

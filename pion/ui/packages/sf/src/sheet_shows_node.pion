@@ -39,7 +39,7 @@ fn sheet_shows_panel(p : Presented) -> PanelOf {
       sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() {
         close()
         run()
-      }, facts=facts, body?=body, disabled=disabled, loc="src/controls/sheet_shows_node.pion@ui")
+      }, facts=facts, body?=body, disabled?=disabled, loc="src/controls/sheet_shows_node.pion@ui")
     })
     .Ask(title, value, placeholder, action, hint, secret, empty, run) =>
     sheet_nodes_panel(title, 0.0, fn(col, close) {
@@ -89,6 +89,7 @@ fn sheet_nodes_panel(title : String, tall : Double, body : (view::View, () -> Un
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
     even_foot: false,
     fade_out_together: false,
     form: false,

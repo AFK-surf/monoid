@@ -169,69 +169,6 @@ test("G3 runs for a change to any file the binaries it runs are built from (scri
   for (const file of sampled) assert.ok(sampledG3.has(file), file);
 });
 
-test("plan.sh server_check covers server/, transitive Pion deps, PBT, and pull_request/merge_group", () => {
-  const serverTriggers = [
-    "server/src/monoid_server_app.erl",
-    "server/check.sh",
-    "pion/rules/packages/lock/src/lock.pion",
-    "pion/sched/packages/sched_core/src/decide.pion",
-    "pion/base/packages/base_codec/src/codec.pion",
-    "pion/station-main/packages/station_rules_bridge/src/bridge.pion",
-    "pion/station-main/packages/station_common/src/common.pion",
-    "pion/station/TOOLCHAIN",
-    "pion/station/scripts/ensure-pionc.sh",
-    "pion/station/packages/js_json/src/json.pion",
-    "cloud/test/org-pbt.test.ts",
-    "cloud/test/_org-pbt-harness.ts",
-    "cloud/src/directory/orgs.ts",
-    "scripts/check.sh",
-    "scripts/plan.sh",
-    ".github/workflows/pipeline.yml",
-  ];
-  for (const path of serverTriggers) {
-    for (const ev of ["pull_request", "merge_group"]) {
-      const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
-        input: `${path}\n`,
-        encoding: "utf8",
-        env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: ev },
-      });
-      assert.equal(run.status, 0, run.stderr);
-      const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
-      assert.equal(out.server_check, "true", `${ev} server_check true for ${path}`);
-    }
-  }
-  // AGENTS.md (stripped globally by plan.sh) and unrelated paths do not trigger server_check
-  for (const path of ["server/AGENTS.md", "docs/README.md"]) {
-    const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
-      input: `${path}\n`,
-      encoding: "utf8",
-      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "pull_request" },
-    });
-    assert.equal(run.status, 0, run.stderr);
-    const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
-    assert.equal(out.server_check, "false", `${path} does not trigger server_check`);
-  }
-});
-
-test("server-check and server-check-full are both <= 3 min and listed in gate.needs", () => {
-  const job = (name: string) => {
-    const start = pipeline.indexOf(`\n  ${name}:\n`);
-    assert.ok(start >= 0, `pipeline.yml has ${name}`);
-    const end = pipeline.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
-    return pipeline.slice(start, end < 0 ? undefined : start + 1 + end);
-  };
-  const gate = /needs: \[([^\]]+)\]/.exec(job("gate"))![1]!.split(",").map((s) => s.trim());
-  for (const name of ["server-check", "server-check-full"]) {
-    assert.ok(gate.includes(name), `gate waits for ${name}`);
-    const body = job(name);
-    assert.match(body, /timeout-minutes: 3\n/, `${name} timeout-minutes is 3`);
-    assert.match(body, /--auth-host=scram-sha-256/, `${name} uses SCRAM-SHA-256`);
-    assert.doesNotMatch(body, /POSTGRES_HOST_AUTH_METHOD:\s*trust/, `${name} does not use trust auth`);
-  }
-  assert.match(job("server-check"), /bash server\/check\.sh quick/);
-  assert.match(job("server-check-full"), /bash server\/check\.sh full/);
-});
-
 test("G3 runs in check-base, in gate.needs, with the binaries this run built and the sessions host on", () => {
   const job = (name: string) => {
     const start = pipeline.indexOf(`\n  ${name}:\n`);
@@ -256,7 +193,11 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   // (the step: every binary it runs by native.ts, the sessions host said on, the leak guard of station tests, 15 s)
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");
-  assert.match(step, /\bpart station\b|after station/);
+  const gateStart = check.lastIndexOf("  if part station &&", check.indexOf(step));
+  assert.ok(gateStart >= 0);
+  const host = check.slice(gateStart, check.indexOf(step) + step.length);
+  assert.match(host, /^  if part station && .*touches_but "\$g3_paths" "\$g3_paths_but"; then\n(?: *#.*\n)* *remembered /);
+  assert.doesNotMatch(host, /prep station|after station/);
   assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
   assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-reporter=tap --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts > "\$tap"/);
   assert.match(step, /grep -qx "# skipped 0" "\$tap" \|\| \{/);
@@ -2104,5 +2045,24 @@ test("station_host_macos excluded pion/station/packages stay outside station-hos
     assert.equal(run.status, 0, run.stderr);
     const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
     assert.equal(out.station_host_macos, "true", `${pkg} triggers station_host_macos`);
+  }
+});
+
+test("a planned base job can take the shared parser gates without changing G3", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  const host = "pion/station-host/host_sessions/src/codex.pion";
+  const nested = "pion/station-host/tests/e2e/rows-parity.test.ts";
+  const inputs = ["station/src/cli.ts", "station/native/launcher/tests/windows.rs", "station/test/foo.test.ts",
+    host + "\n" + nested, nested, "pion/station-main/packages/station_sys/native/station_sys_test.c"];
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const rows = (r: string) => planMatrix(inputs.map(changed => ({
+      changed, range: r, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME,
+    })));
+    const old = rows("");
+    for (const [i, { flags }] of rows(range).entries()) {
+      assert.equal(flags.check_base, old[i]!.flags.check_base, inputs[i]);
+      assert.equal(flags.check_base_g3, old[i]!.flags.check_base_g3, inputs[i]);
+      assert.equal(flags.check_linux, String(inputs[i] === nested), inputs[i]);
+    }
   }
 });

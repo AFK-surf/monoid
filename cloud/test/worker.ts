@@ -2,7 +2,10 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import { NO_CLOUD_ENTERPRISE } from "../src/enterprise";
+import { DurableObject } from "cloudflare:workers";
+import * as productionEntry from "../src/index";
+import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { forgetChangelogFixes } from "../src/admin-isolate";
 import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -122,6 +125,8 @@ export class LoginLimiter extends ProductionLoginLimiter {
     super(ctx, isolatedEnv(env));
   }
 }
+
+const ProductionOrgAudit = (Reflect.get(productionEntry, "OrgAudit") ?? DurableObject) as new (ctx: DurableObjectState, env: Env) => DurableObject<Env>;
 
 export class OrgAudit extends ProductionOrgAudit {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -345,6 +350,15 @@ class Saying {
   }
 }
 
+export class OpenDirectory extends CoreDirectory {
+  sqlRows(query: string): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query).toArray();
+  }
+  override settled() {
+    return super.settled();
+  }
+}
+
 export class Directory extends ProductionDirectory {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
@@ -508,7 +522,7 @@ export class Directory extends ProductionDirectory {
   }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {
-    const [sql, args] = stationViewsQuery(workspaces);
+    const [sql, args] = stationViewsQuery(workspaces, this.enterprise.hasOrgSchema);
     return this.queryPlan(sql, ...args);
   }
   /** SQLite's plan of `query` (EXPLAIN QUERY PLAN), its lines. */
@@ -568,12 +582,12 @@ export class Directory extends ProductionDirectory {
       freePlan: () => this.migrateFreePlan(),
       stationMembers: () => this.migrateStationMembers(),
       stationCapFloor: () => this.migrateStationCapFloor(),
-    });
+    }, (db) => this.enterprise.initSchema(db));
     return db.rows("SELECT name FROM sqlite_master WHERE name = 'lock_aside'");
   }
   /**
    * The org model before RFD v3.1 put back (its tables, a workspace of an old org, a one-way binding), then the
-   * startup migration run again: what it leaves (directory/schema.ts `migrateOrgs`).
+   * startup migration run again: what it leaves (enterprise schema migration).
    */
   migrateOldOrgs(workspace: string, station: string) {
     const db = new DirectoryDb(this.ctx, this.env);
@@ -590,13 +604,13 @@ export class Directory extends ProductionDirectory {
       freePlan: () => this.migrateFreePlan(),
       stationMembers: () => this.migrateStationMembers(),
       stationCapFloor: () => this.migrateStationCapFloor(),
-    });
+    }, (db) => this.enterprise.initSchema(db));
     // (a second start changes nothing)
     initSchema(db, {
       freePlan: () => this.migrateFreePlan(),
       stationMembers: () => this.migrateStationMembers(),
       stationCapFloor: () => this.migrateStationCapFloor(),
-    });
+    }, (db) => this.enterprise.initSchema(db));
     return {
       tables: db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('org_added', 'orgs', 'org_teams') ORDER BY name").map((r) => r.name),
       org: db.one("SELECT org FROM workspaces WHERE id = ?", workspace)?.org ?? null,
@@ -608,7 +622,7 @@ export class Directory extends ProductionDirectory {
   /**
    * An org as RFD v3.1 kept it put back (its control grants, a team's owner grant among them, its workspace access rules,
    * two rules saying the same thing, an owner invited by `control_role`; no role bindings yet), then the startup
-   * migration run twice: what it leaves (directory/schema.ts `migrateOrgRbac`).
+   * migration run twice: what it leaves (enterprise RBAC schema migration).
    */
   migrateRbacFromV31(o: { org: string; owner: string; admin: string; auditor: string; teamAdmin: string; team: string; child: string; ws: string; member: string; invited: string }) {
     const db = new DirectoryDb(this.ctx, this.env);
@@ -649,7 +663,7 @@ export class Directory extends ProductionDirectory {
       freePlan: () => this.migrateFreePlan(),
       stationMembers: () => this.migrateStationMembers(),
       stationCapFloor: () => this.migrateStationCapFloor(),
-    });
+    }, (db) => this.enterprise.initSchema(db));
     start();
     // (a second start changes nothing)
     const once = db.rows("SELECT * FROM org_role_bindings ORDER BY id");
@@ -1611,8 +1625,10 @@ if (defaultCache) {
   };
 }
 
+const openWorker = createCloudWorker(NO_CLOUD_ENTERPRISE);
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env & { TEST_OPEN_CORE?: string }, ctx: ExecutionContext): Promise<Response> {
+    const worker = env.TEST_OPEN_CORE ? openWorker : productionWorker;
     const path = new URL(request.url).pathname;
     if (path === "/__test/reset") {
       const body = (await readJson(request)) as { gen?: string; env?: Record<string, unknown>; clear?: string[] };
@@ -1794,7 +1810,7 @@ export default {
     return worker.fetch(request, env, ctx);
   },
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    return worker.scheduled(controller, withFailingBucket(withTestMail(isolatedEnv(env))), waitedOn(ctx));
+    return productionWorker.scheduled(controller, withFailingBucket(withTestMail(isolatedEnv(env))), waitedOn(ctx));
   },
 };
 let offline = false;

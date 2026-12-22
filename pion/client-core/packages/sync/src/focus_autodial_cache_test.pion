@@ -1,0 +1,460 @@
+// Unit tests for `KeptWorkspace` offline/endpoint lazy indexes (`cc_workspace_doc.pion`),
+// `fresh_focus` hoisted `in_view` snapshot (`cc_station_fresh.pion`), `autodial_targets` +
+// `store::get_account_doc_json` (`cc_autodial.pion`), and `MembershipAuthority` station bindings
+// encoded cache / skip-noop persistence (`membership.pion` + `membership_persist.pion`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn fa_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("focus_autodial_cache check failed: " + msg)
+  }
+}
+
+fn fa_ws_id(i : Int) -> String {
+  "01ARZ3NDEKTSV4RRFFQ69G5F" + "ABCDEFGHJK".slice(i, i + 1) + "W"
+}
+
+fn fa_hex_id(i : Int) -> String {
+  let digits = "0123456789abcdef"
+  let hi = digits.slice((i / 16) % 16, (i / 16) % 16 + 1)
+  let lo = digits.slice(i % 16, i % 16 + 1)
+  let sb = StringBuilder::new()
+  for _ in 0..<31 {
+    sb.write_string("ab")
+  }
+  sb.write_string(hi + lo)
+  sb.to_string()
+}
+
+fn fa_pad(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    sb.write_string("0123456789".slice(i % 10, i % 10 + 1))
+  }
+  sb.to_string()
+}
+
+fn fa_ran(s : sqlite_shell::SqliteShell, from : Int, head : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(head) { n += 1 }
+  }
+  n
+}
+
+fn fa_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  fa_ran(s, from, "INSERT") + fa_ran(s, from, "UPDATE") + fa_ran(s, from, "DELETE") + fa_ran(s, from, "BEGIN") + fa_ran(s, from, "COMMIT")
+}
+
+fn fa_reads_of(s : sqlite_shell::SqliteShell, from : Int, table : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM " + table) { n += 1 }
+  }
+  n
+}
+
+fn fa_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, ws : String) -> ClientCore {
+  rt.advance(1800000000)
+  seed_empty_account(s, name)
+  let db = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open account db: " + e.message)
+  }
+  let core = ClientCore::new(ws, ws + "/" + fa_hex_id(0), rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core
+}
+
+fn fa_ws_50_json(ws : String, flip_first_offline : Bool = false) -> String {
+  let stations : Array[base_codec::Json] = []
+  let note = fa_pad(640)
+  for i in 0..<50 {
+    let sid = fa_hex_id(i)
+    let is_off = if i == 0 && flip_first_offline { false } else { i < 40 }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(sid)),
+      ("name", base_codec::json_str("Station " + i.to_string())),
+      ("note", base_codec::json_str(note)),
+    ]
+    if is_off {
+      fields.push(("online", base_codec::json_bool(false)))
+    } else if i < 45 {
+      fields.push(("online", base_codec::json_bool(true)))
+    }
+    stations.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("name", base_codec::json_str("Fifty")),
+    ("role", base_codec::json_str("owner")),
+    ("rev", base_codec::json_int(if flip_first_offline { 2 } else { 1 })),
+    ("members", base_codec::json_arr([base_codec::json_obj([
+      ("sub", base_codec::json_str("u-alice")),
+      ("email", base_codec::json_str("alice@example.com")),
+      ("role", base_codec::json_str("owner")),
+    ])])),
+    ("stations", base_codec::json_arr(stations)),
+  ]))
+}
+
+test "focus_autodial_cache: station_cloud_offline first-match dedup and endpoint_station_ids ordering/invalidation" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(0)
+  let core = fa_core(rt, s, "fa-kept-idx", ws)
+  let s0 = fa_hex_id(0)
+  let s1 = fa_hex_id(1)
+  let s2 = fa_hex_id(2)
+  let s3 = fa_hex_id(3)
+  let doc1 = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str(s0)), ("online", base_codec::json_bool(false))]),
+      // Duplicate id with online=true must NOT override first-match offline=true.
+      base_codec::json_obj([("id", base_codec::json_str(s0)), ("online", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str("not-an-endpoint")), ("online", base_codec::json_bool(false))]),
+      base_codec::json_obj([("id", base_codec::json_str(s1)), ("online", base_codec::json_bool(true))]),
+      // Duplicate id with online=false must NOT override first-match online=true.
+      base_codec::json_obj([("id", base_codec::json_str(s1)), ("online", base_codec::json_bool(false))]),
+      base_codec::json_obj([("id", base_codec::json_str(s2))]),
+    ])),
+  ]))
+  let _ = store::upsert_workspace(core.db, ws, doc1)
+
+  let k1 = match core.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("workspace_kept: " + e.message)
+  }
+  let p0 = core.station_searches.workspace_parses
+  fa_must(k1.station_cloud_offline(s0), "first match offline=false wins")
+  fa_must(!k1.station_cloud_offline(s1), "first match online=true wins")
+  fa_must(!k1.station_cloud_offline(s2), "omitted online is not offline")
+  fa_must(!k1.station_cloud_offline(s3), "missing station is not offline")
+  let ids1 = k1.endpoint_station_ids()
+  fa_must(ids1 == [s0, s0, s1, s1, s2], "endpoint_station_ids preserves order (including duplicates) and filters non-endpoint ids")
+  fa_must(core.station_searches.workspace_parses == p0, "lazy indexes reuse parsed KeptWorkspace")
+
+  // Updating workspace invalidates both lazy indexes.
+  let doc2 = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str(s2))]),
+      base_codec::json_obj([("id", base_codec::json_str(s0)), ("online", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str(s3)), ("online", base_codec::json_bool(false))]),
+    ])),
+  ]))
+  let _ = store::upsert_workspace(core.db, ws, doc2)
+  let k2 = match core.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("workspace_kept 2: " + e.message)
+  }
+  fa_must(core.station_searches.workspace_parses == p0 + 1L, "workspace update reparses once")
+  fa_must(!k2.station_cloud_offline(s0) && k2.station_cloud_offline(s3), "offline index rebuilt on update")
+  fa_must(k2.endpoint_station_ids() == [s2, s0, s3], "endpoint order rebuilt on update")
+}
+
+test "focus_autodial_cache: fresh_focus on 50 stations parses ~35KB workspace once and tracks online flip" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(0)
+  let core = fa_core(rt, s, "fa-fresh-50", ws)
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(ws, "Fifty", "owner")]), req_seq=1L)
+  let raw = fa_ws_50_json(ws)
+  fa_must(raw.to_bytes().length() >= 34000, "workspace JSON >= 34 KB: " + raw.to_bytes().length().to_string())
+  let _ = store::upsert_workspace(core.db, ws, raw)
+
+  let st0 = ws + "/" + fa_hex_id(0)
+  for i in 0..<50 {
+    let addr = ws + "/" + fa_hex_id(i)
+    let _ = core.membership.bind_station_checked(ws, addr)
+    let station = ResumedStation::new()
+    core.attach_station_transport(addr, station.transport(), workspace=ws, event_stream=Some(station.event_stream()))
+    core.client_reports.fresh.links.set(addr, FreshLinkSnap::{
+      in_scope: true,
+      presumed_off: false,
+      state: "connecting",
+      cause: None,
+      catching: "none",
+      behind: 0,
+      resumed: None,
+      via: None,
+    })
+  }
+  core.station_searches.workspace_docs.clear()
+  let p_before = core.station_searches.workspace_parses
+  core.fresh_focus()
+  core.fresh_focus()
+  let p_delta = core.station_searches.workspace_parses - p_before
+  fa_must(p_delta == 1L, "50-station fresh_focus parses workspace exactly once, got " + p_delta.to_string())
+
+  let snap0 = match core.client_reports.fresh.links.get(st0) {
+    Some(x) => x
+    None => panic("missing snap0")
+  }
+  let snap42 = match core.client_reports.fresh.links.get(ws + "/" + fa_hex_id(42)) {
+    Some(x) => x
+    None => panic("missing snap42")
+  }
+  fa_must(snap0.presumed_off && snap0.cause == Some("station") && snap0.in_scope, "station 0 presumed off")
+  fa_must(!snap42.presumed_off && snap42.cause.is_none() && snap42.in_scope, "station 42 not presumed off")
+
+  // Negative control: flipping station 0 off `online: false` updates FreshLinkSnap and reparses once.
+  let flipped_raw = fa_ws_50_json(ws, flip_first_offline=true)
+  let _ = core.sync_workspace_station_online(ws, parse_cloud_workspace(ws, match base_codec::json_parse(flipped_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad flipped json")
+  }).stations)
+  let _ = store::upsert_workspace(core.db, ws, flipped_raw)
+  let p_flip = core.station_searches.workspace_parses
+  core.fresh_focus()
+  fa_must(core.station_searches.workspace_parses == p_flip + 1L, "flip reparses workspace once")
+  let snap0_after = match core.client_reports.fresh.links.get(st0) {
+    Some(x) => x
+    None => panic("missing snap0_after")
+  }
+  fa_must(!snap0_after.presumed_off && snap0_after.cause.is_none(), "station 0 no longer presumed off after flip")
+}
+
+test "focus_autodial_cache: autodial_targets and account_doc_json cache hits and /v1/me invalidation" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(0)
+  let core = fa_core(rt, s, "fa-autodial-me", ws)
+  let me1 = base_codec::json_stringify(base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-alice"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(ws))])])),
+    ("relay_urls", base_codec::json_arr([base_codec::json_str("https://r1.example")])),
+  ]))
+  let _ = store::put_account_doc(core.db, "me", me1)
+  let _ = store::upsert_workspace(core.db, ws, fa_ws_50_json(ws))
+  core.membership.set_role(ws, "owner")
+  core.station_searches.workspace_docs.clear()
+  let _ = account_doc_json(core.db, "me")
+
+  let p_before = core.station_searches.workspace_parses
+  let sql_from = s.ran.length()
+  let t1 = core.autodial_targets()
+  let t2 = core.autodial_targets()
+  fa_must(t1.length() == 50 && t2.length() == 50, "50 endpoint targets returned")
+  fa_must(t1[0].relays == ["https://r1.example"] && t2[49].peer_id == fa_hex_id(49), "order and relays preserved")
+  fa_must(core.station_searches.workspace_parses == p_before + 1L, "autodial_targets parses workspace once across repeat")
+  fa_must(fa_reads_of(s, sql_from, "account_doc") == 0, "warm me read sends 0 SQL")
+
+  // Updating /v1/me invalidates cached relays immediately.
+  let me2 = base_codec::json_stringify(base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-alice"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(ws))])])),
+    ("relay_urls", base_codec::json_arr([base_codec::json_str("https://r2.example")])),
+  ]))
+  let _ = store::put_account_doc(core.db, "me", me2)
+  let t3 = core.autodial_targets()
+  fa_must(t3.length() == 50 && t3[0].relays == ["https://r2.example"], "updated /v1/me relays reflected")
+}
+
+test "focus_autodial_cache: persist_station_bindings skips re-encode and SQL write when unchanged, invalidates on every mutation" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws0 = fa_ws_id(0)
+  let ws1 = fa_ws_id(1)
+  let core = fa_core(rt, s, "fa-bindings", ws0)
+  for i in 0..<50 {
+    let _ = core.membership.bind_station_checked(ws0, fa_hex_id(i))
+  }
+  match core.membership.persist_station_bindings(core.db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("first persist: " + e.message)
+  }
+  let enc0 = match core.membership.bindings_encoded_cache {
+    Some(x) => x
+    None => panic("bindings_encoded_cache populated")
+  }
+
+  // Rebinding all 50 already-bound stations and re-persisting must do 0 re-encodes and 0 SQL writes/reads.
+  let from = s.ran.length()
+  for i in 0..<50 {
+    let _ = core.membership.bind_station_checked(ws0, fa_hex_id(i))
+    let _ = core.membership.persist_station_bindings(core.db)
+  }
+  let enc1 = match core.membership.bindings_encoded_cache {
+    Some(x) => x
+    None => panic("cache stays populated on noop rebind")
+  }
+  fa_must(physical_equal(enc1, enc0), "noop rebind does not re-encode bindings")
+  fa_must(fa_writes(s, from) == 0, "noop re-persist sends 0 SQL writes: " + fa_writes(s, from).to_string())
+  fa_must(fa_reads_of(s, from, "meta") == 0, "noop re-persist hits meta row cache with 0 SQL reads")
+
+  // New binding invalidates and persists.
+  let _ = core.membership.bind_station_checked(ws0, fa_hex_id(50))
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "new bind clears cache")
+  let _ = core.membership.persist_station_bindings(core.db)
+  fa_must(core.membership.bindings_encoded_cache.is_some(), "persist refills cache")
+
+  // Bare quarantine invalidates once; idempotent re-quarantine keeps cache.
+  let _ = core.membership.bind_station_checked(ws1, fa_hex_id(0))
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "first quarantine clears cache")
+  let _ = core.membership.persist_station_bindings(core.db)
+  let enc_q = match core.membership.bindings_encoded_cache { Some(x) => x; None => panic("missing enc_q") }
+  let _ = core.membership.bind_station_checked(ws1, fa_hex_id(0))
+  match core.membership.bindings_encoded_cache {
+    Some(x) => fa_must(physical_equal(x, enc_q), "idempotent re-quarantine keeps cache")
+    None => panic("idempotent re-quarantine must not clear cache")
+  }
+
+  // Snapshot restore invalidates cache.
+  let snap = core.membership.snapshot_for_tx()
+  let _ = core.membership.bind_station_checked(ws1, fa_hex_id(51))
+  let _ = core.membership.persist_station_bindings(core.db)
+  core.membership.restore_from_snapshot(snap)
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "restore_from_snapshot clears cache")
+  let _ = core.membership.persist_station_bindings(core.db)
+  match store::get_meta(core.db, META_STATION_BINDINGS_KEY) {
+    sql::SqlResult::Ok(Some(raw)) => fa_must(!raw.contains(fa_hex_id(51)), "restored bindings persisted without st51")
+    _ => panic("missing persisted bindings after restore")
+  }
+
+  // Unbind invalidates and persists.
+  core.membership.unbind_workspace_stations(ws1)
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "unbind clears cache")
+  let _ = core.membership.persist_station_bindings(core.db)
+
+  // load_from_db with only __quarantined_bare__ invalidates cache.
+  let q_only = "{\"__quarantined_bare__\":[\"" + fa_hex_id(60) + "\"]}"
+  let _ = store::put_meta(core.db, META_STATION_BINDINGS_KEY, q_only)
+  let _ = core.membership.encode_station_bindings_json()
+  fa_must(core.membership.bindings_encoded_cache.is_some(), "warm cache before load_from_db")
+  core.membership.load_from_db(core.db)
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "load_from_db clears cache on quarantined bare load")
+  fa_must(core.membership.encode_station_bindings_json().contains(fa_hex_id(60)), "quarantined bare encoded after reload")
+
+  // reset_for_db_switch clears cache.
+  core.membership.reset_for_db_switch()
+  fa_must(core.membership.bindings_encoded_cache.is_none(), "reset_for_db_switch clears cache")
+
+  // Read-only and closed DB behavior remains unchanged (even when bindings already match meta!).
+  let _ = core.membership.bind_station_checked(ws0, fa_hex_id(0))
+  let _ = core.membership.persist_station_bindings(core.db)
+  core.db.set_read_only(true)
+  let ro_from = s.ran.length()
+  fa_must(core.membership.station_bindings_to_write(core.db) is Some(_), "read-only DB returns Some from station_bindings_to_write")
+  let ro_res = core.membership.persist_station_bindings(core.db)
+  fa_must(ro_res is sql::SqlResult::Ok(()), "read-only DB keeps Sql::run_ask Ok(()) behavior on persist_station_bindings")
+  fa_must(fa_writes(s, ro_from) == 0 && fa_reads_of(s, ro_from, "meta") == 0, "read-only DB sends no SQL")
+  core.db.set_read_only(false)
+  s.refuse.set("sql.run", "attempt to write a readonly database")
+  let _ = core.membership.bind_station_checked(ws0, fa_hex_id(61))
+  let err_res = core.membership.persist_station_bindings(core.db)
+  fa_must(err_res is sql::SqlResult::Err(_), "writable DB propagates sql.run error on changed persist_station_bindings")
+  s.refuse.remove("sql.run")
+  let _ = core.membership.persist_station_bindings(core.db)
+  core.db.close()
+  fa_must(core.membership.station_bindings_to_write(core.db) is Some(_), "closed DB returns Some from station_bindings_to_write")
+  let cl_res = core.membership.persist_station_bindings(core.db)
+  fa_must(cl_res is sql::SqlResult::Err(_), "closed DB still errors on persist_station_bindings")
+}
+
+test "focus_autodial_cache: lock_workspace_view and trust_mode_of reuse workspace_doc and invalidate on locked flip" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(2)
+  let core = fa_core(rt, s, "fa-lock-view-trust", ws)
+  let me = base_codec::json_stringify(base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-alice"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str(ws)),
+      ("role", base_codec::json_str("owner")),
+    ])])),
+  ]))
+  let _ = store::put_account_doc(core.db, "me", me)
+  core.membership.set_role(ws, "owner")
+  let ws_json = fn(locked : Bool, rev : Int) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str(ws)),
+      ("role", base_codec::json_str("owner")),
+      ("rev", base_codec::json_int(rev)),
+      ("locked", base_codec::json_bool(locked)),
+      ("stations", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str(fa_hex_id(0))), ("online", base_codec::json_bool(true))]),
+      ])),
+    ]))
+  }
+  let _ = store::upsert_workspace(core.db, ws, ws_json(false, 1))
+  core.station_searches.workspace_docs.clear()
+  let _ = account_doc_json(core.db, "me")
+
+  // First call parses once; repeated calls across lock_workspace_view & trust_mode_of do 0 reparses and 0 SQL.
+  let p0 = core.station_searches.workspace_parses
+  let sql_from = s.ran.length()
+  fa_must(core.lock_workspace_view(ws).is_some(), "initial lock_workspace_view found")
+  for _ in 0..<20 {
+    fa_must(core.trust_mode_of(ws) == TrustMode::Hybrid, "unlocked workspace is Hybrid")
+    fa_must(core.lock_workspace_view(ws).is_some(), "warm lock_workspace_view hits cache")
+  }
+  fa_must(core.station_searches.workspace_parses == p0 + 1L, "lock_workspace_view + 20x trust_mode_of parse workspace once")
+  fa_must(fa_reads_of(s, sql_from, "workspace") == 1, "warm lock_workspace_view reads workspace row once")
+  fa_must(fa_reads_of(s, sql_from, "account_doc") == 0, "warm trust_mode_of reads account_doc with 0 SQL")
+
+  // Flipping locked=true invalidates workspace_doc immediately (trust_mode_of short-circuits via vault_safe/vault_ws_locked).
+  let _ = store::upsert_workspace(core.db, ws, ws_json(true, 2))
+  let p1 = core.station_searches.workspace_parses
+  fa_must(core.trust_mode_of(ws) == TrustMode::PersonalLocked, "locked flip switches trust_mode_of to PersonalLocked")
+  match core.lock_workspace_view(ws) {
+    Some(v) => fa_must(j_bool(v, "locked"), "lock_workspace_view sees locked=true")
+    None => panic("missing locked view")
+  }
+  fa_must(core.station_searches.workspace_parses == p1 + 1L, "locked flip reparses workspace once on lock_workspace_view")
+  fa_must(core.lock_workspace_view(ws).is_some(), "subsequent lock_workspace_view hits updated cache")
+  fa_must(core.station_searches.workspace_parses == p1 + 1L, "subsequent lock_workspace_view does not reparse")
+}
+
+test "focus_autodial_cache: closed db bypasses workspace cache in normal and workspace_docs_while scopes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(3)
+  let sid = fa_hex_id(0)
+  let st = ws + "/" + sid
+  let core = fa_core(rt, s, "fa-closed-ws-guard", ws)
+  let doc = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("role", base_codec::json_str("owner")),
+    ("rev", base_codec::json_int(1)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str(sid)), ("online", base_codec::json_bool(false))]),
+    ])),
+  ]))
+  let _ = store::upsert_workspace(core.db, ws, doc)
+
+  // Warm the workspace cache and confirm positive controls before close.
+  fa_must(workspace_db_trusted(core.db), "open verified writable db is trusted")
+  fa_must(core.workspace_doc(ws) is sql::SqlResult::Ok(Some(_)), "warm workspace_doc returns Ok(Some)")
+  fa_must(core.lock_workspace_view(ws).is_some(), "warm lock_workspace_view returns Some")
+  fa_must(core.station_cloud_says_offline(st), "warm station_cloud_says_offline returns true")
+
+  // Close inside workspace_docs_while so workspace_docs_held > 0 and entry did not mark gen unread.
+  core.workspace_docs_while(fn() -> Unit {
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Ok(Some(_)), "held warm workspace_doc returns Ok(Some)")
+    core.db.close()
+    fa_must(!workspace_db_trusted(core.db), "closed db is not trusted")
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err inside held scope")
+    fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None inside held scope")
+    fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false inside held scope")
+  })
+
+  // Normal context after close.
+  fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err in normal context")
+  fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None in normal context")
+  fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false in normal context")
+
+  // Re-entering workspace_docs_while after close.
+  core.workspace_docs_while(fn() -> Unit {
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err on re-entry to held scope")
+    fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None on re-entry to held scope")
+    fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false on re-entry to held scope")
+  })
+}

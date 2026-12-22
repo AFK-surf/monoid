@@ -759,7 +759,7 @@ let init_fixture : Unit = {
 // origin: fixture.mbt:3165:1:61:61
 let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("christmasRecap", false)]
 
-let fixture_classic_ids : Array[String] = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"]
+let fixture_classic_ids : Array[String] = ["autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -837,6 +837,7 @@ let init_made : Unit = {
 
 // origin: newchat_fixture.mbt:77:5:28:28
 pub let new_fix : NewFix = NewFix::{
+  full: false,
   station: "st1",
   auto_station: false,
   model: "claude-opus-5-5",

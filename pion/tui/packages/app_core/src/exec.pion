@@ -8,6 +8,8 @@ pub struct ExecOptions {
   pub account : String
   pub workspace : String
   pub station : String
+  pub runtime : String
+  pub model : String
   pub session : String
   pub request : String
   pub after : Int
@@ -34,15 +36,15 @@ pub fn exec_options(argv : Array[String]) -> Result[ExecOptions, String] {
     i += 1
     if args.get(arg).is_some() { return Err("Duplicate option " + arg) }
     match arg {
-      "--new" | "--session" | "--attach" | "--stop" | "--status" | "--capabilities" => {
+      "--new" | "--session" | "--attach" | "--stop" | "--status" | "--models" | "--capabilities" => {
         if mode != "" { return Err("Select one exec operation.") }
         mode = arg
       }
-      "--jsonl" | "--data-dir" | "--account" | "--workspace" | "--station" | "--request" | "--timeout-ms" | "--after" => ()
+      "--jsonl" | "--data-dir" | "--account" | "--workspace" | "--station" | "--runtime" | "--model" | "--request" | "--timeout-ms" | "--after" => ()
       _ => return Err("Unknown exec option.")
     }
     match arg {
-      "--new" | "--jsonl" | "--status" | "--capabilities" => args.set(arg, "yes")
+      "--new" | "--jsonl" | "--status" | "--models" | "--capabilities" => args.set(arg, "yes")
       _ => {
         if i == argv.length() || argv[i].starts_with("--") || argv[i].trim() == "" { return Err("Missing value for " + arg) }
         args.set(arg, argv[i])
@@ -56,6 +58,11 @@ pub fn exec_options(argv : Array[String]) -> Result[ExecOptions, String] {
   let account = get("--account")
   let workspace = get("--workspace")
   let station = get("--station")
+  let runtime = get("--runtime")
+  let model = get("--model")
+  if (runtime != "" || model != "") && (mode != "--new" || runtime == "" || model == "") {
+    return Err("Use --runtime and --model together on --new only.")
+  }
   let session = get("--session")
   let after = decimal_arg(args.get("--after").unwrap_or("0"))
   let timeout = decimal_arg(args.get("--timeout-ms").unwrap_or("120000"))
@@ -65,12 +72,14 @@ pub fn exec_options(argv : Array[String]) -> Result[ExecOptions, String] {
   if !send && get("--request") != "" { return Err("Use --request only for a new message.") }
   let request = if send { get("--request") } else if mode == "--attach" || mode == "--stop" { get(mode) } else { "" }
   if mode != "--capabilities" && mode != "--status" {
-    if request == "" || request.length() > 128 || account == "" || workspace == "" || station.split("/").length() != 2 ||
-    !station.starts_with(workspace + "/") || station == workspace + "/" || (mode == "--session" && !session.starts_with("chat:")) {
-      return Err("Specify --account, --workspace, --station WORKSPACE/STATION and a request ID. Use a canonical chat key for --session.")
+    if account == "" || workspace == "" || station.split("/").length() != 2 || !station.starts_with(workspace + "/") || station == workspace + "/" {
+      return Err("Specify --account, --workspace and --station WORKSPACE/STATION.")
+    }
+    if mode != "--models" && (request == "" || request.length() > 128 || (mode == "--session" && !session.starts_with("chat:"))) {
+      return Err("Specify a request ID. Use a canonical chat key for --session.")
     }
   }
-  Ok(ExecOptions::{mode, dir, account, workspace, station, session, request, after, timeout})
+  Ok(ExecOptions::{mode, dir, account, workspace, station, runtime, model, session, request, after, timeout})
 }
 
 pub fn exec_hash(text : String) -> String { crypto::sha256_hex(text.to_bytes()) }
@@ -83,6 +92,45 @@ fn rows(m : codec::Json, key : String) -> Array[codec::Json] {
   match field(m, key) { codec::Json::Array(xs) => xs; _ => [] }
 }
 fn yes(m : codec::Json, key : String) -> Bool { field(m, key) is codec::Json::True }
+
+/// Use the same list for discovery and validation. Do not export the picker's accounts or profiles.
+pub fn exec_models(pick : codec::Json) -> Array[codec::Json] {
+  let missing : Map[String, Bool] = Map::new()
+  for item in rows(pick, "runtimesMissing") {
+    if let codec::Json::String(id) = item { missing.set(id, true) }
+  }
+  let models = []
+  for option in rows(pick, "options") {
+    let model = words(option, "model")
+    if model == "" || yes(option, "unrunnable") || words(option, "availability") == "borrowable" { continue }
+    for item in rows(option, "runtimes") {
+      guard item is codec::Json::String(runtime) else { continue }
+      if runtime == "" || missing.contains(runtime) { continue }
+      models.push(obj([("runtime", str(runtime)), ("model", str(model)), ("name", str(words(option, "name")))]))
+    }
+  }
+  models
+}
+
+/// Only the default path can reuse the saved profile and effort.
+pub fn exec_create_params(o : ExecOptions, pick : codec::Json) -> Result[Array[(String, codec::Json)], String] {
+  let params = [("station", str(o.station))]
+  if o.model != "" {
+    for pair in exec_models(pick) {
+      if words(pair, "runtime") == o.runtime && words(pair, "model") == o.model {
+        params.push(("runtime", str(o.runtime)))
+        params.push(("model", str(o.model)))
+        return Ok(params)
+      }
+    }
+    return Err("model_unavailable")
+  }
+  let chosen = field(pick, "value")
+  for key in ["runtime", "model", "effort", "profile"] {
+    if words(chosen, key) != "" { params.push((key, field(chosen, key))) }
+  }
+  Ok(params)
+}
 
 /// Persist only identifiers and digests. Replay reads the current authorized chat.
 pub struct ExecRecord {
@@ -102,13 +150,15 @@ pub struct ExecRecord {
 
 pub fn exec_record(opts : ExecOptions, prompt : String, saved : codec::Json) -> Result[ExecRecord, String] {
   let digest = exec_hash(prompt)
+  // Preserve the target of existing receipts. An explicit choice is part of the new chat's identity.
+  let target = if opts.model == "" { opts.session } else { "new:" + exec_hash(obj([("runtime", str(opts.runtime)), ("model", str(opts.model))]).stringify()) }
   if saved is codec::Json::Null {
     if opts.mode == "--attach" || opts.mode == "--stop" { return Err("not_found") }
-    return Ok(ExecRecord::{opts, digest, target: opts.session, creation: "", session: opts.session, delivery: "", before: 0L, previous: "", seq: 0L, turn: "", state: "", posts: []})
+    return Ok(ExecRecord::{opts, digest, target, creation: "", session: opts.session, delivery: "", before: 0L, previous: "", seq: 0L, turn: "", state: "", posts: []})
   }
   if seq_of(saved, "v") != 1L || words(saved, "request") != opts.request || words(saved, "account") != opts.account ||
   words(saved, "station") != opts.station || words(saved, "workspace") != opts.workspace ||
-  ((opts.mode == "--new" || opts.mode == "--session") && (words(saved, "target") != opts.session || words(saved, "digest") != digest)) {
+  ((opts.mode == "--new" || opts.mode == "--session") && (words(saved, "target") != target || words(saved, "digest") != digest)) {
     return Err("conflict")
   }
   Ok(ExecRecord::{opts, digest: words(saved, "digest"), target: words(saved, "target"), creation: words(saved, "creation"),

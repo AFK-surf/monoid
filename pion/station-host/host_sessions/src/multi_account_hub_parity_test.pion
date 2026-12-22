@@ -41,7 +41,7 @@ test "parity(multi-account): configure persists profile subset, preserves subset
   let mut cc_spent = false
   let mut cc2_spent = false
   let pick = Picker::{
-    run: fn(rt : String, _model : Option[String], named : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    run: fn(rt : String, _model : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
       if rt != "claude" { return Err(reject("wrong runtime")) }
       if named == "cc" {
         if cc_spent { return Err(reject("cc spent")) }
@@ -58,7 +58,7 @@ test "parity(multi-account): configure persists profile subset, preserves subset
       if !cc2_spent { return Ok(ma_prof("cc2", "claude", ["opus", "sonnet"])) }
       Ok(ma_prof("cc3", "claude", ["opus", "sonnet"]))
     },
-    repick_in: fn(_rt : String, _model : Option[String], _pool : Array[String]) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
+    repick_in: fn(_rt : String, _model : Option[String], _pool : Array[String], _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
     runtimes: fn(_model : String) -> Array[String] { ["claude"] },
     check_runtime_models: fn(_rt : String, _model : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) },
   }

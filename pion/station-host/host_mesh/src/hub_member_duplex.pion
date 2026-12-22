@@ -181,6 +181,7 @@ fn Plane::hub_duplex_open(
     reverse_reqs: None,
     media: None,
     media_token: 0L,
+    asked_at: clock_monotonic_us(),
   }
   sink.push_reserved(move open_msg)
   if body.length() > 0 || (flags & station_mesh::HUB_FIN) != 0 {

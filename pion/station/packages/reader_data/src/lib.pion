@@ -88,7 +88,7 @@ let MOVED_OPS : ImmArray[String] = [
   "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
   "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
   "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
-  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
+  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageRecap", "usageWorkload",
   "outflowUsage", "timeline", "transcriptState", "tailRead", "sessionPlace", "internalCardEditPage",
   "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours", "changed",
 ]
@@ -100,6 +100,38 @@ pub fn moved(op : String) -> Bool {
     }
   }
   false
+}
+
+/// Forward a non-null outer `"now"` into `changed`'s inner `args` only when inner `args` is `null`
+/// or an object whose `"now"` is omitted or `null` (an existing non-null inner `"now"` wins, and
+/// non-object inner `args` such as arrays/scalars pass through unchanged).
+fn changed_inner_args(args : base_codec::Json) -> base_codec::Json {
+  let inner_args = readops_core::json_val_or_null(args, "args")
+  match readops_core::json_val(args, "now") {
+    Some(now) if !(now is base_codec::Json::Null) => match inner_args {
+      base_codec::Json::Obj(fs) => match readops_core::json_val(inner_args, "now") {
+        None => {
+          let out = fs.copy()
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        Some(base_codec::Json::Null) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for i in 0..<fs.length() {
+            if fs[i].0 != "now" {
+              out.push(fs[i])
+            }
+          }
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        _ => inner_args
+      }
+      base_codec::Json::Null => base_codec::json_obj([("now", now)])
+      _ => inner_args
+    }
+    _ => inner_args
+  }
 }
 
 /// Replace/set `"args"` on an `ask` JSON object for `changed` inner dispatch.
@@ -280,7 +312,13 @@ fn Reader::answer_in(
     "searchChatList" => readops_chats::search_chat_list(db, args)
     "threadList" => readops_chats::thread_list(db)
     "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask)
-    "sharedChats" => readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+    "sharedChats" => {
+      let result = readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+      match result {
+        Ok(rows) if readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true)) => Ok(readops_core::shared_slim_list(rows))
+        _ => result
+      }
+    }
     "chatMarks" => readops_views::chat_marks(db, self.client, self.data, self.sep, ask)
     "entries" => readops_views::thread_entries(db, self.client, self.data, self.sep, ask)
     "letters" => readops_views::thread_letters(db, self.client, self.data, self.sep, ask)
@@ -297,6 +335,7 @@ fn Reader::answer_in(
     "openJobs" => readops_views::open_jobs(db, self.client, self.data, self.sep, signals, ask)
     "resourceChats" => readops_views::resource_chats(db, self.client, self.data, self.sep, ask)
     "usage" => Err(readops_core::ReadError::App("use answer_in_result for lossless usage"))
+    "usageRecap" => readops_usage::usage_recap_json(db, self.state, self.data, ask)
     "outflowUsage" => readops_usage::outflow_usage(db, self.state, self.data, ask)
     "timeline" => readops_local::timeline(db, self.state, self.data, ask)
     "transcriptState" => readops_local::transcript_state(db, self.state, self.data, args)
@@ -311,7 +350,7 @@ fn Reader::answer_in(
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
           if list == "chats" || list == "sharedChats" || list == "sessions" || list == "threads" {
-            let inner_args = readops_core::json_val_or_null(args, "args")
+            let inner_args = changed_inner_args(args)
             let inner = with_inner_args(ask, inner_args)
             match self.answer_in(db, list, inner, signals) {
               Ok(list_val) => {
@@ -339,7 +378,7 @@ fn Reader::answer_in(
                     Some(rs) => readops_core::sorted_runtimes_csv(rs)
                     None => ""
                   }
-                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, lang + "\u{0}" + rt_csv, sql_db::stringify_json(projected_list)))
+                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, readops_core::shared_scope(lang, rt_csv, readops_core::json_val(inner_args, "slim") is Some(base_codec::Json::Bool(true))), sql_db::stringify_json(projected_list)))
                 }
                 Ok(readops_core::changed_of(list, list_val, args))
               }

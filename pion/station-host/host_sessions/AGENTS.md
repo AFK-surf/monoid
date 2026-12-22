@@ -110,5 +110,9 @@
   free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
   (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
-  (`local_failure.pion`). Keep explicit provider failures separate. A local failure says nothing about model
-  support or account health. The default model fallback once moved a chat through every account.
+  (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
+  `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown
+  model errors (such as silence stalls or `Empty prompt`) stay on the current account.
+- Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
+  `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
+  preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.

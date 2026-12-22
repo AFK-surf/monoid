@@ -98,7 +98,7 @@ fn StationEvents::put_thread_slice(
         match b.query_each(SQL_THREAD_LIST_SLICE, [sql::SqlParam::Text(ids_json), sql::param_of_json(station)], fn(r : sql::SqlRow) -> Bool {
           if r.col_count() >= 6 {
             let id = r.col_int(0)
-            existing.set(id, (r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3), r.col_text(4), r.col_opt_int64(5).unwrap_or(0L)))
+            existing.set(id, (r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3), store::thread_json_read(b.db, st, id, r.col_text(4)), r.col_opt_int64(5).unwrap_or(0L)))
           }
           true
         }) {

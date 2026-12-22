@@ -351,6 +351,22 @@ pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[Str
   if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
 }
 
+fn Sharing::login_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let _ = self.lending.keep_refused.remove(profile)
+  self.pre_renew_login_updated(w,profile)
+  match profile_by_id_disk(self.data,profile) {
+    Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
+      let sid = self.share_id_of(p)
+      if sid != "" {
+        self.copilot_leases.forget(profile)
+        if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
+        self.status_updated(w,profile)
+      }
+    }
+    _ => self.pass(w)
+  }
+}
+
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
   while true {
@@ -387,21 +403,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
       Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
-      Ok(Some(LoginUpdated(profile))) => {
-        let _ = self.lending.keep_refused.remove(profile)
-        self.pre_renew_login_updated(w,profile)
-        match profile_by_id_disk(self.data,profile) {
-          Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
-            let sid = jstr(jget(p,"share"),"id")
-            if sid != "" {
-              self.copilot_leases.forget(profile)
-              if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
-              self.status_updated(w,profile)
-            }
-          }
-          _ => self.pass(w)
-        }
-      }
+      Ok(Some(LoginUpdated(profile))) => self.login_updated(w,profile)
       Ok(Some(StateJson(reply))) => { let _ = reply.send(base_codec::json_stringify(self.state.to_json())) }
       Ok(Some(StatusDirect(peer,ws,id,reply))) => {
         let res = match self.lendable(w,id,peer,ws) {
@@ -587,6 +589,12 @@ fn told_of(h : Array[(String,base_codec::Json)]) -> Array[(String,base_codec::Js
 // no longer may reach marked to be told so (index.ts `syncHosted`). Written before anyone is told.
 fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_codec::Json] {
   let own = self.shares(w)
+  let profiles : Array[String] = []
+  for id in own.keys() {
+    let pid = jstr(own[id], "id")
+    if pid != "" && !profiles.contains(pid) { profiles.push(pid) }
+  }
+  let model_hashes = hosted_models_hashes(self.data, profiles)
   let mut dirty = false
   // (what it was, put back where what it is now is not written: nothing unwritten is told nor taken as written)
   let was : Map[String,String] = Map::new()
@@ -605,10 +613,13 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
       }
     }
     let hash = profile_hash(w,self.data,p,self.shared_in(p))
-    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name {
+    let model_hash = model_hashes.get(jstr(p, "id")).unwrap_or("")
+    let models_changed = model_hash != "" && model_hash != jstr(base_codec::json_obj(hosted), "modelsHash")
+    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name || models_changed {
       let v = match version_of(hosted) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(hosted,"version",base_codec::json_int((v + 1.0).to_int()))
       base_codec::json_obj_set(hosted,"hash",base_codec::json_str(hash))
+      if model_hash != "" { base_codec::json_obj_set(hosted, "modelsHash", base_codec::json_str(model_hash)) }
       base_codec::json_obj_set(hosted,"name",base_codec::json_str(name))
       dirty = true
     }
@@ -1051,7 +1062,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
     }
     Ok(_) => written.store(1)
   }
-  for home in homes { let _ = sh_mkdir_p(w,if home.starts_with("/") { home } else { self.data + "/" + home }) }
+  for home in homes { let _ = sh_mkdir_p(w,station_sys::resolve_under(self.data, home)) }
   // (its home's transcripts linked to the shared place by the sessions actor)
   if homes.length() > 0 { self.homes_made(w) }
   base_codec::json_obj_set(had,"version",num_or0(jget(got,"version")))

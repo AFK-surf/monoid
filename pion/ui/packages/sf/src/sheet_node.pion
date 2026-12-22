@@ -1855,6 +1855,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 match x.nodes.foot {
                   Some(f) => {
                     page.box(fn(fw) {
+                      x.bind_foot(fw)
                       fw
                       .padding(.By(fn() {
                         let inset = float_inset() * chrome_across()

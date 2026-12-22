@@ -16,23 +16,19 @@ fn lr_hex64(s : String) -> Bool {
 
 /// The cloud's view of `ws` says the lock's head (`readHead(view.lock)`).
 fn ClientCore::lock_view_says(self : ClientCore, ws : String) -> Option[LockHeadSaid] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "lock") {
-        Some(l) =>
-        match base_codec::json_get(l, "seq") {
-          Some(base_codec::Json::Num(d, _)) =>
-          match proto_str(l, "hash") {
-            Some(h) => Some(LockHeadSaid::{ seq: d.to_int(), hash: h, genesis: match proto_str(l, "genesis") { Some(g) => g; None => "" } })
-            None => None
-          }
-          _ => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "lock") {
+      Some(l) =>
+      match base_codec::json_get(l, "seq") {
+        Some(base_codec::Json::Num(d, _)) =>
+        match proto_str(l, "hash") {
+          Some(h) => Some(LockHeadSaid::{ seq: d.to_int(), hash: h, genesis: match proto_str(l, "genesis") { Some(g) => g; None => "" } })
+          None => None
         }
-        None => None
+        _ => None
       }
-      base_codec::JsonParseResult::Err(_) => None
+      None => None
     }
     _ => None
   }

@@ -694,6 +694,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       ("workingStop", sf::t("web-pages.classic.workingStop.title"), settings::Route::Classic, sf::t("web-pages.classic.workingStop.description") + " workingStop 运行 停止 常显"),
       // non-ui: settings search keywords
       ("instantReply", sf::t("web-pages.classic.instantReply.title"), settings::Route::Classic, sf::t("web-pages.classic.instantReply.description") + " instantReply 动效 关闭 飞行"),
+      // non-ui: settings search keywords
+      ("modelInstant", sf::t("web-pages.classic.modelInstant.title"), settings::Route::Classic, sf::t("web-pages.classic.modelInstant.description") + " modelInstant 模型 选择器 确认 实时 model picker confirm instant"),
     ]
     "notifications" => {
       let a : Array[(String, String, settings::Route, String)] = [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]

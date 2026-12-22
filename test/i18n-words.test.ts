@@ -303,37 +303,6 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
   }
 });
 
-test("org-console reads org_console's src, not the generated words.pion nor demo.pion, and holds no literal", () => {
-  const dir = mkdtempSync(join(tmpdir(), "i18n-words-org-"));
-  const write = (path: string, text: string) => {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), text);
-  };
-  const src = "pion/org-console/packages/org_console/src/";
-  try {
-    mkdirSync(join(dir, "scripts"));
-    write(`${src}shell.pion`, 'let s = "界面"\n');
-    write(`${src}words.pion`, 'let w = "生成"\n');
-    write(`${src}demo.pion`, 'let d = "演示"\n');
-    write(`${src}console_test.pion`, 'let t = "测试"\n');
-    write("pion/org-console/packages/org_console_web/src/w.pion", 'let w = "网页"\n');
-    // (only org_console's own words.pion and demo.pion are left out, not a file of the same name in another package)
-    write("pion/org-console/packages/org_console_web/src/words.pion", 'let x = "同名"\n');
-    write(TARGETS["org-console"]!.list, TARGETS["org-console"]!.header);
-    const found = run(["--target", "org-console"], dir);
-    assert.equal(found.code, 1);
-    const said = [...found.stderr.matchAll(/^\s*(\S+\.pion): (".*")$/gm)].map((m) => `${m[1]}: ${m[2]}`).sort();
-    assert.deepEqual(said, [`${src}shell.pion: "界面"`, "pion/org-console/packages/org_console_web/src/w.pion: \"网页\"", "pion/org-console/packages/org_console_web/src/words.pion: \"同名\""].sort());
-    assert.match(found.stderr, /scripts\/org-console-words\.allow/);
-    write(`${src}shell.pion`, 'let s = tr(a, "x")\n');
-    rmSync(join(dir, "pion/org-console/packages/org_console_web"), { recursive: true });
-    assert.equal(run(["--target", "org-console"], dir).code, 0);
-    assert.equal(readFileSync(join(dir, TARGETS["org-console"]!.list), "utf8"), TARGETS["org-console"]!.header);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("pion-tui reads each package's src, not words_gen.pion, demo_data.pion, app_core's demo.pion nor the demo package", () => {
   const dir = mkdtempSync(join(tmpdir(), "i18n-words-tui-"));
   const write = (path: string, text: string) => {
@@ -436,7 +405,6 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("pion/station-host/host_main/src/h.pion", "let h = 1\n");
     write("pion/app/packages/sfpages/src/p.pion", "let p = 1\n");
     write("pion/ui/packages/sf/src/u.pion", "let u = 1\n");
-    write("pion/org-console/packages/org_console/src/shell.pion", "let c = 1\n");
     write("pion/tui/packages/surfaces/src/a.pion", "let t = 1\n");
 
     // A target's list missing fails cleanly; --init names one list.
@@ -451,8 +419,6 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--target", "pion-station-host", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-app", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-ui", "--init"], dir).code, 0);
-    assert.equal(run(["--target", "org-console", "--init"], dir).code, 0);
-    assert.equal(read("scripts/org-console-words.allow"), TARGETS["org-console"]!.header, "the console's list is empty: its words are in the catalog");
     assert.equal(run(["--target", "pion-tui", "--init"], dir).code, 0);
     assert.equal(read("scripts/pion-tui-words.allow"), TARGETS["pion-tui"]!.header, "the TUI's list is empty: its words are in the catalog");
     assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);

@@ -1,0 +1,301 @@
+// Portable GLSL ES 3.00 fragment shaders for the winter snow overlay (`winter_snow.pion`): the painted flake atlas,
+// the soft bokeh sprite, the snow crest / contact shadow strip, the demo pointer, and the frosted-card pass. All of
+// them pass `ui::ShaderSource::lint_portable` (no mat2/3/4, no in/out/inout, no precision qualifiers, top-left UVs)
+// and reuse the Noel noise helpers (`noel_common_glsl`: `noel_hash12`, `noel_vnoise`, `noel_fbm3`, `noel_feathers`).
+
+///|
+/// The wipe mask atlas: 8 x 8 tiles of 64 x 32 texels, a tile a frosted card (its own card-local coordinates, so a
+/// wipe stays on the card as it scrolls).
+let ws_mask_tiles_x : Int = 8
+
+let ws_mask_tiles_y : Int = 8
+
+let ws_mask_tile_w : Int = 64
+
+let ws_mask_tile_h : Int = 32
+
+///|
+/// The 64 flakes in an 8 x 8 atlas of 64 px cells (512 x 512), worked out on the GPU once, premultiplied white, as
+/// real snow looks falling past a lens (never a drawn star, never a round dot). Cells 0..39: fluffy flakes, 3-7 soft
+/// lumps of different sizes and shapes stuck together off centre, their edges ruffled (`Y2()`'s way: summed soft
+/// ellipses, `1 - exp(-c^1.25)`, solid within, soft without). Cells 40..63: thin ragged bits of snow and frost, 2-4
+/// lobes, softly edged, their density uneven.
+fn ws_atlas_shader_src() -> String {
+  noel_common_glsl() +
+  "float ws_ah(float c, float k) {\n" +
+  "  return noel_hash12(vec2(c * 7.13 + 1.7, k * 0.731 + 0.37));\n" +
+  "}\n" +
+  "float ws_lump(vec2 px, vec2 at, float g, float m, float ang) {\n" +
+  "  vec2 d = px - at;\n" +
+  "  float ca = cos(ang);\n" +
+  "  float sa = sin(ang);\n" +
+  "  float ee = (d.x * ca + d.y * sa) / g;\n" +
+  "  float rr = (d.x * sa - d.y * ca) / m;\n" +
+  "  return exp(-(ee * ee + rr * rr));\n" +
+  "}\n" +
+  "float ws_fluff(vec2 px, float cell) {\n" +
+  "  vec2 o = vec2(cell * 3.7, cell * 1.9);\n" +
+  "  float n = 3.0 + floor(ws_ah(cell, 1.0) * 4.99);\n" +
+  "  float c = 0.0;\n" +
+  "  vec2 at = vec2(31.5, 31.5) + vec2(ws_ah(cell, 2.0) - 0.5, ws_ah(cell, 3.0) - 0.5) * 6.0;\n" +
+  "  for (int k = 0; k < 7; k++) {\n" +
+  "    float fk = float(k);\n" +
+  "    if (fk >= n) {\n" +
+  "      break;\n" +
+  "    }\n" +
+  "    float b = 10.0 + fk * 9.0;\n" +
+  "    float size = mix(5.5, 12.5, ws_ah(cell, b)) * (1.0 - 0.07 * fk);\n" +
+  "    float g = size * mix(0.8, 1.25, ws_ah(cell, b + 1.0));\n" +
+  "    float m = size * mix(0.55, 1.0, ws_ah(cell, b + 2.0));\n" +
+  "    float ang = ws_ah(cell, b + 3.0) * 6.2831853;\n" +
+  "    c += mix(0.75, 1.25, ws_ah(cell, b + 4.0)) * ws_lump(px, at, g, m, ang);\n" +
+  "    float hop = size * mix(0.55, 1.0, ws_ah(cell, b + 5.0));\n" +
+  "    float dir = ws_ah(cell, b + 6.0) * 6.2831853;\n" +
+  "    at = clamp(at + vec2(cos(dir), sin(dir)) * hop, vec2(16.0, 16.0), vec2(47.0, 47.0));\n" +
+  "  }\n" +
+  "  float ruffle = noel_vnoise(px * 0.32 + o) * 0.6 + noel_vnoise(px * 0.85 + o) * 0.4;\n" +
+  "  c = c * (0.72 + 0.56 * ruffle);\n" +
+  "  return 1.0 - exp(-pow(max(c, 0.0), 1.25) * 1.6);\n" +
+  "}\n" +
+  "float ws_clump(vec2 d, float cell) {\n" +
+  "  float rot = ws_ah(cell, 1.0) * 6.2831853;\n" +
+  "  vec2 e = vec2(d.x * cos(rot) - d.y * sin(rot), d.x * sin(rot) + d.y * cos(rot));\n" +
+  "  e.y = e.y / mix(0.45, 0.95, ws_ah(cell, 2.0));\n" +
+  "  float r = length(e);\n" +
+  "  vec2 dir = e / max(r, 0.001);\n" +
+  "  float big = mix(9.0, 17.0, ws_ah(cell, 3.0));\n" +
+  "  vec2 o = vec2(cell * 3.1, cell * 1.7);\n" +
+  "  float lobes = noel_vnoise(dir * mix(1.4, 2.6, ws_ah(cell, 4.0)) + o) - 0.5;\n" +
+  "  float jag = noel_vnoise(dir * 7.0 + o * 1.3) - 0.5;\n" +
+  "  float edge = big * (1.0 + 0.62 * lobes + 0.20 * jag);\n" +
+  "  return r - edge;\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 p = uv * 512.0;\n" +
+  "  vec2 cv = floor(p / 64.0);\n" +
+  "  float cell = cv.y * 8.0 + cv.x;\n" +
+  "  vec2 px = p - cv * 64.0 - vec2(0.5, 0.5);\n" +
+  "  float a = 0.0;\n" +
+  "  if (cell < 40.0) {\n" +
+  "    a = ws_fluff(px, cell);\n" +
+  "  } else {\n" +
+  "    float sd = ws_clump(px - vec2(31.5, 31.5), cell);\n" +
+  "    a = (1.0 - smoothstep(-1.2, 1.4, sd)) * (0.68 + 0.32 * noel_vnoise(px * 0.3 + vec2(cell, cell * 0.5)));\n" +
+  "  }\n" +
+  "  float e = min(min(px.x, 63.0 - px.x), min(px.y, 63.0 - px.y));\n" +
+  "  a *= smoothstep(0.0, 4.0, e);\n" +
+  "  return vec4(a, a, a, a);\n" +
+  "}\n"
+}
+
+///|
+/// The soft round sprite of a flake out of focus (`Lu`'s `mist`), 64 x 64, premultiplied white.
+fn ws_bokeh_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 q = uv * 2.0 - vec2(1.0, 1.0);\n" +
+  "  float d = dot(q, q);\n" +
+  "  float a = exp(-d * 4.0) * (1.0 - smoothstep(0.5, 1.0, d));\n" +
+  "  a = a * 0.85 + 0.15 * (1.0 - smoothstep(0.62, 0.9, d)) * smoothstep(0.2, 0.75, d);\n" +
+  "  return vec4(a, a, a, a);\n" +
+  "}\n"
+}
+
+///|
+/// The snow crest strip (256 x 128): its top half (v 0..0.5) the crest's body (a cold white lit top, a pale ice-blue
+/// body, sparkling grain, an anti-aliased top edge), its bottom half (v 0.5..1) the contact shadow under it, falling
+/// off from the crest's foot. Premultiplied.
+fn ws_crest_shader_src() -> String {
+  noel_common_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  if (uv.y < 0.5) {\n" +
+  "    float v = uv.y * 2.0;\n" +
+  "    vec2 g = uv * vec2(256.0, 64.0);\n" +
+  "    float grain = noel_vnoise(g * 0.55) * 0.6 + noel_vnoise(g * 1.7) * 0.4;\n" +
+  "    vec3 top = vec3(1.0, 1.0, 1.0);\n" +
+  "    vec3 body = vec3(0.84, 0.90, 0.98);\n" +
+  "    vec3 shade = vec3(0.62, 0.72, 0.90);\n" +
+  "    vec3 col = mix(top, body, smoothstep(0.05, 0.85, v));\n" +
+  "    col = mix(col, shade, smoothstep(0.55, 1.0, v) * 0.6);\n" +
+  "    col *= 0.95 + 0.07 * grain;\n" +
+  "    float glint = step(0.93, noel_hash12(floor(g * 0.8))) * (1.0 - smoothstep(0.0, 0.75, v));\n" +
+  "    float fine = step(0.975, noel_hash12(floor(g * 1.9) + vec2(7.0, 3.0))) * (1.0 - smoothstep(0.0, 0.9, v)) * 0.5;\n" +
+  "    col = min(col + vec3(0.40, 0.40, 0.42) * (glint + fine), vec3(1.0, 1.0, 1.0));\n" +
+  "    float a = smoothstep(0.0, 0.10, v) * (0.92 + 0.08 * grain);\n" +
+  "    return vec4(col * a, a);\n" +
+  "  }\n" +
+  "  float w = clamp((uv.y - 0.5) * 2.0, 0.0, 1.0);\n" +
+  "  float s = pow(1.0 - w, 2.2) * 0.6;\n" +
+  "  return vec4(0.0, 0.0, 0.0, s);\n" +
+  "}\n"
+}
+
+///|
+/// The pointer a demo film draws (STILLFAIL_SNOW_POINTER=1): an arrow, white rimmed and shadowed, in 64 x 64.
+fn ws_pointer_shader_src() -> String {
+  "vec2 ws_pt(int i) {\n" +
+  "  if (i == 0) { return vec2(0.0, 0.0); }\n" +
+  "  if (i == 1) { return vec2(0.0, 17.0); }\n" +
+  "  if (i == 2) { return vec2(4.0, 13.2); }\n" +
+  "  if (i == 3) { return vec2(7.0, 20.0); }\n" +
+  "  if (i == 4) { return vec2(9.6, 18.9); }\n" +
+  "  if (i == 5) { return vec2(6.7, 12.3); }\n" +
+  "  return vec2(12.2, 12.3);\n" +
+  "}\n" +
+  "float ws_poly(vec2 p) {\n" +
+  "  float d = dot(p - ws_pt(0), p - ws_pt(0));\n" +
+  "  float s = 1.0;\n" +
+  "  for (int i = 0; i < 7; i++) {\n" +
+  "    int j = i - 1;\n" +
+  "    if (i == 0) {\n" +
+  "      j = 6;\n" +
+  "    }\n" +
+  "    vec2 vi = ws_pt(i);\n" +
+  "    vec2 vj = ws_pt(j);\n" +
+  "    vec2 e = vj - vi;\n" +
+  "    vec2 w = p - vi;\n" +
+  "    vec2 b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);\n" +
+  "    d = min(d, dot(b, b));\n" +
+  "    bool c1 = p.y >= vi.y;\n" +
+  "    bool c2 = p.y < vj.y;\n" +
+  "    bool c3 = e.x * w.y > e.y * w.x;\n" +
+  "    if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) {\n" +
+  "      s = -s;\n" +
+  "    }\n" +
+  "  }\n" +
+  "  return s * sqrt(d);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 p = uv * 26.0 - vec2(3.0, 2.0);\n" +
+  "  float d = ws_poly(p);\n" +
+  "  float sh = (1.0 - smoothstep(-0.5, 2.6, ws_poly(p - vec2(0.6, 1.2)))) * 0.35;\n" +
+  "  float aa = 0.42;\n" +
+  "  float fill = 1.0 - smoothstep(-aa, aa, d + 1.25);\n" +
+  "  float body = 1.0 - smoothstep(-aa, aa, d);\n" +
+  "  vec3 col = mix(vec3(1.0, 1.0, 1.0), vec3(0.06, 0.07, 0.09), fill);\n" +
+  "  float a = max(body, sh * (1.0 - body));\n" +
+  "  return vec4(col * body, a);\n" +
+  "}\n"
+}
+
+///|
+/// Separable 21-tap Gaussian blur pass (H and V share one shader): `u0 = (step_x, step_y, sigma_px, 0.0)`,
+/// `invar_tex0` = source texture. Premultiplied alpha-normalized accumulation keeps rounded corners free of dark
+/// fringes and cancels partial fade-in alpha so cards stay blurred throughout entrance.
+fn ws_blur_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec2 step_uv = u0.xy;\n" +
+  "  float sigma = max(u0.z, 0.5);\n" +
+  "  float inv2s2 = 0.5 / (sigma * sigma);\n" +
+  "  vec2 half_px = abs(step_uv) * 0.5;\n" +
+  "  vec3 sum_rgb = vec3(0.0, 0.0, 0.0);\n" +
+  "  float sum_a = 0.0;\n" +
+  "  for (int k = -10; k <= 10; k++) {\n" +
+  "    float fk = float(k);\n" +
+  "    float w = exp(-fk * fk * inv2s2);\n" +
+  "    vec2 su = clamp(uv + step_uv * fk, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec4 s = invar_tex0(su);\n" +
+  "    sum_rgb += s.rgb * w;\n" +
+  "    sum_a += s.a * w;\n" +
+  "  }\n" +
+  "  if (sum_a > 0.005) {\n" +
+  "    return vec4(sum_rgb / sum_a, 1.0);\n" +
+  "  }\n" +
+  "  return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "}\n"
+}
+
+///|
+/// Single-card frost + masked blur pass in card-local coordinates `[0..bw, 0..bh]` rendered into that card's own
+/// `frost_tgt`. `invar_tex0` = wipe mask atlas (`mask_tgt`, red = how far wiped clear), `invar_tex1` = pre-blurred
+/// card snapshot (`blur_tgt`, or `mask_tgt` placeholder when `u1.w <= 0.5`).
+/// `u0 = (bw, bh, clock_or_0_if_reduced, dark + 2.0 * reduced)`, `u1 = (radius, slot, q, has_blur_1_or_0)`,
+/// `u2 = (mask_atlas_w, mask_atlas_h, tile_w, tile_h)`.
+fn ws_frost_shader_src() -> String {
+  noel_common_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy;\n" +
+  "  vec2 hb = u0.xy * 0.5;\n" +
+  "  float rad = min(u1.x, min(hb.x, hb.y));\n" +
+  "  vec2 q = abs(p - hb) - hb + vec2(rad, rad);\n" +
+  "  float sd = length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - rad;\n" +
+  "  if (sd > 1.0) {\n" +
+  "    return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "  }\n" +
+  "  float cov = clamp(0.5 - sd * u1.z, 0.0, 1.0);\n" +
+  "  vec2 lu = uv;\n" +
+  "  float slot = u1.y;\n" +
+  "  float tx = slot - floor(slot / 8.0) * 8.0;\n" +
+  "  float ty = floor(slot / 8.0);\n" +
+  "  vec2 tile = vec2(tx * u2.z, ty * u2.w);\n" +
+  "  vec2 tuv = (tile + vec2(0.5, 0.5) + lu * vec2(u2.z - 1.0, u2.w - 1.0)) / u2.xy;\n" +
+  "  float m = invar_tex0(tuv).r;\n" +
+  "  vec2 sp = p + vec2(slot * 37.0, slot * 23.0);\n" +
+  "  float n1 = noel_vnoise(sp * 0.10);\n" +
+  "  float n2 = noel_vnoise(sp * 0.34);\n" +
+  "  float n3 = noel_vnoise(sp * 0.9);\n" +
+  "  float mm = m + (n1 - 0.5) * 0.45 + (n2 - 0.5) * 0.22 + (n3 - 0.5) * 0.05;\n" +
+  "  float clr = smoothstep(0.28, 0.72, mm) * smoothstep(0.015, 0.09, m);\n" +
+  "  float frost = 1.0 - clr;\n" +
+  "  float inner = -sd;\n" +
+  "  float edge = 1.0 - smoothstep(0.0, 24.0, inner);\n" +
+  "  float cx = min(lu.x, 1.0 - lu.x) * u0.x;\n" +
+  "  float cy = min(lu.y, 1.0 - lu.y) * u0.y;\n" +
+  "  float corner = 1.0 - smoothstep(0.0, 52.0, length(vec2(cx, cy)));\n" +
+  "  float rim = max(edge, corner);\n" +
+  "  float fb = noel_fbm3(sp * 0.022 + vec2(u0.z * 0.015, 0.0));\n" +
+  "  float fe = clamp(noel_feathers(sp / 150.0), 0.0, 1.0);\n" +
+  "  float fe2 = clamp(noel_feathers(sp / 70.0 + vec2(3.1, 1.7)), 0.0, 1.0);\n" +
+  "  float band = 1.0 - smoothstep(4.0, 26.0, inner);\n" +
+  "  float rim2 = max(band, corner);\n" +
+  "  float crystal = (fe * (0.06 + 0.94 * rim2) * 0.8 + fe2 * 0.5 * rim2 * rim2) * (0.6 + 0.4 * smoothstep(0.35, 0.75, fb));\n" +
+  "  float powder = noel_vnoise(sp * 0.85) * 0.6 + noel_vnoise(sp * 2.3) * 0.4;\n" +
+  "  vec2 gc = floor(sp / 6.0);\n" +
+  "  float h = noel_hash12(gc);\n" +
+  "  vec2 gf = fract(sp / 6.0) - vec2(0.5, 0.5);\n" +
+  "  float tw = pow(max(sin(u0.z * 2.3 + h * 61.0), 0.0), 10.0);\n" +
+  "  float spark = step(0.962, h) * tw * exp(-dot(gf, gf) * 34.0) * (0.5 + 0.5 * rim);\n" +
+  "  float reduced = step(1.5, u0.w);\n" +
+  "  float dark = u0.w - reduced * 2.0;\n" +
+  "  spark *= (1.0 - reduced);\n" +
+  "  vec3 haze_c = mix(vec3(0.86, 0.91, 0.98), vec3(0.74, 0.83, 0.95), dark);\n" +
+  "  float haze_a = mix(0.52, mix(0.58, 0.38, reduced), dark) * (0.78 + 0.26 * fb + 0.16 * (powder - 0.5)) + 0.22 * edge + 0.24 * corner;\n" +
+  "  vec3 cry_c = mix(vec3(0.62, 0.74, 0.90), vec3(0.94, 0.98, 1.0), dark);\n" +
+  "  float cry_a = crystal * mix(0.55, 0.62, dark);\n" +
+  "  float frost_a = clamp(haze_a, 0.0, 0.9);\n" +
+  "  vec3 frost_col = haze_c * frost_a;\n" +
+  "  frost_col = frost_col * (1.0 - cry_a) + cry_c * cry_a;\n" +
+  "  frost_a = frost_a + cry_a * (1.0 - frost_a);\n" +
+  "  frost_col += vec3(spark, spark, spark) * 0.9;\n" +
+  "  frost_a = min(1.0, frost_a + spark * 0.6);\n" +
+  "  float glint = clr * (1.0 - clr) * 4.0 * smoothstep(0.02, 0.2, m);\n" +
+  "  vec3 gl_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
+  "  if (u1.w > 0.5) {\n" +
+  "    vec3 blurred = invar_tex1(lu).rgb;\n" +
+  "    vec3 covered = frost_col + blurred * (1.0 - frost_a);\n" +
+  "    vec3 out_col = covered * frost + gl_c * glint * 0.32;\n" +
+  "    float out_a = min(1.0, frost + glint * 0.24);\n" +
+  "    return vec4(out_col, out_a) * cov;\n" +
+  "  }\n" +
+  "  float thin = mix(1.0, (0.18 + 0.56 * rim) * 0.62, reduced);\n" +
+  "  vec3 out_col = (frost_col * frost + gl_c * glint * 0.32) * thin;\n" +
+  "  float out_a = min(1.0, frost_a * frost + glint * 0.24) * thin;\n" +
+  "  return vec4(out_col, out_a) * cov;\n" +
+  "}\n"
+}
+
+///|
+/// Every winter snow shader body, for the portable lint test.
+fn ws_all_shader_srcs() -> Array[(String, String)] {
+  [
+    ("atlas", ws_atlas_shader_src()),
+    ("bokeh", ws_bokeh_shader_src()),
+    ("crest", ws_crest_shader_src()),
+    ("pointer", ws_pointer_shader_src()),
+    ("blur", ws_blur_shader_src()),
+    ("frost", ws_frost_shader_src()),
+  ]
+}

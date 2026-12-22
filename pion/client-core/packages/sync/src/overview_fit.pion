@@ -218,9 +218,19 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
     Some(c) => out.push(("contextDefault", present::cj_opt_num(Some(c))))
     None => ()
   }
-  let check_efforts = present::cj_at(present::cj_at(p, "check"), "modelEfforts")
-  if present::cj_is_obj(check_efforts) {
-    out.push(("check", base_codec::json_obj([("modelEfforts", check_efforts)])))
+  let check = present::cj_at(p, "check")
+  let efforts = present::cj_at(check, "modelEfforts")
+  // Keep transient failures distinct from recovery even though both allow borrowing.
+  let state = present::cj_string(check, "state")
+  let unavailable = state == Some("failed") || state == Some("login") || state == Some("needs_login")
+  if present::cj_is_obj(efforts) || unavailable {
+    let fields : Array[(String, base_codec::Json)] = []
+    if present::cj_is_obj(efforts) { fields.push(("modelEfforts", efforts)) }
+    if unavailable {
+      fields.push(("state", present::cj_at(check, "state")))
+      if present::cj_string(check, "reason") is Some(reason) { fields.push(("reason", base_codec::json_str(reason))) }
+    }
+    out.push(("check", base_codec::json_obj(fields)))
   }
   let quota = project_borrow_quota(present::cj_at(p, "quota"))
   if !present::cj_none(quota) {
@@ -1413,9 +1423,8 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
-  // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
-  let split = store::has_overview_profiles(self.db)
-  let source = "SELECT s.address," + store::overview_fields_sql(self.db) + (if split { "," + store::overview_profiles_sql(self.db) } else { "" }) + " FROM station s"
+  // Read only index keys until a missing fit actually needs the overview.
+  let source = "SELECT s.address FROM station s"
   let (stmt, params) = if workspace.length() > 0 {
     (
       source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
@@ -1427,7 +1436,20 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
       [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)],
     )
   }
-  let rows = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), store::merge_overview_profiles_json(r.col_text(1), if split { r.col_opt_text(2) } else { None })) }) {
+  let missing = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return false
+  }
+  if missing.length() == 0 { return true }
+  let split = store::has_overview_profiles(self.db)
+  let has_fields = store::has_overview_fields(self.db)
+  let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(self.db) +
+  "," + (if split { store::overview_profiles_sql(self.db) } else { "NULL" }) +
+  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+  let rows = match store::rows_typed(self.db, fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> (String, String) {
+    (r.col_text(0), store::merge_overview_fields_and_profiles_json(r.col_text(1), if has_fields { r.col_opt_text(2) } else { None }, if split { r.col_opt_text(3) } else { None }))
+  }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return false
   }

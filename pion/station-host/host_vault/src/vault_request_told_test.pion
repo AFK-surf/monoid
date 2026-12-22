@@ -238,3 +238,19 @@ test "a request with its card in the chat let go closes the card and queues its 
   debug_assert(door.actor.take_browser_changes().length() == 0 && !door.actor.take_card_outbox_dirty(), "nothing told twice")
   db.close()
 }
+
+test "ending a session uses the caller's connection for grants, listings and pending requests" {
+  // A second connection to :memory: cannot see the rows on this one.
+  let db = told_db(":memory:")
+  let door = told_door(":memory:")
+  told_seed(db, "r_end", [("vault", text("v1")), ("at", base_codec::json_int64(4000000000L))])
+  let _ = told_ok(db.exec(
+    "INSERT INTO vault_grants(ws,id,session,body) VALUES('w','g','s1','{}');" +
+    "INSERT INTO vault_cross_listings(ws,session,item,body,at) VALUES('w','s1','i','{}',1);",
+  ), "seed grants and listings")
+  debug_assert(door.actor.end_session("s1", db=Some(db)) == ["w:g"], "plain grant released")
+  debug_assert(db.first("SELECT 1 FROM vault_grants WHERE session='s1'", []) is Ok(None), "grant deleted")
+  debug_assert(db.first("SELECT 1 FROM vault_cross_listings WHERE session='s1'", []) is Ok(None), "listing deleted")
+  debug_assert(db.first("SELECT 1 FROM vault_requests WHERE id='r_end' AND status='expired'", []) is Ok(Some(_)), "request expired")
+  db.close()
+}

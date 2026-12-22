@@ -74,6 +74,7 @@ test "opened delta: cold projection and writing the original base over an edit" 
 test "opened delta: four cleanup triggers work without recursive triggers" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("od-external")
   let db = css_real_db(sh, "od-external")
   mt_exec(db, "PRAGMA recursive_triggers=OFF")
   oct_must(mt_rows(db, "SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='chat' AND name='chat_drop_opened_delta'").length() == 1, "parent cleanup")

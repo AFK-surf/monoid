@@ -51,7 +51,7 @@ fn Sharing::handle_quota_reset(self : Sharing, w : Option[World], id : String, p
 fn Sharing::record_quota_reset(self : Sharing, w : Option[World], profile_id : String, key : String) -> Unit {
   if key == "" { return }
   let p = match profile_by_id_disk( self.data, profile_id) { Some(p) => p; None => return }
-  let id = jstr(jget(p, "share"), "id")
+  let id = match jget(p, "share") { Obj(_) => jstr(jget(p, "share"), "id"); _ => self.share_id_of(p) }
   if id == "" { return }
   if borrowed_profile(p) {
     match self.state.borrowed.get(id) {

@@ -435,7 +435,7 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
   if letters.length() == 0 {
     return
   }
-  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+  let _ = self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.letters_put(st, id, data)
     // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
     let held = match self.page_summary(st, id) {
@@ -453,9 +453,9 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
     }
     match thread_after_letters(held, letters) {
       Some(next) => if !present::cj_eq(next, held) {
-        match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
+        match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(next)) {
           sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
-          sql::SqlResult::Err(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
       }
       None => match self.station_events(st) {

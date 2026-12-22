@@ -381,20 +381,19 @@ jobs:
             base=""
             if [ "$EVENT_NAME" = "merge_group" ]; then
               base="${MERGE_GROUP_BASE_SHA:-}"
-              if [ -n "$base" ] && printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$'; then
-                git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null || base=""
+              if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+                GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{tree}" 2>/dev/null ||
+                  git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                  PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
               else
                 base=""
               fi
-              if [ -z "$base" ] && bash scripts/git-history.sh main; then
-                base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
-              fi
-            elif bash scripts/git-history.sh main; then
-              if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              if PLAN_RANGE='HEAD^1..HEAD' bash scripts/git-history.sh --bounded main; then
                 base="$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD 2>/dev/null || true)"
-              else
-                base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
+            elif bash scripts/git-history.sh --bounded main; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
             fi
             if [ -n "$base" ]; then
               changed_file="$RUNNER_TEMP/changed.z"
@@ -1797,9 +1796,9 @@ jobs:
               printf '%s\n' "$USAGE_OUT"
               exit 1
             fi
-            check_tap_strict "usage-counter.test.ts" "$USAGE_OUT" 46
-            grep -qE '^# tests 46$' <<<"$USAGE_OUT"
-            grep -qE '^# pass 46$' <<<"$USAGE_OUT"
+            check_tap_strict "usage-counter.test.ts" "$USAGE_OUT" 47
+            grep -qE '^# tests 47$' <<<"$USAGE_OUT"
+            grep -qE '^# pass 47$' <<<"$USAGE_OUT"
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 

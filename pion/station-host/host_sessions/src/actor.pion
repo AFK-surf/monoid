@@ -209,7 +209,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
+    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     owner.failover.load_spent(db, owner.wall_ms(w))
@@ -302,6 +302,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    // (whether the app here asked anything with no account: from then on this machine's logins are its, local_logins.pion)
+    let local_here : Array[Bool] = [false]
+    // (the workspace this machine's own chats are given to, till its first ask: local_given.pion)
+    let local_to : Array[Option[LocalTo]] = [local_to_kept(w, data)]
+    let take_logins = fn() -> Unit {
+      let ml = match machine_logins { Some(ml) if local_here[0] => ml; _ => return }
+      let made = take_local_logins(w, data, ml.overview_json(w))
+      for id in made { profiles.after_machine_made(w, id) }
+      if made.length() > 0 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+    }
     // (what the starts read of a local Claude login let go of as its logical generation moves: claude_handed.pion)
     owner.borrow.login_gens = profiles.tokens.login_gens
     wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
@@ -355,6 +365,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
+    let identity_checked_viewers : Map[String, Bool] = Map::new()
     scope(w,fn(s : Scope) -> Unit {
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
@@ -628,6 +639,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (a connect's event as the actor takes one: what was kept for chats on their way given back so)
       let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
+      }
+      let run_publish_overview = fn(is_serving : Bool) -> Unit {
+        // Only refresh agent-home skills off-actor when config.json actually changed.
+        let _ = skills_sync.maybe_sync(waits, data, owner.assets)
+        account_summary_due()
+        if is_serving { publish(); owner.comma_bridge.push_metadata_all() }
+      }
+      let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
+        if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
+          let upto = thread_command_bound(db, thread, n)
+          do_thread_command(w, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn() -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
+        }, fn() -> Unit {
+          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        }, owner=Some(owner)) }
       }
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
@@ -910,6 +935,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let batch_wait = if batch_left > 0L { batch_left } else { 0L }
           if wait_ms < 0L || batch_wait < wait_ms { wait_ms = batch_wait }
         }
+        if owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+          wait_ms = 0L
+        }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
@@ -1014,6 +1042,24 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => { members_drained = true; break }
               }
+              if !local_here[0] && ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE {
+                local_here[0] = true
+                take_logins()
+              }
+              match local_to[0] {
+                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
+                  local_to[0] = None
+                  publish()
+                }
+                _ => ()
+              }
+              if ask.viewer.workspace != "" && ask.viewer.email != "" {
+                let vk = ask.viewer.workspace + "\u{0}" + station_common::ascii_lower(ask.viewer.email.trim())
+                if !identity_checked_viewers.contains(vk) {
+                  identity_checked_viewers.set(vk, true)
+                  let _ = backfill_platform_identities(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, filter_ws=Some(ask.viewer.workspace), extra_live_emails=[ask.viewer.email])
+                }
+              }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
                 remoting.open_member_events(ask,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
                 continue
@@ -1039,6 +1085,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
+                match local_given_route(w, data, ask) {
+                  Some((r, to)) => { if to.is_some() { local_to[0] = to }; ask.answer(r.status, "application/json", r.body); return }
+                  None => ()
+                }
                 if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews,share=profiles.share)) { return }
                 if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews)) { return }
@@ -1165,7 +1215,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   remoting.events.tell_live(session, payload)
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
+                note_live_said(owner, session, payload)
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
+              }
+              Some(PlatformIdentityResolved(ev)) => {
+                let _ = auto_bind_platform_identity(w, db, data, remoting.events, ev.ws, ev.user, ev.email, owner.wall_ms(w), publish)
               }
               Some(Notified(_)) => {
                 owner.inbox_changed = true
@@ -1194,6 +1248,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
+                let _ = backfill_platform_identities(w, db, data, owner, remoting.events, now_serve, publish)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
               }
@@ -1281,9 +1336,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
-              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+                if posted { note_turn_posted(owner, key, turn_id) }
                 match owner.mcp { Some(m) => m.prune_ended_in_thread(w, db, owner.data, None); None => () }
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
@@ -1300,12 +1356,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = deliver_pending(w, s, engine, db, owner, only_keys=Some(cleared))
                 }
               }
-              Some(PublishOverview) => {
-                // Only refresh agent-home skills off-actor when config.json actually changed.
-                let _ = skills_sync.maybe_sync(waits, data, owner.assets)
-                account_summary_due()
-                if serving { publish(); owner.comma_bridge.push_metadata_all() }
-              }
+              Some(PublishOverview) => run_publish_overview(serving)
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -1358,12 +1409,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(ThreadCommandAsked(key, cmd, thread, n)) => if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
-                let upto = thread_command_bound(db, thread, n)
-                do_thread_command(w, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn() -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
-              }, fn() -> Unit {
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-              }, owner=Some(owner)) }
+              Some(ThreadCommandAsked(key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
               Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(key, turn, err_opt, TurnFailKind::Other) }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
@@ -1534,7 +1580,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Archive(key) => {
                     cancel_waiting(owner,key)
                     let _ = owner.failover.overloaded_retries.remove(key)
-                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
+                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => { borrow_forget(owner, key); reply(200,"{}") }; Err(e) => said(409,e.message) }
                   }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
@@ -1637,7 +1683,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Ok(None) => ()
                 }
               }
-              Some(MachineLoginsRead) => match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+              Some(MachineLoginsRead) => {
+                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+                take_logins()
+              }
               Some(Profiled(done)) => {
                 let (accepted,changed) = profiles.done_result(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins)
                 match done {
@@ -1778,7 +1827,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ShellDone(d)) => engine.tr.on_shell_done(d)
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
+        watch.at(STEP_ROUND)
         drain_delete_usage_flushes(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, copies, devices=devices, remoting=Some(remoting)); upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        match owner.rooms.take_pending_cascade_step() {
+          Some(op_id) => cascade_delete_step_at(Some(w), clock_now_ms(w), db, jobs, owner, op_id, connects, passwords, copies, devices=devices, waits=Some(waits), remoting=Some(remoting))
+          None => ()
+        }
+        if owner.rooms.take_pending_publish_overview() {
+          run_publish_overview(serving)
+        }
+        match owner.rooms.take_pending_thread_command() {
+          Some((key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
+          None => ()
+        }
         match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }
         say_station_said(w, db, owner, sayer, take_station_said(db))
       }
@@ -2050,6 +2111,11 @@ fn actor_handle_ended_with(
     Some(t) if t != turn || owner.stopping.get(key) != Some(turn) || owner.suspending.get(key) == Some(turn) => { let _ = owner.switching.remove(key) }
     _ => ()
   }
+  if owner.stopping.get(key) == Some(turn) {
+    borrow_forget(owner, key)
+  } else if user_or_suspend || !(error is Some(msg) && is_transient_borrow_not_lent_error(msg)) {
+    borrow_turn_finished(owner, key)
+  }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
   if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
@@ -2062,6 +2128,7 @@ fn actor_handle_ended_with(
     }
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
+    clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
     on_stopping(run)
     return false
@@ -2117,6 +2184,7 @@ fn actor_handle_ended_with(
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)
+    clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     if has_suspended_turn(owner, key) { on_suspended() }
@@ -2148,6 +2216,7 @@ fn actor_handle_ended_with(
     true
   }
   if rotated { on_finished() } else { on_finished_held() }
+  clear_said_turn(owner, key)
   // (a turn ended completed with its state in a chat nobody named: its agent asked to name it, name_untitled.pion)
   // (none asked to name its chat in an old context an afresh could not rotate)
   if error.is_none() && !is_compact && rotated {

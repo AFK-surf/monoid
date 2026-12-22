@@ -153,7 +153,7 @@ fn bound_option_of(options : Array[BoundOption], id : String) -> Option[BoundOpt
 /// `#runsBound`: whether a station whose model overview is `overview` runs `pm` (a preset's bound model: its `model`,
 /// and its `runtime`, `tui`, `speed`, `profile` and `profiles` where it says them) for the chats of `workspace`, the
 /// station joined as `joined` says (`servingIn`). As `option_of(station_models(serving_in(overview, workspace,
-/// joined), now, lang), pm.model, lang)` and the checks of the option found, made of the enabled profiles that serve
+/// joined), now, lang), pm.model, lang)` and the checks of the option found, made of the available profiles that serve
 /// those chats alone.
 pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, workspace : String, joined : Bool, lang : String) -> Bool {
   let id = match cj_text(pm, "model") {
@@ -163,7 +163,7 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
   let served : Array[base_codec::Json] = []
   let all = cj_arr(overview, "profiles")
   for i in 0..<all.length() {
-    if !cj_false(all[i], "enabled") && profile_serves(all[i], workspace, joined) {
+    if profile_available(all[i]) && profile_serves(all[i], workspace, joined) {
       served.push(all[i])
     }
   }

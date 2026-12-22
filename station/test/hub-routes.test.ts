@@ -1557,6 +1557,86 @@ test("row writes and keyed retries name a head covering their own viewer mark or
   }
 });
 
+test("the shared list read whole and its changes say the event head taken before they read", async () => {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const get = (query: [string, string][], headers: Record<string, string> = {}) =>
+      admin.handle({ method: "GET", path: "/chats", query, headers, body: Buffer.alloc(0), viewer, lang: "en" });
+    const changedShared = () =>
+      admin.handle({ method: "POST", path: "/changed/shared", query: [], headers: {}, body: Buffer.from(JSON.stringify({ held: {} })), viewer, lang: "en" });
+    // (no stream follows the log: no head is said)
+    const quiet = await get([["shared", "1"]]);
+    assert.equal(quiet.status, 200);
+    assert.equal(quiet.headers["stillfail-event"], undefined);
+    assert.equal((await changedShared()).headers["stillfail-event"], undefined);
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const frames: string[] = [];
+    const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
+    await events.whenSharedFlushed();
+    store.setThreadTitle(made.thread.id, "renamed");
+    assert.match((await events.whenSharedFlushed())!, /^[0-9a-f]+\.\d+$/);
+    // (taken as the read begins: at or after the head before it was asked, never past the head once it answered)
+    const said = (a: { headers: Record<string, string> }, before: string) => {
+      const at = a.headers["stillfail-event"]!;
+      assert.match(at, /^[0-9a-f]+\.\d+$/);
+      const after = events.eventHead()!;
+      assert.equal(at.split(".")[0], before.split(".")[0]);
+      assert.ok(Number(at.split(".")[1]) >= Number(before.split(".")[1]) && Number(at.split(".")[1]) <= Number(after.split(".")[1]));
+    };
+    const before = events.eventHead()!;
+    const whole = await get([["shared", "1"]]);
+    assert.equal(whole.status, 200);
+    said(whole, before);
+    assert.match(String(whole.body), /renamed/);
+    const tag = whole.headers.etag!;
+    const same = await get([["shared", "1"]], { "if-none-match": tag });
+    assert.equal(same.status, 304);
+    said(same, before);
+    const sameCheck = await get([["shared", "1"], ["check", "1"]], { "if-none-match": tag });
+    assert.equal(sameCheck.status, 304);
+    said(sameCheck, before);
+    const moved = await get([["shared", "1"], ["check", "1"]], { "if-none-match": "\"other\"" });
+    assert.equal(moved.status, 200);
+    assert.equal(String(moved.body), '{"changed":true}');
+    said(moved, before);
+    const delta = await changedShared();
+    assert.equal(delta.status, 200);
+    said(delta, before);
+    assert.ok(delta.headers.etag);
+    const slim = { "Stillfail-Shared-Slim": "1" };
+    const projected = await get([["shared", "1"]], slim);
+    said(projected, before);
+    assert.equal(String(projected.body), String(whole.body));
+    assert.notEqual(projected.headers.etag, tag);
+    const checked = await get([["shared", "1"], ["check", "1"]], { ...slim, "if-none-match": projected.headers.etag! });
+    assert.equal(checked.status, 304);
+    said(checked, before);
+    const difference = await admin.handle({ method: "POST", path: "/changed/shared", query: [], headers: slim, body: Buffer.from('{"held":{}}'), viewer, lang: "en" });
+    assert.equal(difference.headers.etag, projected.headers.etag);
+    said(difference, before);
+    assert.equal(String(difference.body), String(delta.body));
+    assert.equal((await get([["shared", "1"]], { "stillfail-shared-slim": "01" })).headers.etag, tag);
+    // (a scoped or archived read, and the marks, say none: only the whole list is read under the head)
+    assert.equal((await get([["shared", "1"], ["session", made.key]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["thread", String(made.thread.id)]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["archived", "1"]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["marks", "1"], ["own", "1"]])).headers["stillfail-event"], undefined);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+});
+
 test("a personal folder pins for the creator and supplies only the launch instructions", async () => {
   const r = rig();
   try {
@@ -1620,5 +1700,94 @@ test("a personal folder pins for the creator and supplies only the launch instru
     assert.doesNotMatch(r.claude.last().options.instructions, /folder-instructions|Write plainly/);
   } finally {
     await r.close();
+  }
+});
+
+test("shared slim bytes on the list, delta, live and resumed streams", async () => {
+  for (const large of [false, true]) {
+    const r = rig();
+    const { store, readers, hub, jobs } = r;
+    const events = new Events({
+      readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+      host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+    });
+    const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+    const controller = new AbortController();
+    const lin = { ...viewer, sub: "u-lin", name: "lin@example.com", email: "lin@example.com", workspace: "ws-a" };
+    const headers = (small: boolean): Record<string, string> => ({
+      "stillfail-runtimes": "claude,codex", "stillfail-lang": "en", ...(small ? { "stillfail-shared-slim": "1" } : {}),
+    });
+    try {
+      store.db.exec("INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,created_by,ws) VALUES('s1','ember','claude','cc','/w','s1','chat',1,100,'lin@example.com','ws-a');" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','s1','First',1);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1','message','person','lin@example.com','one',100);");
+      if (large) {
+        store.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES" +
+          "(1,2,'2','message','person','lin@example.com','two',101,NULL)," +
+          "(1,3,'3','message','agent','worker','pick',102,'{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}');" +
+          "INSERT OR REPLACE INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(1,3,3,2);" +
+          "INSERT OR REPLACE INTO card_posts(thread,n) VALUES(1,3);" +
+          "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<80) " +
+          "INSERT INTO opened_chats(parent_station,parent,child_station,child,key,title,led,state,created_at) " +
+          "SELECT '','s1','remote','child-'||n,'key-'||n,'Child '||n,1,'working',1000+n FROM seq;");
+      }
+      const stream = async (small: boolean, since: string | null) => {
+        const frames: string[] = [];
+        const a = await events.open(lin, "en", false, [], [], since, false, [], false, null, { headers: headers(small), signal: controller.signal });
+        (a.body as unknown as { relay(send: (s: string) => void, end: () => void): void }).relay((s) => frames.push(s), () => {});
+        return () => frames.join("").split("event: chat-shared\ndata: ")[1]!.split("\n")[0]!;
+      };
+      const full = await stream(false, null);
+      const slim = await stream(true, null);
+      await events.whenSharedFlushed();
+      const since = events.eventHead()!;
+      store.setThreadTitle(1, "Shared 1");
+      await events.whenSharedFlushed();
+      const replay = await stream(false, since);
+      const compactReplay = await stream(true, since);
+      const read = async (small: boolean, post = false, scoped = false) => {
+        const query: [string, string][] = post ? [] : [["shared", "1"]];
+        if (scoped) query.push(["session", "s1"], ["thread", "1"]);
+        const a = await admin.handle({ method: post ? "POST" : "GET", path: post ? "/changed/shared" : "/chats", query,
+          headers: headers(small), body: Buffer.from(post ? '{"held":{}}' : ""), viewer: lin, lang: "en" });
+        assert.equal(a.status, 200, String(a.body));
+        if (!scoped) assert.ok(a.headers["stillfail-event"]);
+        return String(a.body);
+      };
+      const list = await read(false);
+      const compact = await read(true);
+      assert.equal(list, "[" + full() + "]");
+      assert.equal(compact, "[" + slim() + "]");
+      assert.equal(replay(), full());
+      assert.equal(compactReplay(), slim());
+      const { sharedSlimRow, sharedSlimFrame } = await import("../src/api/shared-slim.ts");
+      const withAnswered = { id: "a1", answered: [{ seq: 1 }], answeredBy: [{ seq: 1, by: { email: "lin@example.com" } }] };
+      assert.deepEqual(sharedSlimRow(withAnswered), { id: "a1" });
+      assert.deepEqual(sharedSlimRow({ id: "a2", answeredBy: [{ seq: 2 }] }), { id: "a2" });
+      assert.equal(sharedSlimFrame("id: 1.1\nevent: chat-shared\ndata: " + JSON.stringify(withAnswered) + "\n\n"), "id: 1.1\nevent: chat-shared\ndata: {\"id\":\"a1\"}\n\n");
+      if (large) {
+        const row = JSON.parse(full());
+        assert.equal(row.opened.length, 80);
+        assert.equal(row.card.before.length, 2);
+        assert.equal(row.decision.seq, row.card.seq);
+        const projected = JSON.parse(slim());
+        assert.equal(projected.openedDigest, digest(row.opened));
+        assert.equal(projected.openedCounts[0], 80);
+        assert.ok(!projected.decision && !projected.opened && !projected.card.before);
+        assert.deepEqual(JSON.parse(await read(true, false, true)).rows[0], row);
+      }
+      for (const [op, before, after] of [
+        ["GET", list, compact], ["POST", await read(false, true), await read(true, true)],
+        ["live", full(), slim()], ["replay", replay(), compactReplay()],
+      ] as const) {
+        const f = Buffer.byteLength(before), c = Buffer.byteLength(after);
+        if (large) assert.ok(f > c); else assert.equal(before, after);
+        console.log("B3 Node", large ? "large" : "plain", op, f, c);
+      }
+    } finally {
+      controller.abort();
+      await r.close();
+    }
   }
 });

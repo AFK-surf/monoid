@@ -6,7 +6,7 @@ import * as format from "../../../client/format.ts";
 import type { Stamp } from "../core/shapes.ts";
 
 /** Times kept in seconds (still.fail cloud's) and in milliseconds (the station's): present.ts SECONDS, MILLIS. */
-const SECONDS = new Set(["created_at", "expires_at", "used_at", "last_used_at", "revoked_at", "last_seen", "lastSeen", "updated_at", "delivered_at", "added_at"]);
+const SECONDS = new Set(["platform_access_until", "created_at", "expires_at", "used_at", "last_used_at", "revoked_at", "last_seen", "lastSeen", "updated_at", "delivered_at", "added_at"]);
 const MILLIS = new Set(["createdAt", "lastActiveAt", "lastUsedAt", "checkedAt", "resetsAt", "seenAt"]);
 
 /** A moment in words (present.ts `stamp`). */
@@ -49,4 +49,11 @@ export function decorateTimes(value: unknown, now: number, offsetMin: number): u
 /** A field's time in words, as the value has it (`time.<field>`). */
 export function stamp(of: object, field: string): Stamp | undefined {
   return (of as { time?: Record<string, Stamp> }).time?.[field];
+}
+
+/** Show a grant's deadline in the viewer's local time, even across a year boundary. */
+export function fullDateTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }

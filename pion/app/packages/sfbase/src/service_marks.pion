@@ -424,6 +424,11 @@ pub fn png_size(b : Bytes) -> Option[(Int, Int)] {
 ///|
 /// All the marks drawn: their pictures and quotes into the chat's draft, said so, marking left.
 pub fn shot_done(p : ServicePage, site : ui::NativeView, s : Shooting) -> Unit {
+  // (whose it was gone meanwhile, service_pages_revoke: into no one's draft)
+  if p.closed.untracked() {
+    p.marks.shot = Option::None
+    return
+  }
   let key = p.station + ":" + p.session
   for x in s.pictures {
     draft_give(key, .Marked(x.0, x.1, [x.2], "page"))

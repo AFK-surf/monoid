@@ -225,3 +225,34 @@ test "noauto: scheduling flags follow station writes, authorization and rollback
   ch_must(flag() && !db.row_caches.contains("station_enforcing"), "older layout bypass")
   shell.dispose()
 }
+
+test "enforcing: station_accepts_auto follows patches and bypasses unverified or read-only stores" {
+  let (core, shell) = pool_open(2)
+  let db = core.db
+  let addr = pcs_address(1)
+  let flag = fn() -> Bool { store::station_accepts_auto(db, addr) }
+  ce_send(core, addr, "overview", ce_snapshot(false, ""))
+  db.invalidate_caches()
+  let cold = shell.ran.length()
+  ch_must(!flag() && !flag() && shell.ran.length() == cold + 1, "negative result held")
+  ce_send(core, addr, "overview-patch", "{\"set\":{\"autoChats\":{\"enabled\":true}}}")
+  let enabled = shell.ran.length()
+  ch_must(flag() && flag() && shell.ran.length() == enabled, "patch enables in cache")
+  ce_send(core, addr, "overview-patch", "{\"set\":{\"autoChats\":{\"enabled\":false}}}")
+  let disabled = shell.ran.length()
+  ch_must(!flag() && shell.ran.length() == disabled, "patch removes from cache")
+  ce_send(core, addr, "overview-patch", "{\"set\":{\"autoChats\":{\"enabled\":true}}}")
+  db.invalidate_caches()
+  ch_must(flag(), "read enabled flag from projected row")
+  db.set_read_only(true)
+  let before = shell.ran.length()
+  let first = flag()
+  let first_reads = shell.ran.length() - before
+  let second = flag()
+  let second_reads = shell.ran.length() - before - first_reads
+  ch_must(first && second && first_reads > 0 && second_reads == first_reads && !db.row_caches.contains("station_accepts_auto"), "read-only bypass")
+  db.set_read_only(false)
+  db.verified_tables.remove("station_part")
+  ch_must(flag() && !db.row_caches.contains("station_accepts_auto"), "older layout bypass")
+  shell.dispose()
+}

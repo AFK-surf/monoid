@@ -255,7 +255,7 @@ fn tools_unreachable_switch(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home)
-  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid)
+  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid, speed=text_column(row, "speed"))
   match same_next {
     Ok(next_p) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms) {
@@ -272,7 +272,7 @@ fn tools_unreachable_switch(
     Err(_) => ()
   }
   if eff_listed.length() > 0 { return None }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=text_column(row, "speed")) {
     Ok((next_rt, next_p)) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms, next_runtime=Some(next_rt)) {
         Some(_) => {
@@ -428,6 +428,12 @@ fn handle_tools_unheard_turn_end(
   match owner.warm.get(key) {
     Some(r) => host_runtime::cancel(r.stop)
     None => ()
+  }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
   }
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {

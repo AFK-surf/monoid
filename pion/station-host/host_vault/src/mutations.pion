@@ -222,6 +222,9 @@ fn save_lock_owner(
     _ => return Err(Refused(409, "the vault needs the workspace's security mode (its lock) pinned on this station"))
   }
   let lc = jscase::lower(owner_email.trim())
+  if lc == "" || is_platform_starter(lc) {
+    return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
+  }
   let mut sub = ""
   if lc != "" {
     for s in st.members.keys() {
@@ -631,6 +634,7 @@ pub fn request_describe_in_db(
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
+    if is_platform_starter(starter) { return Err(Refused(403, PLATFORM_STARTER_UNKNOWN)) }
     let owner_sub = if is_plain { "" } else {
       let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
       sub
@@ -722,6 +726,7 @@ pub fn request_delete_in_db(
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
+    if is_platform_starter(starter) { return Err(Refused(403, PLATFORM_STARTER_UNKNOWN)) }
     let owner_sub = if is_plain { "" } else {
       let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
       sub
@@ -789,7 +794,8 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
   })
   db.close()
   match listed {
-    Ok(owner) if owner != "" && owner.contains("@") => Ok(owner)
+    Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
+    Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
     Ok(_) => Err("No one started this chat who could keep a sign-in.")
     Err(why) => Err(grant_error(why))
   }

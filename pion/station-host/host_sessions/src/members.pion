@@ -376,6 +376,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
         // (answered with its summary, as hub.ts `read(r, "summary", ...)`; its notifications go from the archiver's
         // other devices, hub.ts `chatSeen`)
         Ok(_) => {
+          borrow_forget(owner, key)
           cloud_notify_chat_seen(w,db,owner,key,0L,ask.viewer.email)
           op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
         }
@@ -440,7 +441,9 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {
       let changed = if ask.method == "POST" { Some(ask.body) } else { None }
-      let after = if ask.method == "GET" && n == 4 && parts[1] == "sessions" && parts[3] == "timeline" && key != "" { LaneAfter::Timeline(own_str(key),owner.box) } else { LaneAfter::Answer }
+      let after = if ask.method == "GET" && n == 4 && parts[1] == "sessions" && parts[3] == "timeline" && key != "" {
+        LaneAfter::Timeline(own_str(key),owner.box)
+      } else { events.read_after(ask.method, path, query) }
       read_later(owner,ask,LaneAsked::Route(path,query,changed),after=after,wait=read_wait_of(path,query))
     }
     _ => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")

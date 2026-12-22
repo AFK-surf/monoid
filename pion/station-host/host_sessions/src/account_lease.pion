@@ -762,7 +762,7 @@ fn fetch_lease_credential_worker(
     }
   }
 
-  let abs_home = if profile_home.starts_with("/") { profile_home } else { data + "/" + profile_home }
+  let abs_home = resolve_profile_home_for(station_sys::os_name() == "win32", data, profile_home)
 
   if runtime == "claude" {
     if borrowed {

@@ -80,15 +80,131 @@ fn window_prefix_cap(n : Int, found : Int, sampled : Int = -1) -> Int {
   if want < hard { want } else { hard }
 }
 
+// Estimate the raw rows needed from a previous incomplete probe, allowing for keys kept apart.
+fn estimated_prefix(outer : Int, pad : Int, found : Int, sampled : Int, minimum : Int, hard : Int) -> Int {
+  let estimate = pad + (outer * sampled + found - 1) / found + 16
+  let want = if estimate > minimum { estimate } else { minimum }
+  if want < hard { want } else { hard }
+}
+
+fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], stations : Array[String], place : Map[String, Int], density : Option[WindowDensity], apart : Bool, complete : Bool, total : Int) -> sql::SqlResult[Array[ChatWindowRow]] {
+  let n = q.limit
+  let outer_want = if n < 16 { n + 1 } else { n + 2 }
+  let apart_n = if apart { q.apart_threads.length() + q.apart_sessions.length() } else { 0 }
+  let apart_pad = if n < 16 { 0 } else if apart_n < n * 2 { apart_n } else { n * 2 }
+  let hard = window_prefix_hard(n)
+  let base = window_prefix_first_limit(n, apart_n)
+  let order_key = in_order(stations)
+  let key = order_key + (if q.mine { "\u{0}1" } else { "\u{0}0" })
+  // A hint changes only how far the index may be read. It never supplies rows or proves completeness.
+  let warm = match density {
+    Some(d) => n >= 16 && d.hint_key == key && d.hint_num > 0 && d.hint_num < d.hint_den
+    None => false
+  }
+  let first_limit = match density {
+    Some(d) if warm => estimated_prefix(outer_want, apart_pad, d.hint_num, d.hint_den, base, hard)
+    _ => base
+  }
+  let args = [sql::SqlParam::Text(order_key), sql::SqlParam::Int64(first_limit.to_int64())]
+  if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+  let stmt = if warm {
+    args.push(sql::SqlParam::Int(outer_want))
+    visible_prefix_capped(q.mine, apart)
+  } else { visible_prefix(q.mine, apart) }
+  let rows : Array[ChatWindowRow] = []
+  match read_window(db, stmt, args, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let found = rows.length()
+  let all = !apart && complete && found == total
+  let sampled = if first_limit - apart_pad > n + 1 { first_limit - apart_pad } else { n + 1 }
+  // A full outer LIMIT hides the number of index entries visited. Keep the last measured ratio.
+  let thin = !all && (if warm { found < outer_want && found * 4 < sampled } else { found * 4 < n + 1 })
+  if thin { mark_sparse(density) }
+  let retry = !all && found > 0 && found <= n && !sparse_merges(density, stations.length()) && !(warm && thin)
+  if all || thin || (!warm && found > n) {
+    clear_density_hint(density)
+  } else if retry {
+    match density {
+      Some(d) if found < sampled => { d.hint_key = key; d.hint_num = found; d.hint_den = sampled }
+      _ => clear_density_hint(density)
+    }
+  }
+  if all && found == 0 { return sql::SqlResult::Ok(rows) }
+  if retry && first_limit < hard {
+    let cap = if warm {
+      estimated_prefix(outer_want, apart_pad, found, sampled, first_limit + n + 1, hard)
+    } else { window_prefix_cap(n, found, sampled=first_limit) }
+    args[1] = sql::SqlParam::Int64(cap.to_int64())
+    if !warm { args.push(sql::SqlParam::Int(outer_want)) }
+    rows.clear()
+    match read_window(db, if warm { stmt } else { visible_prefix_capped(q.mine, apart) }, args, rows) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if all || rows.length() > n {
+    // The outer SELECT promises no order. Find the oldest key and count its occurrences.
+    let mut last = rows[0]
+    let mut ties = 1
+    let mut ordered = true
+    for i in 1..<rows.length() {
+      let r = rows[i]
+      let time = window_time(r, last)
+      if time > 0 {
+        last = r
+        ties = 1
+      } else if time == 0 {
+        ties += 1
+      }
+      if ordered && (time < 0 || (time == 0 && window_before(r, rows[i-1], place))) {
+        ordered = false
+      }
+    }
+    // (every row newer than the oldest key read is there: n of them are the window)
+    if all || rows.length() - ties >= n {
+      if !ordered { window_heap_sort(place, rows) }
+      if rows.length() <= n { return sql::SqlResult::Ok(rows) }
+      let cut : Array[ChatWindowRow] = []
+      for i in 0..<n { cut.push(rows[i]) }
+      return sql::SqlResult::Ok(cut)
+    }
+    // (`resume_tie` reads the tied key with nothing kept apart)
+    if !apart {
+      let prior : Array[ChatWindowRow] = []
+      for r in rows {
+        if window_time(r, last) < 0 { prior.push(r) }
+      }
+      if !ordered { window_heap_sort(place, prior) }
+      match resume_tie(db, q, stations, last, prior) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
+      }
+    }
+  }
+  merge_visible(db, q, counts, stations, place, [])
+}
+
 /// How thinly a list's stations' visible rows lie on the covering index (`chat_recent`, `chat_mine`) among every other
 /// station's and hidden row, as its reads found: once sparse, its next pages merge station by station (`merge_visible`)
 /// and never seek the index first. Held by the list (`ListReads`) for the window it was learned with.
 pub struct WindowDensity {
   pub mut sparse : Bool
+  mut hint_key : String
+  mut hint_num : Int
+  mut hint_den : Int
 }
 
 pub fn WindowDensity::new() -> WindowDensity {
-  WindowDensity::{ sparse: false }
+  WindowDensity::{ sparse: false, hint_key: "", hint_num: 0, hint_den: 0 }
+}
+
+fn clear_density_hint(density : Option[WindowDensity]) -> Unit {
+  match density {
+    Some(d) => { d.hint_key = ""; d.hint_num = 0; d.hint_den = 0 }
+    None => ()
+  }
 }
 
 fn window_sparse(density : Option[WindowDensity]) -> Bool {
@@ -110,9 +226,10 @@ fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
 }
 
 /// The rows after an unpinned prefix, read on from its tail's time off the covering index as `visible_prefix` reads
-/// its head: one statement of at most `need * 3` and some index rows (160), whatever the stations or the prefix's depth.
-/// `None` where what was read cannot prove the window (the caller merges instead, and a list told `density` merges its
-/// next pages at once). The prefix holds every row before its tail; the read takes every row of the tail's time again,
+/// its head. One statement walks at most 160 index entries for ordinary growth, 256 for small holes or
+/// 512 with exclusions. The outer limit stops the walk as soon as enough matching rows arrive.
+/// Return None if the read cannot prove the window. Only ordinary growth teaches the list to merge
+/// later pages. The prefix holds every row before its tail; the read takes every row of the tail's time again,
 /// so what it keeps is what comes after the tail in the list's own order (`window_before`). It proves the window when
 /// it holds all the selection's rows (`total`, exact counts), or when it reached past the tail's time and holds `need`
 /// rows newer than the oldest time it read: nothing of an older time can come before them.
@@ -129,9 +246,19 @@ fn visible_after_prefix(
     ties += 1
     i -= 1
   }
-  let hard = if need * 3 + ties + 16 < 160 { need * 3 + ties + 16 } else { 160 }
+  if ties > 32 { return sql::SqlResult::Ok(None) }
   let enough = need + ties + 8
-  if ties > need || enough > hard { return sql::SqlResult::Ok(None) }
+  let hard = if apart {
+    let b = need * 3 + ties + 160
+    if b < 256 { 256 } else if b > 512 { 512 } else { b }
+  } else if need < 8 {
+    let b = need * 3 + ties + 128
+    if b > 256 { 256 } else { b }
+  } else {
+    let b = need * 3 + ties + 16
+    if b > 160 { 160 } else { b }
+  }
+  if enough > hard { return sql::SqlResult::Ok(None) }
   let at = if apart { "?5" } else { "?3" }
   // (the inner LIMIT bounds the index walk; the outer one stops it once enough of these stations' rows came)
   let stmt = "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
@@ -165,7 +292,7 @@ fn visible_after_prefix(
   }
   if !(total >= 0 && prefix.length() + after.length() == total) && !(oldest < tail.last_active && after.length() - oldest_ties >= need) {
     // (sparse where the index walk ended before enough rows came; a time tied past them is only merged this once)
-    if got.length() < enough { mark_sparse(density) }
+    if !apart && need >= 8 && got.length() < enough { mark_sparse(density) }
     return sql::SqlResult::Ok(None)
   }
   window_heap_sort(place, after)

@@ -1,6 +1,7 @@
 // What one changed file plans (scripts/plan.sh), for the paths the pure-Pion app is built and tested from.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { planMatrix } from "./plan-matrix.ts";
 
@@ -147,29 +148,16 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 });
 
 test("the web beta includes changes to the static build, the packer and its file list", () => {
-  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin org preview");
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
   assert.equal(plan("shared/brotli-cache.ts").parts, "web-beta");
   assert.equal(plan("shared/brotli-cache.ts").bundle, "true");
   // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
-  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin org");
-  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin org");
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin");
+  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin");
   // (the console's Worker: its own, which the API's deploy does not carry)
-  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin org");
+  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin");
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
-});
-
-test("the organization console ships its own workspace and the Worker dependencies", () => {
-  for (const f of ["pion/org-console/packages/org_console/src/app.pion", "pion/org-console/web/index.html", "cloud/src/org-web.ts", "cloud/wrangler.org.jsonc"]) {
-    assert.deepEqual(parts(plan(f)), ["org"], f);
-    assert.equal(plan(f).api, "false", f);
-  }
-  for (const f of ["website/assets/fonts/inter-latin.woff2", "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf", "cloud/src/hsts.ts", "cloud/src/compat.ts", "cloud/src/web.ts", "pion/app/TOOLCHAIN_SEED", "client/i18n/brand.ts", "client/i18n/catalog/en/org.json"]) {
-    assert.ok(parts(plan(f)).includes("org"), f);
-  }
-  for (const f of ["pion/org-console/packages/org_console_film/src/main.pion", "pion/org-console/packages/org_console/src/app_test.pion", "web/src/admin/app.tsx", "web/src/app/boot.ts"]) {
-    assert.ok(!parts(plan(f)).includes("org"), f);
-  }
 });
 
 test("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", () => {
@@ -327,4 +315,68 @@ test("a branch runs only the inline base guards when Linux runs and check-base s
     assert.equal(plan(file, { ...env, GITHUB_REF: "refs/heads/main" }).check_base, "true");
     assert.equal(plan(file, { ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_base, "true");
   }
+});
+
+test("only branch checks with two exact endpoints can move more work into plan", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  const file = "pion/station-main/packages/station_sys/native/station_sys.c";
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const env = { range, GITHUB_EVENT_NAME };
+    assert.equal(plan(file, env).check_linux, "false");
+    for (const other of ["unknown/input", ".github/AGENTS.md", ".github/workflows/rules.yml",
+      "scripts/station-slice.sh", "scripts/native.ts", "pion/client-core/scripts/gen-pc-scale-fixture.mjs",
+      "station/test/pion-station-hygiene.test.ts", "cloud/src/index.ts"]) {
+      assert.equal(plan(file + "\n" + other, env).check_linux, "true", other);
+    }
+    for (const invalid of ["", "all", "x..y", range.replace("..", "...")]) {
+      const flags = plan(file, { ...env, range: invalid });
+      assert.equal(flags.check_linux, "true");
+      assert.equal(flags.check_linux_bounded, "false");
+    }
+    assert.equal(plan(file, { ...env, GITHUB_REF: "refs/heads/main" }).check_linux, "true");
+    for (const extra of ["docs/releases/0.1.1.md", "scripts/changelog.ts", ".github/workflows/pipeline.yml"]) {
+      assert.equal(plan(file + "\n" + extra, env).check_linux_bounded, "false", extra);
+    }
+    assert.equal(plan("test/plan-paths.test.ts", env).check_linux_cache, "false");
+    assert.equal(plan("cloud/src/index.ts", env).check_linux_cache, "true");
+    assert.equal(plan(".github/workflows/pipeline.yml", env).check_linux_cache, "true");
+  }
+  assert.equal(plan(file, { range, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_linux, "true");
+});
+
+test("new base shortcuts require exact endpoints, a Linux job and no selected base steps", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const env = { GITHUB_EVENT_NAME, range };
+    for (const file of ["client/i18n/catalog/en/web-pages.json", "pion/launcher/scripts/test-launcher.sh",
+      "pion/client-core/test/chat-counts-scale.ts", "web/public/privacy.html"]) {
+      const changed = file + "\ntest/pipeline-gates.test.ts";
+      const flags = plan(changed, env);
+      assert.equal(flags.check_linux, "true", file);
+      assert.equal(flags.check_base, "false", file);
+      for (const invalid of ["base..head", "all", range.replace("..", "...")]) {
+        assert.equal(plan(changed, { ...env, range: invalid }).check_base, "true", file);
+      }
+    }
+    for (const path of ["client/i18n/catalog/en/station.json", "client/i18n/catalog/en/cloud.json",
+      "pion/launcher/launcher/src/main.pion", "unknown/file", ".github/workflows/pipeline.yml"]) {
+      assert.equal(plan("web/public/privacy.html\n" + path, env).check_base, "true", path);
+    }
+  }
+});
+
+test("enterprise deploy bridge files stay standalone without triggering unrelated suites", () => {
+  for (const file of [".github/workflows/deploy-enterprise.yml", ".github/deploy-enterprise.sh"]) {
+    const flags = plan(file, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" });
+    for (const flag of ["station_tests", "launcher_windows", "check_mac"]) {
+      assert.equal(flags[flag], "false", `${file} ${flag}`);
+    }
+  }
+  const checkSh = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
+  const rule = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+step "[^"]+" node --test test\/deploy-enterprise-sh\.test\.ts\s+fi/);
+  assert.ok(rule, "scripts/check.sh triggers test/deploy-enterprise-sh.test.ts");
+  const re = new RegExp(rule[1]!);
+  assert.equal(re.test(".github/deploy-enterprise.sh"), true);
+  assert.equal(re.test("test/deploy-enterprise-sh.test.ts"), true);
+  assert.equal(re.test(".github/deploy.sh"), false);
 });

@@ -17,14 +17,14 @@ let FEISHU_CATCH_UP_PAGES : Int = 10
 // Each connect's tenant as its events say it (`header.tenant_key`), naming the surface of what is read again too.
 let FEISHU_TENANTS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
-fn feishu_tenant_heard(connect : String, tenant : String) -> Unit {
+pub fn feishu_tenant_heard(connect : String, tenant : String) -> Unit {
   if connect == "" || tenant == "" { return }
   FEISHU_TENANTS.with_lock(fn(g) {
     g.set(connect, tenant)
   })
 }
 
-fn feishu_tenant_of(connect : String) -> String {
+pub fn feishu_tenant_of(connect : String) -> String {
   let t = FEISHU_TENANTS.with_lock(fn(g) {
     let t = g.get(connect).unwrap_or("")
     t

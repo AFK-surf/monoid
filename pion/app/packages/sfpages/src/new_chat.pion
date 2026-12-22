@@ -367,6 +367,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     if stays is Option::None {
       sfbase::new_chat_folder_into(folder_ws, made_params)
     }
+    if sfbase::local_space_is(folder_ws) {
+      let cwd = signals::untracked(fn() { sfbase::local_folder(settings::machine_sessions_of(station)) })
+      if cwd != "" { made_params.set("cwd", settings::str(cwd)) }
+    }
     let in_folder = made_params.contains("folder")
     (src.call)("newChat.create", codec::Json::Object(made_params), fn(res) {
       match res {

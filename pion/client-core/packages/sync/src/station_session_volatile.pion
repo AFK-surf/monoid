@@ -82,10 +82,48 @@ fn summary_owners_unchanged(existing : Option[HotSessionRow], listed : Int, ord 
     Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
     match base_codec::json_parse(r.summary) {
       // SQLite may resolve duplicate or escaped keys differently.
-      base_codec::JsonParseResult::Ok(old) =>
-      j_opt_str(old, "key") == j_opt_str(summary, "key") && j_opt_str(old, "workspace") == j_opt_str(summary, "workspace") && base_codec::json_stringify(old) == r.summary
+      base_codec::JsonParseResult::Ok(old) if base_codec::json_stringify(old) == r.summary =>
+      match (store::session_owner_from_json(old), store::session_owner_from_json(summary)) {
+        (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
+        _ => false
+      }
       _ => false
     }
     _ => false
+  }
+}
+
+fn summary_owner_delta(
+  existing : Option[HotSessionRow],
+  listed : Int,
+  ord : Double,
+  prepend_strict : Bool,
+  summary : base_codec::Json,
+) -> store::ListedOwnerDelta {
+  if summary_owners_unchanged(existing, listed, ord, summary) {
+    return store::ListedOwnerDelta::Unchanged
+  }
+  if listed == 0 {
+    return match existing {
+      Some(r) if r.listed == 1 => store::ListedOwnerDelta::Remove
+      _ => store::ListedOwnerDelta::Unchanged
+    }
+  }
+  if listed != 1 { return store::ListedOwnerDelta::Invalidate }
+  let (ok, ow) = match store::session_owner_from_json(summary) {
+    Some(pair) => pair
+    None => return store::ListedOwnerDelta::Invalidate
+  }
+  let old_listed = match existing { Some(r) => r.listed; None => 0 }
+  if existing.is_none() || old_listed != 1 {
+    return if prepend_strict {
+      store::ListedOwnerDelta::Prepend(ok, ow)
+    } else {
+      store::ListedOwnerDelta::Invalidate
+    }
+  }
+  match existing {
+    Some(r) if r.listed == 1 && r.ord == ord => store::ListedOwnerDelta::Update(ok, ow)
+    _ => store::ListedOwnerDelta::Invalidate
   }
 }

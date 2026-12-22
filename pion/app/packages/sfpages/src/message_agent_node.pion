@@ -137,6 +137,31 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }
     _ => ()
   }
+  // A standalone approval card placed directly under the same agent's prose reply (same turn): rendered in the reply's
+  // column without repeating the avatar, name, or timestamp.
+  if signals::untracked(fn() { m().joined && agent_card_kind(m()) != "" }) {
+    let row = message_row_frame_node(v, key, side, top, fn(r) {
+      match share {
+        Some(s) => {
+          r.points(.Is(true)).as_ground() |> ignore
+          message_menu_node(r, s)
+        }
+        Option::None => ()
+      }
+      r.box(fn(col) {
+        sf::style_node(col, fn() { msg_main() }, loc="src/sfpages/message_agent_node.pion@stillfail")
+        col.box(fn(p) {
+          p.read_from() |> ignore
+          picked_of_by(p, key)
+          message_card_node(p, here, core, m)
+        }, loc="src/sfpages/message_agent_node.pion@stillfail")
+        |> ignore
+        agent_asks_node(col, src, here, m, core, sought=ask_sought)
+      }, loc="src/sfpages/message_agent_node.pion@stillfail")
+      |> ignore
+    })
+    return row
+  }
   let last = match piece {
     Some(pc) => pc.last
     Option::None => true
@@ -314,7 +339,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Some(a) if is_viz(a.name) => open_file(old_here, a, at=origin(now, a.name))
       Some(a) => open_file(old_here, a, at=signals::untracked(at))
       Option::None =>
-      open_agent_link(src, here.station, now.by.agent, h)
+      open_agent_link(src, here.station, now.by.agent, h, chat=sfbase::chat_ref(here.station, here.session))
     }
   }
   let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
@@ -323,7 +348,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       (None, Some((path, _))) => message_path_held(src, here.station, signals::untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = signals::untracked(m)
-        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href))
+        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href), chat=sfbase::chat_ref(here.station, here.session))
       }
     }
   }

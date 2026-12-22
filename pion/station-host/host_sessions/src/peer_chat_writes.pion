@@ -67,9 +67,10 @@ fn created_context(ask : base_codec::Json, model : base_codec::Json, runtime : O
   Ok((cap,low_context_warning(name,window,cap)))
 }
 
-fn set_created_chat_options(db : sql_db::Db, key : String, ask : base_codec::Json, model : base_codec::Json, context : base_codec::Json, pinned : Bool, tui : Bool) -> Result[Unit,sql_db::SqlError] {
+fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask : base_codec::Json, model : base_codec::Json, context : base_codec::Json, pinned : Bool, tui : Bool) -> Result[Unit,sql_db::SqlError] {
   let speed = optional(field(model,"speed")).unwrap_or(field(ask,"speed"))
   if speed != "" && !["standard","fast","ultrafast"].contains(speed) { return Err(reject("speed must be standard, fast or ultrafast")) }
+  validate_runtime_speed(runtime,speed)?
   let fast = if speed!="" { base_codec::json_int(if speed=="standard" { 0 } else { 1 }) } else {
     match base_codec::json_get(model,"fast").unwrap_or(prop(ask,"fast")) { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
   }
@@ -167,7 +168,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
-    set_created_chat_options(db,child,ask,model_copy,cap,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
+    set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?
@@ -404,10 +405,33 @@ fn peer_configure_at(
     }
     _ => ()
   }
-  let thread = match peer_thread(db_conn,cloud,ws,field(ask,"chat").trim()) {
+  let chat_ref = field(ask,"chat").trim()
+  let thread = match peer_thread(db_conn,cloud,ws,chat_ref) {
     Ok(t) => t
     Err(e) if e.message == "unknown chat in this workspace" => {
-      let stripped = field(ask,"chat").trim().split("?")[0]
+      match resolve_handed_chat(db_conn, cloud, ws, chat_ref)? {
+        Some(info) => {
+          let read_only = base_codec::json_get(ask, "title").is_none() && prop(ask, "change") is Null && prop(ask, "lead") is Null
+          if !read_only {
+            return Err(reject(handed_configure_refusal(info)))
+          }
+          let hkey_j = base_codec::json_str(info.key)
+          let described = describe(db_conn, hkey_j)?
+          let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1", [hkey_j])? { Some(sr) => text_column(sr, "title"); None => "" }
+          return Ok(base_codec::json_obj([
+            ("text", base_codec::json_str(base_codec::json_stringify(described))),
+            ("target", hkey_j),
+            ("title", nullable_text(sess_title)),
+            ("link", nullable_text(peer_chat_link(cloud, ws, info.key))),
+            ("leadChanged", base_codec::json_bool(false)),
+          ]))
+        }
+        None => ()
+      }
+      if session_is_coming_in_ws(db_conn, ws, chat_ref)? {
+        return Err(e)
+      }
+      let stripped = chat_ref.split("?")[0]
       let k = match peer_chat_location(stripped) { Some((_,_,x)) => x; None => stripped }
       if db_conn.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(k)])?.is_some() {
         return Err(reject("that chat is in another workspace"))

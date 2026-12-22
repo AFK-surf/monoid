@@ -64,6 +64,9 @@ struct StreamHandoff {
   mut threads_retry_gen : Int64
   mut sessions_retry_gen : Int64
   mut shared_retry_gen : Int64
+  // transport_epoch and live_epoch of the latest `read_shared_list` dispatch (same-transport dedup adopts new live_epoch)
+  mut shared_read_transport_epoch : Int64
+  mut shared_read_live_epoch : Int64
   // active in-flight `chats:<st>` confirm refresh `(req_id, live_epoch, heard_epoch)` and latest coalesced rerun demand
   mut confirm_refresh_req_id : Int64
   mut confirm_refresh_active : Option[(Int64, Int64, Int)]
@@ -95,6 +98,8 @@ fn StreamHandoff::new() -> StreamHandoff {
     threads_retry_gen: 0L,
     sessions_retry_gen: 0L,
     shared_retry_gen: 0L,
+    shared_read_transport_epoch: -1L,
+    shared_read_live_epoch: 0L,
     confirm_refresh_req_id: 0L,
     confirm_refresh_active: None,
     confirm_refresh_rerun: None,
@@ -337,7 +342,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
   }
   self.stop_probe_retry()
   let path = self.subscription_path(self.last_event_id)
-  let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  let headers : Array[(String, String)] = [("accept", "text/event-stream"), ("stillfail-shared-slim", "1")]
   // (a stream of its own: `station.connect`, from as it is asked for to as it opens, its `GET /events` under it)
   let trace = match self.woke.reports {
     Some(r) if r.enabled => {

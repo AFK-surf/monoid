@@ -265,7 +265,13 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
-  if let Some(ev) = self.station_events(st) { ev.touch_shared_slice(session) }
+  if let Some(ev) = self.station_events(st) {
+    ev.touch_shared_slice(session)
+    // (moved away: nothing held of it is told here again)
+    if let Some(to) = dest {
+      if to.station != st { ev.forget_shared_events_for_session(session) }
+    }
+  }
   self.page_move_changed(st, session, prior_thread, match dest { Some(to) => to.thread; None => None })
   // All three sources (the stream, a move list and incoming rows) have committed the route.
   if dest.is_some() { self.move_asked_let_go(st, session) }
@@ -304,6 +310,7 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
       match self.station_sync(st) {
         Some(sy) => {
           sy.events.shared_refetch = true
+          sy.events.woke.shared_watermark = None
           self.schedule_marks_read(st, sy, [], [], true, at_once=true)
         }
         None => ()

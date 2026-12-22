@@ -473,10 +473,18 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   let job = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", request, refused) { Some(j) => j; None => panic("a refusal of a Hub chat is told") }
   sched_must(job.connect_id == "support" && job.channel == "chan-9" && job.thread_ts == "910.1" && job.ws == "w1" && job.kind == "slack" && (job.hub is Some(h) && h.connect == "support"), "the Hub's own names: " + job.connect_id + " " + job.channel + " " + job.thread_ts)
   // It is posted through the Hub's connector, as every post in a Hub thread is (`connect.call` `post`).
-  let calls : Array[String] = []
-  let ask = fn(kind : String, call : base_codec::Json) -> Result[base_codec::Json, String] { calls.push(kind + " " + base_codec::json_stringify(call)); Ok(base_codec::json_obj([("result", base_codec::json_obj([("ts", base_codec::json_str("910.2"))]))])) }
+  let calls : Array[(String, base_codec::Json)] = []
+  let ask = fn(kind : String, call : base_codec::Json) -> Result[base_codec::Json, String] { calls.push((kind, call)); Ok(base_codec::json_obj([("result", base_codec::json_obj([("ts", base_codec::json_str("910.2"))]))])) }
   sched_must(hub_refused_post(ask, "support", job.channel, job.thread_ts, "the station cannot take it") is Ok(_), "posted")
-  sched_must(calls == ["connect.call {\"connectId\":\"support\",\"method\":\"post\",\"params\":[{\"channel\":\"chan-9\",\"threadTs\":\"910.1\"},\"\u{200b}the station cannot take it\",[],null]}"], "the Hub's connector asked to post it in the thread: " + calls.join(" | "))
+  sched_must(
+    calls.length() == 1 &&
+    calls[0].0 == "connect.call" &&
+    field(calls[0].1, "connectId") == "support" &&
+    field(calls[0].1, "method") == "post" &&
+    base_codec::json_stringify(prop(calls[0].1, "params")) == "[{\"channel\":\"chan-9\",\"threadTs\":\"910.1\"},\"\u{200b}the station cannot take it\",[],null]" &&
+    field(calls[0].1, "idempotencyKey").starts_with("post:"),
+    "the Hub's connector asked to post it in the thread with idempotencyKey",
+  )
   sched_must(base_codec::json_stringify(hub_surface_request("support", "post", base_codec::json_arr([]))) == "{\"connectId\":\"support\",\"method\":\"post\",\"params\":[]}", "the same request every Hub post makes")
   // Told once a thread until it is mentioned again; a pool takes the job (never the sessions actor's own thread).
   let pool = WaitPool::new(1, 4)
@@ -627,4 +635,60 @@ test "a chat admitted but not yet started holds its place, so a second admitted 
   sched_must(cas_handed(db3, dir3, owner3, "722.2") is Ok(_) && cas_sessions(db3).length() == 2, "under way with a message waiting: counted once, the second begun")
   sched_must(cas_handed(db3, dir3, owner3, "722.3") is Err(e) && e.starts_with(CONNECT_REFUSED + CONNECT_FULL) && cas_sessions(db3).length() == 2, "one under way, one waiting: full")
   db3.close()
+}
+
+test "refused connect chats preserve refusal reason instead of showing stationAway and localize no profile to run on" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("connect-refused-reason")
+  let owner = wt_test_owner(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let req = fn(thread : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("connect", base_codec::json_str("support@hub")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("w1"))])),
+      ("event", rc_msg_event("oc_ref", thread, "hello", true)),
+    ])
+  }
+
+  // 1. refused_reason_of strips CONNECT_REFUSED and trims; non-refusals map to "".
+  sched_must(refused_reason_of(CONNECT_REFUSED + "no profile to run on ") == "no profile to run on", "strip prefix and trim")
+  sched_must(refused_reason_of(CONNECT_REFUSED + "egress mismatch") == "egress mismatch", "preserve custom reason")
+  sched_must(refused_reason_of("the remote connect was not kept") == "", "non-refusal maps to empty")
+
+  // 2. hub_refused_job preserves no profile, ACP_REFUSED, and policy refusal reasons.
+  let j_np = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r1"), CONNECT_REFUSED + "no profile to run on") { Some(j) => j; None => panic("hub no-profile job") }
+  sched_must(j_np.error == "no profile to run on", "hub_refused_job must preserve no profile reason, got " + j_np.error)
+  let j_acp = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r2"), ACP_REFUSED) { Some(j) => j; None => panic("hub ACP job") }
+  sched_must(j_acp.error == ACP_REFUSED, "hub_refused_job must handle and preserve ACP_REFUSED, got " + j_acp.error)
+  let j_pol = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r3"), CONNECT_REFUSED + SCHED_REFUSED + "blocked by rule") { Some(j) => j; None => panic("hub policy job") }
+  sched_must(j_pol.error == SCHED_REFUSED + "blocked by rule", "hub_refused_job must preserve policy refusal, got " + j_pol.error)
+
+  // 3. refused_notice_text renders sessionFailed + handoff.noProfile (ZH & EN), never stationAway when error != "".
+  let words_zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let words_en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let cloud = base_codec::json_obj([("station", base_codec::json_str("station-b"))])
+  let zh_np = refused_notice_text(words_zh, cloud, "station-b", false, "no profile to run on")
+  let en_np = refused_notice_text(words_en, cloud, "station-b", false, "no profile to run on")
+  sched_must(zh_np.contains(words_zh.tr("station.copies.handoff.noProfile", [])) && !zh_np.contains("现在连不上"), "ZH no-profile copy: " + zh_np)
+  sched_must(en_np.contains(words_en.tr("station.copies.handoff.noProfile", [])) && !en_np.contains("can't be reached"), "EN no-profile copy: " + en_np)
+  sched_must(zh_np == refused_error_notice(words_zh, "no profile to run on") && en_np == refused_error_notice(words_en, "no profile to run on"), "shared helper matches")
+  let zh_pol = refused_notice_text(words_zh, cloud, "station-b", false, "blocked by rule")
+  sched_must(zh_pol == "⚠️ " + words_zh.tr("station.slack.sessionFailed", [("error", "blocked by rule")]), "custom refusal copy: " + zh_pol)
+  let zh_away = refused_notice_text(words_zh, cloud, "station-b", false, "")
+  sched_must(zh_away.contains("现在连不上"), "empty error still falls back to stationAway: " + zh_away)
+
+  // 4. connect_refused_told_ack and group_refused_told preserve refusal reason on queued jobs.
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("om_r4"), kind: "feishu", connect_id: "feishu-r" }
+  connect_refused_told_ack(owner, Some("w1"), ev, CONNECT_REFUSED + "no profile to run on", None)
+  let j_slack = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("expected queued ConnectRefused job") }
+  sched_must(j_slack.error == "no profile to run on", "connect_refused_told_ack must preserve reason, got " + j_slack.error)
+  let gl = GroupLocalInbound::{
+    connect_id: "grp-r", cws: "w1", server: "srv", key_hex: "00", space: "sp", topic: "tp", ts: "1",
+    author: "u1", text: "hi", addressed: true, files_j: "", quoted: "", q_text: "", q_files_j: "", brt: "claude", bprof: "",
+  }
+  group_refused_told(owner, Some("w1"), gl, CONNECT_REFUSED + "no profile to run on")
+  let j_grp = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("expected queued group ConnectRefused job") }
+  sched_must(j_grp.error == "no profile to run on", "group_refused_told must preserve reason, got " + j_grp.error)
 }

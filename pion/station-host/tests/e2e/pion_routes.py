@@ -28,8 +28,8 @@ CONNECTS = "pion/station-host/host_connects/src/"
 SCREEN_MEMBER = (SESSIONS + "members.pion", [
     'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})",
 ])
-SCREEN_POOL = (SESSIONS + "pool.pion", ["Some(MemberScreens(job)) => job.run(w)"])
-SCREEN_REPLY = (SESSIONS + "member_screens.pion", ["let rep = self.read(w)", "self.ask.answer(rep.status"])
+SCREEN_POOL = (SESSIONS + "pool.pion", ["Some(MemberScreens(job)) => job.run(w, stop_tok)"])
+SCREEN_REPLY = (SESSIONS + "member_screens.pion", ["let rep = self.read(w,stop)", "self.ask.answer(rep.status"])
 SIM_CALL = (SESSIONS + "member_screens.pion", [
     "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,",
 ])

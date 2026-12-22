@@ -4,8 +4,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { filesOf, key } from "../scripts/native.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { filesOf, key, readInputsOffListing } from "../scripts/native.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -269,7 +269,7 @@ const KEYED: [string, string][] = [
   ["shell-apple", "darwin-arm64"], ["shell-apple", "ios-arm64"], ["shell-apple", "ios-sim-arm64"],
 ];
 
-test("existing targets' cache keys remain byte-for-byte identical to those at the change's merge base with main", (t) => {
+test("existing targets' cache keys remain byte-for-byte identical to those at the change's merge base with main", async (t) => {
   const base = keyBase(repoRoot);
   if (base === null) {
     t.skip("HEAD has no commit of its own beyond main's: each change met this in its pull request");
@@ -349,10 +349,25 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       env: "STILLFAIL_LAUNCHER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
     },`));
   }
+  readInputsOffListing();
+  const baseModules = new Map<string, { key: typeof key; readInputsOffListing?: () => void }>();
+  const loadBase = async (script: string) => {
+    let mod = baseModules.get(script);
+    if (!mod) {
+      mod = await import(pathToFileURL(script).href);
+      mod!.readInputsOffListing?.();
+      baseModules.set(script, mod!);
+    }
+    return mod!;
+  };
   for (const [part, target] of KEYED) {
     const script = part === "pion-reader" ? readerScript : part === "launcher" ? launcherScript : part === "runner" ? runnerScript : baseScript;
-    assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
+    const baseKey = (await loadBase(script)).key;
+    assert.equal(key(part, target as never), baseKey(part, target as never), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
+  // Keep one CLI subprocess smoke check so `native.ts key <part> <target>` stays verified end-to-end.
+  const cliSample = KEYED.find(([part]) => part !== "pion-reader" && part !== "launcher" && part !== "runner")!;
+  assert.equal(key(cliSample[0], cliSample[1] as never), keyBy(baseScript, cliSample[0], cliSample[1]), `${cliSample[0]}:${cliSample[1]} CLI cache key changed from the merge base ${base.slice(0, 10)}`);
 });
 
 test("the keys are held to the merge base, not main's head: main keying anew fails no branch behind it; a branch keying anew fails", (t) => {

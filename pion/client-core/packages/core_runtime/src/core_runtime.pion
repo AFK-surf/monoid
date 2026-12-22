@@ -208,7 +208,7 @@ fn wake_device(sess : RuntimeSession) -> Int64 {
   let next_due = drain_and_emit(sess)
   // (the app's messages waiting, tasks left ready, or the wake slice already spent: they go first,
   // this wake's upkeep and the rest after them on the next wake, `core_pion.c` running one a turn)
-  if wake.spent() || wake.pending || !sess.sh.rt.idle() {
+  if wake.expired() || wake.pending || !sess.sh.rt.idle() {
     return 0L
   }
   // (what the drain changed of what a stream asks for: settled at the next wake, at once)
@@ -217,7 +217,14 @@ fn wake_device(sess : RuntimeSession) -> Int64 {
       return 0L
     }
   }
-  wake_upkeep(sess, next_due)
+  for s in all_slots(sess) {
+    if s.stopped || s.deferred_subs.is_empty() { continue }
+    let req = s.deferred_subs.remove(0).1
+    let mut first = true
+    dispatch_to_core(s, req, profiles_yield=Some(fn() { if first { first = false; false } else { wake.spent() } }))
+    return 0L
+  }
+  if app_waits() { 0L } else { wake_upkeep(sess, next_due) }
 }
 
 /// One step of the register of the slot that stepped least lately (`sync`'s `maint_turn`), never while the app's
@@ -547,6 +554,10 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
         handle_auth_refresh_call(sess, id, params)
         return
       }
+      if call_name == "local.open" {
+        handle_local_open_call(sess, id, params)
+        return
+      }
       if call_name == "station.connect" {
         handle_station_connect_call(sess, id, params)
         return
@@ -588,7 +599,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
 /// alone), so the identity provider asks which account; a first sign-in is asked as it came, one click fewer.
 fn auth_begin_asked(sess : RuntimeSession, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let dev = slot_dev(sess)
-  if dev.accounts.length() == 0 {
+  if real_accounts(dev) == 0 {
     if !dev.select_account_next {
       return base_codec::json_obj(fields)
     }
@@ -616,4 +627,10 @@ pub extern "C" fn pion_core_runtime_stop() -> Unit {
 /// tests' plain device), as `account_slots.pion`'s device kind reads it.
 fn runtime_web() -> Bool {
   pion_core_e2e_device_mode() == 2
+}
+
+fn has_deferred(sess : RuntimeSession, id : Int64) -> Bool { for sub in sess.deferred_subs { if sub.0 == id { return true } }; false }
+fn drop_deferred(sess : RuntimeSession, id : Int64) -> Bool {
+  for i in 0..<sess.deferred_subs.length() { if sess.deferred_subs[i].0 == id { sess.deferred_subs.remove(i); return true } }
+  false
 }

@@ -828,12 +828,17 @@ pub fn SyncScheduler::fetch_marks_k(
               self.start_shared_slice(SharedDeltaSlice::{
                 rows: h.rows, raw_rows: h.raw_rows, gone: h.gone, viewer: h.viewer, key, cap_gen, epoch: enqueue_epoch, cred: enqueue_cred_epoch,
                 link: start_link_uid_box[0], admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: h.source_fence,
-                read_gen: slice_read_gen, dirty: h.dirty, tag: h.tag, archive: h.archive, losses: ev.db.soon_rollback_count(),
-                touched: Map::new(), affected: [], count: 0, events: [], queued: Map::new(), listing: h.listing, marks_handoff: true, yield_before_first: true,
+                read_gen: slice_read_gen, dirty: h.dirty, tag: h.tag, wm: h.wm, archive: h.archive, losses: ev.db.soon_rollback_count(),
+                touched: Map::new(), affected: [], count: 0, replayed: false, listing: h.listing, marks_handoff: true, yield_before_first: true,
                 done: fn(ex : effect::Exit[Int]) -> Unit {
                   if ev.shared_list_read_gen == slice_read_gen {
                     ev.shared_list_read = false
-                    if !(ex is effect::Exit::Succeeded(_)) && !ev.stopped { ev.shared_refetch = true }
+                    if !(ex is effect::Exit::Succeeded(_)) && !ev.stopped {
+                      // (frames held for it never written: only a list read after it brings them)
+                      if ev.heard_held() { ev.note_shared_unwritten(SharedUnwritten::NeedsList(slice_read_gen + 1L)) }
+                      ev.shared_refetch = true
+                      ev.woke.shared_watermark = None
+                    }
                   }
                   ev.heard_list_read("chats", h.reading, ex is effect::Exit::Succeeded(_))
                   on_attempt_done(effect::Exit::Succeeded(affected))
@@ -919,7 +924,15 @@ pub fn SyncScheduler::fetch_snapshot_k(
         // A fence change rejects the response but only a newer read or a reset takes ownership of the flag.
         let read_gen : Array[Int64] = [0L]
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
-          if read_gen[0] != 0L && read_gen[0] == self.events.shared_list_read_gen { self.events.shared_list_read = false }
+          if read_gen[0] != 0L && read_gen[0] == self.events.shared_list_read_gen {
+            self.events.shared_list_read = false
+            // (a read failed with frames held unwritten: only a list read again written lets the position pass them)
+            if !(ex is effect::Exit::Succeeded(_)) && !self.events.stopped && self.events.heard_held() {
+              self.events.note_shared_unwritten(SharedUnwritten::NeedsList(read_gen[0] + 1L))
+              self.events.shared_refetch = true
+              self.events.woke.shared_watermark = None
+            }
+          }
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
@@ -949,6 +962,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let delta_gone_box : Array[Array[String]] = [[]]
         let shared_tag_box : Array[Option[(String, String)]] = [None]
         let start_shared_dirty_box : Array[Int] = [0]
+        let heard_box : Array[SharedReadHeard] = [SharedReadHeard::none()]
         let is_no_route_404 = fn(body_bytes : Bytes) -> Bool {
           let raw = bytes_to_str(body_bytes)
           if raw.starts_with("no route ") {
@@ -991,23 +1005,23 @@ pub fn SyncScheduler::fetch_snapshot_k(
           start_acct_box[0] = self.current_account_epoch()
           fence[0] = self.shared_read_fence()
           self.events.cancel_shared_slice()
-          // The fresh response supersedes events told before this request began.
-          self.events.shared_events.clear()
+          // The fresh response supersedes any staged answer and events told before this request began.
           self.events.shared_list_read_gen += 1L
           read_gen[0] = self.events.shared_list_read_gen
           self.events.shared_list_read = true
+          self.events.clear_shared_events_for_read(read_gen[0])
           is_delta_reply[0] = false
           delta_raw_box[0] = None
           delta_changed_box[0] = []
           delta_gone_box[0] = []
           shared_tag_box[0] = None
+          heard_box[0] = SharedReadHeard::none()
           start_shared_dirty_box[0] = self.events.woke.shared_dirty_gen
           let viewer_now = self.events.viewer_email
           let selves_now = self.events.read_shared_meta_selves(viewer_now)
+          // (whether it stands is the answer's to say as it is written, by the head it says: `shared_read_cover`)
           let capture_shared_tag = fn(reply : HttpReply) -> Option[(String, String)] {
-            if self.events.woke.shared_dirty_gen != start_shared_dirty_box[0] || self.events.shared_events.length() > 0 {
-              return None
-            }
+            heard_box[0] = SharedReadHeard::{ at: valid_watermark(header_said(reply.headers, "stillfail-event")), healed: None }
             let selves = match self.events.shared_viewer {
               Some(v) => Some(v.selves)
               None => selves_now
@@ -1022,7 +1036,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
             archive_epoch[0] = self.events.reconcile_read_epoch()
-            req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+            req_fn("GET", "/chats?shared=1", [("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                 return
@@ -1068,7 +1082,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             []
           }
           let run_post_or_whole = fn() -> Unit {
-            if digests.length() > 0 {
+            if !self.events.shared_refetch && digests.length() > 0 {
               let held_set : Map[String, Bool] = Map::new()
               for i in 0..<digests.length() {
                 held_set.set(digests[i].0, true)
@@ -1080,7 +1094,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                   return
                 }
                 archive_epoch[0] = self.events.reconcile_read_epoch()
-                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                   if self.transport_epoch != enqueue_epoch || self.events.stopped {
                     fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                     return
@@ -1129,7 +1143,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                         fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
                       } else {
                         self.events.clear_shared_no_route()
-                        if !self.events.shared_baseline_identity_valid() {
+                        // (the list owed whole meanwhile: what changed of it is not enough)
+                        if self.events.shared_refetch || !self.events.shared_baseline_identity_valid() {
                           fetch_whole()
                           return
                         }
@@ -1143,6 +1158,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                               delta_gone_box[0] = gone
                               is_delta_reply[0] = true
                               shared_tag_box[0] = capture_shared_tag(reply)
+                              heard_box[0].healed = Some(healed_raw(delta.rows, gone))
                               fk(effect::Exit::Succeeded(base_codec::json_null()))
                             }
                           }
@@ -1203,6 +1219,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                                   delta_gone_box[0] = gone
                                   is_delta_reply[0] = true
                                   shared_tag_box[0] = capture_shared_tag(reply)
+                                  heard_box[0].healed = Some(healed_ids(changed_map.keys(), gone))
                                   fk(effect::Exit::Succeeded(j))
                                 } else {
                                   fetch_whole()
@@ -1240,7 +1257,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           match saved_check_tag {
             Some((check_etag, check_scope)) => {
               archive_epoch[0] = self.events.reconcile_read_epoch()
-              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return
@@ -1268,8 +1285,10 @@ pub fn SyncScheduler::fetch_snapshot_k(
                         Some((cur_t, cur_s)) => cur_t == check_etag && cur_s == check_scope
                         None => false
                       }
-                      let clean = self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] &&
-                      self.events.shared_events.length() == 0 &&
+                      let wm = valid_watermark(header_said(reply.headers, "stillfail-event"))
+                      let clean = !self.events.shared_refetch &&
+                      self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] &&
+                      !self.events.has_uncovered_shared_events(SharedWm::all(wm)) &&
                       self.events.shared_baseline_identity_valid() &&
                       tag_matches
                       if clean {
@@ -1277,6 +1296,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                         delta_changed_box[0] = []
                         delta_gone_box[0] = []
                         shared_tag_box[0] = cur_tag
+                        heard_box[0] = SharedReadHeard::{ at: wm, healed: Some(Map::new()) }
                         fk(effect::Exit::Succeeded(base_codec::json_null()))
                       } else {
                         run_post_or_whole()
@@ -1323,13 +1343,14 @@ pub fn SyncScheduler::fetch_snapshot_k(
           if !self.shared_fence_compatible(fence[0]) {
             return Err("shared_read_epoch_changed")
           }
-          let final_shared_tag = if self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] && self.events.shared_events.length() == 0 {
-            shared_tag_box[0]
-          } else {
-            None
+          // (a newer list read begun meanwhile owns what is held and owed)
+          if self.events.shared_list_read_gen != read_gen[0] {
+            return Err("shared_read_epoch_changed")
           }
+          let cover = self.events.shared_read_cover(start_shared_dirty_box[0], heard_box[0])
+          let final_shared_tag = if cover.keep_tag { shared_tag_box[0] } else { None }
           if is_delta_reply[0] {
-            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], raw_rows=delta_raw_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
+            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], raw_rows=delta_raw_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0], shared_wm=cover.wm, read_gen=read_gen[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1344,7 +1365,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             if !is_valid_chats_snapshot_payload(j) {
               return Err("malformed_chats_snapshot")
             }
-            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
+            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0], shared_wm=cover.wm, read_gen=read_gen[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1374,13 +1395,16 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
           if !self.events.marks_pending && sliced is Some((rows, gone, listing)) {
             if let Some(viewer) = self.events.shared_viewer {
+              // (what it may keep folded in now; an event writing after this is the slice's to see, `slice_clean`)
+              let cover = self.events.shared_read_cover(start_shared_dirty_box[0], heard_box[0])
               self.start_shared_slice(SharedDeltaSlice::{
                 rows, raw_rows: delta_raw_box[0], gone, viewer, key, cap_gen,
                 epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: start_link_uid_box[0],
                 admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: fence[0],
-                read_gen: read_gen[0], dirty: start_shared_dirty_box[0], tag: shared_tag_box[0],
+                read_gen: read_gen[0], dirty: self.events.woke.shared_dirty_gen, tag: if cover.keep_tag { shared_tag_box[0] } else { None },
+                wm: cover.wm,
                 archive: archive_epoch[0], losses: self.events.db.soon_rollback_count(),
-                touched: Map::new(), affected: [], count: 0, events: [], queued: Map::new(), listing, marks_handoff: false,
+                touched: Map::new(), affected: [], count: 0, replayed: false, listing, marks_handoff: false,
                 yield_before_first: match delta_raw_box[0] { Some((raw, _)) => raw.length() >= SHARED_DELTA_YIELD_BYTES; None => false },
                 done: on_attempt_done,
               })

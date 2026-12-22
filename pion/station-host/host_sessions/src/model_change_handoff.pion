@@ -97,11 +97,12 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
   let c = match change { Some(v) => v; None => return original }
   let rt = optional(field(c,"runtime")).unwrap_or(field(original,"runtime"))
   let moved = rt != field(original,"runtime")
+  let drop_uf = drop_model_ultrafast(c,moved,field(original,"model"),field(original,"speed"))
   let mut next = with_key(original,"runtime",base_codec::json_str(rt))
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
       Some(v) => next = with_key(next,k,v)
-      None if (moved && (k == "speed" || k == "context")) || (k == "speed" && base_codec::json_get(c,"fast").is_some()) => next = with_key(next,k,base_codec::json_null())
+      None if (moved && (k == "speed" || k == "context")) || (k == "speed" && (drop_uf || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
       None => ()
     }
   }
@@ -110,7 +111,7 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
     Some(_) => None
     None => match base_codec::json_get(c,"fast") {
       Some(v) => json_flag(v)
-      None => if moved { None } else { json_flag(prop(original,"fast")) }
+      None => if moved || drop_uf { None } else { json_flag(prop(original,"fast")) }
     }
   }
   let tui = if rt == "claude" { json_flag(base_codec::json_get(c,"tui").unwrap_or(prop(original,"tui"))) } else { None }
@@ -149,7 +150,7 @@ fn model_change_request(db : sql_db::Db, row : Map[String,base_codec::Json], key
     }
   }
   let cid = if handoff_is_native_surface(field(thread,"surface")) { text_column(row,"connect") } else { optional(field(thread,"connect")).unwrap_or(text_column(row,"connect")) }
-  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts")))
+  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed")))
 }
 
 // Concurrency alone can wait locally. Use the same strict health checks as target admission.
@@ -157,7 +158,7 @@ fn model_change_local_usable(w : World, db : sql_db::Db, owner : TurnOwner, ws :
   let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
   let rt = field(target,"runtime")
   let model = optional(field(target,"model"))
-  select_profile_with_config(Some(w),db,owner,cfg,optional(home),now,rt,model,Some(ws),[],[],true,uncapped=true,moving=false,snap=Some(ProfileStatusSnapshot::load(db))).is_ok()
+  select_profile_with_config(Some(w),db,owner,cfg,optional(home),now,rt,model,Some(ws),[],[],true,uncapped=true,moving=false,speed=field(target,"speed"),snap=Some(ProfileStatusSnapshot::load(db))).is_ok()
 }
 
 fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination) -> Option[host_http::Reply] {
@@ -166,7 +167,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local() }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local() }
-  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local() }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local() }
   if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local() }
   let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
   let ws = optional(text_column(row,"ws")).unwrap_or(home)

@@ -92,6 +92,25 @@ test "profile status batch T3 explicit refresh, sign out and delete" (w : World)
   db.close()
 }
 
+test "profile status batch flushes only the quota that crossed a sharing threshold" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("batch-share")
+  let db = sched_db()
+  scope(w, fn(s : Scope) -> Unit {
+    let sh = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    let d = ProfileDoor::{ ..pcg_door(dir), share: Some(sh) }
+    let first = ssr_ok_quota_json(100L, 10)
+    for id in ["moved", "steady"] { let _ = batch_quota(d, db, id, first, 0L, bg=false) }
+    let _ = batch_quota(d, db, "steady", ssr_ok_quota_json(110L, 20), 1L)
+    let _ = batch_quota(d, db, "moved", ssr_ok_quota_json(120L, 100), 2L)
+    sched_must(!d.tokens.status_writes.rows.contains("moved") && pspc_one(db, "moved").contains("\"usedPercent\":100"), "borrowers can read the new quota")
+    sched_must(d.tokens.status_writes.rows.contains("steady") && pspc_one(db, "steady").contains("\"usedPercent\":10"), "ordinary update still batched")
+    sh.stop()
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "profile status batch T4 failed batch survives retry" (w : World) {
   station_sys::set_world(w)
   let db = sched_db()

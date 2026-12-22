@@ -121,7 +121,7 @@ test "workspace_profile_refusal_code precedence, repick noProfileLent, and post_
   let db = store.db
   let owner = wt_test_owner(dir)
   let picker = profile_picker_at(None, db, owner, "W1", 1_800_000_000_000L)("W2")
-  match (picker.repick_in)("claude", None, []) {
+  match (picker.repick_in)("claude", None, [], "") {
     Err(e) => debug_assert(e.message.contains("lent by another station") || e.message.contains("借来的"), "repick returns noProfileLent: " + e.message)
     Ok(_) => panic("repick on W2 with only lent-for-W1 profile must fail")
   }

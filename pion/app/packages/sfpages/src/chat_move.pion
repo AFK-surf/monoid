@@ -5,6 +5,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 // A chat moved to another station of its workspace from its own menu (a row's and its page's "…", chat_menu_items:
 // 迁移到另一台 station, for the workspace's owners and admins, the core's `mayMove`): the stations to choose among as
@@ -66,15 +67,91 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
 }
 
 ///|
+/// Chat-level station transfer offered by an Agent card or sheet: online move (`mayMove` via `move.start`) or offline
+/// continuation from backup (`copies.handoff`).
+#derive(Eq)
+pub enum ChatStationMove {
+  Move(sfbase::ChatItem)
+  Handoff(Double)
+}
+
+///|
+/// Whether `r` offers moving or continuing on another station now: never on read-only sources, unsent or moving chats,
+/// retained rows, or while this device itself is off the network.
+pub fn chat_station_move_of(src : sfbase::Source, r : sfbase::ChatRef) -> Option[ChatStationMove] {
+  guard !src.read_only && r.session != "" && !r.session.starts_with("new:") && !sfbase::chat_moving(src, r) else {
+    return Option::None
+  }
+  match sfbase::chat_view_now(src, r) {
+    Some(cv) if cv.offline => {
+      if sfbase::chat_away_network(cv) {
+        return Option::None
+      }
+      return match cv.thread {
+        Some(thread) if !handoff_stations(src, r).is_empty() => Some(ChatStationMove::Handoff(thread))
+        _ => Option::None
+      }
+    }
+    _ => ()
+  }
+  let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
+  guard !row.kept() && row.error is Option::None && row.value is Some(x) && x is codec::Json::Object(_) else {
+    return Option::None
+  }
+  let item = sfbase::chat_item(x)
+  guard item.may_move && item.station == r.station && item.session == r.session && item.offline is Option::None && item.moving is Option::None else {
+    return Option::None
+  }
+  Some(ChatStationMove::Move(item))
+}
+
+///|
+/// The label for `m`: `迁移到另一台 station` online, `在其他 station 接着做` offline.
+pub fn chat_station_move_label(m : ChatStationMove) -> String {
+  match m {
+    ChatStationMove::Move(_) => sf::t("web-pages.stations.move.menu")
+    ChatStationMove::Handoff(_) => sf::t("web-pages.chat.handoff.menu")
+  }
+}
+
+///|
+/// Starts `m` beside `from` (and `side` when given): `Move` waits for `stationMove` (reporting `on_wait`), then runs
+/// `before_pick`, opens the station picker, and runs `on_open`; `Handoff` opens the backup station picker immediately.
+pub fn open_chat_station_move(
+  src : sfbase::Source,
+  r : sfbase::ChatRef,
+  m : ChatStationMove,
+  from~ : sf::Beside,
+  side? : view::Side,
+  on_wait? : (Bool) -> Unit,
+  before_pick? : () -> Unit,
+  on_open? : () -> Unit,
+) -> Unit {
+  match m {
+    ChatStationMove::Move(item) => open_chat_move(src, item, from=from, side?=side, on_wait?=on_wait, before_pick?=before_pick, on_open?=on_open)
+    ChatStationMove::Handoff(thread) => open_chat_handoff(src, r, thread, from=from, side?=side, before_pick?=before_pick, on_open?=on_open)
+  }
+}
+
+///|
 /// Chat `item`'s 迁移到另一台 station chosen: its station's other stations picked among once the core has them
 /// (press_wait: while what it was pressed in stays as it was, its menu held meanwhile), beside where its menu opened
 /// (`from`), the one picked moved to.
-fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside) -> Unit {
+fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside, side? : view::Side, on_wait? : (Bool) -> Unit, before_pick? : () -> Unit, on_open? : () -> Unit) -> Unit {
+  let set_wait = match on_wait {
+    Some(f) => f
+    Option::None => fn(_) { }
+  }
   let scope_ = "chat-move/" + item.station
   let sub = sfbase::hold(src, scope_, "stationMove", chat_move_params(item.station))
-  sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
+  let ready = fn() { sfbase::opens_answered(sub.get()) }
+  if !signals::untracked(ready) {
+    set_wait(true)
+  }
+  sfbase::press_wait(ready, fn() {
     let read = signals::untracked(fn() { sub.get() })
     sfbase::let_go(src, scope_)
+    set_wait(false)
     match read.error {
       Some(e) => {
         ui::haptic(.Reject)
@@ -85,7 +162,10 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
     }
     let targets = sfbase::move_targets_of(read.value)
     if targets.length() > 0 {
-
+      match from {
+        sf::Beside::Node(v) if !v.alive() => return
+        _ => ()
+      }
       let marks = sfbase::station_marks(src, settings::workspace_of(item.station))
       let all = []
       for x in targets {
@@ -93,6 +173,10 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
         let at = settings::workspace_of(item.station) + "/" + x.station
         let (emoji, icon) = sfbase::station_mark_in(marks, at)
         all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != ""))
+      }
+      match before_pick {
+        Some(f) => f()
+        Option::None => ()
       }
       sf::pick(sf::t("web-pages.stations.move.to"), all, "", fn(id) {
         let mut name = id
@@ -103,9 +187,16 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
           }
         }
         chat_move_to(src, item, id, name)
-      }, from=from, search=false)
+      }, from=from, side?=side, search=false)
+      match on_open {
+        Some(f) => f()
+        Option::None => ()
+      }
     } else { sfbase::toast_later(sf::t("web-pages.stations.move.none")) }
-  }, let_go=fn() { sfbase::let_go(src, scope_) })
+  }, let_go=fn() {
+    sfbase::let_go(src, scope_)
+    set_wait(false)
+  })
   |> ignore
 }
 

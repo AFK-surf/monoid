@@ -29,7 +29,7 @@ pub fn fixture_service_topic(f : Fixture, name : String, params : collections::O
         m.set("tone", codec::Json::String("restart"))
         m.set("restarts", codec::Json::Number(2.0, Option::None))
       }
-      if f.mode == "service-stopped" || f.mode == "chat-service-link-stopped" {
+      if f.mode == "service-stopped" || f.mode == "chat-service-side-stopped" || f.mode == "chat-service-link-stopped" {
         m.set("state", codec::Json::String("stopped"))
         m.set("tone", codec::Json::String("off"))
         m.set("open", codec::Json::False)

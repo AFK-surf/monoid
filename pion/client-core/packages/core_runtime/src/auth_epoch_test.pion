@@ -1,0 +1,607 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+
+test "auth epoch survives clean restart, repairs a missing floor and preserves device auth siblings" {
+  let saved = (g_last_device_conn_seq[0], g_last_device_auth_epoch[0], g_last_conn_seq_persist_err[0])
+  g_last_device_conn_seq[0] = 0L
+  g_last_device_auth_epoch[0] = 0L
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  let auth = "device/auth"
+  let floor = "device/conn_seq_floor"
+  reads.device_docs.set(auth, sync::HostStorageRead::Found(base_codec::json_obj([("capRev:a", base_codec::json_str("keep"))])))
+  reads.device_docs.set(floor, sync::HostStorageRead::Absent)
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  let holder : Array[shell::Shell] = []
+  let rt = effect::Runtime::live(fn() -> Int64 { 1700000000000L })
+  let written : Map[String, String] = Map::new()
+  let sh = shell::Shell::stood_in(rt, fn(id, _, args, payload) {
+    match (base_codec::json_get(args, "key"), payload) {
+      (Some(base_codec::Json::Str(key)), Some(b)) => {
+        let raw = bytes_to_str(b)
+        written.set(key, raw)
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(doc) => reads.device_docs.set(key, sync::HostStorageRead::Found(doc))
+          _ => panic("invalid write")
+        }
+      }
+      _ => panic("unexpected request")
+    }
+    holder[0].answer(id, base_codec::json_obj([]))
+  }, fn(_, _) { shell::AskResult::Ok(base_codec::Json::Null) }, fn(n) { Bytes::new(n) })
+  holder.push(sh)
+  let ok = [false]
+  let restart = fn() {
+    match startup_device_conn_seq(sh, s.db, reads, epoch_ok=ok) {
+      Ok(n) => (n, g_last_device_auth_epoch[0])
+      Err(e) => panic(e)
+    }
+  }
+  let first = restart()
+  let second = restart()
+  wr_must(ok[0] && second.0 > first.0 && second.1 == first.1 && first.1 > 0L, "stable epoch and newer connection")
+  wr_must(written.get(auth).unwrap_or("").contains("\"capRev:a\":\"keep\""), "capRev preserved")
+  reads.device_docs.set(floor, sync::HostStorageRead::Absent)
+  let cold = restart()
+  wr_must(cold.1 > first.1, "missing floor")
+  written.remove(auth)
+  reads.device_docs.set(auth, sync::HostStorageRead::ReadError("invalid"))
+  reads.device_docs.set(floor, sync::HostStorageRead::ReadError("invalid"))
+  let repaired = restart()
+  wr_must(repaired.1 > cold.1 && !written.contains(auth), "corrupt floor and auth")
+  s.db.set_read_only(true)
+  let readonly = restart()
+  wire_runtime_auth_epoch(s, readonly.1, ok[0])
+  wr_must(!ok[0] && !s.core.emit_auth_handshake().contains("authEpoch"), "readonly")
+  s.db.set_read_only(false)
+  holder.clear()
+  g_last_device_conn_seq[0] = saved.0
+  g_last_device_auth_epoch[0] = saved.1
+  g_last_conn_seq_persist_err[0] = saved.2
+}
+
+test "workspace revocation persists before host acknowledgement and failed writes disable retention" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  let frames : Array[String] = []
+  s.core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  wire_runtime_auth_epoch(s, 100L, true)
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  let target = s.device_auth_epoch
+  wr_must(target > 100L && s.core.auth.auth_epoch() == 0L && frames.length() > 0 && !frames[frames.length() - 1].contains("authEpoch"), "no provisional epoch")
+  let db = match store::get_account_doc(s.db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => panic("missing SQLite epoch")
+  }
+  g_last_device_auth_epoch[0] = 0L
+  wr_must(db == target && startup_auth_epoch(100L, 100L, db) > target, "cold worker after interrupted write")
+  g_last_device_auth_epoch[0] = target
+  let floor = "device/conn_seq_floor"
+  wr_must(h.answer_storage("storage.set", floor), "floor pending")
+  wr_must(s.persisted_auth_epoch == target && frames[frames.length() - 1].contains("\"authEpoch\":" + target.to_string()), "confirmed epoch broadcast")
+  let _ = s.core.auth.bump_all()
+  let _ = h.rt.run_ready()
+  let c = match rdp_take_storage(h, "storage.set", floor) { Some(v) => v; None => panic("no floor") }
+  h.sh.refuse(c.id, "disk full")
+  let _ = h.rt.run_ready()
+  wr_must(s.auth_epoch_persist_failed && !s.core.emit_auth_handshake().contains("authEpoch"), "failed write")
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", floor) && s.core.auth.auth_epoch() == 0L, "terminal failure")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "switch, secondary logout and final logout change account identity and persist the epoch" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  wire_runtime_auth_epoch(s, 100L, true)
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  let accounts = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(accounts, sessions=Some(sids))))
+  sync_mem_accounts_from_list(s, accounts, sids)
+  wr_must(s.core.auth.account_key() == "u-a|u-a,u-b", "account set")
+  send(h, s, "{\"id\":81,\"call\":\"account.switch\",\"params\":{\"account\":\"u-b\"}}")
+  reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key("u-b"), None)
+  let confirmed = fn(previous : Int64, key : String) -> Int64 {
+    let _ = h.rt.run_ready()
+    for _ in 0..<2 { let _ = h.answer_storage("storage.set", "device/conn_seq_floor") }
+    let epoch = s.core.auth.auth_epoch()
+    wr_must(epoch > previous && s.persisted_auth_epoch == epoch && s.core.auth.account_key() == key, "persisted account change " + key + ": " + s.core.auth.account_key())
+    epoch
+  }
+  let switched = confirmed(100L, "u-b|u-a,u-b")
+  send(h, s, "{\"id\":82,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
+  h.reply(so_logout(h), 204, "")
+  let remaining = confirmed(switched, "u-b|u-b")
+  send(h, s, "{\"id\":83,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = confirmed(remaining, "")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "retiring a mounted secondary slot changes epoch only on logout" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  wire_runtime_auth_epoch(s, 100L, true)
+  let key = s.core.auth.account_key()
+  let slot = sl_open(h, s, c.sub)
+  wr_must(s.core.auth.auth_epoch() == 100L && s.core.auth.account_key() == key, "lazy mount")
+  send(h, s, "{\"id\":43,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  wr_must(slot.stopped && h.answer_storage("storage.set", "device/conn_seq_floor"), "secondary slot removed")
+  wr_must(s.core.auth.auth_epoch() > 100L && s.core.auth.account_key() == p.sub + "|" + p.sub, "secondary removal confirmed")
+  g_last_device_auth_epoch[0] = saved
+}
+
+fn check_unmounted_removal(failed : Bool, rejected : Bool) -> Unit {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  if failed {
+    h.fail_open.push(encode_account_db_name(c.sub))
+    open_account_slot_k(s, c.sub, fn(slot) { wr_must(slot.is_none(), "unexpected mount") })
+    let _ = h.rt.run_ready()
+    wr_must(s.slots.failed.contains(c.sub), "mount failure")
+  }
+  wire_runtime_auth_epoch(s, 100L, true)
+  let frames : Array[String] = []
+  s.core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  let before = s.core.auth.global_gen()
+  if rejected {
+    let host = runtime_make_refresh_host(s, c.sub, 1L, false, IT_ORIGIN)
+    let sessions : Map[String, String] = Map::new()
+    sessions.set(p.sub, p.session)
+    (host.on_invalidated)(c.sub, c.session, c.refresh, Some(([stored_of(p)], sessions)))
+  } else {
+    send(h, s, "{\"id\":43,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+    h.reply(so_logout(h), 204, "")
+  }
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "floor pending")
+  let last = frames[frames.length() - 1]
+  let epoch = s.core.auth.auth_epoch()
+  wr_must(epoch > 100L && last.contains("\"authEpoch\":" + epoch.to_string()) && last.contains("\"accountKey\":\"" + p.sub + "|" + p.sub + "\""), "new identity")
+  let after = s.core.auth.global_gen()
+  g_last_device_auth_epoch[0] = saved
+  wr_must(after > before && last.contains("\"global\":" + after.to_string()), "no global boundary for unmounted account")
+}
+
+test "deferred secondary logout invalidates all subscriptions" { check_unmounted_removal(false, false) }
+test "failed secondary logout invalidates all subscriptions" { check_unmounted_removal(true, false) }
+test "deferred secondary 401 invalidates all subscriptions" { check_unmounted_removal(false, true) }
+test "failed secondary 401 invalidates all subscriptions" { check_unmounted_removal(true, true) }
+
+test "startup replays pending workspace removal before publishing an epoch" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let original = sl_session(h, a, [a])
+  sl_me_came(h, original, a, [SL_WP], [SL_STP])
+  let db = original.db
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  core.set_device_choice(comma_test_json("{\"pendingMe\":{\"" + a.sub + "\":" + sl_me(a, []) + "},\"pendingMeSessions\":{\"" + a.sub + "\":\"" + a.session + "\"}}"))
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  reads.device_docs.set(sync::host_pending_purges_key_for_sub(a.sub), sync::HostStorageRead::Absent)
+  reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
+  let before = core.auth.workspace_auth_gen(SL_WP)
+  start_primary_account(core, Map::new(), [a], reads, 0)
+  wr_must(core.auth.workspace_auth_gen(SL_WP) > before, "workspace not revoked")
+  let s = new_runtime_session("/it", 1L, h.sh, db, core, [a], Map::new(), None, "", 2L, false)
+  wire_core_session_hooks(s)
+  let frames : Array[String] = []
+  core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  wire_runtime_auth_epoch(s, 100L, true)
+  wr_must(!core.emit_auth_handshake().contains("authEpoch"), "startup reused revoked epoch")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "startup floor pending")
+  let epoch = core.auth.auth_epoch()
+  wr_must(epoch > 100L && frames[frames.length() - 1].contains("\"authEpoch\":" + epoch.to_string()), "no fresh startup epoch")
+  g_last_device_auth_epoch[0] = saved
+}
+
+extern "C" fn pion_rt_test_warns() -> Int
+
+fn ae_me_roles(a : AccountInfo, wss : Array[(String, String)]) -> sync::CloudMe {
+  let items : Array[String] = []
+  for pair in wss {
+    let (ws, role) = pair
+    items.push("{\"id\":\"" + ws + "\",\"name\":\"N" + ws.slice(0, 3) + "\",\"role\":\"" + role + "\",\"created_at\":1700000000,\"stations\":1,\"members\":1}")
+  }
+  let raw = "{\"user\":{\"sub\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"name\":\"" + a.name + "\"},\"workspaces\":[" + items.join(",") + "],\"relay_urls\":[\"https://r1.example\"]}"
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match sync::parse_cloud_me_strict(j) {
+      Ok(me) => me
+      Err(e) => panic("parse me: " + e)
+    }
+    _ => panic("invalid me json")
+  }
+}
+
+fn ae_ws_role(a : AccountInfo, ws : String, st : String, role : String, rev : Int) -> sync::CloudWorkspace {
+  let raw = "{\"id\":\"" + ws + "\",\"name\":\"W" + ws.slice(0, 3) + "\",\"role\":\"" + role + "\",\"rev\":" + rev.to_string() + ",\"members\":[{\"sub\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"role\":\"" + role + "\"}],\"stations\":[{\"id\":\"" + st + "\",\"name\":\"S\",\"online\":true}]}"
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match sync::parse_cloud_workspace_strict(j, ws) {
+      Ok(parsed) => parsed
+      Err(e) => panic("parse ws: " + e)
+    }
+    _ => panic("invalid ws json")
+  }
+}
+
+fn ae_setup_session(h : Harness) -> (AccountInfo, RuntimeSession) {
+  let a = sl_account("personal")
+  let s = sl_session(h, a, [a])
+  let db_name = encode_account_db_name(a.sub)
+  h.extra_sql.push(fn(statement : String, params : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if statement == "DELETE FROM workspace WHERE id = ?" {
+      match h.own_workspaces.get(db_name) {
+        Some(wss) => wss.remove(param_text(params, 0))
+        None => h.workspaces.remove(param_text(params, 0))
+      }
+      Some([base_codec::Json::Null])
+    } else { None }
+  })
+  sl_me_came(h, s, a, [SL_WP, SL_WS], [SL_STP, SL_STS])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  (a, s)
+}
+
+test "ordinary me and workspace refresh without permission change keep auth_epoch unchanged" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let (a, s) = ae_setup_session(h)
+  let bumper_calls = [0]
+  s.core.auth.set_auth_epoch_bumper(Some(fn() { bumper_calls[0] += 1; 999L }))
+  match s.core.commit_cloud_me(ae_me_roles(a, [(SL_WP, "owner"), (SL_WS, "owner")]), req_seq=s.core.membership.next_cloud_seq()) {
+    Ok(_) => ()
+    Err(e) => panic("me refresh failed: " + e)
+  }
+  match s.core.commit_cloud_workspace(ae_ws_role(a, SL_WS, SL_STS, "owner", 1), req_seq=s.core.membership.next_cloud_seq()) {
+    Ok(_) => ()
+    Err(e) => panic("ws refresh failed: " + e)
+  }
+  wr_must(bumper_calls[0] == 0, "ordinary refresh bumped auth_epoch")
+  wr_must(db_auth_epoch(s.db) == 100L, "ordinary refresh changed sqlite auth_epoch")
+  wr_must(s.device_auth_epoch == 100L && s.persisted_auth_epoch == 100L && s.core.auth.auth_epoch() == 100L, "ordinary refresh changed runtime auth_epoch")
+  g_last_device_auth_epoch[0] = saved
+}
+
+fn ae_check_me_tx_epoch(label : String, latch_rejoin : Bool, next_roles : Array[(String, String)], check_dropped : Bool) -> Unit {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let (a, s) = ae_setup_session(h)
+  if latch_rejoin {
+    let _ = s.core.membership.latch_purge(SL_WS, [SL_WS + "/" + SL_STS])
+  }
+  let snap = [0L]
+  let calls = [0]
+  // Simulate worker termination immediately after burst.in_tx commit (skip post-tx memory/SQLite/device writes).
+  s.core.auth.set_auth_epoch_bumper(Some(fn() {
+    if calls[0] == 0 { snap[0] = db_auth_epoch(s.db) }
+    calls[0] += 1
+    0L
+  }))
+  match s.core.commit_cloud_me(ae_me_roles(a, next_roles), req_seq=s.core.membership.next_cloud_seq()) {
+    Ok(true) => ()
+    Ok(false) => panic(label + " commit_cloud_me skipped")
+    Err(e) => panic(label + " commit_cloud_me err: " + e)
+  }
+  wr_must(calls[0] > 0, label + " did not invoke bumper")
+  if check_dropped {
+    wr_must(match store::get_workspace(s.db, SL_WS) { sql::SqlResult::Ok(None) => true; _ => false }, "dropped workspace still in sqlite")
+  }
+  g_last_device_auth_epoch[0] = 0L
+  wr_must(snap[0] > 100L && startup_auth_epoch(100L, 100L, snap[0]) > snap[0], label + " committed without atomic sqlite auth_epoch: " + snap[0].to_string())
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "commit_cloud_me drop persists auth_epoch inside the sqlite tx" {
+  ae_check_me_tx_epoch("drop", false, [(SL_WP, "owner")], true)
+}
+
+test "commit_cloud_me rejoin_pending persists auth_epoch inside the sqlite tx" {
+  ae_check_me_tx_epoch("rejoin_pending", true, [(SL_WP, "owner"), (SL_WS, "owner")], false)
+}
+
+test "commit_cloud_me role downgrade persists auth_epoch inside the sqlite tx" {
+  ae_check_me_tx_epoch("me role downgrade", false, [(SL_WP, "owner"), (SL_WS, "member")], false)
+}
+
+test "commit_cloud_workspace role downgrade persists auth_epoch inside the sqlite tx" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let (a, s) = ae_setup_session(h)
+  let snap = [0L]
+  let calls = [0]
+  s.core.auth.set_auth_epoch_bumper(Some(fn() {
+    if calls[0] == 0 { snap[0] = db_auth_epoch(s.db) }
+    calls[0] += 1
+    0L
+  }))
+  match s.core.commit_cloud_workspace(ae_ws_role(a, SL_WS, SL_STS, "member", 2), req_seq=s.core.membership.next_cloud_seq()) {
+    Ok(true) => ()
+    Ok(false) => panic("downgrade commit_cloud_workspace skipped")
+    Err(e) => panic("downgrade commit_cloud_workspace err: " + e)
+  }
+  wr_must(calls[0] > 0, "ws downgrade did not invoke bumper")
+  g_last_device_auth_epoch[0] = 0L
+  wr_must(snap[0] > 100L && startup_auth_epoch(100L, 100L, snap[0]) > snap[0], "ws downgrade committed without atomic sqlite auth_epoch: " + snap[0].to_string())
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "auth_epoch persistence failure logs one warning and stays fail-closed" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  wire_runtime_auth_epoch(s, 100L, true)
+  let floor = "device/conn_seq_floor"
+  let warns0 = pion_rt_test_warns()
+  let _ = s.core.auth.bump_all()
+  let _ = h.rt.run_ready()
+  let c1 = match rdp_take_storage(h, "storage.set", floor) { Some(v) => v; None => panic("no floor 1") }
+  h.sh.refuse(c1.id, "disk full")
+  let _ = h.rt.run_ready()
+  wr_must(s.auth_epoch_persist_failed && pion_rt_test_warns() == warns0 + 1, "expected one warning on first false->true transition")
+  // Subsequent failures (read-only sqlite + refused host write) must not log again.
+  s.db.set_read_only(true)
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  let c2 = match rdp_take_storage(h, "storage.set", floor) { Some(v) => v; None => panic("no floor 2") }
+  h.sh.refuse(c2.id, "disk full again")
+  let _ = h.rt.run_ready()
+  wr_must(s.auth_epoch_persist_failed && pion_rt_test_warns() == warns0 + 1, "warning must fire only once per session")
+  // Subsequent Ok must keep terminal fail-closed state.
+  s.db.set_read_only(false)
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", floor) && s.auth_epoch_persist_failed && s.core.auth.auth_epoch() == 0L && pion_rt_test_warns() == warns0 + 1, "terminal fail-closed broken")
+  // Startup persistence failure also logs once on false->true.
+  let h2 = Harness::new()
+  let s2 = signed_in_session(h2)
+  let warns1 = pion_rt_test_warns()
+  wire_runtime_auth_epoch(s2, 100L, false)
+  wr_must(s2.auth_epoch_persist_failed && pion_rt_test_warns() == warns1 + 1, "startup persist failure did not warn once")
+  wire_runtime_auth_epoch(s2, 100L, false)
+  wr_must(pion_rt_test_warns() == warns1 + 1, "repeated startup persist failure warned twice")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "auth_epoch stays strictly monotonic above high watermark and during startup replay" {
+  let saved = g_last_device_auth_epoch[0]
+  // High watermark far above wall clock * 1000 simulates NTP clock jumping backward.
+  let high = 8000000000000000L
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let s = sl_session(h, a, [a])
+  sl_me_came(h, s, a, [SL_WP, SL_WS], [SL_STP, SL_STS])
+  g_last_device_auth_epoch[0] = high
+  wr_must(write_auth_epoch(s.db, high), "seed high sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, high, true)
+  match s.core.commit_cloud_me(ae_me_roles(a, [(SL_WP, "owner"), (SL_WS, "member")]), req_seq=s.core.membership.next_cloud_seq()) {
+    Ok(true) => ()
+    Ok(false) => panic("high watermark downgrade skipped")
+    Err(e) => panic("high watermark downgrade err: " + e)
+  }
+  let db_after = db_auth_epoch(s.db)
+  wr_must(db_after > high + 1L && s.device_auth_epoch == db_after && g_last_device_auth_epoch[0] == db_after, "non-monotonic epoch after tx + post-tx bump")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "floor pending")
+  wr_must(s.persisted_auth_epoch == db_after && s.core.auth.auth_epoch() == db_after, "confirmed monotonic epoch")
+  // Startup replay via wire_process_auth_epoch_tx persists auth_epoch atomically before wire_runtime_auth_epoch.
+  let h2 = Harness::new()
+  let a2 = sl_account("personal")
+  let orig = sl_session(h2, a2, [a2])
+  sl_me_came(h2, orig, a2, [SL_WP], [SL_STP])
+  let db2 = orig.db
+  wr_must(write_auth_epoch(db2, 100L), "seed replay sqlite auth_epoch")
+  g_last_device_auth_epoch[0] = 100L
+  let core2 = sync::ClientCore::new("", "", h2.rt, db2, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  wire_process_auth_epoch_tx(core2)
+  core2.set_device_choice(comma_test_json("{\"pendingMe\":{\"" + a2.sub + "\":" + sl_me(a2, []) + "},\"pendingMeSessions\":{\"" + a2.sub + "\":\"" + a2.session + "\"}}"))
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  reads.device_docs.set(sync::host_pending_purges_key_for_sub(a2.sub), sync::HostStorageRead::Absent)
+  reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
+  start_primary_account(core2, Map::new(), [a2], reads, 0)
+  let replay_db_epoch = db_auth_epoch(db2)
+  wr_must(replay_db_epoch > 100L && g_last_device_auth_epoch[0] == replay_db_epoch, "startup replay did not atomically persist auth_epoch")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "stop_runtime_session replay_pending_me persists auth_epoch inside sqlite tx" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let (a, s) = ae_setup_session(h)
+  let db_name = encode_account_db_name(a.sub)
+  s.core.set_on_device_choice_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  // Inject disk-full on both workspace delete (so mock Harness keeps SL_WS) and account_doc insert (so bump_runtime_auth_epoch cannot persist 101).
+  h.fail_until_deleted.push(("DELETE FROM workspace WHERE id = ?", "database or disk is full"))
+  h.fail_until_deleted.push(("INSERT INTO account_doc (", "database or disk is full"))
+  match s.core.accept_account_me(ae_me_roles(a, [(SL_WP, "owner")]), a.session, req_seq=s.core.membership.next_cloud_seq()) {
+    Err(e) => wr_must(e == "database or disk is full", "unexpected err: " + e)
+    Ok(_) => panic("expected injected disk-full")
+  }
+  h.fail_until_deleted.clear()
+  let wss_before = match h.own_workspaces.get(db_name) { Some(w) => w; None => panic("missing account workspaces") }
+  wr_must(wss_before.contains(SL_WS) && db_auth_epoch(s.db) == 100L, "setup did not preserve pre-stop state")
+  let dev_before = s.device_auth_epoch
+  stop_runtime_session(s)
+  let docs = match h.own_docs.get(db_name) { Some(d) => d; None => panic("missing account docs") }
+  let wss = match h.own_workspaces.get(db_name) { Some(w) => w; None => panic("missing account workspaces") }
+  wr_must(!wss.contains(SL_WS), "stop_runtime_session did not replay pending_me drop")
+  let db_after = match docs.get("auth_epoch") { Some(raw) => store::parse_conn_seq_raw(raw); None => 0L }
+  let last_after = g_last_device_auth_epoch[0]
+  g_last_device_auth_epoch[0] = saved
+  wr_must(db_after > dev_before && db_after > 100L && last_after == db_after, "stop_runtime_session replay_pending_me lost sqlite auth_epoch: " + db_after.to_string())
+}
+
+test "startup retry_pending_purges persists auth_epoch inside sqlite tx" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let (a, s) = ae_setup_session(h)
+  let db = s.db
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  wire_process_auth_epoch_tx(core)
+  let _ = core.set_db_account_sub(a.sub, host_purges_shared=false, host_purges_read=Some(sync::HostStorageRead::Absent))
+  let _ = core.membership.latch_purge(SL_WS, [SL_WS + "/" + SL_STS])
+  match core.retry_pending_purges() {
+    Ok(1) => ()
+    Ok(n) => panic("expected 1 purged workspace, got " + n.to_string())
+    Err(e) => panic("retry_pending_purges failed: " + e)
+  }
+  wr_must(match store::get_workspace(db, SL_WS) { sql::SqlResult::Ok(None) => true; _ => false }, "purged workspace still in sqlite")
+  let db_after = db_auth_epoch(db)
+  let last_after = g_last_device_auth_epoch[0]
+  g_last_device_auth_epoch[0] = saved
+  wr_must(db_after > 100L && last_after == db_after, "startup retry_pending_purges did not atomically persist auth_epoch: " + db_after.to_string())
+}
+
+test "mounting a secondary slot with higher sqlite auth_epoch bumps all and persists above it" {
+  let saved = g_last_device_auth_epoch[0]
+  let high = 8000000000000000L
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  sl_me_came(h, s, p, [SL_WP], [SL_STP])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  match h.own_docs.get(encode_account_db_name(c.sub)) {
+    Some(docs) => docs.set("auth_epoch", high.to_string())
+    None => panic("missing secondary docs")
+  }
+  let global_before = s.core.auth.global_gen()
+  let slot = sl_open(h, s, c.sub)
+  let target = s.device_auth_epoch
+  let primary_ep = db_auth_epoch(s.db)
+  let secondary_ep = db_auth_epoch(slot.db)
+  let global_after = s.core.auth.global_gen()
+  let last_after = g_last_device_auth_epoch[0]
+  let floor_ok = h.answer_storage("storage.set", "device/conn_seq_floor")
+  let persisted_after = s.persisted_auth_epoch
+  let auth_after = s.core.auth.auth_epoch()
+  g_last_device_auth_epoch[0] = saved
+  wr_must(global_after > global_before, "secondary higher auth_epoch did not bump_all")
+  wr_must(target > high && last_after == target && primary_ep == target && secondary_ep == target, "epoch not monotonic across primary, secondary, and device")
+  wr_must(floor_ok && persisted_after == target && auth_after == target, "device floor write not confirmed above secondary auth_epoch")
+}
+
+test "mounting a secondary slot with lower or equal sqlite auth_epoch does not bump" {
+  let saved = g_last_device_auth_epoch[0]
+  let check = fn(secondary_raw : String) {
+    let h = Harness::new()
+    let p = sl_account("personal")
+    let c = sl_account("company")
+    let s = sl_session(h, p, [p, c])
+    sl_me_came(h, s, p, [SL_WP], [SL_STP])
+    g_last_device_auth_epoch[0] = 100L
+    wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+    wire_runtime_auth_epoch(s, 100L, true)
+    match h.own_docs.get(encode_account_db_name(c.sub)) {
+      Some(docs) => docs.set("auth_epoch", secondary_raw)
+      None => panic("missing secondary docs")
+    }
+    let global_before = s.core.auth.global_gen()
+    let _ = sl_open(h, s, c.sub)
+    let _ = h.rt.run_ready()
+    wr_must(s.core.auth.global_gen() == global_before, "unexpected bump_all for secondary auth_epoch=" + secondary_raw)
+    wr_must(s.device_auth_epoch == 100L && s.persisted_auth_epoch == 100L && s.core.auth.auth_epoch() == 100L, "unexpected runtime epoch change for secondary auth_epoch=" + secondary_raw)
+    wr_must(db_auth_epoch(s.db) == 100L, "unexpected primary sqlite epoch change for secondary auth_epoch=" + secondary_raw)
+    wr_must(rdp_take_storage(h, "storage.set", "device/conn_seq_floor").is_none(), "unexpected floor write for secondary auth_epoch=" + secondary_raw)
+  }
+  check("100")
+  check("50")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "mounting a secondary slot whose epoch is between startup baseline and primary bump still bumps all" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  sl_me_came(h, s, p, [SL_WP], [SL_STP])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  // Primary bumps first to a wall-clock epoch T2 > 101L.
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "primary floor pending")
+  let t2 = s.device_auth_epoch
+  wr_must(t2 > 101L, "expected wall-clock primary epoch > 101, got " + t2.to_string())
+  // Secondary DB holds a real intermediate epoch (101) between immutable startup baseline (100) and T2.
+  match h.own_docs.get(encode_account_db_name(c.sub)) {
+    Some(docs) => docs.set("auth_epoch", "101")
+    None => panic("missing secondary docs")
+  }
+  let global_before = s.core.auth.global_gen()
+  let slot = sl_open(h, s, c.sub)
+  let target = s.device_auth_epoch
+  let primary_ep = db_auth_epoch(s.db)
+  let secondary_ep = db_auth_epoch(slot.db)
+  let global_after = s.core.auth.global_gen()
+  let floor_ok = h.answer_storage("storage.set", "device/conn_seq_floor")
+  let persisted_after = s.persisted_auth_epoch
+  // Remounting the same account in this process must not trigger a second bump_all.
+  retire_slot(slot)
+  let global_mid = s.core.auth.global_gen()
+  let ep_mid = s.device_auth_epoch
+  let _ = sl_open(h, s, c.sub)
+  let _ = h.rt.run_ready()
+  let remount_global = s.core.auth.global_gen()
+  let remount_ep = s.device_auth_epoch
+  let remount_floor = rdp_take_storage(h, "storage.set", "device/conn_seq_floor")
+  g_last_device_auth_epoch[0] = saved
+  wr_must(global_after > global_before, "intermediate secondary epoch did not bump_all against startup baseline")
+  wr_must(target > t2 && primary_ep == target && secondary_ep == target, "epoch not raised above T2 across primary and secondary: target=" + target.to_string() + " t2=" + t2.to_string())
+  wr_must(floor_ok && persisted_after == target, "floor not confirmed after secondary recovery bump")
+  wr_must(remount_global == global_mid && remount_ep == ep_mid && remount_floor.is_none(), "same-process remount bumped auth_epoch again")
+}
+
+test "failed switch_account_db inside install_staged_account_db leaves auth_epoch untouched" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  match h.own_docs.get(encode_account_db_name(c.sub)) {
+    Some(docs) => docs.set("auth_epoch", "500")
+    None => panic("missing secondary docs")
+  }
+  let staged_slot = match pool_stage(s, c.sub) {
+    Ok(st) => st
+    Err(e) => panic("pool_stage failed: " + e)
+  }
+  let st = StagedAccountDb::{ sub: c.sub, gen: staged_slot.gen, new_db: staged_slot.db, host_purges_read: sync::HostStorageRead::Absent, host_purges_shared: false, person_lock_opt: None }
+  // Mounting c.sub onto primary session already bound to p.sub fails switch_account_db with account_sub_mismatch.
+  let res = install_staged_account_db(s, st, c.sub, c.session)
+  let dev_after = s.device_auth_epoch
+  let last_after = g_last_device_auth_epoch[0]
+  let auth_after = s.core.auth.auth_epoch()
+  g_last_device_auth_epoch[0] = saved
+  wr_must(match res { Err(e) => e.contains("account_sub_mismatch"); Ok(_) => false }, "expected account_sub_mismatch")
+  wr_must(dev_after == 100L && last_after == 100L && auth_after == 100L, "failed install_staged_account_db mutated auth_epoch: dev=" + dev_after.to_string() + " last=" + last_after.to_string() + " auth=" + auth_after.to_string())
+}

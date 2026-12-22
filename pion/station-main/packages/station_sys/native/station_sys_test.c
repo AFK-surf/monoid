@@ -472,6 +472,79 @@ static void test_win_symlink_and_proc_kill(void) {
     printf("  [PASS] win symlinks + junctions + process termination\n");
 }
 
+typedef struct {
+    char path[1024];
+    wchar_t wide[1024];
+} WinReplicaPath;
+
+static WinReplicaPath win_replica_path(const char *parent, const char *name) {
+    WinReplicaPath p;
+    int n = snprintf(p.path, sizeof(p.path), "%s\\%s", parent, name);
+    assert(n > 0 && (size_t)n < sizeof(p.path));
+    assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p.path, -1, p.wide, 1024) > 0);
+    return p;
+}
+
+static void win_check_replica_dir(const WinReplicaPath *dir, int expected) {
+    WinReplicaPath p = *dir;
+    for (int i = 0; i < 2; i++) {
+        if (expected) assert_disk_space(p.path);
+        assert(sts_sync_dir(p.path, 0) == expected);
+        assert(sts_sync_dir(p.path, 1) == expected);
+        for (char *s = p.path; *s; s++) if (*s == '\\') *s = '/';
+    }
+}
+
+static void test_win_replica_dirs(void) {
+    char tmp[256];
+    win_make_temp_dir(tmp, sizeof(tmp));
+    WinReplicaPath data = win_replica_path(tmp, "station \xe7\x94\xa8\xe6\x88\xb7");
+    WinReplicaPath replicas = win_replica_path(data.path, "replicas");
+    WinReplicaPath ws = win_replica_path(replicas.path, "ws");
+    WinReplicaPath origin = win_replica_path(ws.path, "origin");
+    WinReplicaPath spool = win_replica_path(origin.path, ".spool");
+    WinReplicaPath files = win_replica_path(origin.path, "files");
+    WinReplicaPath gen = win_replica_path(origin.path, "mx6n7cah-11223344");
+    WinReplicaPath log = win_replica_path(gen.path, "log");
+    const WinReplicaPath *dirs[] = {&data, &replicas, &ws, &origin, &spool, &files, &gen, &log};
+    size_t count = sizeof(dirs) / sizeof(dirs[0]);
+    for (size_t i = 0; i < count; i++) assert(CreateDirectoryW(dirs[i]->wide, NULL));
+
+    assert(SetEnvironmentVariableW(L"STS_WIN_REPLICA_DATA", data.wide));
+    int64_t len = 0;
+    char *value = (char *)sts_env_get("STS_WIN_REPLICA_DATA", &len);
+    assert(value && len == (int64_t)strlen(data.path) && !memcmp(value, data.path, (size_t)len));
+    sts_free(value);
+    assert(SetEnvironmentVariableW(L"STS_WIN_REPLICA_DATA", NULL));
+
+    WinReplicaPath part = win_replica_path(spool.path, "1-2.part");
+    const WinReplicaPath *dest[] = {&files, &log};
+    for (int i = 0; i < 2; i++) {
+        WinReplicaPath out = win_replica_path(dest[i]->path, i ? "batch.ndjson.zst" : "object");
+        HANDLE h = CreateFileW(part.wide, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(h != INVALID_HANDLE_VALUE);
+        DWORD written = 0;
+        assert(WriteFile(h, "copy", 4, &written, NULL) && written == 4);
+        assert(CloseHandle(h));
+        assert(MoveFileW(part.wide, out.wide));
+        win_check_replica_dir(&spool, 1);
+        win_check_replica_dir(dest[i], 1);
+        assert(DeleteFileW(out.wide));
+    }
+    WinReplicaPath link = win_replica_path(replicas.path, "junction");
+    assert(sts_symlink_err(files.path, link.path, 2) == 0);
+    win_check_replica_dir(&link, 0);
+    assert(RemoveDirectoryW(link.wide));
+    while (count) {
+        count--;
+        assert(RemoveDirectoryW(dirs[count]->wide));
+    }
+    wchar_t wide_tmp[256];
+    assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, wide_tmp, 256) > 0);
+    assert(RemoveDirectoryW(wide_tmp));
+    printf("  [PASS] win replica directories and Unicode data path\n");
+}
+
 static void test_win_info(void) {
     drain_queue();
     assert(sts_os_kind() == 2);
@@ -538,6 +611,7 @@ int main(void) {
     test_win_proc_and_pty();
     test_win_symlink_and_proc_kill();
     test_win_info();
+    test_win_replica_dirs();
     test_js_lower_utf8();
     assert(sts_wait_detached_for_test(5000) == 1);
     printf("station_sys_test (windows): ALL PASSED\n");

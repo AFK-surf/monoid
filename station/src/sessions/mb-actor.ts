@@ -54,6 +54,8 @@ type Mirror = {
   closed: boolean;
   /// An afresh owed: its context could not be rotated as its turn ended (said only when so).
   afreshPending?: boolean;
+  /// Whether this turn emitted ordinary assistant text without posting to the chat (said only when so).
+  unpostedText?: boolean;
 };
 
 /// What the program asks of the station that is no session's, and tells it, under a key of its own (`shell`).
@@ -767,6 +769,11 @@ export class MbActor {
     return this.#mirror.unread.length > 0;
   }
 
+  /// Whether this turn emitted ordinary assistant text without posting to the chat.
+  hasUnpostedText(): boolean {
+    return this.#mirror.unpostedText === true;
+  }
+
   currentTurnId(): string | null {
     return this.#mirror.turn;
   }
@@ -1421,7 +1428,7 @@ export class MbActor {
   /// What instructions.ts and actor.ts say, by name.
   #words(name: string, args: Json[]): Json | Promise<Json> {
     switch (name) {
-      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
+      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_FAILOVER": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
       case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_SWITCH": case "GO_ON_AFTER_AFRESH": case "NUDGE": case "RESUME_AFTER_RESTART":
       case "TOOLS_LOST": case "BACKGROUND_STOPPED_WAITING":
         return (instructions as Json)[name];

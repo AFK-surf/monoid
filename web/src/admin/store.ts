@@ -19,6 +19,7 @@
 // Whose console it is: `/v1/admin/me`, which the cloud answers 404 to anyone else, and to a token it did not take, a
 // call it limited or an account not let into the test channel too (cloud/src/api.ts): a 404 is asked of `/v1/me`
 // before it is believed, which refreshes a token the cloud no longer takes and fails as what it is otherwise.
+import { getAdminEnterprise } from "./enterprise.ts";
 import { useEffect, useMemo, useSyncExternalStore } from "preact/compat";
 import { admin as adminView, sources, type Topic, type Value } from "./views/admin.ts";
 import { accessToken, accounts, onAccounts } from "./auth.ts";
@@ -43,11 +44,9 @@ let begun = 0;
  * the users. A path not known here reads them all.
  */
 export function adminListsForWrite(at: string): string[] {
+  const lists = getAdminEnterprise().listsForWrite?.(at);
+  if (lists) return lists;
   if (at === "/v1/admin/me") return [];
-  if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/members/import")) return ["orgs", "users"];
-  if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/adopt")) return ["orgs", "workspaces", "users"];
-  if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/stations/claim")) return ["orgs", "workspaces"];
-  if (at === "/v1/admin/orgs" || at.startsWith("/v1/admin/orgs/")) return ["orgs"];
   if (at.startsWith("/v1/admin/keys")) return [];
   if (at.startsWith("/v1/admin/hub")) return [];
   if (at.startsWith("/v1/admin/feedback")) return ["feedback"];

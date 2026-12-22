@@ -326,10 +326,7 @@ fn ClientCore::answer_chat_topic_made(
       let tabbed = self.with_chat_tabs(present::chat_known_runtime_agents(v), topic)
       self.spent_end("chat.tabs", tabs_from)
       let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
-      let station = match topic.param("station") {
-        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-        _ => self.station
-      }
+      let station = match topic.param("station") { Some(base_codec::Json::Str(s)) if s.length() > 0 => s; _ => self.station }
       let shape_from = self.spent_begin()
       let shaped = self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic), page=projection.page)
       self.spent_end("chat.shape", shape_from)
@@ -337,6 +334,22 @@ fn ClientCore::answer_chat_topic_made(
     }
     other => other
   }
+}
+
+// with_chat_tabs needs real job IDs for open tabs and for canReopen.
+fn ClientCore::chat_tabs_has_service(self : ClientCore, key : String) -> Bool {
+  let prefs = match self.current_prefs_doc() { sql::SqlResult::Ok(p) => p; _ => return true }
+  let tabs = match base_codec::json_get(prefs, "chatTabs") { Some(t) => t; None => return false }
+  let kept = match base_codec::json_get(tabs, key) { Some(k) => k; None => return false }
+  let service = fn(batch : base_codec::Json) -> Bool {
+    for tab in present::cj_arr(batch, "tabs") {
+      if tab is base_codec::Json::Str(k) && k.starts_with("service:") { return true }
+    }
+    false
+  }
+  if service(kept) { return true }
+  for batch in present::cj_arr(kept, "closed") { if service(batch) { return true } }
+  false
 }
 
 fn ClientCore::answer_chat_view(
@@ -358,10 +371,7 @@ fn ClientCore::answer_chat_view(
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let th_opt : Option[Int] = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
+  let th_opt : Option[Int] = match topic.param("thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => None }
   let sess_opt : Option[String] = match topic.param("session") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
     _ => match topic.param("key") {
@@ -369,9 +379,7 @@ fn ClientCore::answer_chat_view(
       _ => None
     }
   }
-  if th_opt.is_none() && sess_opt.is_none() {
-    return Some(protocol::CoreEvent::Waiting(id))
-  }
+  if th_opt.is_none() && sess_opt.is_none() { return Some(protocol::CoreEvent::Waiting(id)) }
   // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
   match (th_opt, sess_opt) {
     (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host, projection)
@@ -475,12 +483,17 @@ fn ClientCore::answer_chat_view(
   // a cycle, an access check stopping the walk or an ignored SQL error.
   let moved_proved_none = misses.length() == (if th_opt.is_some() && sess_opt.is_some() { 2 } else { 1 }) &&
   st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_gen == self.db.table_generation("moved")
+  let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
+  let compact_view = compact && !self.chat_tabs_has_service(st + ":" + match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => views::pk_num_text(n)
+    _ => sess_opt.unwrap_or("")
+  })
   let projected = views::project_chat_by_params(
     self.db,
     final_st,
     eff_th,
     final_sess,
-    false,
+    compact_view,
     host.viewer_email,
     host.now_ms,
     tag_changes=self.tag_changes(self.membership.station_workspace(final_st)),
@@ -558,7 +571,7 @@ fn ClientCore::answer_chat_view(
       }
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
       self.spent_end("chat.with_opened", opened_from)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
@@ -851,9 +864,11 @@ fn ClientCore::answer_pending_chat_topic(
 ) -> Option[protocol::CoreEvent] {
   if !self.page_station_open(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
   // (one asked for on another station is no chat of this one's)
-  let compact = match topic.param("compact") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
+  let made_topic = fn(th : Int) -> protocol::Topic {
+    let params = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+    if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
+    if topic.param("compact") is Some(base_codec::Json::Bool(true)) && !self.chat_tabs_has_service(st + ":" + key) { params.push(("compact", base_codec::json_bool(true))) }
+    protocol::Topic::{ name: "chat", params }
   }
   let op = match self.local_outbox.pending_of(key) {
     Some(o) =>
@@ -866,12 +881,7 @@ fn ClientCore::answer_pending_chat_topic(
     match self.resolve_made_pending_session(st, key) {
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(st, Some(th), Some(made_key))
-        let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
-        if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
-        if compact {
-          params.push(("compact", base_codec::json_bool(true)))
-        }
-        return match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
+        return match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
           Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
           other => other
         }
@@ -882,12 +892,7 @@ fn ClientCore::answer_pending_chat_topic(
   match op.made {
     Some((made_key, th)) => {
       self.page_read_target(st, Some(th), Some(made_key))
-      let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
-      if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
-      if compact {
-        params.push(("compact", base_codec::json_bool(true)))
-      }
-      match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
+      match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
         _ => self.answer_made_pending_chat_fallback(id, st, made_key, th, op, host)
@@ -938,8 +943,9 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
   let exclude = topic_text(topic, "exclude")
+  let mine_only = self.membership.chats_mine_only(ws_scope)
   let _ = self.search_chat_state(topic, ws_scope)
-  let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened) {
+  let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened, mine_only=mine_only) {
     sql::SqlResult::Ok(rows) => {
       if self.station_searches.find_partial && self.station_searches.find_defer {
         match self.router.active_sub_value(id) {
@@ -995,7 +1001,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         said = present::cj_at(j, "words")
       }
       // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
-      let reading = words.length() > 0 && (self.chat_find_reading() || (messages > 0 && self.search_said_reading(topic)))
+      let reading = words.length() > 0 && ((!mine_only && self.chat_find_reading()) || (messages > 0 && self.search_said_reading(topic)))
       let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
       let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))

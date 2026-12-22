@@ -421,3 +421,135 @@ pub fn recap_snowdrift_shapes(w : Double, h : Double, variant : Int, shadow_ink 
     paint::shape_of(contours, fill=0xF8FCFFFFL),
   ]
 }
+
+///|
+fn recap_year_heatmap_cols(start_weekday : Int, num_days : Int) -> Int {
+  let wd = if start_weekday < 0 { 0 } else if start_weekday > 6 { 6 } else { start_weekday }
+  let nd = if num_days < 1 { 1 } else if num_days > 366 { 366 } else { num_days }
+  let cols = (wd + nd + 6) / 7
+  if cols < 1 { 1 } else if cols > 54 { 54 } else { cols }
+}
+
+///|
+/// Computes the exact height of the full-year square-cell calendar heatmap for a given width & gap.
+pub fn recap_year_heatmap_height(
+  start_weekday : Int,
+  year_days : Int,
+  width : Double,
+  gap : Double,
+  shown_days~ : Int = 0,
+) -> Double {
+  let yd = if year_days == 366 { 366 } else { 365 }
+  let disp = if shown_days > 0 && shown_days < yd { shown_days } else { yd }
+  let cols = recap_year_heatmap_cols(start_weekday, disp)
+  let w = if width > 40.0 { width } else { 252.0 }
+  let cell = (w - (cols - 1).to_double() * gap) / cols.to_double()
+  let c = if cell > 1.0 { cell } else { 1.0 }
+  7.0 * c + 6.0 * gap
+}
+
+///|
+/// Full-year (Sun-Sat) GPU vector calendar heatmap rendered into at most 6 batched `paint::Shape` buckets
+/// (5 OKLCH Christmas activity tiers + 1 muted blue-grey future-day slot `0x1B2838B0L`).
+/// When `ends_today` is true late in the year (`>= 300` days elapsed), trims trailing future weeks so the
+/// rightmost column aligns flush with the `Today` tick and right inner edge of Well 2.
+pub fn recap_year_heatmap_shapes(
+  daily_bars : Array[Double],
+  start_weekday : Int,
+  year_days : Int,
+  width : Double,
+  gap : Double,
+  ends_today~ : Bool = false,
+) -> Array[paint::Shape] {
+  let wd = if start_weekday < 0 { 0 } else if start_weekday > 6 { 6 } else { start_weekday }
+  let yd = if year_days == 366 { 366 } else { 365 }
+  let n_bars = daily_bars.length()
+  let display_days = if ends_today && n_bars >= 300 && n_bars < yd { n_bars } else { yd }
+  let cols = recap_year_heatmap_cols(wd, display_days)
+  let w = if width > 40.0 { width } else { 252.0 }
+  let cell_raw = (w - (cols - 1).to_double() * gap) / cols.to_double()
+  let cell = if cell_raw > 1.0 { cell_raw } else { 1.0 }
+  let radius = if cell * 0.25 < 1.5 { cell * 0.25 } else { 1.5 }
+
+  let b0 : Array[(Array[Double], Bool)] = [] // inactive past/today (0x16202CFFL)
+  let b1 : Array[(Array[Double], Bool)] = [] // <= 0.30 (0x124732FFL)
+  let b2 : Array[(Array[Double], Bool)] = [] // <= 0.60 (0x1A6B48FFL)
+  let b3 : Array[(Array[Double], Bool)] = [] // < 0.92 (0x2F9468FFL)
+  let b4 : Array[(Array[Double], Bool)] = [] // >= 0.92 (0xF0C36FFFL)
+  let b5 : Array[(Array[Double], Bool)] = [] // future days in year (0x1B2838B0L)
+
+  for day_idx in 0..<display_days {
+    let slot = wd + day_idx
+    let col = slot / 7
+    let row = slot % 7
+    let x = col.to_double() * (cell + gap)
+    let y = row.to_double() * (cell + gap)
+    let poly = vec_rounded_rect_poly(x, y, cell, cell, radius, 2)
+    if day_idx >= n_bars {
+      b5.push((poly, true))
+    } else {
+      let v = daily_bars[day_idx]
+      if v <= 0.0001 {
+        b0.push((poly, true))
+      } else if v <= 0.30 {
+        b1.push((poly, true))
+      } else if v <= 0.60 {
+        b2.push((poly, true))
+      } else if v < 0.92 {
+        b3.push((poly, true))
+      } else {
+        b4.push((poly, true))
+      }
+    }
+  }
+
+  let out : Array[paint::Shape] = []
+  if !b0.is_empty() { out.push(paint::shape_of(b0, fill=0x16202CFFL)) }
+  if !b5.is_empty() { out.push(paint::shape_of(b5, fill=0x1B2838B0L)) }
+  if !b1.is_empty() { out.push(paint::shape_of(b1, fill=0x124732FFL)) }
+  if !b2.is_empty() { out.push(paint::shape_of(b2, fill=0x1A6B48FFL)) }
+  if !b3.is_empty() { out.push(paint::shape_of(b3, fill=0x2F9468FFL)) }
+  if !b4.is_empty() { out.push(paint::shape_of(b4, fill=0xF0C36FFFL)) }
+  out
+}
+
+///|
+/// 12-month mini bar chart rendered as at most 3 batched `paint::Shape` buckets
+/// (avoids 12 tiny layout boxes and keeps rounded bars free of corner_faults on narrow viewports).
+pub fn recap_monthly_bars_shapes(
+  bars : Array[Double],
+  width : Double,
+  height : Double,
+  gap : Double,
+  peak_ink : Int64,
+) -> Array[paint::Shape] {
+  let n = bars.length()
+  if n == 0 || width <= 4.0 || height <= 2.0 {
+    return []
+  }
+  let bw_raw = (width - (n - 1).to_double() * gap) / n.to_double()
+  let bw = if bw_raw > 1.0 { bw_raw } else { 1.0 }
+  let r = if bw * 0.35 < 2.0 { bw * 0.35 } else { 2.0 }
+  let lo : Array[(Array[Double], Bool)] = []
+  let mid : Array[(Array[Double], Bool)] = []
+  let hi : Array[(Array[Double], Bool)] = []
+  for i in 0..<n {
+    let b = bars[i]
+    let bh = if b * height < 3.0 { 3.0 } else if b * height > height { height } else { b * height }
+    let x = i.to_double() * (bw + gap)
+    let y = height - bh
+    let poly = vec_rounded_rect_poly(x, y, bw, bh, r, 2)
+    if b >= 0.92 {
+      hi.push((poly, true))
+    } else if b > 0.45 {
+      mid.push((poly, true))
+    } else {
+      lo.push((poly, true))
+    }
+  }
+  let out : Array[paint::Shape] = []
+  if !lo.is_empty() { out.push(paint::shape_of(lo, fill=0xFDF8F055L)) }
+  if !mid.is_empty() { out.push(paint::shape_of(mid, fill=0xFDF8F099L)) }
+  if !hi.is_empty() { out.push(paint::shape_of(hi, fill=peak_ink)) }
+  out
+}

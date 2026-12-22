@@ -625,6 +625,7 @@ pub fn relieve_if_low(
   dedicated : Option[DedicatedCacheState] = None,
   dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
   cloud_kick : (Int64) -> Unit = cloud_archive_kick,
+  relief_wait_ms : Int = 120000,
 ) -> Int64 {
   let (free, total) = match (world.disk)() {
     Some(d) => d
@@ -650,19 +651,19 @@ pub fn relieve_if_low(
   if host_runtime::cancelled(t) { return delay }
   let done = ReliefDone::new()
   (p.remote)(RemoteMaintenance::Relieve(now, total, free < low, done))
-  match wait_for_upkeep(w, t, done.signal, 120000) {
+  match wait_for_upkeep(w, t, done.signal, relief_wait_ms) {
     Err(e) => {
-      if !host_runtime::cancelled(t) { (p.error)("upkeep: remote relief: " + e) }
-      return delay
+      if host_runtime::cancelled(t) { return delay }
+      (p.error)("upkeep: remote relief: " + e)
     }
-    Ok(_) => ()
+    Ok(_) => if done.result() != Some(true) { return delay }
   }
-  if free >= low || done.result() != Some(true) { return delay }
+  if free >= low || host_runtime::cancelled(t) { return delay }
   let sessions = match p.sessions {
     Some(ss) => ss
     None => return delay
   }
-  // Only a fresh reading after both remote passes can authorize a full pass.
+  // Recheck before local relief even when the remote pass missed its deadline.
   let fresh = match (world.disk)() {
     Some((bytes, size)) if size > 0L && bytes >= 0L && bytes < low => bytes
     _ => return delay

@@ -301,6 +301,11 @@ fn ClientCore::call_link_parse(self : ClientCore, req : protocol::CoreRequest, i
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     allow_station=Some(fn(s : String) -> Bool { self.can_read_station(s) }),
   )
+  // (an address of the machine itself, tapped in a chat: its station's, `cc_local_page.pion`)
+  let parsed = match (parsed, proto_str(params, "station")) {
+    (base_codec::Json::Null, Some(st)) => self.local_page_target(url, st, proto_str(params, "session").unwrap_or("")).unwrap_or(base_codec::json_null())
+    _ => parsed
+  }
   return Some(protocol::CoreEvent::Ok(id, parsed, None))
   self.router.handle(req)
 }

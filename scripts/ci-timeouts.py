@@ -46,7 +46,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-launcher.yml": 4,
     "pion-runner.yml": 4,
     "pion-station.yml": 11,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 22,  # 20 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 21 when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
     "pion-ui.yml": 20,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
@@ -95,8 +95,13 @@ LONGER = {
     # no PR or merge): a cold publisher takes its whole 5 minutes plus the upload, so 5 cut the wait short (2026-12-13:
     # runs 49138085322, 49138992842). It ends at once once published, and within 30 s once no publisher is active.
     ("beta-station.yml", "wait-natives"): 12,
+    # main's beta station Linux/Windows pack overlaps wait-natives.sh (push to main only; blocks no PR or merge), so it
+    # absorbs the same cold-publisher wait window while failing fast once no publisher remains.
+    ("beta-station.yml", "station-other"): 12,
     # The station's L4ES image (main's, path-filtered, after the merge): a ~1 GB image downloaded, repacked and put.
     ("monoid-station-image.yml", "image"): 20,
+    # Manual workflow_dispatch building org WASM once and deploying api/admin/org serially across up to two clouds.
+    ("deploy-enterprise.yml", "deploy"): 20,
     # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
     # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
     ("pion-ui.yml", "pion-ui-check"): 5,

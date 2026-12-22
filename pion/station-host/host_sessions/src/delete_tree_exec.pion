@@ -222,7 +222,7 @@ fn cascade_delete_step_at(
           copies: copies,
         }
         if !pool.submit(Job::DeleteCascadeFiles(job)) {
-          if owner.box.send(Request::CascadeDeleteStep(op_id)) { wake() }
+          owner.rooms.schedule_cascade_step(op_id)
         }
         return
       }
@@ -268,7 +268,7 @@ fn cascade_delete_step_at(
       continue
     }
     state.closing_keys.push(key)
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     if let Some(pool) = eff_waits {
       if cascade_maybe_schedule_shared(pool, db, owner, op_id, key, false) {
         return
@@ -290,10 +290,10 @@ fn cascade_delete_step_at(
     }
   }
 
-  // If more subchats remain, yield to the actor loop via self-posted `CascadeDeleteStep`.
+  // If more subchats remain, yield to the actor loop via actor-local `pending_cascade_steps`.
   if state.index < state.subchats.length() {
-    if owner.box.send(Request::CascadeDeleteStep(op_id)) {
-      wake()
+    if !host_runtime::cancelled(owner.stop) {
+      owner.rooms.schedule_cascade_step(op_id)
       return
     }
     owner.rooms.cascades.with_lock(fn(m2) {
@@ -307,8 +307,8 @@ fn cascade_delete_step_at(
   // Root also occupies 1 chunk slot: if we already processed 4 items in this chunk, yield before root!
   if !state.root_done {
     if processed >= CASCADE_CHUNK_SIZE {
-      if owner.box.send(Request::CascadeDeleteStep(op_id)) {
-        wake()
+      if !host_runtime::cancelled(owner.stop) {
+        owner.rooms.schedule_cascade_step(op_id)
         return
       }
       owner.rooms.cascades.with_lock(fn(m2) {
@@ -343,7 +343,7 @@ fn cascade_delete_step_at(
           state.root_kept = true
         } else {
           state.closing_keys.push(root)
-          cancel_waiting(owner, root)
+          abandon_waiting(owner, root)
           if let Some(pool) = eff_waits {
             if cascade_maybe_schedule_shared(pool, db, owner, op_id, root, true) {
               return
@@ -399,7 +399,7 @@ fn cascade_delete_step_at(
       if !pool.submit(Job::DeleteCascadeFiles(job)) {
         // Keep state and re-post step so cleanups are never dropped on transient pool saturation.
         state.fs_pending = true
-        if owner.box.send(Request::CascadeDeleteStep(op_id)) { wake() }
+        owner.rooms.schedule_cascade_step(op_id)
       }
     }
     None => {

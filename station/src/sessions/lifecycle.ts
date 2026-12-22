@@ -526,7 +526,7 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);
   const detail = last?.outcome === "failed" ? (last.detail ?? "") : "";
-  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:")) && last?.declared === "waiting";
+  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:") || detail.startsWith("borrow_not_lent:")) && last?.declared === "waiting";
   if (!(released && hadWakeWork) && (detail.startsWith("rate_limit") || retrying)) void hub.actor(hub.store.getSession(key) ?? row).goOn();
 }
 

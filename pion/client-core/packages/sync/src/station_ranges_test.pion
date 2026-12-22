@@ -23,7 +23,7 @@ fn wsr_ran(ran : Array[String], from : Int, mark : String) -> String {
 
 /// `stmt`'s plan with `n` parameters: the stations searched by the kind and the key's range, never scanned, and no
 /// temporary B-tree.
-fn wsr_ranged_plan(core : ClientCore, stmt : String, n : Int) -> String {
+fn wsr_ranged_plan(core : ClientCore, stmt : String, n : Int, covering : Bool = false) -> String {
   let params : Array[base_codec::Json] = []
   for i in 0..<n {
     params.push(base_codec::json_str(if i == 1 { OPS_WS + "/" } else if i == 2 { OPS_WS + "0" } else { "p" }))
@@ -35,7 +35,8 @@ fn wsr_ranged_plan(core : ClientCore, stmt : String, n : Int) -> String {
   let details : Array[String] = []
   for r in rows { details.push(sql::col_text(r, 3)) }
   let joined = details.join(" | ")
-  wsr_must(joined.contains("SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"), "ranged: " + joined)
+  let index = if covering { "COVERING INDEX" } else { "INDEX" }
+  wsr_must(joined.contains("SEARCH s USING " + index + " station_kind_addr_confirmed (kind=? AND address>? AND address<?)"), "ranged: " + joined)
   wsr_must(!joined.contains("SCAN s ") && !joined.ends_with("SCAN s") && !joined.contains("TEMP B-TREE"), "no scan, no temporary B-tree: " + joined)
   joined
 }
@@ -82,7 +83,7 @@ test "profilesOverview's pace asks the stations' addresses alone, and its rows a
   let from_fits = s.ran.length()
   wsr_must(core.keep_missing_overview_fits(OPS_WS), "fits kept")
   let q = wsr_ran(s.ran, from_fits, "NOT EXISTS (SELECT 1 FROM station_fit")
-  let _ = wsr_ranged_plan(core, q, 3)
+  let _ = wsr_ranged_plan(core, q, 3, covering=true)
   let fits = match core.db.all("SELECT address FROM station_fit ORDER BY address") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
   wsr_must(fits.length() == 6, "this workspace's six fits made again: " + fits.length().to_string())
   for r in fits { wsr_must(sql::col_text(r, 0).starts_with(OPS_WS + "/"), "a neighbour's fit made: " + sql::col_text(r, 0)) }

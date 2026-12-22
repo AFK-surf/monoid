@@ -1,6 +1,7 @@
 // The admin API (the Rust station's admin/mod.rs `route`): a table of routes, each a method, a path pattern and what answers
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
+import { sharedSlim } from "./shared-slim.ts";
 import { clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
 import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aGetTag, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
@@ -53,7 +54,7 @@ import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
-import { type Events, overviewProjectedTag } from "./events.ts";
+import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
@@ -162,7 +163,8 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(projected.headers)) {
       const low = k.toLowerCase();
-      if (low === "stillfail-idempotent" || low === BUILD_HEADER) headers[k] = v;
+      // (the event head a shared list read says: kept on its `304` and `check=1` answers, routes/chats.ts)
+      if (low === "stillfail-idempotent" || low === BUILD_HEADER || low === EVENT_HEADER) headers[k] = v;
     }
     return headers;
   };
@@ -180,7 +182,7 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
         return { ...projected, headers: { ...projected.headers, etag: tag } };
       }
       if (param(r, "shared") === "1") {
-        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}`, projected.body);
+        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}${sharedSlim(r.headers) ? "\0slim" : ""}`, projected.body);
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
         if (param(r, "check") === "1") {
           return { status: 200, headers: { ...keepBase(), "content-type": "application/json", etag: tag }, body: Buffer.from('{"changed":true}') };

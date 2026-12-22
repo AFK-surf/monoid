@@ -443,6 +443,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       acknowledge(db, owner, key, r, at_ms)?
+      borrow_forget(owner, key)
       clear_failed_input(owner, key)
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
@@ -649,7 +650,7 @@ fn pending_batches_read(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -1101,9 +1102,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by_fields : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", batch.trigger)]
       match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
       let by = base_codec::json_obj(by_fields)
-      let kind = if batch.deliveries.length() == 0 { "input" } else { "message" }
+      let kind = if batch.person.is_none() { "input" } else { "message" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      cancel_waiting(owner, key)
+      if owner.failed_input.contains(key) || net_count_of(BORROW_STARTS, owner, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
@@ -1113,10 +1114,15 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
             return pending_failover_started(e, keyarg)
           }
+          if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
+          borrow_forget(owner, key)
           owner.release_slot(key)
           owner.borrow.sync_local_active(owner)
           fail_input(owner, key, newest)
-          if let Err(failure) = finish(w, e, db, key, turn, Some(err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+          let user_err = if is_missing_or_disabled_profile_error(err) {
+            format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+          } else { err }
+          if let Err(failure) = finish(w, e, db, key, turn, Some(user_err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
             let _ = pending_failover_started(e, keyarg)
             return Err(failure)
           }
@@ -1145,7 +1151,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     // (a thread's command done on the actor's next round, where the station's jobs are: thread_command.pion)
     on_command=Some(fn(key : String, cmd : ThreadCommand, mark : InputMark) -> Unit {
       let at = match (station_store::json_i64(mark.thread), station_store::json_i64(mark.n)) { (Some(t), Some(n)) => (t, n); _ => (0L, 0L) }
-      if owner.box.send(Request::ThreadCommandAsked(key, cmd, at.0, at.1)) { wake() }
+      owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
   )
 }

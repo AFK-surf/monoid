@@ -1007,7 +1007,7 @@ fn enroll_expire_due(db : sql_db::Db, box : host_runtime::Mailbox[Request], noti
 /// Withdraw all pending enrollment requests and evict in-memory grants for a session being archived or deleted.
 fn enroll_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Unit {
   enroll_evict_session_grants(session)
-  if ensure_enroll_schema(db).is_err() { return }
+  if !db.has_schema("table", "enroll_requests").unwrap_or(false) { return }
   let rows = match db.all(
     "SELECT id FROM enroll_requests WHERE session = ?1 AND status = 'pending'",
     [base_codec::json_str(session)],

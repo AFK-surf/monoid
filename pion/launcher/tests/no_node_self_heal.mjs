@@ -1,18 +1,24 @@
-// Linux only. scripts/isolated.sh owns PID 1. The station stand-in uses only sh
-// and the real launcher control socket, including when running from a saved slot.
+// On Linux, scripts/isolated.sh owns PID 1. On macOS, require CI_RUNNER_ENVIRONMENT=github-hosted.
+// The station stand-in uses only sh and the real launcher control socket, even from a saved slot.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { bundledInstallScript } from "../../../cloud/src/install.ts";
 
-assert.equal(process.ppid, 1);
-const root = mkdtempSync(tmpdir() + "/launcher-heal-");
-const platform = "linux-" + process.arch;
+if (process.platform === "linux") {
+  assert.equal(process.ppid, 1);
+} else if (process.platform === "darwin") {
+  assert.equal(process.env.CI_RUNNER_ENVIRONMENT, "github-hosted");
+} else {
+  assert.fail(`unsupported platform for no-Node self-heal test: ${process.platform}`);
+}
+const root = realpathSync(mkdtempSync(tmpdir() + "/launcher-heal-"));
+const platform = (process.platform === "darwin" ? "darwin-" : "linux-") + process.arch;
 const binary = "station/stillfail-station-pion";
 const launcher = "mesh/target/release/stillfail-station";
 const updater = process.env.STILLFAIL_UPDATER_TEST_BIN;

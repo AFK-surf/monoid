@@ -44,6 +44,9 @@ struct OpenedKeptEntry {
 let OPENED_PARSED_MAX : Int = 2048
 
 struct OpenedKeptState {
+  pending_checks : Map[String, String]
+  raw_digests : Map[String, (Array[base_codec::Json], String)]
+  fetches : Map[String, OpenedFetch]
   raw_base : Map[String, (String, Array[base_codec::Json])]
   raw_rows : Map[String, Array[base_codec::Json]]
   mut raw_db_id : Int
@@ -54,32 +57,16 @@ struct OpenedKeptState {
   parsed_order : Array[String]
   mut parsed_head : Int
   entries : Map[String, OpenedKeptEntry]
+  summaries : Map[String, OpenedSummaryHeld]
+  summary_order : Array[String]
   order : Array[String]
   mut next_id : Int64
 }
 
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
-    raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
-    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), order: [], next_id: 0L }
-}
-
-fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
-  self.clear_parsed()
-  self.entries.clear()
-  self.order.clear()
-}
-
-fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
-  self.raw_base.clear()
-  self.raw_rows.clear()
-  self.raw_db_id = 0
-  self.raw_opened_gen = -1L
-  self.raw_chat_gen = -1L
-  self.raw_rollback = -1L
-  self.parsed_slim.clear()
-  self.parsed_order.clear()
-  self.parsed_head = 0
+    fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
+    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], order: [], next_id: 0L }
 }
 
 // The same target can change across a rollback. Only the exact source text identifies a parse.
@@ -136,23 +123,23 @@ fn OpenedKeptState::shaped_item(
 
 fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
   self.entries.remove(key)
-  self.remove_from_order(key)
+  remove_opened_key(self.order, key)
 }
 
 fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit {
-  self.remove_from_order(key)
+  remove_opened_key(self.order, key)
   self.order.push(key)
 }
 
-fn OpenedKeptState::remove_from_order(self : OpenedKeptState, key : String) -> Unit {
-  let kept : Array[String] = []
-  for k in self.order {
-    if k != key { kept.push(k) }
-  }
-  self.order.clear()
-  for k in kept {
-    self.order.push(k)
-  }
+fn opened_any(keys : Array[String], predicate : (String) -> Bool) -> Bool {
+  for key in keys { if predicate(key) { return true } }
+  false
+}
+
+fn remove_opened_key(order : Array[String], key : String) -> Unit {
+  let kept = order.copy()
+  order.clear()
+  for k in kept { if k != key { order.push(k) } }
 }
 
 fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKeptEntry) -> Unit {
@@ -263,31 +250,15 @@ fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool, Bool)])
 }
 
 fn ClientCore::opened_kept_dirty_prefix(self : ClientCore, prefix : String) -> Unit {
-  for okey in self.opened_kept.entries.keys() {
-    let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
-    if entry.dirty { continue }
-    if (entry.station + "\u{1}").starts_with(prefix) || entry.station.starts_with(prefix) {
-      entry.dirty = true
-      continue
-    }
-    let mut hit = false
-    for st in entry.dep_stations.keys() {
-      if (st + "\u{1}").starts_with(prefix) || st.starts_with(prefix) {
-        hit = true
-        break
-      }
-    }
-    if !hit {
-      for k in entry.dep_targets.keys() {
-        if k.starts_with(prefix) {
-          hit = true
-          break
-        }
-      }
-    }
-    if hit {
-      entry.dirty = true
-    }
+  let k = self.opened_kept
+  let matches = fn(st : String) -> Bool { (st + "\u{1}").starts_with(prefix) }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && (matches(h.station) || opened_any(h.stations.keys(), fn(s) { s.starts_with(prefix) }) ||
+      opened_any(h.deps.keys(), fn(s) { s.starts_with(prefix) })) { k.drop_summary(key) }
+  }
+  for key in k.entries.keys() {
+    if k.entries.get(key) is Some(e) && !e.dirty && (matches(e.station) || opened_any(e.dep_stations.keys(), matches) ||
+      opened_any(e.dep_targets.keys(), fn(s) { s.starts_with(prefix) })) { e.dirty = true }
   }
 }
 
@@ -297,27 +268,12 @@ fn ClientCore::opened_kept_forget_workspace(self : ClientCore, ws : String, stat
   let matches_station = fn(st : String) -> Bool {
     stations.contains(st) || st.starts_with(ws_pref) || choose_scope_of(st) == ws
   }
-  let remove_keys : Array[String] = []
-  for okey in self.opened_kept.entries.keys() {
-    let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
-    let mut drop = matches_station(entry.station)
-    if !drop {
-      for st in entry.dep_stations.keys() {
-        if matches_station(st) {
-          drop = true
-          break
-        }
-      }
-    }
-    if drop {
-      remove_keys.push(okey)
-    }
+  let k = self.opened_kept
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && (matches_station(h.station) || opened_any(h.auth.keys(), matches_station)) { k.drop_summary(key) }
   }
-  if remove_keys.length() == 0 {
-    return
-  }
-  for k in remove_keys {
-    self.opened_kept.drop_key(k)
+  for key in k.entries.keys() {
+    if k.entries.get(key) is Some(e) && (matches_station(e.station) || opened_any(e.dep_stations.keys(), matches_station)) { k.drop_key(key) }
   }
 }
 
@@ -486,11 +442,13 @@ fn ClientCore::advance_opened_lists(
     }
     entry.chat_gen = gen_after
   }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) { k.drop_summary(key) }
+  }
   let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pkey) { Some(p) => p; None => continue }
     if page.draw.summary_touched(prefix, touched_keys, drop_station_all) { touched_pages.set(pkey, true) }
-    page.draw.advance_opened_summary_chat(station, touched_pages.contains(pkey), drop_raw, deleted, gen_before, gen_after)
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
@@ -530,7 +488,12 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   for rk in touched { hit.set(rk, true) }
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
-  for key in self.chat_pages.keys() { if self.chat_pages.get(key) is Some(page) { page.draw.advance_opened_summary_table(station, hit, og_before, og_after) } }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) {
+      if hit.contains(h.split_raw) || (h.split_raw == "" && h.station == station) { k.drop_summary(key) }
+      else if h.opened_gen == og_before { h.opened_gen = og_after }
+    }
+  }
   for okey in k.entries.keys() {
     let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
     if entry.dirty || entry.opened_gen != og_before || hit.contains(entry.split_raw) || (entry.split_raw == "" && entry.station == station) { continue }
@@ -1477,6 +1440,7 @@ pub fn ClientCore::with_opened(
   listed : Option[views::ListedChatRead] = None,
   held : Option[views::ThreadChatRead] = None,
   summary : Bool = false,
+  for_sub : Bool = false,
 ) -> base_codec::Json {
   let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
     Some((_, doc)) => (doc, true)
@@ -1489,8 +1453,13 @@ pub fn ClientCore::with_opened(
   }
   let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
   let related = self.with_chat_lineage(value, station, lineage, lang, draw)
-  if summary { return self.with_opened_summary(related, station, row, lang, draw) }
+  if summary {
+    let result = self.with_opened_summary(related, station, row, lang, draw)
+    if for_sub && active { self.schedule_chat_opened_check(station, row) }
+    return result
+  }
   let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
+  if for_sub && active { self.schedule_chat_opened_check(station, row) }
   if opened.length() == 0 { return related }
   let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
   present::cj_with(present::cj_with(related, "opened", opened_json), "openedText", base_codec::json_str(text))

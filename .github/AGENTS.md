@@ -23,7 +23,7 @@
   The pipeline builds only missing parts. `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows) split
   heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
-  `shell-station` rebuilds so cold builds stay under 5m. Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
+  `shell-station` rebuilds so cold builds stay under 5m (and alone on branches when only `linux-x64` readers miss). Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
   `natives-build-android` (`android-arm64`). `check-linux` needs Wasm and Linux x64 builds and readers.
   Main jobs bypass the `natives` join used by other workflows and `gate`; queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
@@ -55,7 +55,7 @@
   and exposed only when every matched zip completes.
 - Client `put-*` jobs make deltas with `scripts/release-deltas.ts --deadline 150` and upload them before they replace
   the feed. Both steps use `continue-on-error: true` so either can fail without blocking the release.
-  Keep `deltas-web` and `beta-station.yml`'s `deltas-station` separate. All run on `ubuntu-24.04` for fast R2 transfers
+  Keep `deltas-web` and `beta-station.yml`'s `deltas-station-{mac,other}` separate. All run on `ubuntu-24.04` for fast R2 transfers
   and Android's `javac`. Keep deadlines inside 5m. Split work (station uses 3 platform shards) or trim bases (max 10).
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and

@@ -2,7 +2,7 @@
 export type Role = "owner" | "admin" | "member";
 
 /** Known classic mode switch ids (matching `pion/client-core/packages/store/src/classic.pion`). */
-export const CLASSIC_SWITCH_IDS = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"] as const;
+export const CLASSIC_SWITCH_IDS = ["autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"] as const;
 export type ClassicSwitchId = (typeof CLASSIC_SWITCH_IDS)[number];
 export type ClassicPrefs = Partial<Record<ClassicSwitchId, true>>;
 export interface ClassicState { classic: ClassicPrefs; rev: number }
@@ -18,7 +18,7 @@ export type WorkspaceTransportMode = "hybrid" | "hub_only";
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console.
  * `transport_mode`: `"hub_only"` only for an org workspace opted into Hub-only routing with an active Hub URL; omitted otherwise. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; /** Tasks-only rigs (including active org one-way compute nodes); absent from a cloud before rig counts were added. */ rigs?: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
 /** The org an org's workspace belongs to, with what its guardrails let the workspace do now (directory/orgs.ts
  * `allows`): guests let in, members' own stations, sharing outside the org. Absent for a workspace of no org. */
 export interface WorkspaceOrgRef { id: string; name: string; allow_guests: boolean; allow_byod_station: boolean; allow_external_xshare: boolean }
@@ -438,7 +438,14 @@ export interface OrgPolicy {
   xshare_policy: OrgPolicyMode;
 }
 
+export type OrgProvisionTarget = {
+  org: string; org_name: string; mode: OrgStationMode;
+  workspace: string | null; workspace_name: string | null;
+  pool: string | null; pool_name: string | null;
+};
+
 export interface OrgView extends OrgPolicy {
+  platform_access_until?: number;
   id: string;
   name: string;
   status: OrgStatus;

@@ -182,7 +182,7 @@ fn ProfileDoor::apply_quota_checked(
     base_codec::json_obj_set(rf, "detail", base_codec::json_str(detail))
     base_codec::json_obj_set(rf, "checkedAt", sql_db::int64_to_json(now))
     match profile { Some(p) if field(p, "runtime") == "codex" => base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)); _ => () }
-    let revoked = base_codec::json_obj(rf)
+    let revoked = without_key(base_codec::json_obj(rf), "reason")
     let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json",
       [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))], id
@@ -215,7 +215,10 @@ fn ProfileDoor::apply_quota_checked(
       )
     }
     if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
-    if quota_moved(stored, clean_quota) { self.status_moved(id) }
+    if self.share.is_some() && quota_moved(stored, clean_quota) {
+      if defer_write { let _ = self.flush_status_writes(db, now_mono, only=Some(id)) }
+      self.status_moved(id)
+    }
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
   let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)

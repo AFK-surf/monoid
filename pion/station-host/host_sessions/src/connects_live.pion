@@ -21,37 +21,55 @@ fn sanitize_path_segment(s : String) -> String {
   if out == "" || out == "." || out == ".." { "s" } else { out }
 }
 
-fn resolve_connect_profile(data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
-  let rt = if want_runtime != "" { want_runtime } else { "claude" }
-  if rt == "acp" { return (rt,want_profile,None) }
+fn config_json_from_snapshot(data : String) -> base_codec::Json {
   match host_native::config_snapshot(data) {
     Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.raw) {
-      Ok(cfg) => match base_codec::json_get(cfg, "profiles") {
-        Some(Arr(ps)) => {
-          if want_profile != "" {
-            for p in ps {
-              if field(p, "id") == want_profile {
-                let prt = field(p, "runtime")
-                if prt == "acp" { continue }
-                let m = optional(field(p, "model"))
-                return (if prt != "" { prt } else { rt }, want_profile, m)
-              }
-            }
-          }
-          for p in ps {
-            if field(p, "runtime") == rt {
-              let pid = field(p, "id")
-              if pid != "" { return (rt, pid, optional(field(p, "model"))) }
-            }
+      Ok(cfg) => cfg
+      Err(_) => base_codec::json_null()
+    }
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn resolve_connect_profile(
+  data : String,
+  want_runtime : String,
+  want_profile : String,
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> (String, String, Option[String]) {
+  let rt = if want_runtime != "" { want_runtime } else { "claude" }
+  if rt == "acp" { return (rt,want_profile,None) }
+  match base_codec::json_get(config_json_from_snapshot(data), "profiles") {
+    Some(Arr(ps)) => {
+      if want_profile != "" {
+        for p in ps {
+          if field(p, "id") == want_profile {
+            if prop(p, "enabled") is Bool(false) { continue }
+            let prt = field(p, "runtime")
+            if prt == "acp" { continue }
+            let m = optional(field(p, "model"))
+            return (if prt != "" { prt } else { rt }, want_profile, m)
           }
         }
-        _ => ()
       }
-      Err(_) => ()
+      for p in ps {
+        if prop(p, "enabled") is Bool(false) { continue }
+        if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { continue }
+        if console_only && !is_pool_borrowed_profile(p) { continue }
+        let prt = field(p, "runtime")
+        let runs_rt = prt == rt || has_name(string_items(prop(p, "runtimes")), rt) || resolved_profile_runtimes(p).contains(rt)
+        if runs_rt {
+          let pid = field(p, "id")
+          if pid != "" { return (rt, pid, optional(field(p, "model"))) }
+        }
+      }
     }
-    Err(_) => ()
+    _ => ()
   }
-  (rt, if want_profile != "" { want_profile } else { "cc" }, None)
+  // Never fabricate a nonexistent literal placeholder such as "cc" when no local profile exists.
+  (rt, "", None)
 }
 
 // Workspace-isolated thread lookup: NEVER joins a session from workspace B into a thread
@@ -66,6 +84,27 @@ fn connect_surface_kind(surface : String) -> String {
     if c == 58 || c == 64 { return station_common::slice_bytes_str(b, 0, i) }
   }
   surface
+}
+
+fn connect_id_head(connect_id : String) -> String {
+  let at = connect_id.index_of("@")
+  if at > 0 { connect_id.slice(0, at) } else { connect_id }
+}
+
+fn feishu_real_tenant_of(surface : String, connect_id : String) -> Option[String] {
+  if !surface.starts_with("feishu:") { return None }
+  let rest = surface.slice(7, surface.length())
+  if rest == "" { return None }
+  let at = rest.index_of("@")
+  let head = if at >= 0 { rest.slice(0, at) } else { rest }
+  if head == "" { return None }
+  if connect_id != "" {
+    let cid_head = connect_id_head(connect_id)
+    if rest == connect_id || rest.starts_with(connect_id + "@") || head == connect_id || head == cid_head {
+      return None
+    }
+  }
+  Some(head)
 }
 
 fn find_workspace_thread_in_tx(
@@ -112,8 +151,9 @@ fn find_workspace_thread_in_tx(
   if connect_id != "" {
     let kind = connect_surface_kind(base_surface)
     if kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember" {
-      let migrated = t.first(
-        "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface LIKE ?4 OR t.surface LIKE ?10) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?8)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?8 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+      let cid_head = connect_id_head(connect_id)
+      let migrated_rows = t.all(
+        "SELECT t.id, t.surface, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface LIKE ?4 OR t.surface LIKE ?10) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND (m.connect=?7 OR (?11<>'' AND (m.connect=?11 OR m.connect LIKE ?12)) OR (m.connect='' AND (t.surface=?3 OR t.surface LIKE ?10))) AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?8)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?8 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND m.connect<>'' AND m.connect<>?7 AND (?11='' OR (m.connect<>?11 AND m.connect NOT LIKE ?12))))) ORDER BY t.id DESC LIMIT 10",
         [
           base_codec::json_str(channel),
           base_codec::json_str(thread_ts),
@@ -125,11 +165,19 @@ fn find_workspace_thread_in_tx(
           base_codec::json_str(handed_ws),
           base_codec::json_str(coming_ws),
           base_codec::json_str(kind + "@%"),
+          base_codec::json_str(cid_head),
+          base_codec::json_str(cid_head + "@%"),
         ],
       )?
-      match migrated {
-        Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
-        None => ()
+      let want_tenant = if kind == "feishu" { feishu_real_tenant_of(base_surface, connect_id) } else { None }
+      for r in migrated_rows {
+        if kind == "feishu" {
+          match (want_tenant, feishu_real_tenant_of(text_column(r, "surface"), connect_id)) {
+            (Some(a), Some(b)) if a != b => continue
+            _ => ()
+          }
+        }
+        return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
       }
     }
   }
@@ -155,7 +203,7 @@ fn find_workspace_thread_in_tx(
   }
   // Workspace-scoped lookup for zero-membership letter-only threads (e.g. unjoined flat DM notes)
   // so subsequent notes or inbound replies in the same workspace reuse it while other workspaces stay isolated.
-  let has_letters = t.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters' LIMIT 1", [])?.is_some()
+  let has_letters = t.has_schema("table", "letters")?
   if has_letters {
     let kind = connect_surface_kind(base_surface)
     let use_kind = kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember"
@@ -258,9 +306,53 @@ fn existing_entry_ts_in_tx(
 }
 
 // Who began a chat an inbound message opens, as its session and its thread both keep it (hub.ts `slack:<connect>:<user>`
-// for a Slack user, `openSlackThread`'s createdBy).
+// for external platforms: Slack, Feishu, group, Telegram, WeChat).
+fn person_of_platform_author(kind : String, connect_id : String, raw_author : String) -> String {
+  let author = raw_author.trim()
+  if author == "" || author.contains("@") || author.starts_with("slack:") || author.starts_with("plugin:") || connect_id == "" {
+    return raw_author
+  }
+  match kind {
+    "slack" | "feishu" | "group" | "telegram" | "weixin" => "slack:" + connect_id + ":" + author
+    _ => raw_author
+  }
+}
+
 fn person_of_inbound(ev : host_connects::ConnectInboundEvent) -> String {
-  if ev.kind == "slack" && !ev.author.starts_with("slack:") { "slack:" + ev.connect_id + ":" + ev.author } else { ev.author }
+  person_of_platform_author(ev.kind, ev.connect_id, ev.author)
+}
+
+fn is_active_card_origin_session_in_tx(
+  t : sql_db::Db,
+  origin_session : String,
+  target_ws_str : String,
+  home_ws_str : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if origin_session == "" { return Ok(false) }
+  let row = t.first(
+    "SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND (?2='' OR COALESCE(ws,?3)=?2) LIMIT 1",
+    [
+      base_codec::json_str(origin_session),
+      base_codec::json_str(target_ws_str),
+      base_codec::json_str(home_ws_str),
+    ],
+  )?
+  Ok(row.is_some())
+}
+
+fn find_card_origin_thread_in_tx(
+  t : sql_db::Db,
+  origin_session : String,
+  card_message_id : String,
+) -> Result[Option[Int64], sql_db::SqlError] {
+  if origin_session == "" || card_message_id == "" { return Ok(None) }
+  match t.first(
+    "SELECT e.thread AS tid FROM entries e JOIN thread_sessions m ON m.thread=e.thread WHERE e.ts=?1 AND e.kind='message' AND m.session=?2 ORDER BY e.thread DESC LIMIT 1",
+    [base_codec::json_str(card_message_id), base_codec::json_str(origin_session)],
+  )? {
+    Some(r) => Ok(Some(row_id(r, "tid")?))
+    None => Ok(None)
+  }
 }
 
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
@@ -275,6 +367,8 @@ fn handle_connect_inbound_in_db(
   quoted : String = "",
   quoted_text : String = "",
   quoted_files_json : String = "",
+  origin_session~ : String = "",
+  card_message_id~ : String = "",
   auto : Option[AutoRun] = None,
   made : Array[String] = [],
   picked : Option[InboundRun] = None,
@@ -294,6 +388,12 @@ fn handle_connect_inbound_in_db(
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
     return Ok(false)
+  }
+  if ev.kind == "feishu" && ev.connect_id != "" {
+    match feishu_real_tenant_of(ev.surface, ev.connect_id) {
+      Some(tk) => host_connects::feishu_tenant_heard(ev.connect_id, tk)
+      None => ()
+    }
   }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
     let mut binding_ok = false
@@ -318,6 +418,11 @@ fn handle_connect_inbound_in_db(
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
+  let ev = if !ev.from_bot && (ev.kind == "slack" || ev.kind == "feishu") && is_known_remote_bot(data, target_ws_str, ev.kind, ev.author) {
+    host_connects::ConnectInboundEvent::{ ..ev, from_bot: true }
+  } else {
+    ev
+  }
   if ev.from_bot && ev.text.trim().ends_with(station_connects::NOTICE_MARK) {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
     return Ok(false)
@@ -328,6 +433,7 @@ fn handle_connect_inbound_in_db(
       Err(e) => return Err(e.message)
     }
   }
+  let console_only = workspace_pool_console_only(data)
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
   // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
@@ -384,9 +490,40 @@ fn handle_connect_inbound_in_db(
           }
           None => {
             if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
-            let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
+            let target_ws_opt = optional(target_ws_str)
+            let home_ws_opt = optional(home_ws_str)
+            let run = inbound_run(data, ev, hub_bind, auto, picked=picked, ws=target_ws_opt, home=home_ws_opt, console_only=console_only)
             if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
               return Err(reject(ACP_REFUSED))
+            }
+            if run.profile == "" {
+              return Err(reject(CONNECT_REFUSED + "no profile to run on"))
+            }
+            let snap_in = ProfileStatusSnapshot::load(t)
+            let is_login_expired = fn(pid : String) -> Bool {
+              match snap_in.status(pid).check { Some(c) => c.state == "login"; None => false }
+            }
+            let run = if is_login_expired(run.profile) {
+              // If the connect explicitly pinned this expired profile, refuse locally rather than silently
+              // substituting another account; otherwise try another non-expired enabled profile of the same
+              // runtime that is authorized to serve the target workspace.
+              if run.pinned { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
+              let mut replacement = ""
+              for p in values(prop(cfg_json, "profiles")) {
+                let pid = field(p, "id")
+                if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { continue }
+                if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { continue }
+                if console_only && !is_pool_borrowed_profile(p) { continue }
+                let prt = field(p, "runtime")
+                if prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime) {
+                  replacement = pid
+                  break
+                }
+              }
+              if replacement == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
+              InboundRun::{ ..run, profile: replacement }
+            } else {
+              run
             }
             let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
             let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
@@ -399,92 +536,126 @@ fn handle_connect_inbound_in_db(
           }
         }
       }
-      match existing_opt {
-        Some((found_tid, hidden_by)) => {
-          tid = found_tid
-          // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
-          // so inbound messages never cross connects or workspaces, and prefer an active
-          // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
-          let joined = t.first(
-            "SELECT m.session, m.left_at, s.archived_by, s.archived_at, s.running FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
-            [
-              sql_db::int64_to_json(tid),
-              base_codec::json_str(ev.connect_id),
-              base_codec::json_str(target_ws_str),
-              base_codec::json_str(home_ws_str),
-            ],
-          )?
-          match joined {
-            Some(jrow) => {
-              target_key = text_column(jrow, "session")
-              let arch_by = text_column(jrow, "archived_by")
-              let arch_at_opt = station_store::json_i64(sql_db::row_val(jrow, "archived_at"))
-              let is_archived = !matches_null(sql_db::row_val(jrow, "archived_at"))
-              let prev_entry = existing_entry_ts_in_tx(t, tid, ev.message_ts)?
-              if arch_by == "manual" {
-                if !ev.is_mention {
-                  record_only = true
-                } else {
-                  // A mention from before the archive re-sent by the platform does not restore it.
-                  match (prev_entry, arch_at_opt) {
-                    (Some((_, prev_at)), Some(arch_at)) if prev_at <= arch_at => return Ok(false)
-                    _ => ()
+      let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
+      let use_origin = is_feishu_card && is_active_card_origin_session_in_tx(t, origin_session, target_ws_str, home_ws_str)?
+      if use_origin {
+        target_key = origin_session
+        match existing_opt {
+          Some((found_tid, hidden_by)) => {
+            tid = found_tid
+            if hidden_by == "manual" {
+              let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+            }
+            let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2 AND left_at IS NOT NULL", [sql_db::int64_to_json(tid), base_codec::json_str(origin_session)], tid)?
+            let _ = station_store::join_thread(t, tid, origin_session, ev.connect_id, now)?
+          }
+          None => {
+            match find_card_origin_thread_in_tx(t, origin_session, card_message_id)? {
+              Some(card_tid) => {
+                tid = card_tid
+                let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2 AND hidden_by='manual'", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+                let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2 AND left_at IS NOT NULL", [sql_db::int64_to_json(tid), base_codec::json_str(origin_session)], tid)?
+                let _ = station_store::join_thread(t, tid, origin_session, ev.connect_id, now)?
+              }
+              None => {
+                tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
+                begun.push(tid)
+                let _ = station_store::join_thread(t, tid, origin_session, ev.connect_id, now)?
+              }
+            }
+          }
+        }
+      } else {
+        match existing_opt {
+          Some((found_tid, hidden_by)) => {
+            tid = found_tid
+            // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
+            // so inbound messages never cross connects or workspaces, and prefer an active
+            // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
+            let cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
+            let joined = t.first(
+              "SELECT m.session, m.left_at, s.archived_by, s.archived_at, s.running FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?5<>'' AND (m.connect=?5 OR m.connect LIKE ?6))) AND (?3='' OR COALESCE(s.ws,?4)=?3) AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) ORDER BY CASE WHEN m.connect=?2 THEN 0 ELSE 1 END, CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
+              [
+                sql_db::int64_to_json(tid),
+                base_codec::json_str(ev.connect_id),
+                base_codec::json_str(target_ws_str),
+                base_codec::json_str(home_ws_str),
+                base_codec::json_str(cid_head),
+                base_codec::json_str(cid_head + "@%"),
+              ],
+            )?
+            match joined {
+              Some(jrow) => {
+                target_key = text_column(jrow, "session")
+                let arch_by = text_column(jrow, "archived_by")
+                let arch_at_opt = station_store::json_i64(sql_db::row_val(jrow, "archived_at"))
+                let is_archived = !matches_null(sql_db::row_val(jrow, "archived_at"))
+                let prev_entry = existing_entry_ts_in_tx(t, tid, ev.message_ts)?
+                if arch_by == "manual" {
+                  if !ev.is_mention {
+                    record_only = true
+                  } else {
+                    // A mention from before the archive re-sent by the platform does not restore it.
+                    match (prev_entry, arch_at_opt) {
+                      (Some((_, prev_at)), Some(arch_at)) if prev_at <= arch_at => return Ok(false)
+                      _ => ()
+                    }
+                    restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
+                    if hidden_by == "manual" {
+                      let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+                    }
+                    if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
+                    }
                   }
-                  restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
-                  if hidden_by == "manual" {
+                } else if hidden_by == "manual" {
+                  if !ev.is_mention {
+                    record_only = true
+                  } else {
                     let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+                    if is_archived {
+                      restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
+                    }
+                    if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
+                    }
                   }
-                  if !matches_null(sql_db::row_val(jrow, "left_at")) {
-                    let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
-                  }
-                }
-              } else if hidden_by == "manual" {
-                if !ev.is_mention {
-                  record_only = true
                 } else {
-                  let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
                   if is_archived {
                     restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                   }
                   if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                    if !ev.is_mention { return Ok(false) }
                     let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                   }
                 }
-              } else {
-                if is_archived {
-                  restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
-                }
-                if !matches_null(sql_db::row_val(jrow, "left_at")) {
-                  if !ev.is_mention { return Ok(false) }
-                  let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
-                }
-              }
-              let direct = ev.is_mention || (single && prop(hub_description, "requireMention") is Bool(false) && !ev.from_bot)
-              if !record_only && !direct && thread_command(ev.text).is_none() && station_store::json_i64(sql_db::row_val(jrow, "running")) == Some(0L) {
-                let last = t.first("SELECT outcome,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL) ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(target_key)])?
-                match last {
-                  Some(r) => record_only = text_column(r, "outcome") == "failed" && (ev.from_bot || text_column(r, "detail").starts_with("rate_limit:"))
-                  None => ()
+                let direct = ev.is_mention || (single && prop(hub_description, "requireMention") is Bool(false) && !ev.from_bot)
+                if !record_only && !direct && thread_command(ev.text).is_none() && station_store::json_i64(sql_db::row_val(jrow, "running")) == Some(0L) {
+                  let last = t.first("SELECT outcome,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL) ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(target_key)])?
+                  match last {
+                    Some(r) => record_only = text_column(r, "outcome") == "failed" && (ev.from_bot || text_column(r, "detail").starts_with("rate_limit:"))
+                    None => ()
+                  }
                 }
               }
-            }
-            None => {
-              if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
-              if !ensure_session_in_tx()? { return Ok(false) }
-              if hidden_by == "manual" {
-                let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+              None => {
+                if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
+                if !ensure_session_in_tx()? { return Ok(false) }
+                if hidden_by == "manual" {
+                  let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+                }
+                let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
               }
-              let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
             }
           }
-        }
-        None => {
-          if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
-          if !ensure_session_in_tx()? { return Ok(false) }
-          // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
-          tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
-          begun.push(tid)
-          let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+          None => {
+            if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
+            if !ensure_session_in_tx()? { return Ok(false) }
+            // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+            tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
+            begun.push(tid)
+            let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+          }
         }
       }
       let deferred_items : Array[base_codec::Json] = []
@@ -667,6 +838,29 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion)
       let kind = { let k = ev.kind; let dash = k.index_of("-"); if dash > 0 { k.slice(0, dash) } else { k } }
       let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
+      // If `userEmail` was already cached (e.g. resolved before the member joined or via another path),
+      // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound.
+      if ev.author != "" {
+        match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
+          Some(cached_email) if cached_email.trim() != "" => {
+            let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(ev.author)]) {
+              Ok(Some(_)) => true
+              _ => false
+            }
+            if !already_bound {
+              if owner.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
+                ws: ws.unwrap_or(""),
+                connect: ev.connect_id,
+                user: ev.author,
+                email: cached_email,
+              })) {
+                wake()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
@@ -764,11 +958,24 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let pjson = match base_codec::json_parse(job.params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    let want_kind = if job.is_slack { "slack" } else { "feishu" }
     let res = match job.plane {
       Some(plane) if job.remote_station == station_mesh::HUB_PEER => hub_connect_api(job,plane,pjson)
-      Some(plane) if job.remote_station != "" => peer_connect_api(job,plane,pjson)
+      Some(plane) if job.remote_station != "" => match peer_connect_api(job,plane,pjson) {
+        Ok(ans) => Ok(ans)
+        Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=true) {
+          Some(_) => hub_connect_api(job, plane, pjson)
+          None => Err(format_missing_connect_user_error(job.connect_id, e))
+        }
+        Err(e) => Err(e)
+      }
+      Some(plane) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=false) {
+        Some(_) => hub_connect_api(job, plane, pjson)
+        None => Err(format_missing_connect_user_error(job.connect_id, "no matching enabled " + want_kind + " connect in this workspace"))
+      }
       _ if job.remote_station != "" => Err("station mesh unavailable")
       _ if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+      _ if job.file_path != "" => host_connects::feishu_api_call_or_save_multipart(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson, job.file_path, job.file_field, job.file_name, job.mime)
       _ => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
     }
     match res {
@@ -1076,7 +1283,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   match posted.weixin_partial {
                     Some(outcome) => {
                       let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq, None)) { wake() }
+                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, true, 0L, pseq, None)) { wake() }
                     }
                     None => ()
                   }
@@ -1204,7 +1411,7 @@ fn try_post_connect_async(
   let sender = base_codec::json_str(session)
   // First check if `to` matches an existing non-'chat' thread for this session.
   let existing = if target.is_some() { target } else { match db.first(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' ORDER BY t.id DESC LIMIT 1",
     [sender, base_codec::json_str(to)],
   ) {
     Ok(r) => r

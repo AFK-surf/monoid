@@ -20,6 +20,7 @@
 #                                                          and agent-desktop.exe: its apps'
 #                                                          accessibility trees, which the Helper carries on macOS)
 #   stillfail/NODE_VERSION                                (the version of the Node it runs on: .node-version's)
+#   stillfail/APP_DOOR                                    (it answers the app beside it on its local port: scripts/app-station.ts)
 #   stillfail/VERSION, BUILD, BUILT_AT                    (the commit; commits in its history; commit Unix ms timestamp)
 # On darwin-arm64 the native parts are signed when $STILLFAIL_SIGN_STATION is set (the station release job).
 # Its Node is the station's own: the agents' PATH never has it (a runtime installed with it would land there).
@@ -134,5 +135,7 @@ printf '{"type":"module"}\n' > "$app/station/package.json"
 cp "$root/.node-version" "$app/NODE_VERSION"
 git -C "$root" rev-parse HEAD > "$app/VERSION"
 printf '%s\n' "$build" > "$app/BUILD"
+# (its local door for an app beside it, pion/station-host/host_main/src/local_door.pion: an app carries only one that has it)
+echo 1 > "$app/APP_DOOR"
 printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
 [ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2

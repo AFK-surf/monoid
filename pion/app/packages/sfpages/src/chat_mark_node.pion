@@ -20,17 +20,43 @@ import "view"
 /// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
 /// one thing breathing, per row). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale); one
 /// there on mount or when a recycled row takes a new chat key does not.
-pub fn chat_mark_node(parent : view::View, tone : () -> String, key? : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false, task_icon~ : Bool = false) -> Unit {
+pub fn chat_mark_node(parent : view::View, tone : () -> String, key? : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false, task_icon~ : Bool = true, comma_side? : Double) -> Unit {
   parent.box(fn(m) {
-    chat_mark_in(m, tone, key?=key, filled_done?=filled_done, echoed?=echoed, touch_row~, task_icon~)
+    chat_mark_in(m, tone, key?=key, filled_done?=filled_done, echoed?=echoed, touch_row~, task_icon~, comma_side?=comma_side)
   }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
 }
 
+///|
+/// Active working mark: Comma's static half-filled pie (`sf::comma_task_status_node`) under `comma_look()`,
+/// otherwise the legacy rotating 8-spoke amber spinner (`sf::spokes_node`).
+pub fn task_busy_mark_node(parent : view::View, comma_side : Double, spokes_side : Double, box? : Double, loc~ : String = "") -> Unit {
+  parent.pick(at_once=true, fn() { sf::comma_look() }, fn(k, is_comma) {
+    if is_comma {
+      sf::comma_task_status_node(k, "busy", comma_side)
+    } else {
+      sf::spokes_node(k, spokes_side, sf::mark_yellow, box?=box, loc=loc) |> ignore
+    }
+  }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+}
+
+///|
+/// Compact status mark for inline summaries: renders `sf::comma_task_status_node` at `comma_side`
+/// under `comma_look()`, or calls `legacy` otherwise.
+fn task_status_or_legacy(parent : view::View, kind : String, comma_side : Double, legacy : (view::View) -> Unit) -> Unit {
+  parent.pick(at_once=true, fn() { sf::comma_look() }, fn(k, is_comma) {
+    if is_comma {
+      sf::comma_task_status_node(k, kind, comma_side)
+    } else {
+      legacy(k)
+    }
+  }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+}
+
 // Recycled chat rows already have a dedicated, centered mark slot.
-fn chat_mark_in(m : view::View, tone : () -> String, key? : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false, task_icon~ : Bool = false) -> Unit {
+fn chat_mark_in(m : view::View, tone : () -> String, key? : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false, task_icon~ : Bool = true, comma_side? : Double) -> Unit {
   let dot = if touch_row { 9.5 } else { chat_mark_dot }
   let ring = if touch_row { 1.75 } else { chat_mark_ring }
-  let comma_side = if touch_row { 16.0 } else { state_icon }
+  let comma_side = comma_side.unwrap_or(if touch_row { 16.0 } else { state_icon })
   let filled_done = match filled_done { Some(v) => v, None => false }
   let echoed = match echoed { Some(f) => f, None => fn() { false } }
   let pop = motion::NodeWay::new(1.0)

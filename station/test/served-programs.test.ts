@@ -2,6 +2,9 @@
 // messages it claims from 0, so a claim is settled by the program that made it alone, and one that ends settles all it
 // had; one that ends is taken off the routes at once and put back as the next one listens, started again at once where
 // it had run a while and a second later where it ends as it starts. The programs are the test's, and so is the time.
+import { Events } from "../src/api/events.ts";
+import type { StoreChange } from "../src/store/rows.ts";
+import { settle, testClock } from "./hub-fakes.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
@@ -491,5 +494,56 @@ test("a read a program took long on is logged as the readers' slow reads are, it
     assert.deepEqual(warned.filter((w) => w.message === "a read went slowly"), [{ at: "readers", message: "a read went slowly", fields: { mode: "serve", ...slow } }]);
   } finally {
     log.warn = warn;
+  }
+});
+
+test("shared slim batches the same chat separately for full and slim served streams", async () => {
+  const programs: Program[] = [];
+  const rows: unknown[] = [];
+  let change: (c: StoreChange) => void = () => {};
+  const events = new Events({
+    readers: { read: async (op: string) => op === "sharedOf" ? JSON.stringify({ rows, scope: null }) : "{}" } as any,
+    subscribe: (cb) => { change = cb; return () => {}; },
+    said: () => [], clock: testClock().clock, host: async () => ({}),
+    jobLog: () => null, logNow: async () => null, sessionExists: () => true,
+  });
+  const s = new Served(
+    "stillfail-reader", mkdtempSync(join(tmpdir(), "served-")),
+    async () => ({ status: 200, headers: {}, body: Buffer.alloc(0) }),
+    () => {},
+    (viewer, head) => events.open(viewer, "en", false, [], [], null, false, [], false, null, { headers: head.headers }),
+    {
+      spawn: (_binary, args) => { const p = new Program(args); programs.push(p); return p; },
+      now: () => 1_000_000,
+      after: () => () => {},
+    },
+  );
+  try {
+    const started = s.start();
+    for (const p of programs) p.listen();
+    await started;
+    const lin = { sub: "lin", email: "lin@example.com", name: "Lin", workspace: "w", role: "member", device: "d" };
+    s.viewer(7, lin);
+    const a = programs[0]!;
+    for (const [fallback, flag] of [[10, "1"], [11, "0"], [12, "1"], [13, "01"]] as const) {
+      a.say({ fallback, conn: 7, stream: true, head: { method: "GET", path: "/events", headers: { "Stillfail-Shared-Slim": flag } } });
+    }
+    await turns();
+    const row = { id: "2", ws: "w", opened: [{ led: true, active: true }] };
+    rows.push(row);
+    change({ type: "session", key: "2" });
+    await settle();
+    await turns();
+    const batches = a.told.filter((m) => m.pieces?.includes("event: chat-shared"));
+    assert.equal(batches.length, 2);
+    const data = (id: number) => {
+      const batch = batches.find((m) => m.to.includes(id));
+      assert.deepEqual(batch.to, [id, id + 2]);
+      return JSON.parse(batch.pieces.split("\ndata: ")[1]);
+    };
+    assert.deepEqual(data(10).openedCounts, [1, 1, 0]);
+    assert.deepEqual(data(11), row);
+  } finally {
+    await s.close();
   }
 });

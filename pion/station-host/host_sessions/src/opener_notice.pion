@@ -19,11 +19,12 @@ struct OpenerNotice {
   led : Bool
 }
 
-fn opener_state(declared : String, error : Option[String], need : String) -> Option[(String,String)] {
+fn opener_state(declared : String, error : Option[String], need : String, kind~ : String = "message") -> Option[(String,String)] {
   match error {
     Some("agent stopped") => Some(("stopped",""))
     Some(e) => Some(("failed",e))
     None => match declared {
+      "" if kind != "title" && kind != "compact" => Some(("failed","The agent ended its turn without declaring a state"))
       "all_done" | "final" => Some(("all_done",need))
       "need_help" | "block" => Some(("need_human",need))
       _ => None

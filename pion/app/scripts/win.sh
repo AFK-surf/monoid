@@ -469,6 +469,22 @@ RC
     fi
   fi
   cp "$updater_bin" "$out/files/stillfail-updater.exe"
+  # The station it carries (stillfail_station_win.c own_open), its channel's published release. STILLFAIL_NO_STATION=1:
+  # none. STILLFAIL_STATION_DIR: pre-fetched by scripts/app-station.ts (station.zip + station.build, or .none).
+  if [ "${STILLFAIL_NO_STATION:-}" != 1 ]; then
+    if [ -n "${STILLFAIL_STATION_DIR:-}" ]; then
+      if [ -f "$STILLFAIL_STATION_DIR/station.zip" ] && [ -s "$STILLFAIL_STATION_DIR/station.build" ]; then
+        cp "$STILLFAIL_STATION_DIR/station.zip" "$STILLFAIL_STATION_DIR/station.build" "$out/files/" || return 1
+      elif [ ! -f "$STILLFAIL_STATION_DIR/.none" ]; then
+        echo "win.sh: STILLFAIL_STATION_DIR ($STILLFAIL_STATION_DIR) has no station.zip + station.build (nor .none)" >&2
+        return 1
+      fi
+    else
+      local channel=beta
+      case ${STILLFAIL_VARIANT:-preview} in stable | monoid) channel=stable ;; esac
+      (cd "$SF_SRC" && node scripts/app-station.ts "$(cygpath -w "$out/files" 2>/dev/null || echo "$out/files")" "win32-$ARCH" "$channel") || return 1
+    fi
+  fi
   local dlls=() d
   for d in $(app_dlls); do dlls+=("$built/$d"); done
   local checks=("$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}")

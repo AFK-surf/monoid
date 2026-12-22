@@ -42,6 +42,73 @@ fn ClientCore::search_project_hits(self : ClientCore, station : String, hits : A
   out
 }
 
+// A station search reply carries no `mine` flag. When `chats_mine_only` applies, keep only hits whose
+// local chat row is known to have `mine = 1` (fail closed for unknown rows).
+fn ClientCore::search_mine_hits(
+  self : ClientCore, station : String, name : String, hits : Array[base_codec::Json],
+) -> Array[base_codec::Json] {
+  if hits.length() == 0 { return hits }
+  if name == "chat" {
+    let keys : Array[(String, String)] = []
+    for hit in hits { keys.push((station, search_text(hit, "chat"))) }
+    let rows = store::search_chat_ids_mine(self.db, keys)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<hits.length() {
+      if keys[i].1.length() > 0 && rows.get(i) == Some(true) { out.push(hits[i]) }
+    }
+    return out
+  }
+  if name == "message" {
+    let keys : Array[(String, Int)] = []
+    for hit in hits { keys.push((station, search_n(hit, "thread").to_int())) }
+    let rows = store::search_threads_mine(self.db, keys)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<hits.length() {
+      if keys[i].1 > 0 && rows.get(i) == Some(true) { out.push(hits[i]) }
+    }
+    return out
+  }
+  if name == "job" {
+    let t_keys : Array[(String, Int)] = []
+    let t_pos : Array[Int] = []
+    let c_keys : Array[(String, String)] = []
+    let c_pos : Array[Int] = []
+    for i in 0..<hits.length() {
+      let hit = hits[i]
+      let th = search_n(hit, "thread").to_int()
+      if th > 0 {
+        t_keys.push((station, th))
+        t_pos.push(i)
+      } else {
+        let cid = search_text(hit, "chat")
+        if cid.length() > 0 {
+          c_keys.push((station, cid))
+          c_pos.push(i)
+        }
+      }
+    }
+    let allowed : Map[Int, Bool] = Map::new()
+    if t_keys.length() > 0 {
+      let t_rows = store::search_threads_mine(self.db, t_keys)
+      for j in 0..<t_pos.length() {
+        if t_rows.get(j) == Some(true) { allowed.set(t_pos[j], true) }
+      }
+    }
+    if c_keys.length() > 0 {
+      let c_rows = store::search_chat_ids_mine(self.db, c_keys)
+      for j in 0..<c_pos.length() {
+        if c_rows.get(j) == Some(true) { allowed.set(c_pos[j], true) }
+      }
+    }
+    let out : Array[base_codec::Json] = []
+    for i in 0..<hits.length() {
+      if allowed.get(i) == Some(true) { out.push(hits[i]) }
+    }
+    return out
+  }
+  hits
+}
+
 fn search_kind(topic : protocol::Topic) -> Option[String] {
   match topic.param("kind") {
     Some(base_codec::Json::Str(s)) => Some(s)
@@ -123,7 +190,7 @@ fn search_marked(text : String, words : Array[String]) -> Array[(String, base_co
   [("text", base_codec::json_str(excerpt)), ("marks", present::excerpt_marks_json(marks))]
 }
 
-fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : String, lang : String) -> base_codec::Json {
+fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : String, lang : String, mine~ : Bool = false) -> base_codec::Json {
   let id = search_text(hit, "chat")
   // (the station says "" where the client words it: a new chat, an unnamed Slack DM)
   let (shown, untitled) = views::search_hit_chat_title(title, search_text(hit, "surface"), search_text(hit, "channel"), lang)
@@ -134,7 +201,7 @@ fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : 
     ("title", base_codec::json_str(shown)),
     ("agents", base_codec::json_arr([])),
     ("unread", base_codec::json_bool(false)),
-    ("mine", base_codec::json_bool(false)),
+    ("mine", base_codec::json_bool(mine)),
     ("lastActiveAt", base_codec::json_num(search_n(hit, "at"))),
     ("station", base_codec::json_str(brief.address)),
     ("stationName", base_codec::json_str(brief.name)),
@@ -335,6 +402,7 @@ fn ClientCore::merge_search(
   let failing : Array[base_codec::Json] = []
   let lang = self.lang
   let clock = self.station_clock()
+  let mine_only = self.membership.chats_mine_only(self.search_scope(topic))
   let mut online = false
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
@@ -389,6 +457,11 @@ fn ClientCore::merge_search(
         Some(project) if name == "chat" || name == "message" => self.search_project_hits(brief.address, raw, project)
         _ => raw
       }
+      let hits = if mine_only && (name == "chat" || name == "message" || name == "job") {
+        self.search_mine_hits(brief.address, name, hits)
+      } else {
+        hits
+      }
       if present::cj_true(group, "more") {
         more.set(name, true)
       }
@@ -417,7 +490,7 @@ fn ClientCore::merge_search(
             }
             None => {
               seen_chats.set(key, items.length())
-              items.push(search_hit_chat(hit, brief, search_text(hit, "title"), lang))
+              items.push(search_hit_chat(hit, brief, search_text(hit, "title"), lang, mine=mine_only))
             }
           }
         } else if name == "message" {
@@ -555,7 +628,7 @@ fn ClientCore::merge_search(
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
   }
   // (chats not ready to be found yet, or this device's messages still being looked through: never said empty meanwhile)
-  let local_reading = (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
+  let local_reading = (!mine_only && words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
   ((!filters.query.terms.is_empty() || filters.query.has_operators) && page.offset == 0 && search_wants(kind, "message") && self.search_said_reading(topic))
   let reading = waiting.length() > 0 || local_reading
   let text = if waiting.length() == 0 {
@@ -777,11 +850,12 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     selected
   }
   let project = search_project(topic)
+  let mine_only = self.membership.chats_mine_only(ws)
   let local_limit = if words.length() == 0 { if parsed.has_operators && page.fetch > 30 { page.fetch } else { 30 } } else if kind.is_none() && limit < 8 { 8 } else { limit }
   let chat_fetch = if parsed.has_operators && local_limit < 100 { 100 } else { local_limit }
   let cached_chats = if page.offset > 0 { Some([]) } else if words.length() > 0 && search_wants(kind, "chat") {
     let _ = self.search_chat_state(topic, ws)
-    match self.search_chat_matches(ws, briefs, words, chat_fetch + 1, project=project) {
+    match self.search_chat_matches(ws, briefs, words, chat_fetch + 1, project=project, mine_only=mine_only) {
       sql::SqlResult::Ok(rows) => {
         if self.station_searches.find_partial && self.station_searches.find_defer {
           match self.router.active_sub_value(id) {
@@ -795,18 +869,27 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     }
   } else if words.length() == 0 && search_wants(kind, "chat") {
     // (the latest, read of `chat_find` and kept: `views.ts` `search`'s `chatFindRecent`; none while rows are left to
-    // make, then `chat_recent`'s order)
-    match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, chat_fetch + 1, fallback_if_incomplete=true, project=project) {
-      Some(sql::SqlResult::Ok(rows)) => Some(rows)
-      Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-      None => match project {
-        None => None
-        Some(_) => {
-          let stations : Array[String] = []
-          for b in briefs { stations.push(b.address) }
-          match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project) {
-            sql::SqlResult::Ok(rows) => Some(rows)
-            sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    // make, then `chat_recent`'s order; bypassed when `chats_mine_only` applies because `chat_find` lacks `mine`)
+    if mine_only {
+      let stations : Array[String] = []
+      for b in briefs { stations.push(b.address) }
+      match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project, mine_only=true) {
+        sql::SqlResult::Ok(rows) => Some(rows)
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    } else {
+      match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, chat_fetch + 1, fallback_if_incomplete=true, project=project) {
+        Some(sql::SqlResult::Ok(rows)) => Some(rows)
+        Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        None => match project {
+          None => None
+          Some(_) => {
+            let stations : Array[String] = []
+            for b in briefs { stations.push(b.address) }
+            match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project) {
+              sql::SqlResult::Ok(rows) => Some(rows)
+              sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+            }
           }
         }
       }

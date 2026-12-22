@@ -104,6 +104,8 @@ struct MadeZip {
 /// One download (`downloads.ts` `Download`): what it fetches (`kind` `chat`: its session `key`, its name there `file`;
 /// `drive`: a file of the drive as its folder lists it, `root`, `path`, `mtime`; `zip`: a folder, `made` once zipped).
 struct Download {
+  mut purpose : String
+  mut persist : Bool
   serial : Int
   id : String
   station : String
@@ -347,6 +349,7 @@ fn download_unreached(f : FileFail) -> Bool {
 
 fn download_row(d : Download) -> views::DownloadRow {
   views::DownloadRow::{
+    purpose: d.purpose,
     id: d.id,
     station: d.station,
     kind: d.kind,
@@ -441,7 +444,7 @@ fn ClientCore::download_moved(self : ClientCore, d : Download, loaded : Int64) -
 
 /// Written down (again), while it is the one held.
 fn ClientCore::download_note(self : ClientCore, d : Download) -> Unit {
-  if !self.downloads.is_held(d) {
+  if !d.persist || !self.downloads.is_held(d) {
     return
   }
   let fields : Array[(String, base_codec::Json)] = [
@@ -471,7 +474,7 @@ fn ClientCore::download_drop(self : ClientCore, d : Download) -> Unit {
     self.downloads.remove(d.id)
     self.downloads_changed()
   }
-  if self.downloads.held.get(d.id).is_none() {
+  if d.persist && self.downloads.held.get(d.id).is_none() {
     self.drive_kept.drop_download(d.id)
   }
 }
@@ -1111,6 +1114,8 @@ pub fn ClientCore::downloads_resume(self : ClientCore) -> Unit {
     }
     self.downloads.serial += 1
     let d = Download::{
+      purpose: "save",
+      persist: true,
       serial: self.downloads.serial,
       id: id,
       station: station,

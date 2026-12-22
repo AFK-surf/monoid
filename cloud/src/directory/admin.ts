@@ -181,7 +181,8 @@ export class DirectoryAdmin {
   auditName(ref: string): string {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
     if (kind === "user") return (this.#db.one("SELECT email FROM users WHERE sub = ?", id)?.email as string | undefined) ?? id;
-    if (kind === "org") return (this.#db.one("SELECT name FROM orgs WHERE id = ?", id)?.name as string | undefined) ?? id;
+    const name = this.#db.enterprise.adminTargetName(kind, id);
+    if (name !== null) return name;
     if (kind === "workspace") return (this.#db.one("SELECT name FROM workspaces WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "feedback") {
       const n = this.#db.one("SELECT number FROM feedback WHERE id = ?", id)?.number;
@@ -466,13 +467,13 @@ export class DirectoryAdmin {
   /** The operator turns a workspace's app switches on or off (`validateUiConfigPatch`, a merge of what it has); its
    * members' lists and views are told at once, its stations nothing (they serve none of it). */
   adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiPolicy | null } {
-    const row = this.#db.one("SELECT ui_config, org FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const row = this.#db.one(`SELECT ui_config${this.#db.enterprise.hasOrgSchema ? ", org" : ""} FROM workspaces WHERE id = ?`, workspace) ?? fail(404, "workspace_not_found");
     // (an org's workspace shows its members their own chats alone with nothing kept: what is kept is what differs)
     const next = validateUiConfigPatch(input, parseUiConfig(row.ui_config), Boolean(row.org));
     this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", next ? JSON.stringify(next) : null, workspace);
     this.#host.changed(workspace, true, [], null, "none");
     // (an org's console reads what its workspace keeps: told as the operator changes it)
-    if (row.org) this.#host.orgWorkspacesTold(row.org as string);
+    if (row.org) this.#db.enterprise.notifyOrgWorkspaces(row.org as string);
     return { id: workspace, ui_config: next };
   }
 
@@ -509,9 +510,12 @@ export class DirectoryAdmin {
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.name AS org_name, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
-      LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
+      LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
+    const extra = this.#db.enterprise.adminWorkspacesEnrich(rows.map((row) => row.id as string));
+    for (const row of rows) Object.assign(row, extra.get(row.id as string));
+    return rows.map((w) => ({
       id: w.id as string,
       name: w.name as string,
       created_at: w.created_at as number,

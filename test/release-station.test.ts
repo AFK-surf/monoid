@@ -183,3 +183,230 @@ echo "$2" > "$1/stillfail/platform"
       rawSize: raw.length, nodeSha256: sha(Buffer.from(p)) });
   }
 });
+
+test("wait-natives.sh marks platforms ready progressively and fails fast on dead publisher, timeout, or error", { skip: process.platform !== "linux" }, t => {
+  const root = mkdtempSync(join(tmpdir(), "wait-natives-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "scripts"));
+  mkdirSync(join(root, "bin"));
+  copyFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), join(root, "scripts/wait-natives.sh"));
+  writeFileSync(join(root, "scripts/native.ts"), `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+const [, , cmd, ...args] = process.argv;
+if (cmd !== "missing") throw new Error("unexpected " + cmd);
+const stateFile = process.env.STATE_FILE!;
+const count = existsSync(stateFile) ? Number(readFileSync(stateFile, "utf8")) : 0;
+writeFileSync(stateFile, String(count + 1));
+appendFileSync(process.env.CALLS_FILE!, JSON.stringify(args) + "\\n");
+if (process.env.MODE === "error") process.exit(2);
+if (process.env.MODE === "progressive") {
+  const ready = process.env.READY_DIR!;
+  if (count === 0) {
+    if (!existsSync(ready + "/win32-arm64.ready")) throw new Error("expected win32-arm64 ready before poll 1");
+    console.log("station-pion:linux-arm64");
+  }
+  // poll 1 returns nothing -> linux-arm64 becomes ready
+} else {
+  for (const spec of args) console.log(spec);
+}
+`);
+  writeFileSync(join(root, "bin/gh"), `#!/usr/bin/env bash
+set -euo pipefail
+echo '{"workflow_runs":[{"id":1,"head_sha":"abc","status":"completed","conclusion":"failure"}]}'
+`, { mode: 0o755 });
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const runWait = (mode: string, readyDir: string, extraArgs: string[], targets: string[]) => {
+    const stateFile = join(root, mode + ".state");
+    const callsFile = join(root, mode + ".calls");
+    const res = spawnSync("bash", ["scripts/wait-natives.sh", "--ready-dir", readyDir, ...extraArgs, "--", ...targets], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        PATH: join(root, "bin") + ":" + process.env.PATH,
+        GITHUB_REPOSITORY: "AFK-surf/monoid",
+        GITHUB_SHA: "abc",
+        MODE: mode,
+        READY_DIR: readyDir,
+        STATE_FILE: stateFile,
+        CALLS_FILE: callsFile,
+      },
+    });
+    const calls = existsSync(callsFile)
+      ? readFileSync(callsFile, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
+      : [];
+    return { res, calls };
+  };
+
+  // Progressive readiness: win32-arm64 immediate, linux-x64 after poll 0, linux-arm64 after poll 1 (shrunk args).
+  const progDir = join(root, "prog-ready");
+  const prog = runWait(
+    "progressive",
+    progDir,
+    ["--deadline", String(nowSec() + 60), "--platforms", "linux-x64 linux-arm64 win32-arm64", "--poll-interval", "0"],
+    ["station-pion:linux-x64", "station-pion:linux-arm64"],
+  );
+  assert.equal(prog.res.status, 0, prog.res.stderr + prog.res.stdout);
+  assert.deepEqual(prog.calls, [
+    ["station-pion:linux-x64", "station-pion:linux-arm64"],
+    ["station-pion:linux-arm64"],
+  ]);
+  for (const name of ["win32-arm64.ready", "linux-x64.ready", "linux-arm64.ready", ".done"]) {
+    assert.ok(existsSync(join(progDir, name)), `missing ${name}`);
+  }
+  assert.ok(!existsSync(join(progDir, ".failed")));
+
+  // Liveness fast-fail once grace passes and both publishers are inactive.
+  const deadDir = join(root, "dead-ready");
+  const dead = runWait(
+    "dead",
+    deadDir,
+    ["--deadline", String(nowSec() + 60), "--platforms", "linux-x64", "--grace", "0", "--liveness-interval", "0", "--poll-interval", "0"],
+    ["mesh:linux-x64"],
+  );
+  assert.equal(dead.res.status, 1);
+  assert.match(dead.res.stdout + dead.res.stderr, /::error::no active main native publisher remains/);
+  assert.equal(dead.calls.length, 2, "must re-check missing before failing");
+  assert.ok(existsSync(join(deadDir, ".failed")));
+  assert.ok(!existsSync(join(deadDir, ".done")));
+
+  // Deadline timeout writes .failed and exits 1.
+  const timeoutDir = join(root, "timeout-ready");
+  const timed = runWait(
+    "timeout",
+    timeoutDir,
+    ["--deadline", String(nowSec() + 5), "--platforms", "linux-x64", "--grace", "60", "--poll-interval", "0"],
+    ["mesh:linux-x64"],
+  );
+  assert.equal(timed.res.status, 1);
+  assert.match(timed.res.stdout + timed.res.stderr, /::error::timed out waiting for station native archives: mesh:linux-x64/);
+  assert.ok(existsSync(join(timeoutDir, ".failed")));
+  assert.ok(!existsSync(join(timeoutDir, ".done")));
+
+  // Non-zero exit from native.ts missing triggers EXIT trap and writes .failed.
+  const errDir = join(root, "error-ready");
+  const errored = runWait(
+    "error",
+    errDir,
+    ["--deadline", String(nowSec() + 60), "--platforms", "linux-x64", "--poll-interval", "0"],
+    ["mesh:linux-x64"],
+  );
+  assert.notEqual(errored.res.status, 0);
+  assert.ok(existsSync(join(errDir, ".failed")));
+  assert.ok(!existsSync(join(errDir, ".done")));
+});
+
+test("release.sh --station-other pipelines per-platform readiness and fails closed on .failed or fetch error", { skip: process.platform !== "linux" }, t => {
+  const setup = () => {
+    const root = mkdtempSync(join(tmpdir(), "station-pipeline-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const dir of [".github", "scripts", "shared", "station", "cloud", "bin", "ready", "out"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    for (const name of [".github/release.sh", ".node-version", "scripts/release.sh"]) {
+      copyFileSync(new URL("../" + name, import.meta.url), join(root, name));
+    }
+    const tool = (name: string, body: string) => writeFileSync(join(root, "bin", name), "#!/bin/sh\nset -eu\n" + body, { mode: 0o755 });
+    tool("uname", 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac');
+    tool("pnpm", 'if [ "$1" = run ] && [ "$2" = build:node ]; then echo built >> "$STORE/builds"; fi; exit 0');
+    writeFileSync(join(root, "scripts/native.ts"), `
+import { appendFileSync } from "node:fs";
+const [cmd, ...args] = process.argv.slice(2);
+if (cmd !== "fetch-many") throw new Error("unexpected " + cmd);
+const phase = process.env.STILLFAIL_STATION_BUILT === "1" ? "post" : "pre";
+appendFileSync(process.env.STORE + "/fetches", phase + ":" + args.join(",") + "\\n");
+if (process.env.FAIL_FETCH && args.includes(process.env.FAIL_FETCH)) process.exit(1);
+`);
+    writeFileSync(join(root, "scripts/station-bundle.sh"), `set -eu
+echo "$2" >> "$STORE/bundles"
+if [ "$2" = linux-x64 ] && [ -n "\${UNLOCK_WIN32:-}" ]; then
+  : > "$STILLFAIL_NATIVE_READY_DIR/win32-x64.ready"
+fi
+mkdir -p "$1/stillfail"
+cp .node-version "$1/stillfail/NODE_VERSION"
+echo "$2" > "$1/stillfail/platform"
+`);
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "test"], { cwd: root });
+    const baseEnv: NodeJS.ProcessEnv = {
+      PATH: join(root, "bin") + ":" + process.env.PATH,
+      HOME: root,
+      STORE: root,
+      STILLFAIL_BUILD: "456",
+      RELEASE_DIR: join(root, "out"),
+      STILLFAIL_NATIVE_READY_DIR: join(root, "ready"),
+    };
+    return { root, baseEnv };
+  };
+
+  // Case A: skip unpublished items in prefetch, pack linux-x64 while win32-x64 waits, strictly fetch needed items only.
+  {
+    const { root, baseEnv } = setup();
+    for (const p of ["linux-x64", "linux-arm64", "win32-arm64"]) writeFileSync(join(root, "ready", p + ".ready"), "");
+    const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "station-pion:linux-x64 shell-station:linux-x64 mesh:win32-x64", UNLOCK_WIN32: "1" },
+    });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const fetches = readFileSync(join(root, "fetches"), "utf8").trim().split("\n");
+    const pre = fetches.find(l => l.startsWith("pre:"))!.slice(4).split(",");
+    assert.ok(!pre.includes("station-pion:linux-x64"), "prefetch must skip missing station-pion:linux-x64");
+    assert.ok(!pre.includes("mesh:win32-x64"), "prefetch must skip missing mesh:win32-x64");
+    assert.ok(pre.includes("mesh:linux-x64") && pre.includes("cli:win32-arm64"));
+    const post = fetches.filter(l => l.startsWith("post:")).map(l => l.slice(5)).sort();
+    assert.deepEqual(post, ["mesh:win32-x64", "station-pion:linux-x64"]);
+    const bundles = readFileSync(join(root, "bundles"), "utf8").trim().split("\n").sort();
+    assert.deepEqual(bundles, ["linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
+  }
+
+  // Case B: strict fetch-many failure after .ready aborts before bundling that platform.
+  {
+    const { root, baseEnv } = setup();
+    for (const p of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) writeFileSync(join(root, "ready", p + ".ready"), "");
+    const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "mesh:win32-x64", FAIL_FETCH: "mesh:win32-x64" },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /failed to fetch missing native archives for win32-x64: mesh:win32-x64/);
+    const bundles = existsSync(join(root, "bundles")) ? readFileSync(join(root, "bundles"), "utf8").trim().split("\n") : [];
+    assert.ok(!bundles.includes("win32-x64"), "must not fall back to station-bundle.sh after fetch-many failure");
+  }
+
+  // Case C: .failed marker fails fast before bundling any platform.
+  {
+    const { root, baseEnv } = setup();
+    writeFileSync(join(root, "ready/.failed"), "");
+    const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "mesh:linux-x64" },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /native wait failed before bundling/);
+    assert.ok(!existsSync(join(root, "bundles")), "must never bundle after .failed");
+  }
+
+  // Case D: even if every prefetchable archive is missing, build:node still runs once before per-platform fetch/bundle.
+  {
+    const { root, baseEnv } = setup();
+    const allMissing: string[] = [];
+    for (const p of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+      writeFileSync(join(root, "ready", p + ".ready"), "");
+      const parts = ["launcher", "mesh", "runner", "rescue", "cli", "updater", "station-pion", "mar",
+        ...(p.startsWith("linux-") ? ["screen-linux"] : ["screen", "agent-desktop"])];
+      for (const part of parts) allMissing.push(`${part}:${p}`);
+    }
+    const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: allMissing.join(" ") },
+    });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.equal(readFileSync(join(root, "builds"), "utf8").trim(), "built");
+    const fetches = readFileSync(join(root, "fetches"), "utf8").trim().split("\n");
+    assert.ok(fetches.every(l => l.startsWith("post:")), "no prefetch when all entries are missing");
+    assert.equal(fetches.length, 4);
+  }
+});

@@ -351,6 +351,23 @@ fn apply_open_local_options(
   Ok(())
 }
 
+/// The folder of this machine a chat of its own is opened in (`cwd`), as a session of the terminal's is: "" none said
+/// (a room of the station's). Asked in a workspace it is refused: its members would run agents in this person's folders.
+fn open_local_dir(asked : base_codec::Json, ws : Option[String], words : () -> host_upkeep::Words) -> Result[String, host_http::Reply] {
+  let dir = match base_codec::json_get(asked, "cwd") {
+    None | Some(Null) => return Ok("")
+    Some(Str(s)) => s
+    _ => return Err(said(400, "invalid cwd"))
+  }
+  if dir == "" { return Ok("") }
+  if ws != Some(host_mesh::LOCAL_WORKSPACE) || !station_sys::is_abs_path(dir) { return Err(said(400, "invalid cwd")) }
+  match station_sys::stat_raw_err(dir) {
+    Ok(raw) if raw.starts_with("dir|") && station_sys::read_dir(dir).is_some() => Ok(dir)
+    Ok(raw) if raw.starts_with("dir|") => Err(said(400, station_ops::notice_words(words().lang, station_ops::unreadable_dir_code(dir, station_sys::os_name() == "darwin", []))))
+    _ => Err(said_coded(words(), 400, "station.session.cwdGone", args=[("cwd", dir)]))
+  }
+}
+
 // A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
 // this station says of itself, for the workspace's policy to judge it by.
 fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
@@ -435,6 +452,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   if resolved.length() > 0 { folder = Some(resolved[0]) }
   // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
   let lock_project = opener_locks_project(asked, initial_project)
+  let cwd = match open_local_dir(asked, ws, words_lazy) { Ok(d) => d; Err(r) => return r }
   let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
     Err(e) => return said(500, e)
@@ -455,16 +473,16 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let now_ms = owner.wall_ms(w)
   owner.borrow.drain_placed_statuses(w, db)
   let want_uf = opts.speed == "ultrafast"
-  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,serving_first=true) {
+  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,serving_first=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
       Ok(p) => p
       // (none for either: as `pool.ts` `pickProfile` makes it, still one that runs its model (asked strictly), a check
       // of it failed or its allowance blocked, so the chat is made and its first turn says why. A tier of its own,
       // asked only where the two before gave none: what they would take is never taken from them)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true,serving_first=true) {
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,failed_too=true,serving_first=true) {
         Ok(p) => p
         Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
           Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
@@ -493,6 +511,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
     let (key,tid) = pair
     apply_open_local_options(t, key, mode, creator, creator_sub, opts)?
+    if cwd != "" { let _ = t.run("UPDATE sessions SET cwd = ?1 WHERE key = ?2", [base_codec::json_str(cwd), base_codec::json_str(key)])? }
     if let Some(id) = folder {
       let _ = t.run("UPDATE session_creators SET initial_folder=?1 WHERE session_key=?2",[id,base_codec::json_str(key)])?
       let _ = t.run(sql_db::PUT_PIN,[base_codec::json_str(creator),base_codec::json_str(key),pin_at,id])?

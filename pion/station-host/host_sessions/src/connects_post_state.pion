@@ -281,7 +281,7 @@ fn notify_connect_post_committed(
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
   if out.tid > 0L { rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(out.tid))]) }
-  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, done_rep)) {
+  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, true, out.decl_seq, out.progress_seq, done_rep)) {
     wake()
     return
   }
@@ -460,13 +460,7 @@ fn connect_post_commit_in_tx(
       None => (job.channel, posted_ts, true)
     }
     let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
-    let base_surface = match remote_connect_of(job.data, job.connect_id) {
-      Some((_, desc)) => {
-        let team = field(desc, "team")
-        if team != "" { "feishu:" + team } else { "feishu" }
-      }
-      None => "feishu"
-    }
+    let base_surface = canonical_feishu_surface_in_db(t, job.data, job.connect_id, "")
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, real_channel, real_thread_ts, eff_ws, job.home_ws, job.connect_id)?
     if joined {
       created_new = true

@@ -42,13 +42,8 @@ fn ClientCore::vault_ws_view(self : ClientCore, ws : String) -> Option[base_code
 
 /// A failed read has the same fallback as an absent row for this call only.
 fn ClientCore::vault_ws_read(self : ClientCore, ws : String) -> (Option[base_codec::Json], Bool) {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => (if vj_is_obj(Some(j)) { Some(j) } else { None }, true)
-      base_codec::JsonParseResult::Err(_) => (None, true)
-    }
-    sql::SqlResult::Ok(None) => (None, true)
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(j) => (if vj_is_obj(j) { j } else { None }, true)
     sql::SqlResult::Err(_) => (None, false)
   }
 }

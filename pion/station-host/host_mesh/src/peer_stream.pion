@@ -485,7 +485,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     AskMetered(_,_,_,_,reply,_) => reply.tell(gone)
-    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body(body); reply.tell(gone) }
+    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body_arg(body); reply.tell(gone) }
     List(_,_,reply) => reply.tell(gone)
     Fanout(_,_,_,reply) => reply.tell(gone)
     MeshRosters(reply) => reply.tell(gone)
@@ -496,6 +496,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
+    LocalAsk(_, _, _, _, reply) => local_whole(reply, 503, "application/json", "{\"error\":\"station stopping\"}")
     ToolMemberAsk(_, _, _, _, reply) => { let _ = reply.send((503, "{\"error\":\"station stopping\"}")) }
     Stop(done) => { let _ = done.send(true) }
     ReloadCloud(reply) => { let _ = reply.send(()) }
@@ -654,7 +655,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       if eligible(store, m.workspace, peer, secs).is_some() { return true }
     }
     for m in store.memberships(secs.to_double()) {
-      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || bootstrap_rig_peer(store, m.workspace, peer, secs) || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
+      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
     }
     match store.state {
       Some(st) => {
@@ -665,7 +666,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       }
       None => ()
     }
-    false
+    bootstrap_peer_any(store, self.client.key.id, peer, secs)
   }
   let revoked = fn(q : Exchange) -> Bool {
     // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
@@ -673,11 +674,11 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     if q.outsider && q.workspace == "" { return store.removed() }
     if q.workspace != "" {
       if q.allow_lock_off {
-        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
+        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none() && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
+      } else if !store.peers_current {
+        store.removed() || (!q.bootstrap_peer && store.membership(q.workspace, secs.to_double()).is_none())
       } else {
-        let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !rig_exchange_allowed(store, q, secs)
-        ws_gone || peer_gone
+        store.removed() || !exchange_admitted(store, self.client.key.id, q, secs)
       }
     } else {
       !still_any(q.peer)

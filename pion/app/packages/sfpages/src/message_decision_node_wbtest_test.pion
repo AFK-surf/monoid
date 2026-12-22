@@ -923,3 +923,250 @@ test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no c
     panic(faults.join(", "))
   }
 }
+
+///|
+fn dec_src_with_send_key(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], send_key : signals::Signal[String], hold? : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]]) -> sfbase::Source {
+  let base = dec_src(doing, calls)
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "prefs" {
+      let by = if send_key.get() == "mod" { "mod" } else { "enter" }
+      let send = codec::Json::Object(collections::ordered_map_from_array([("by", codec::Json::String(by))]))
+      let keymap = codec::Json::Object(collections::ordered_map_from_array([("send", send)]))
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("keymap", keymap)]))), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    match hold {
+      Some(slot) if name == "decision.reply" => {
+        calls.push((name, params))
+        slot.v = Some(done)
+      }
+      _ => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+fn dec_reply_field_value(t : ui::Tester) -> String {
+  t.get(.TextField, label="比如：对话页更顺滑了").value
+}
+
+///|
+fn dec_offline_view() -> sfbase::ChatView {
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([
+    ("title", codec::Json::String("发布")),
+    ("messages", codec::Json::Array([])),
+    ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))),
+    ("offline", codec::Json::True),
+  ])))
+}
+
+///|
+fn dec_new_text_card(src : sfbase::Source, view : () -> sfbase::ChatView, platform? : Int) -> ui::Tester {
+  let platform = match platform { Some(v) => v, None => 0 }
+  dec_new(760.0, view, platform=platform, fn(f, here) {
+    sf::set_comma_look(false)
+    message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(760.0) }, fn() { 0.0 }, fn(r) {
+      message_others_node(r, here, fn() { dec_msg("text").time }, fn(av) { agent_avatar_node(av, fn() { "anthropic" }, fn() { "claude" }) |> ignore }, fn(h) {
+        message_name_node(h, src, here, fn() { "Claude" }, fn() { message_agent_of(here, "s-c1") }, fn() { "" })
+      }, Option::None, fn(b) {
+        sf::words_node(b, fn() { "请回复" }, fn() { dec_words }, loc="src/sfpages/message_decision_node_wbtest.mbt:reply_shortcut@stillfail") |> ignore
+        message_decision_node(b, src, here, fn() { dec_msg("text") })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+test "text reply card submit shortcuts: enter mode submits on Enter/Cmd+Enter/Ctrl+Enter, Shift+Enter inserts newline, blank ignored" {
+  // Default enter mode: Enter, Cmd+Enter, and Ctrl+Enter each submit; Shift+Enter inserts newline.
+  for case_mods in [(0, "Enter"), (ui::mod_cmd, "Cmd+Enter"), (ui::mod_ctrl, "Ctrl+Enter")] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+    t.run_for(ui::move_most_ms)
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("  第一行")
+    t.key(ui::key_code_enter, mods=ui::mod_shift_key)
+    t.type_text("第二行  ")
+    t.draw()
+    if replies().length() != 0 {
+      panic(case_mods.1 + ": Shift+Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "  第一行\n第二行  " {
+      panic(case_mods.1 + ": Shift+Enter must insert newline")
+    }
+    let felt = t.haptics().length()
+    t.key(ui::key_code_enter, mods=case_mods.0)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 {
+      panic(case_mods.1 + ": expected 1 decision.reply, got \{replies().length()}")
+    }
+    if settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(case_mods.1 + ": unexpected submitted text: " + settings::text(Some(replies()[0].1), "text"))
+    }
+    if ({ let xs = t.haptics(); collections::array_slice_clamp(xs, felt, xs.length()) }) != [ui::Confirm] {
+      panic(case_mods.1 + ": expected Confirm haptic")
+    }
+    t.dispose()
+  }
+
+  // Empty and whitespace-only content never submits and never inserts a newline.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.type_text("  \t  ")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.draw()
+  if replies().length() != 0 {
+    panic("blank input must not submit")
+  }
+  if dec_reply_field_value(t) != "  \t  " {
+    panic("blank input Enter/Cmd+Enter must not insert newline, got: " + dec_reply_field_value(t))
+  }
+  t.dispose()
+  decision_reply_reset()
+}
+
+///|
+test "text reply card submit shortcuts: command mode, soft keyboard, IME composing, shut, and busy guards" {
+  // Command mode (sendKey = "mod") on macOS (Cmd+Enter) and Windows (Ctrl+Enter), plus reactive switch.
+  for one in [(0, ui::mod_cmd, "macOS"), (3, ui::mod_ctrl, "Windows")] {
+    let (platform, command_mod, label) = one
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=platform)
+    t.run_for(ui::move_most_ms)
+    send_key.set("mod")
+    t.draw()
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("第一行")
+    t.key(ui::key_code_enter)
+    t.type_text("第二行")
+    t.draw()
+    if replies().length() != 0 {
+      panic(label + " command mode: Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "第一行\n第二行" {
+      panic(label + " command mode: Enter must insert newline")
+    }
+    t.key(ui::key_code_enter, mods=command_mod)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(label + " command mode: command+Enter must submit")
+    }
+    t.dispose()
+  }
+
+  // Soft keyboard (platform=2, !sf::keys_at_hand()): Enter inserts newline and does not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=2)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("手机")
+  t.key(ui::key_code_enter)
+  t.type_text("换行")
+  t.draw()
+  if replies().length() != 0 || dec_reply_field_value(t) != "手机\n换行" {
+    panic("soft keyboard: Enter must insert newline without submitting")
+  }
+  t.dispose()
+
+  // IME composing: Enter commits composition without submitting; a second Enter submits.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.ime_state("stillfail", 9, 9, ca=0, cb=9)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("IME composing: Enter must commit composition without submitting")
+  }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "stillfail" {
+    panic("IME composing: Enter after commit must submit stillfail")
+  }
+  t.dispose()
+
+  // shut() guard: once offline, shortcuts do not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let view = signals::signal(dec_view())
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { view.get() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("离线草稿")
+  view.set(dec_offline_view())
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("shut state: shortcuts must not submit while offline")
+  }
+  t.dispose()
+
+  // busy() guard: while a reply is in flight, repeated shortcuts do not submit again.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key, hold=pending), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("只发一次")
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 {
+    panic("busy state: expected 1 decision.reply, got \{replies().length()}")
+  }
+  match pending.v {
+    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    Option::None => ()
+  }
+  t.dispose()
+  decision_reply_reset()
+}

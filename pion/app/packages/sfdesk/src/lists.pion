@@ -82,6 +82,7 @@ let foot_fade_top : Double = 12.0
 /// row or the chip, the taller), none where it does not: what the lists under it leave clear at their foot, their last
 /// row and their bar.
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Double {
+  if sfbase::local_space_alone(src) { return sf::theme().chat_list.band_h + foot_sign_in_under }
   let live = foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
   let restart = foot_restart_of(src, workspace) > 0
   let band = foot_trouble_of(src, workspace) is Some(_) || foot_jobs_of(src, workspace) > 0
@@ -96,12 +97,35 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 }
 
 ///|
+/// Under the sign-in's row at the lists' foot: its mark concentric with the settings' key beside it in the rail.
+let foot_sign_in_under : Double = 11.5
+
+///|
+/// Nobody signed in: the way to, at the foot of the lists as a row of the band is (its mark, its words), what it is for
+/// in its tip. While the browser has the page, its words say so and a press opens it again.
+fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
+  let l = "src/sfdesk/lists.pion@stillfail"
+  let words = fn() { sfpages::local_sign_in_words(src) }
+  foot.box(fn(line) {
+    sf::style_node(line, fn() { band_new_pane(at=side_band_at(at(), false)) }, loc=l)
+    line.width_share(.Is(1.0), loc=l).padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), foot_sign_in_under)), loc=l).ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc=l) |> ignore
+    sf::band_row_node(line, fn() { false }, words, fn() { sfpages::local_sign_in(src) }, side_list_at(signals::untracked(at)), fn(b) {
+      sf::icon_node(b, "user", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(band_icon_ink(b, fn() { false })), loc=l) |> ignore
+      sf::nav_words_node(b, words, loc=l)
+      sf::tip_node(tips, b, fn() { sfpages::local_sign_in_tip(src) }, side=.Top) |> ignore
+    }, loc=l)
+  }, loc=l)
+  |> ignore
+}
+
+///|
 /// The lists' foot band (Sidebar.css.ts navFoot, navFootStatus) of the workspace in view (`workspace`) in `o`, under
 /// the lists: what is wrong with the stations (StationTrouble: their glyph and its words, red while one fails, leading
 /// to them), and 运行中 N (OpenJobsChip: the services left up long, their panel over it, wide.jobs_open). Nothing when
 /// neither is, nor with the bell in the rail (they are in its panel). On the sidebar's own ground, whole, as the band
 /// over the lists (the closed bar's as it closes, where `at` says the block has it).
-fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool) -> Unit {
+fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
+  o.show(at_once=true, fn() { sfbase::local_space_alone(src) }, fn(foot) { foot_sign_in_node(foot, src, at, scrim_active, tips) }, loc="src/sfdesk/lists.pion@stillfail")
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
   let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
@@ -506,7 +530,7 @@ fn todo_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 }
 
 ///|
-/// The band's height over the lists: its top row, 新建对话's (6 + a row + 2; in the closed bar 6 + a row + 6), 待处理's
+/// The band's height over the lists: its top row, 新建对话's (6 + a row + 6; in the closed bar 6 + a row + 6), 待处理's
 /// when there (2 + a row + 8), plus the fixed active filter bar when projects are enabled and filters are active
 /// (excluded in archive mode); a row as high as the theme's band (32; touch's the search field's 38).
 fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive? : Bool) -> Double {
@@ -525,7 +549,7 @@ fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive?
 }
 
 ///|
-/// 新建对话's row's room under it (2), and in the closed bar from its side and under it (6: Sidebar.css.ts navNew, closed).
+/// 新建对话's row's room under it (6), and in the closed bar from its side and under it (6: Sidebar.css.ts navNew, closed).
 // moved to 00_init_order.pion: side_new_under
 
 ///|

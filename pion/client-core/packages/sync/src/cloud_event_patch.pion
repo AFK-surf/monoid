@@ -128,11 +128,8 @@ pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : S
   !self.can_read_workspace(ws) {
     return None
   }
-  let held = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(value) => value
-      _ => return None
-    }
+  let held = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(value)) => value
     _ => return None
   }
   let rev = present::cj_arr(event, "rev")

@@ -33,7 +33,7 @@ import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJso
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { mailConfigured } from "./mail";
 import { passwordAccounts, passwordSignIn } from "./password";
-import { adminOrigins, betaOrigin, orgOrigin, header, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
@@ -45,12 +45,12 @@ import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmi
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
 export { Account } from "./account";
-export { Directory } from "./directory";
+import { cloudContext, cloudEnterprise, NO_CLOUD_ENTERPRISE, type CloudEnterprise } from "./enterprise";
+export { CoreDirectory, Directory } from "./directory";
 export { LoginAttempt, LoginLimiter } from "./login";
 export { RelayLoad } from "./relay-load";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
-export { OrgAudit } from "./org-audit";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
@@ -110,21 +110,25 @@ async function notBeta(request: Request, env: Env): Promise<boolean> {
 /** The same request on PUBLIC_ORIGIN: where a browser's sign-in goes, so its cookie is on the host Google calls back. */
 const toPublic = (env: Env, url: URL) => new Response(null, { status: 302, headers: { location: `${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, "cache-control": "no-store" } });
 
-export default {
-  // A /v1/* call in a recorded trace (a client core's) is a span of it, sent once the answer is out.
-  // Every answer to a request that came over HTTPS says HSTS (hsts.ts): forwarded, answered here, a trace's CORS.
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return strictTransport(request, await reach(request, env, ctx));
-  },
-  // Every minute (wrangler.jsonc triggers): still.fail's own relay's counters, for the console (relay-load.ts; the
-  // operator's devices told they were sampled), then the services checked for still.fail/status (status.ts); every
-  // PROBE_EVERY_MIN, the relays probed from China's networks (probes.ts), where RELAY_PROBES says so; hourly, the
-  // models' catalog made afresh from models.dev, the stations told when it changed (models.ts). A cloud that moved
-  // into another (FORWARD_TO) has no stations of its own to tell.
-  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    return scheduled(controller, env, ctx);
-  },
-} satisfies ExportedHandler<Env>;
+export function createCloudWorker(enterprise: CloudEnterprise = NO_CLOUD_ENTERPRISE) {
+  return {
+    // A /v1/* call in a recorded trace (a client core's) is a span of it, sent once the answer is out.
+    // Every answer to a request that came over HTTPS says HSTS (hsts.ts): forwarded, answered here, a trace's CORS.
+    async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+      return strictTransport(request, await cloudContext.run(enterprise, () => reach(request, env, ctx)));
+    },
+    // Every minute (wrangler.jsonc triggers): still.fail's own relay's counters, for the console (relay-load.ts; the
+    // operator's devices told they were sampled), then the services checked for still.fail/status (status.ts); every
+    // PROBE_EVERY_MIN, the relays probed from China's networks (probes.ts), where RELAY_PROBES says so; hourly, the
+    // models' catalog made afresh from models.dev, the stations told when it changed (models.ts). A cloud that moved
+    // into another (FORWARD_TO) has no stations of its own to tell.
+    async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+      return cloudContext.run(enterprise, () => scheduled(controller, env, ctx));
+    },
+  } satisfies ExportedHandler<Env>;
+}
+
+export default createCloudWorker();
 
 /** The API's answer to `request` before HSTS (`fetch`). */
 async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -368,9 +372,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       });
     }
   }
-  const onOrg = url.origin === orgOrigin(env);
-  if (onOrg && path === "/v1/me" && request.method !== "GET") return notFound();
-  if (onOrg && !CONSOLE_CALLS.has(path) && path !== "/v1/auth/google/start" && path !== "/v1/auth/afk/start" && path !== "/v1/auth/apple/start" && path !== "/v1/orgs" && !path.startsWith("/v1/orgs/")) return notFound();
+  const onOrg = cloudEnterprise().allowsOrgOrigin?.(env, url, request.method, CONSOLE_CALLS.has(path));
+  if (onOrg === false) return notFound();
   const onConsole = adminOrigins(env).includes(url.origin);
   if (path.startsWith("/v1/")) {
     if (!onPublic && !onConsole && !onOrg && !onBeta) return reply({ error: "invalid_origin" }, 421);

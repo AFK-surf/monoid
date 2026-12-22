@@ -149,10 +149,7 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
 
 /// The `stations` topic.
 fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  // (its workspace's record and the account's `/v1/me` parsed once for every row, not once a row)
-  self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] { self.answer_stations_topic(id, topic, self.own_topic_host()) })
-  })
+  self.answer_stations_topic(id, topic, self.own_topic_host())
 }
 
 /// The `stations` topic (`views.ts` `#stationsOf(scope, "row")`): the workspace's stations as the cloud lists them
@@ -160,6 +157,13 @@ fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : pr
 /// machine's reading and how it is reached; none while signed out or of a workspace not readable, waiting while its
 /// stations are confirmed again or its view is not here. `host.is_online`, where given, says which links are up.
 pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+  // (its workspace's record and the account's `/v1/me` parsed once for every row, not once a row)
+  self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+    self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] { self.scoped_stations_topic(id, topic, host) })
+  })
+}
+
+fn ClientCore::scoped_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   // (a page's own, counted: a model's choice and a share asks it as `0`)
   if id != 0L {
     self.overview_cache.stations_runs += 1
@@ -873,6 +877,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   let clock = self.station_clock()
   let kept = match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
     Ok(made) => made
+    Err(_) if self.profiles_yielded => return None
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
   let stations = kept.stations
@@ -1072,6 +1077,7 @@ fn pr_window(topic : protocol::Topic, items : Array[base_codec::Json]) -> Result
 /// the same values as last read where nothing of them moved (the core's `ProfilePartsMemo`).
 fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Result[Array[(String, base_codec::Json, Array[base_codec::Json])], String] {
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
+  let y = [false]
   match views::profile_station_parts(
     self.db,
     ws,
@@ -1082,8 +1088,9 @@ fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Resul
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
     keep_rows=self.profile_models.edits.length() == 0 && !self.profile_puts_shown(),
-    memo=Some(self.profile_parts),
+    memo=Some(self.profile_parts), yield_now=self.profiles_yield_now, yielded=Some(y),
   ) {
+    sql::SqlResult::Ok(_) if y[0] => { self.profiles_yielded = true; Err("profiles_yielded") }
     sql::SqlResult::Ok(ps) => Ok(ps)
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
@@ -1258,6 +1265,7 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
           }
           (xs, named)
         }
+        Err(_) if self.profiles_yielded => return None
         Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
       }
       Err(_) => ([], [])

@@ -25,9 +25,15 @@ struct ScreenSnapshot {
   result : Mutex[Option[ImmArray[ScreenProjection]]]
 }
 
-fn ScreenSnapshot::run(self : ScreenSnapshot, w : World) -> Unit {
+// Runs on a wait pool's thread, so the first look at adb's devices is waited for (a few seconds at most, ended by the
+// station's `stop`) before `screens` is told: an event never beats `GET /screens` with a list that lacks a device adb has.
+// Where they are not followed it begins that, as who is told the list asks for none after it; it keeps no following going.
+// With no `viewers` that is all it does: a stream was resumed, which reads no list, and nothing is new to tell.
+fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::CancelToken) -> Unit {
   let rows : Array[ScreenProjection] = []
-  if let Ok(db) = sql_db::Db::attach(self.data+"/stillfail.db") {
+  self.connects.android_going_look(w,stop)
+  let store = if self.viewers.length() == 0 { None } else { Some(sql_db::Db::attach(self.data+"/stillfail.db")) }
+  if let Some(Ok(db)) = store {
     if let Ok(live) = self.connects.agent_browser_screens() {
       let simulators = self.connects.simulator_listing(w,host_runtime::CancelToken::new())
       let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
@@ -106,12 +112,14 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
     return
   }
   let version = connects.screen_views.version()
-  if version == self.version && workspaces == self.audiences { return }
+  let told = version == self.version && workspaces == self.audiences
+  if told && !events.samples.followers.resumed { return }
   let audience : Array[ScreenAudience] = []
-  for ws in workspaces { audience.push(viewers[ws]) }
+  if !told { for ws in workspaces { audience.push(viewers[ws]) } }
   let job = ScreenSnapshot::{connects,data,viewers:audience.to_imm(),result:self.result}
   if wait.submit(ScreenSnapshot(job)) {
     self.underway = true
+    events.samples.followers.resumed = false
     self.version = version
     self.audiences = workspaces
     for ws in self.sent.keys() { if !viewers.contains(ws) { let _ = self.sent.remove(ws) } }

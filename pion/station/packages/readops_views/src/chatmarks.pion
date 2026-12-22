@@ -922,7 +922,7 @@ pub fn chat_marks(
     Ok(dk) => dk
     Err(e) => return Err(e)
   }
-  let selves_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {
+  let selves_rows = match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(email)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }

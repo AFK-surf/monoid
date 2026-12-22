@@ -73,6 +73,8 @@ struct VaultMem {
   settled : Array[String]
   /// The workspaces a cross-workspace browse has scheduled for a background refresh this account run.
   browse_read : Map[String, Bool]
+  /// The workspaces a pending `secret_save` card has scheduled for a background vault refresh this account run.
+  save_read : Map[String, Bool]
   came_read : Map[String, Bool]
   mut host : Option[VaultHost]
   /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
@@ -177,7 +179,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), grant_signed_at: 0L }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), grant_signed_at: 0L }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -824,6 +826,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.refused.clear()
   self.vault.settled.clear()
   self.vault.browse_read.clear()
+  self.vault.save_read.clear()
   self.vault.came_read.clear()
   self.vault.dismiss_cursors.clear()
   self.vault.cancelled_cursors.clear()
@@ -880,6 +883,7 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
     }
   }
   self.vault.browse_read.remove(ws)
+  self.vault.save_read.remove(ws)
   self.vault.came_read.remove(ws)
   self.vault.auto_boxing.remove(ws)
   let snaps : Array[VaultTofuSnap] = []

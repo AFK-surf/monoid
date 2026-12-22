@@ -272,14 +272,8 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
 })
 
 
-def _org_input(p: str) -> bool:
-    return (p.startswith("pion/org-console/") or p == "website/assets/fonts/inter-latin.woff2"
-            or p == "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf"
-            or bool(re.fullmatch(r"client/i18n/catalog/[^/]+/org\.json", p)))
-
-
 def _is_web_build_pr_direct(p: str) -> bool:
-    return _org_input(p) or p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
+    return p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
         "pion/app/packages/stillfail_web/",
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
@@ -573,10 +567,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if p in ALL_TRIGGER_EXACT:
             return {k: True for k in ALL_KEYS}
-
-        if _org_input(p):
-            out["ui_check"] = True
-            out["web_build"] = True
 
         app_pkg = _app_package_name(p)
         handled_narrow = False
@@ -1034,7 +1024,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
-    "scripts/org-console-words.allow",
     "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",
@@ -1074,6 +1063,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
@@ -1311,6 +1301,8 @@ def _git(*args: str) -> bytes:
 
 MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
+# Keep cache-warm lookback aligned with MG_RUNS_LOOKED_AT instead of choose_baseline's 5-run window.
+CACHE_WARM_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 # Refresh foundational high-fanout source changes after 10 minutes so back-to-back merges coalesce.
@@ -1393,11 +1385,11 @@ _CLIENT_CORE_CACHE_TREES = frozenset({
     "pion/station/packages/sqlite_ffi/",
 })
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "ui_check": _UI_CACHE_TREES | {"pion/org-console/"},
+    "ui_check": _UI_CACHE_TREES,
     "ui_smoke": _UI_CACHE_TREES,
     "ui_suites": _UI_CACHE_TREES,
     "host": _UI_CACHE_TREES,
-    "web_build": _UI_CACHE_TREES | {"pion/org-console/"},
+    "web_build": _UI_CACHE_TREES,
     "fullstack": _UI_CACHE_TREES | {
         "pion/fullstack/",
         "pion/station/packages/",
@@ -1425,7 +1417,6 @@ _CACHE_TEST_ROOTS = {
     "ui_check": (
         *(f"pion/app/packages/{pkg}/" for pkg in _UI_CHECK_APP_TEST_PACKAGES),
         *(f"pion/ui/packages/{pkg}/" for pkg in ("sf", "sf_assets_data", "sf_assets_native", "sf_assets_web", "sf_test")),
-        "pion/org-console/packages/org_console/",
     ),
     "ui_smoke": ("pion/app/packages/stillfail/", "pion/app/packages/sfstorybook/", "pion/app/packages/sfapp/"),
     "ui_suites": tuple(f"pion/app/packages/{pkg}/" for pkg in (
@@ -1781,7 +1772,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
         cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
     except Exception:
         return None
-    for r in cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1820,7 +1811,7 @@ def _prior_main_cache_state(
       - `("dirty", rid, age_s, path)` if a hard seed input changed, or a foundational/soft seed input exceeded its freshness window
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
-    for r in prior_cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1916,7 +1907,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     # commits back that is, never by a fixed window of commits)
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
-                  f"&exclude_pull_requests=true&per_page=25", token, deadline)
+                  f"&exclude_pull_requests=true&per_page=30", token, deadline)
     raw_runs = listing.get("workflow_runs") or []
     base, api_jobs, passed, _prior = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
     for x in passed:

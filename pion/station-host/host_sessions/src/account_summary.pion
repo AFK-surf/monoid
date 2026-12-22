@@ -46,6 +46,7 @@ struct SummaryAccount {
   models : Array[String]
   // (the models one that keeps to none turned off; none where it keeps to some: those are left out of `models`)
   disabled : Array[String]
+  ultrafast : Array[String]
   cap : Option[Int]
   active : Int
   circuit : AccountCircuit
@@ -90,7 +91,7 @@ fn summary_models(models : Array[String]) -> base_codec::Json {
 // it turned off, its labels, taints and priority as JSON text, and its circuit. Its cap is no part of it.
 fn summary_key(a : SummaryAccount) -> String {
   let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
-  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_models(a.disabled)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority) + (if a.circuit.word == "closed" { "" } else { "\u{0}" + base_codec::json_stringify(base_codec::json_obj(a.circuit.fields())) })
+  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_models(a.disabled)) + "\u{0}" + base_codec::json_stringify(summary_models(a.ultrafast)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority) + (if a.circuit.word == "closed" { "" } else { "\u{0}" + base_codec::json_stringify(base_codec::json_obj(a.circuit.fields())) })
 }
 
 // The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then models, models turned off,
@@ -105,6 +106,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
     let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
     let models = summary_models(a.models)
     let disabled = summary_models(a.disabled)
+    let ultrafast = summary_models(a.ultrafast)
     let key = summary_key(a)
     let bucket = match at.get(key) {
       Some(i) => buckets[i]
@@ -113,6 +115,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
         if a.egress != "" { head.push(("egressGroup",base_codec::json_str(a.egress))) }
         if !(models is Null) { head.push(("models",models)) }
         if !(disabled is Null) { head.push(("disabledModels",disabled)) }
+        if !(ultrafast is Null) { head.push(("ultrafastModels",ultrafast)) }
         if !(labels is Null) { head.push(("labels",labels)) }
         if !(taints is Null) { head.push(("taints",taints)) }
         if !(priority is Null) { head.push(("priority",priority)) }
@@ -224,6 +227,7 @@ struct UsableAccount {
   active : Int
   models : Option[Array[String]]
   disabled : Array[String]
+  ultrafast : Array[String]
   circuit : AccountCircuit
   // (the models it lists whose own quota is spent, left out of `models`: `usable_profiles`)
   spent_models : Array[String]
@@ -250,6 +254,23 @@ fn model_quota_out(quota : Option[station_drivers::ProfileQuota], model : Option
   let own = station_drivers::quota_for_model(quota, model)
   match own { Some(q) if q.state == "blocked" => return true; _ => () }
   !open && station_drivers::quota_used_max(own, now_ms) >= 100 && !station_drivers::quota_overage_credits(own)
+}
+
+// Advertise only checked capabilities. The legacy fallback is local to admission and account routing.
+fn profile_ultrafast_models(prof : station_drivers::Profile, runtime : String, reported : Option[Array[String]], models : Option[Array[String]], spent_models : Array[String]) -> Array[String] {
+  if runtime != "codex" || !(prof.access_kind is station_drivers::AccessKind::Subscription) { return [] }
+  let xs = match reported { Some(xs) => xs; None => return [] }
+  let out : Array[String] = []
+  match models {
+    Some(ms) => { for m in ms {
+      if supports_reported_ultrafast(Some(xs),prof,Some(m)) { out.push(m) }
+    } }
+    None => { for raw_m in xs {
+      let m = raw_m.trim()
+      if m != "" && !station_drivers::profile_refuses_model(prof,Some(m)) && !spent_models.contains(m) && !out.contains(m) { out.push(m) }
+    } }
+  }
+  out
 }
 
 // The models a profile runs of those it lists (its own among them), none it turned off (`disabledModels`, as
@@ -334,9 +355,10 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
+      let ultrafast = profile_ultrafast_models(eff_prof,runtime,snap.status(id).ultrafast,models,spent_models)
       out.push(UsableAccount::{
         entry:entry,prof:eff_prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(eff_prof) { None } else { cap },
-        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),circuit:circuit,spent_models:spent_models,
+        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),ultrafast:ultrafast,circuit:circuit,spent_models:spent_models,
       })
     }
   }
@@ -399,7 +421,7 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
     if prop(prop(a.entry,"share"),"borrowed") is Bool(true) && (sched_core::account_no_borrow(judged,now_ms.to_double()) || (egress != "" && egress != here_egress)) { continue }
     let mine = SummaryAccount::{
       runtime:a.runtime,egress:egress,billing:field(effective,"billing"),labels:summary_labels(prop(a.entry,"labels")),taints:summary_taints(prop(effective,"taints")),
-      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),disabled:a.disabled,cap:a.cap,active:a.active,circuit:a.circuit,
+      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),disabled:a.disabled,ultrafast:a.ultrafast,cap:a.cap,active:a.active,circuit:a.circuit,
     }
     let key = account_of(a.runtime,a.account) + "\u{0}" + summary_key(mine)
     match at.get(key) {
@@ -413,14 +435,22 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
   out
 }
 
-// Sorted, deduplicated runtimes with at least one enabled profile allowed in `ws`
-// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`).
-fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String) -> Array[String] {
+// Sorted, deduplicated runtimes with at least one enabled, non-login-expired profile allowed in `ws`
+// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`, excluding terminal `check=login`).
+fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[String] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
   let at = if ws != "" { ws } else { home.unwrap_or("") }
   let out : Array[String] = []
   for entry in values(prop(cfg,"profiles")) {
-    if prop(entry,"enabled") is Bool(false) { continue }
+    if prop(entry,"enabled") is Bool(false) || kept_local(entry,at) { continue }
+    let pid = field(entry, "id")
+    match snap {
+      Some(s) if pid != "" => match s.status(pid).check {
+        Some(c) if c.state == "login" => continue
+        _ => ()
+      }
+      _ => ()
+    }
     let share = prop(entry,"share")
     let allowed = if prop(share,"borrowed") is Bool(true) {
       if at == "" { true } else {
@@ -454,6 +484,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
   let (held,queued_total,_) = backlog_by_account(db,owner)
+  let snap = ProfileStatusSnapshot::load(db)
   let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
@@ -464,7 +495,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
     let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
     let rts : Array[base_codec::Json] = []
-    for rt in enabled_runtimes_in(cfg,home,ws) { rts.push(base_codec::json_str(rt)) }
+    for rt in enabled_runtimes_in(cfg,home,ws,snap=Some(snap)) { rts.push(base_codec::json_str(rt)) }
     runtimes_by_ws.push((ws,base_codec::json_arr(rts)))
     match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }

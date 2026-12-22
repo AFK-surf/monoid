@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <taskschd.h>
 #include <oleauto.h>
 #include <wctype.h>
@@ -201,6 +202,8 @@ static int local_dir_has_station(ITaskService **svc, const WCHAR *data, const WC
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 1;
   _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 1;
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\bundled", data);
+  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 1;
   _snwprintf(path, MAX_PATH * 2, L"%ls\\windows.json", data);
   jv kept = local_json(path);
   const char *kt = jtext(&kept, "task");
@@ -369,11 +372,74 @@ static void said_put(char *b, size_t *o, size_t cap, const char *fmt, ...) {
   if (*o >= cap) *o = cap - 1;
 }
 
+// <data>\\run\\app.json's text put in `out` ("" where the station says no door): {"port", "token", "station"}, in the
+// person's own profile, which no other account may read.
+static void own_door(const WCHAR *data, char *out, size_t cap) {
+  WCHAR path[MAX_PATH * 2];
+  out[0] = 0;
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\app.json", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD n = 0;
+  if (!ReadFile(f, out, (DWORD)cap - 1, &n, NULL) || n >= cap - 1) n = 0;
+  CloseHandle(f);
+  out[n] = 0;
+}
+
+// Whether the app is told another door than before (station_own.h's station_own_door_mark)
+static unsigned own_door_mark(const char *door) {
+  unsigned h = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)door; *p; p++) h = (h ^ *p) * 16777619u;
+  return h;
+}
+
+static long own_build_in(const WCHAR *dir, const WCHAR *leaf) {
+  WCHAR path[MAX_PATH * 2];
+  char num[16] = "";
+  DWORD n = 0;
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", dir, leaf);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return -1;
+  if (!ReadFile(f, num, sizeof num - 1, &n, NULL)) n = 0;
+  CloseHandle(f);
+  num[n] = 0;
+  return num[0] >= '1' && num[0] <= '9' ? atol(num) : -1;
+}
+
+static long own_build(const WCHAR *release) { return own_build_in(release, L"BUILD"); }
+
+// Where the station's release the app carries is: beside its program (station.zip and station.build: win.sh). 0 where
+// that is not known.
+static int own_carried(WCHAR *out, size_t cap) {
+  const WCHAR *given = _wgetenv(L"STILLFAIL_CARRIED_STATION");
+  if (given && *given) {
+    lstrcpynW(out, given, (int)cap);
+    return 1;
+  }
+  DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
+  WCHAR *leaf = n > 0 && n < cap ? wcsrchr(out, L'\\') : NULL;
+  if (!leaf) return 0;
+  *leaf = 0;
+  return 1;
+}
+
+// Whether a station can be made to run here with nothing downloaded: a release of the installer's or the one carried.
+static long own_newest(const WCHAR *data);
+static int own_can(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\app", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  return own_build(path) > 0 || (own_carried(path, MAX_PATH * 2) && own_build_in(path, L"station.build") > 0) || own_newest(data) > 0;
+}
+
 // What a look keeps beside what it says: the station's data and task (the acts' own, never resolved again on the
 // window's thread).
 typedef struct {
   WCHAR data[MAX_PATH];
   WCHAR task_name[128];
+  char door[1024];  // its local door as it says it (own_door), "" none: `local_door`'s alone
 } local_kept;
 
 // One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
@@ -435,6 +501,13 @@ static void local_probe(station_probe *out) {
     o = json_put(b, o, cap - 8, k->task_name, (int)wcslen(k->task_name));
     said_put(b, &o, cap, "\"}");
   }
+  // run by the app itself, its own release (own_open): no task is made of it unasked
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\bundled", data);
+  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"bundled\":true");
+  // its local door: told anew by this as it changes, handed to the core by `local_door` alone
+  if (alive) own_door(data, k->door, sizeof k->door);
+  if (k->door[0]) said_put(b, &o, cap, ",\"door\":\"%08x\"", own_door_mark(k->door));
+  else if (alive || task || own_can(data)) lstrcpynA(k->door, "{\"can\":true}", sizeof k->door);
   // taken away here (stillfail uninstall, or 卸载本机 Station), its data kept: never brought back unasked
   _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"uninstalled\":true");
@@ -531,6 +604,19 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   free(b);
 }
 
+// `local_door`, on the window's thread, as the last look found it.
+static void sf_station_door_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
+  if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
+  local_kept k;
+  char *body = NULL;
+  size_t len = 0;
+  int present = 0;
+  station_snap_read(&body, &len, &present, &k, sizeof k);
+  free(body);
+  k.door[sizeof k.door - 1] = 0;
+  if (reply && k.door[0]) reply(reply_ctx, k.door, strlen(k.door));
+}
+
 // `command` run with no window, what it says read as it comes (the installer's steps: its last line, local_said);
 // NULL when it ended well, else what it said last (malloc'd)
 static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data) {
@@ -605,13 +691,218 @@ typedef struct {
   WCHAR *command;  // what is run (NULL: the act needs none here, or local_decide says)
   WCHAR *channel;
   WCHAR *data;
-  int decide;      // start, stop, restart: what is run found on the act's thread (local_decide)
+  int decide;      // open, start, stop, restart: what is run found on the act's thread (local_decide)
 } local_job;
+
+// The station the app runs itself where this machine has none (station_own.h is the Mac's and Linux's twin, its head
+// comment both's): the release carried beside the app's program (station.zip and station.build) unpacked once into
+// <data>\\bundled\\<build>, or the installer's own (<data>\\app) where that is as new; run as the app's child
+// (--with-parent), its end told and its next start put off by a backoff where it ended within a minute.
+static HANDLE own_process;     // while it runs, under local_lock
+static ULONGLONG own_started;  // under local_lock
+static int own_failures;       // how many in a row ended within a minute, under local_lock
+
+// The newest release unpacked here before that can still run, 0 none (station_own.h's station_own_newest).
+static long own_newest(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  WIN32_FIND_DATAW e;
+  long newest = 0;
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\bundled\\*", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE h = FindFirstFileW(path, &e);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  do {
+    WCHAR *end = NULL;
+    long n = e.cFileName[0] >= L'1' && e.cFileName[0] <= L'9' ? wcstol(e.cFileName, &end, 10) : 0;
+    if (n <= newest || *end) continue;
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\bundled\\%ld\\stillfail\\mesh\\target\\release\\stillfail-station.exe", data, n);
+    path[MAX_PATH * 2 - 1] = 0;
+    if (local_file_exists(path)) newest = n;
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+  return newest;
+}
+
+// The release to run put in `out`: NULL when there is one, else why not (malloc'd).
+static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
+  WCHAR carried[MAX_PATH * 2], bin[MAX_PATH * 2], app[MAX_PATH * 2];
+  if (!own_carried(carried, MAX_PATH * 2)) return _wcsdup(L"noStation");
+  _snwprintf(app, MAX_PATH * 2, L"%ls\\app", data);
+  long own = own_build(app), has = own_build_in(carried, L"station.build");
+  long ran = own_newest(data);
+  if (own > 0 && own >= has && own >= ran) {
+    lstrcpynW(out, app, (int)cap);
+    return NULL;
+  }
+  if (ran > has) has = ran;
+  if (has <= 0) return _wcsdup(L"noStation");
+  _snwprintf(out, cap, L"%ls\\bundled\\%ld\\stillfail", data, has);
+  out[cap - 1] = 0;
+  _snwprintf(bin, MAX_PATH * 2, L"%ls\\mesh\\target\\release\\stillfail-station.exe", out);
+  if (local_file_exists(bin)) return NULL;
+  // (Windows' own bsdtar reads a zip; whole or not at all: beside its place, then renamed; the ones before it removed.
+  // Its paths are the environment's, never in PowerShell's words)
+  SetEnvironmentVariableW(L"STILLFAIL_OWN_DATA", data);
+  SetEnvironmentVariableW(L"STILLFAIL_OWN_CARRIED", carried);
+  WCHAR command[1536];
+  _snwprintf(command, 1536,
+             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference = 'Stop'; "
+             L"$dir = Join-Path $env:STILLFAIL_OWN_DATA 'bundled'; $to = Join-Path $dir '%ld'; $part = Join-Path $dir ('.part.' + $PID); "
+             L"New-Item -ItemType Directory -Force $part | Out-Null; "
+             L"try { & (Join-Path $env:SystemRoot 'System32\\tar.exe') -xf (Join-Path $env:STILLFAIL_OWN_CARRIED 'station.zip') -C $part; "
+             L"if ($LASTEXITCODE -ne 0) { exit 1 }; "
+             L"if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Recurse -Force }; Move-Item -LiteralPath $part $to } "
+             L"finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force } }; "
+             L"Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $to } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\"",
+             has);
+  command[1535] = 0;
+  WCHAR *failed = local_run(command, NULL, data);
+  if (!failed && local_file_exists(bin)) return NULL;
+  free(failed);
+  return _wcsdup(L"unpack");
+}
+
+static DWORD WINAPI own_wait(void *arg) {
+  HANDLE p = (HANDLE)arg;
+  DWORD code = 1;
+  WaitForSingleObject(p, INFINITE);
+  GetExitCodeProcess(p, &code);
+  AcquireSRWLockExclusive(&local_lock);
+  // (3: another station runs this data already)
+  own_failures = code == 3 || GetTickCount64() - own_started >= 60000 ? 0 : own_failures + 1;
+  own_process = NULL;
+  ReleaseSRWLockExclusive(&local_lock);
+  CloseHandle(p);
+  station_snap_refresh();
+  station_changed();
+  return 0;
+}
+
+// Once the app uses the station here, its door is watched for as long as the app runs (station_own.h's
+// station_own_watch): one stat a second and a look at the pid it was last said by.
+static DWORD WINAPI own_watch_loop(void *arg) {
+  WCHAR *data = (WCHAR *)arg, door[MAX_PATH * 2], run[MAX_PATH * 2];
+  _snwprintf(door, MAX_PATH * 2, L"%ls\\run\\app.json", data);
+  _snwprintf(run, MAX_PATH * 2, L"%ls\\run\\station.json", data);
+  door[MAX_PATH * 2 - 1] = run[MAX_PATH * 2 - 1] = 0;
+  FILETIME was = {0, 0};
+  double pid = -1;
+  int up = 0, first = 1;
+  for (;;) {
+    WIN32_FILE_ATTRIBUTE_DATA st;
+    if (!GetFileAttributesExW(door, GetFileExInfoStandard, &st)) memset(&st, 0, sizeof st);
+    int same = CompareFileTime(&st.ftLastWriteTime, &was) == 0;
+    if (!same) {
+      jv v = local_json(run);
+      pid = jnumber(&v, "pid");
+      jv_free(&v);
+    }
+    int now = local_alive(pid);
+    if (!first && (!same || now != up)) {
+      station_snap_refresh();
+      station_changed();
+    }
+    was = st.ftLastWriteTime, up = now, first = 0;
+    // timer: a sample of this machine (another program's file and its end)
+    Sleep(1000);
+  }
+}
+static void own_watch(const WCHAR *data) {
+  static LONG watching;
+  if (InterlockedExchange(&watching, 1)) return;
+  WCHAR *kept = _wcsdup(data);
+  HANDLE t = kept ? CreateThread(NULL, 0, own_watch_loop, kept, 0, NULL) : NULL;
+  if (t) CloseHandle(t);
+}
+
+static int own_running(void) {
+  AcquireSRWLockShared(&local_lock);
+  int up = own_process != NULL;
+  ReleaseSRWLockShared(&local_lock);
+  return up;
+}
+
+// waits for the door of the station (looked at every 50 ms: another program's file coming), or its end where it is ours
+static int own_door_wait(const WCHAR *data, ULONGLONG most_ms, int ours) {
+  ULONGLONG until = GetTickCount64() + most_ms;
+  char door[1024];
+  for (;;) {
+    own_door(data, door, sizeof door);
+    if (door[0]) return 1;
+    if ((ours && !own_running()) || GetTickCount64() >= until) return 0;
+    Sleep(50);
+  }
+}
+
+static WCHAR *own_open(const WCHAR *data) {
+  WCHAR release[MAX_PATH * 2], command[MAX_PATH * 6], path[MAX_PATH * 2];
+  WCHAR *why = own_release(data, release, MAX_PATH * 2);
+  if (why) return why;
+  if (!own_running()) {
+    AcquireSRWLockShared(&local_lock);
+    int failures = own_failures;
+    ReleaseSRWLockShared(&local_lock);
+    if (failures > 0) Sleep(failures >= 6 ? 30000 : 1000u << (failures - 1));
+    CreateDirectoryW(data, NULL);
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\stillfail.log", data);
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE log = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_ALWAYS, 0, NULL);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    _snwprintf(command, MAX_PATH * 6, L"\"%ls\\mesh\\target\\release\\stillfail-station.exe\" run --app \"%ls\" --data \"%ls\" --with-parent",
+               release, release, data);
+    command[MAX_PATH * 6 - 1] = 0;
+    // (Claude Code's own installer puts it in ~\.local\bin, which an app opened from the Start menu may not have;
+    // only these two handles inherited, never whatever else this process has open)
+    const WCHAR *home = _wgetenv(L"USERPROFILE"), *had = _wgetenv(L"PATH");
+    size_t n = wcslen(home ? home : L"") + wcslen(had ? had : L"") + 32;
+    WCHAR *with = (WCHAR *)calloc(n, sizeof(WCHAR)), *before = had ? _wcsdup(had) : NULL;
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul;
+    si.StartupInfo.hStdOutput = log;
+    si.StartupInfo.hStdError = log;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+    HANDLE only[2] = {nul, log};
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    BOOL started = FALSE;
+    if (with && si.lpAttributeList && log != INVALID_HANDLE_VALUE && nul != INVALID_HANDLE_VALUE &&
+        InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
+      _snwprintf(with, n, L"%ls\\.local\\bin;%ls", home ? home : L"", had ? had : L"");
+      SetEnvironmentVariableW(L"PATH", with);
+      SetEnvironmentVariableW(L"STILLFAIL_DATA", data);
+      if (UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, sizeof only, NULL, NULL))
+        started = CreateProcessW(NULL, command, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi);
+      SetEnvironmentVariableW(L"STILLFAIL_DATA", NULL);
+      SetEnvironmentVariableW(L"PATH", before);
+      DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
+    free(si.lpAttributeList);
+    free(with);
+    free(before);
+    if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!started) return _wcsdup(L"start");
+    CloseHandle(pi.hThread);
+    AcquireSRWLockExclusive(&local_lock);
+    own_process = pi.hProcess;
+    own_started = GetTickCount64();
+    ReleaseSRWLockExclusive(&local_lock);
+    HANDLE t = CreateThread(NULL, 0, own_wait, pi.hProcess, 0, NULL);
+    if (t) CloseHandle(t);
+  }
+  if (own_door_wait(data, 60000, 1)) return NULL;
+  return _wcsdup(own_running() ? L"slow" : L"ended");
+}
 
 // start, stop or restart: by the installer's task where it has one (the Task Scheduler asked here, on the act's own
 // thread, never the window's), else a station started by hand only stopped; its command put in `j`, NULL, or why not.
 static WCHAR *local_decide(local_job *j) {
-  int start = !strcmp(j->verb, "start"), stop = !strcmp(j->verb, "stop");
+  int open = !strcmp(j->verb, "open"), start = open || !strcmp(j->verb, "start"), stop = !strcmp(j->verb, "stop");
   WCHAR data[MAX_PATH], task_name[128], path[MAX_PATH * 2];
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   ITaskService *svc = NULL;
@@ -621,6 +912,19 @@ static WCHAR *local_decide(local_job *j) {
   if (SUCCEEDED(co)) CoUninitialize();
   free(j->data);
   j->data = _wcsdup(data);
+  if (open) {
+    own_watch(data);
+    // whichever there is made to run: up, let be; stopped, its task run; none, the app's own (own_open)
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
+    jv up = local_json(path);
+    int alive = local_alive(jnumber(&up, "pid"));
+    jv_free(&up);
+    if (alive) {
+      own_door_wait(data, 5000, 0);
+      return NULL;
+    }
+    if (!task) return own_open(data);
+  }
   if (task) {
     // for good: stopped, the task is disabled (not run at the next sign-in) and ended, one not running stopped already;
     // started or restarted, it is enabled again and the station no longer said taken away (schtasks's own, cmd only to
@@ -660,7 +964,10 @@ static WCHAR *local_decide(local_job *j) {
 static DWORD WINAPI local_thread(void *arg) {
   local_job *j = (local_job *)arg;
   WCHAR *failed = j->decide ? local_decide(j) : NULL;
-  if (!failed && j->command) failed = local_run(j->command, j->channel, j->data);
+  if (!failed && j->command) {
+    failed = local_run(j->command, j->channel, j->data);
+    if (!failed && !strcmp(j->verb, "open")) own_door_wait(j->data, 60000, 0);
+  }
   // what it did looked at at once, on this thread, before it is said done (station_snap.h)
   station_snap_refresh();
   AcquireSRWLockExclusive(&local_lock);
@@ -716,6 +1023,34 @@ static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, 
   local_begin_job(verb, command, channel, data, 0);
 }
 
+// `pick_folder`: the system's folder dialog, on a thread of its own (it runs its own messages; the app goes on drawing)
+static DWORD WINAPI local_pick_folder(void *arg) {
+  (void)arg;
+  if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 0;
+  IFileOpenDialog *d = NULL;
+  IShellItem *item = NULL;
+  WCHAR *path = NULL;
+  DWORD how = 0;
+  if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)) && d) {
+    if (SUCCEEDED(d->lpVtbl->GetOptions(d, &how))) d->lpVtbl->SetOptions(d, how | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    if (SUCCEEDED(d->lpVtbl->Show(d, NULL)) && SUCCEEDED(d->lpVtbl->GetResult(d, &item)) && item &&
+        SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+      int n = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
+      char *u = n > 1 ? (char *)malloc((size_t)n) : NULL;
+      if (u) {
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, u, n, NULL, NULL);
+        mb_post("local_folder", u, (size_t)n - 1, NULL, 0);
+        free(u);
+      }
+      CoTaskMemFree(path);
+    }
+    if (item) item->lpVtbl->Release(item);
+    d->lpVtbl->Release(d);
+  }
+  CoUninitialize();
+  return 0;
+}
+
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
   // (borrowed and not NUL-terminated: converted by its length into wide words of this file's own)
@@ -760,6 +1095,37 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     free(a);
     return;
   }
+  if (!wcsncmp(a, L"join ", 5)) {
+    // the station here joined to a workspace beside those it is in, as it is run now (its release's own `enroll --stay`)
+    int u = WideCharToMultiByte(CP_UTF8, 0, a + 5, -1, NULL, 0, NULL, NULL);
+    char *j8 = (char *)malloc((size_t)u + 1);
+    if (j8) WideCharToMultiByte(CP_UTF8, 0, a + 5, -1, j8, u, NULL, NULL);
+    station_ask ask;
+    WCHAR release[MAX_PATH * 2], *why = NULL;
+    // (what is asked is held to a URL's and a token's characters: station_ask_read)
+    if (j8 && station_ask_read(j8, &ask)) {
+      WCHAR *command = (WCHAR *)calloc(4096, sizeof(WCHAR));
+      why = own_release(data, release, MAX_PATH * 2);
+      if (command && !why) {
+        _snwprintf(command, 4095, L"\"%ls\\mesh\\target\\release\\stillfail-station.exe\" enroll %hs %hs --stay --data \"%ls\"%hs%hs", release,
+                   ask.origin, ask.token, data, ask.lock[0] ? " --lock " : "", ask.lock);
+        local_begin("join", command, NULL, data);
+      } else {
+        free(command);
+      }
+      free(why);
+      station_ask_free(&ask);
+    }
+    free(j8);
+    free(a);
+    return;
+  }
+  if (!wcscmp(a, L"pick_folder")) {
+    HANDLE t = CreateThread(NULL, 0, local_pick_folder, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    free(a);
+    return;
+  }
   if (!wcscmp(a, L"log") || !wcscmp(a, L"folder")) {
     if (!wcscmp(a, L"log")) _snwprintf(path, MAX_PATH * 2, L"%ls\\stillfail.log", data);
     else lstrcpynW(path, data, MAX_PATH * 2);
@@ -787,7 +1153,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     free(a);
     return;
   }
-  if (wcscmp(a, L"start") && wcscmp(a, L"stop") && wcscmp(a, L"restart")) {
+  if (wcscmp(a, L"open") && wcscmp(a, L"start") && wcscmp(a, L"stop") && wcscmp(a, L"restart")) {
     free(a);
     return;
   }

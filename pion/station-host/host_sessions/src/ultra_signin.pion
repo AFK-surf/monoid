@@ -160,7 +160,7 @@ fn ultra_check_with(
       }
     }
     "login" => check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None)
-    "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None)
+    "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None, "config")
     "refresh_failed" => failed(words.tr("station.profile.ultraRefreshFailed", [("runtime", station_drivers::ultra_label(h))]))
     _ => {
       let command = "Command failed: " + h.program + " " + h.check_args.join(" ")

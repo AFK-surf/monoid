@@ -1254,9 +1254,10 @@ pub fn Store::mark_delivered(
   at_ms : Int64,
 ) -> Result[Bool, sql_db::SqlError] {
   with_write_tx(self.db, "st_mark_delivered", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
+    match t.run_thread_entry(
       "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL",
       [sql_db::int64_to_json(at_ms), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(session_key)],
+      thread_id,
     ) {
       Ok(c) => Ok(c > 0)
       Err(e) => Err(e)

@@ -432,6 +432,7 @@ fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, w
   match at {
     None => true
     Some(a) => {
+      if kept_local(raw, a) { return false }
       if station_drivers::custom_acp_driver(prof) && home != Some(a) { return false }
       let share = prop(raw, "share")
       if prop(share, "borrowed") is Bool(true) {
@@ -827,20 +828,20 @@ fn launch_folder_text(db : sql_db::Db, data : String, key : String, row : Map[St
 
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
+  let key = text_column(row, "key")
   let creator = text_column(row, "created_by").trim()
   // (an external user's chat through a plugin's connect works for no member: plugin_external.pion)
-  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, text_column(row, "key")) {
+  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, key) {
     return ""
   }
-  let candidate = if !creator.starts_with("slack:") {
-    creator
-  } else {
-    match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+  let candidate = match station_store::session_platform_starter(db, key, creator) {
+    None => creator
+    Some((connect, user)) => match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
       Ok(Some(r)) => {
         let from_db = text_column(r, "email_lower").trim()
-        if from_db != "" { from_db } else { remote_meta_starter_email_cached(creator).unwrap_or("") }
+        if from_db != "" { from_db } else { station_store::platform_email_get(connect, user).unwrap_or("") }
       }
-      _ => remote_meta_starter_email_cached(creator).unwrap_or("")
+      _ => station_store::platform_email_get(connect, user).unwrap_or("")
     }
   }
   if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }
@@ -909,6 +910,8 @@ fn fresh_id() -> String {
 }
 
 fn full_member(cloud : base_codec::Json, wanted : Option[String]) -> Bool {
+  // (this machine's own chats: its station is theirs whether or not it is in a workspace)
+  if wanted == Some(host_mesh::LOCAL_WORKSPACE) { return true }
   let home = field(cloud,"workspace")
   if home=="" || !matches_null(prop(cloud,"removed_at")) { return false }
   let ws = wanted.unwrap_or(home)
@@ -922,6 +925,7 @@ fn full_member(cloud : base_codec::Json, wanted : Option[String]) -> Bool {
 }
 
 fn session_member(w : World, data : String, ws : Option[String]) -> Bool {
+  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return true }
   match disk_json(w,data+"/mesh/cloud.json") { Ok(cloud) => full_member(cloud,ws); _ => false }
 }
 

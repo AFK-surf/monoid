@@ -5,6 +5,7 @@
 // /v1/admin/accounts and /v1/admin/relay routes use ADMIN_TOKEN instead; see index.ts.)
 // A cloud with Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD: monoid's) lets in
 // its team instead, whoever Access's policy lets through, signed in to that cloud as themselves.
+import { cloudEnterprise } from "./enterprise";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { clock, nowSeconds } from "./auth";
 import type { Env } from "./env";
@@ -88,9 +89,6 @@ const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
  * written as nine), one workspace's. */
 export const RE_USER_ITEM = /^\/v1\/admin\/users\/([^/]{1,2400})$/;
 export const RE_WS_ITEM = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})$/;
-/** One enterprise org's item in the console (`org_<ulid>`). */
-export const RE_ORG_ITEM = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})$/;
-export const RE_ORG_MIGRATION = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})\/(members\/import|adopt|stations\/claim)$/;
 const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh-token", "token", "token/revoke"]);
 
 /**
@@ -98,13 +96,8 @@ const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh
  * Returns `null` for any unmapped route so callers fail closed with 403 `insufficient_scope`.
  */
 export function adminRouteScope(method: string, path: string): AdminRouteScope | null {
-  // Enterprise orgs (org-api.ts orgAdminApi): read with `read`, made and changed with `workspaces:admin`.
-  if (method === "POST" && RE_ORG_MIGRATION.test(path)) return { required: "workspaces:admin", allow: ["workspaces:admin"] };
-  if (path === "/v1/admin/orgs" || RE_ORG_ITEM.test(path)) {
-    if (method === "GET") return { required: "read", allow: ["read"] };
-    if (method === "POST" || method === "PATCH") return { required: "workspaces:admin", allow: ["workspaces:admin"] };
-    return null;
-  }
+  const extra = cloudEnterprise().adminRouteScope?.(method, path);
+  if (extra) return extra;
   if (method === "GET") {
     if (path === "/v1/admin/me") return { required: "read", allow: ADMIN_KEY_SCOPES };
     if (
@@ -201,10 +194,8 @@ export function redactAuditTarget(action: string, target: string): string {
 
 /** Normalizes `/v1/admin/*` paths to route templates so denial logs never record invite codes or other dynamic params. */
 export function adminRouteTemplate(path: string): string {
-  if (path === "/v1/admin/orgs") return path;
-  const migration = RE_ORG_MIGRATION.exec(path);
-  if (migration) return `/v1/admin/orgs/:id/${migration[2]}`;
-  if (RE_ORG_ITEM.test(path)) return "/v1/admin/orgs/:id";
+  const extra = cloudEnterprise().adminAuditInfo?.(path);
+  if (extra) return extra;
   if (
     path === "/v1/admin/me" ||
     path === "/v1/admin/users" ||

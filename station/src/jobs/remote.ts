@@ -16,7 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { access, link, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { DISK_LOW_BYTES, type DiskTier, DiskLowGate, diskFree, diskTier } from "../ops/disk.ts";
+import { DISK_LOW_BYTES, type DiskSpace, DiskLowGate, diskFree } from "../ops/disk.ts";
 import { diskOf, treeBytes } from "../ops/storage.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { portableComponent, relativeParts } from "../ops/paths.ts";
@@ -95,8 +95,8 @@ export type RemoteOptions = {
   places?: Places;
   /// The bytes free on the disk holding `path` (tests say how full it is). Default: statfs.
   diskFree?: (path: string) => number | Promise<number>;
-  /// Optional local disk-tier probe for low-disk admission gating (tests inject deterministic tiers).
-  diskTier?: () => Promise<DiskTier>;
+  /// Optional free and total byte counts for low-disk admission.
+  diskSpace?: () => Promise<DiskSpace>;
   /// Remove a mirror's tree. Tests can hold or fail the removal to exercise interrupted requests.
   removeMirror?: (path: string) => Promise<void>;
   /// How a closed session's task directory is removed (tests hold it to come between).
@@ -476,7 +476,7 @@ export class Remote {
     this.notify = options.notify;
     this.places = options.places ?? new Places({ own: options.data });
     this.diskFree = options.diskFree ?? diskFree;
-    const diskProbe = options.diskTier ?? (() => diskOf(this.data).then((d) => diskTier(d.free, d.total), () => "ok" as const));
+    const diskProbe = options.diskSpace ?? (() => diskOf(this.data));
     const diskNow = options.clock ? () => options.clock!.currentTimeMillisUnsafe() : () => this.store.now();
     this.diskGate = new DiskLowGate(diskProbe, { now: diskNow });
     this.removeMirror = options.removeMirror ?? ((path) => removeTree(path, { force: true }));
@@ -518,8 +518,8 @@ export class Remote {
   }
 
   /// Updates the low-disk admission gate from periodic disk sampling (`relieving()`).
-  setDiskTier(tier: DiskTier): void {
-    this.diskGate.update(tier);
+  setDiskSpace(space: DiskSpace): void {
+    this.diskGate.update(space);
   }
 
   /// Whether incoming remote tasks, mirror writes, and file uploads are currently paused due to low disk.
@@ -534,9 +534,12 @@ export class Remote {
   /// held this thread for seconds when they were Node's (2026-11-15: 6.0 s and 4.2 s on a station short of memory).
   private async answer(workspace: string, peer: string, request: Json): Promise<Json> {
     const method = text(request, "method");
-    if (isRemoteDiskWriteMethod(method) && (await this.diskGate.isPaused())) {
-      const incoming = bytesOf(request);
-      if (incoming !== null) await stopBytes(incoming).catch(() => undefined);
+    const bytes = bytesOf(request);
+    const paused = isRemoteDiskWriteMethod(method) && (await this.diskGate.isPaused());
+    const spec = request?.spec;
+    const small = method === "task.prepare" && spec?.small === true && spec.screen !== true && (spec.dir == null || spec.dir === "");
+    if (paused && (this.diskGate.isEmergency() || bytes !== null || (!small && method !== "task.start"))) {
+      if (bytes !== null) await stopBytes(bytes).catch(() => undefined);
       throw new Refused(REMOTE_DISK_LOW_REFUSAL);
     }
     let canonicalSandbox: string | null = null;
@@ -557,10 +560,10 @@ export class Remote {
       }
       if (matched !== undefined) canonicalSandbox = matched.name;
     }
-    const bytes = bytesOf(request);
     // (`landed` is only ever this station's own: never a path another station names)
-    const { landed: _, ...asked0 } = request ?? {};
+    const { landed: _, diskLowRefusal: _low, ...asked0 } = request ?? {};
     let asked: Json = canonicalSandbox !== null ? { ...asked0, sandbox: canonicalSandbox } : asked0;
+    if (paused && method === "task.start") asked = { ...asked, diskLowRefusal: REMOTE_DISK_LOW_REFUSAL };
     let id = 0;
     let landed: string | null = null;
     try {
@@ -579,7 +582,10 @@ export class Remote {
         this.inBytes.set(id, bytes);
         asked = { ...asked, bytes: id };
       }
-      const answer = await this.call("handle", [workspace, peer, asked]);
+      const answer = await this.call("handle", [workspace, peer, asked]).catch((error: unknown) => {
+        if (paused && method === "task.start" && error instanceof Error && error.message === REMOTE_DISK_LOW_REFUSAL) throw new Refused(error.message);
+        throw error;
+      });
       const out = typeof answer?.outBytes === "number" ? this.outBytes.get(answer.outBytes) : undefined;
       if (out !== undefined) {
         this.outBytes.delete(answer.outBytes);

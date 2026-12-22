@@ -819,7 +819,7 @@ export class Computer {
       if (acting) {
         const persons = this.#persons(id);
         if (persons.length > 0)
-          throw new Refused(`${persons.join(", ")} ${persons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
+          throw new Refused(`${persons.join(", ")} ${persons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent. Wait until they finish, or ask them for approval to take over (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
       }
       const alive = () => this.#epochOf(session) === callEpoch && hub.get(id) === source;
       if (source.access) {
@@ -885,7 +885,7 @@ export class Computer {
         const livePersonsBefore = this.#persons(id);
         if (livePersonsBefore.length > 0) {
           throw new Refused(
-            `${livePersonsBefore.join(", ")} ${livePersonsBefore.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
+            `${livePersonsBefore.join(", ")} ${livePersonsBefore.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent. Wait until they finish, or ask them for approval to take over (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
           );
         }
         const curHcBefore = hub.humanControlState(id);
@@ -906,7 +906,7 @@ export class Computer {
           const livePersons = this.#persons(id);
           if (livePersons.length > 0) {
             throw new Refused(
-              `${livePersons.join(", ")} ${livePersons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
+              `${livePersons.join(", ")} ${livePersons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent. Wait until they finish, or ask them for approval to take over (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
             );
           }
           const curHc = hub.humanControlState(id);
@@ -1053,7 +1053,7 @@ export class Computer {
       if (action === "tree" || !this.#p.hub.hasTakenView(id)) return;
       const persons = this.#persons(id);
       const who = persons.length > 0 ? `${persons.join(", ")} ${persons.length > 1 ? "have" : "has"}` : "A person has";
-      throw new Refused(`${who} taken control of ${id} right now, so your input was not sent: do not fight them. Wait until they leave it (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
+      throw new Refused(`${who} taken control of ${id} right now, so your input was not sent. Wait until they finish, or ask them for approval to take over (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
     };
     assertNotTaken();
     if (source.access) {

@@ -1,0 +1,83 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+
+// This machine's own Claude Code and Codex logins, used by the app here with no account (host_mesh local_member.pion)
+// without its person pressing anything: whoever sits at this machine is whose logins they are.
+//
+// A profile made so says `localOnly`: it serves this machine's own chats alone, so a workspace the station joins later
+// never runs on its person's subscription unasked. Pressing 使用此账号 in a workspace is what gives it to that one
+// (`give_local_login`). Each login is taken up by itself once (`localLogins` in config.json): one its person removed
+// stays removed.
+
+/// Whether profile `p` is this machine's own chats' alone and `at` is another workspace ("" none named).
+fn kept_local(p : base_codec::Json, at : String) -> Bool {
+  at != "" && at != host_mesh::LOCAL_WORKSPACE && prop(p, "localOnly") is Bool(true)
+}
+
+/// The runtimes whose login is to be taken up now: signed in, readable, on no profile and never taken up before.
+fn local_logins_due(cfg : base_codec::Json, logins : Array[base_codec::Json]) -> Array[String] {
+  let before = string_items(prop(cfg, "localLogins"))
+  let out : Array[String] = []
+  for l in logins {
+    let runtime = field(l, "runtime")
+    if !(prop(l, "loggedIn") is Bool(true)) || !(prop(l, "usable") is Bool(true)) || before.contains(runtime) { continue }
+    let mut used = false
+    for p in values(prop(cfg, "profiles")) {
+      if prop(p, "machine") is Bool(true) && field(p, "runtime") == runtime { used = true }
+    }
+    if !used { out.push(runtime) }
+  }
+  out
+}
+
+/// Takes up what is due; the profiles made.
+fn take_local_logins(w : World, data : String, logins : Array[base_codec::Json]) -> Array[String] {
+  let made : Array[String] = []
+  let due = local_logins_due(base_codec::json_obj(read_config_obj(w, data)), logins)
+  if due.length() == 0 { return made }
+  let list = base_codec::json_stringify(base_codec::json_arr(logins))
+  for runtime in due {
+    match finish_adopt_machine_profile_id(w, data, runtime, list, body_raw="{\"localOnly\":true}", record_local_login=true) {
+      Ok(id) => made.push(id)
+      Err((_, why)) => { host_upkeep::station_log_warn(w, "profiles", "this machine's login is not taken up", [("runtime", base_codec::json_str(runtime)), ("error", base_codec::json_str(why))]); continue }
+    }
+  }
+  made
+}
+
+/// What a person's ask in workspace `ws` makes a profile of (使用此账号, an API key; `body`, as they said it): `localOnly`
+/// this station's to say alone, true where it is asked in this machine's own space.
+fn asked_profile_body(body : String, ws : String) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  match base_codec::json_parse(body) { Ok(Obj(fs)) => { for f in fs { if f.0 != "localOnly" { fields.push(f) } } }; _ => () }
+  if ws == host_mesh::LOCAL_WORKSPACE { fields.push(("localOnly", base_codec::json_bool(true))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// A login asked for in workspace `ws` that a `localOnly` profile is on: that one given to the station's workspaces as
+/// any other profile is (`runtime` "": every `localOnly` one, as its chats go there). Its id (the last's), or none where
+/// there is no such profile.
+fn give_local_login(w : World, data : String, runtime : String, ws : String) -> Option[String] {
+  if ws == "" || ws == host_mesh::LOCAL_WORKSPACE { return None }
+  let mut given : Option[String] = None
+  let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let next : Array[base_codec::Json] = []
+    for p in values(prop(base_codec::json_obj(fs), "profiles")) {
+      match p {
+        Obj(kvs) if prop(p, "localOnly") is Bool(true) && (runtime == "" || (prop(p, "machine") is Bool(true) && field(p, "runtime") == runtime)) => {
+          given = Some(field(p, "id"))
+          let left : Array[(String, base_codec::Json)] = []
+          for kv in kvs { if kv.0 != "localOnly" { left.push(kv) } }
+          next.push(base_codec::json_obj(left))
+        }
+        _ => next.push(p)
+      }
+    }
+    if given.is_none() { return Ok(false) }
+    base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next))
+    Ok(true)
+  })
+  if kept is Ok(_) { given } else { None }
+}

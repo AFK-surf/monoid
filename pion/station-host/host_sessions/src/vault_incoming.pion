@@ -295,13 +295,21 @@ fn execute_incoming_capture(
   res
 }
 
+// A peer may use a different OS. Reject both rooted and drive-relative paths.
+fn invalid_incoming_under(under : String) -> Bool {
+  if station_sys::is_abs_path_for(true, under) || under.contains("\\") || under.split("/").contains("..") { return true }
+  if under.length() < 2 || under.code_unit_at(1) != 58 { return false }
+  let c = under.code_unit_at(0)
+  (65 <= c && c <= 90) || (97 <= c && c <= 122)
+}
+
 fn incoming_capture_refusal(request : base_codec::Json) -> Option[String] {
   let session = field(request, "session")
   let under = field(request, "under")
   if !valid_command_id(field(request, "id")) || session == "" || session.length() > 256 || field(request, "command").trim() == "" {
     return Some("id, session and command are required")
   }
-  if under.starts_with("/") || under.contains("\\") || under.split("/").contains("..") {
+  if invalid_incoming_under(under) {
     return Some("under is a path inside the session's directory")
   }
   None
@@ -312,7 +320,7 @@ fn incoming_refusal(request : base_codec::Json) -> Option[String] {
   let session = field(request,"session")
   let under = field(request,"under")
   if !valid_command_id(field(request,"id")) || session == "" || session.length() > 256 || field(request,"command").trim() == "" { return Some("id, session and command are required") }
-  if under.starts_with("/") || under.contains("\\") || under.split("/").contains("..") { return Some("under is a path inside the session's directory") }
+  if invalid_incoming_under(under) { return Some("under is a path inside the session's directory") }
   if field(request,"mode") == "" || field(request,"grant") == "" { return Some("mode, grant and secret are required") }
   match base_codec::json_get(request,"secret") { Some(Obj(_)) => None; _ => Some("mode, grant and secret are required") }
 }

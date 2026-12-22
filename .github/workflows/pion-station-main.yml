@@ -156,7 +156,7 @@ env:
             $dir/member-reads.test.ts $dir/passwords.test.ts $dir/settings-members.test.ts
             $dir/member-workspaces.test.ts $dir/member-archive-infer.test.ts $dir/hub-actions.test.ts
             $dir/projects-members.test.ts $dir/ops-members.test.ts $dir/machine-sessions.test.ts) ;;
-        token:core-station) files=($dir/core-station.test.ts) ;;
+        token:core-station) files=($dir/core-station.test.ts $dir/core-local.test.ts) ;;
         engines:hops)
           suite_args=(--test-name-pattern='Node → Pion|a mesh bind')
           files=($dir/cross-engine-handover.test.ts) ;;
@@ -1285,7 +1285,7 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. All seven shards download the Linux host built once by station-host-linux-bin.
+  # integration contracts. All shards download the Linux host built once by station-host-linux-bin.
   # What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
@@ -1296,9 +1296,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Keep the longest files first in each checked-out shard so all three workers start busy.
-          - shard: faults-0
-          - shard: faults-1
+          # Share setup. Each checked-out suite keeps its own runner and TAP checks.
+          - shard: faults
+            suites: faults-0 faults-1
           - shard: moves-0
           - shard: moves-1
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
@@ -1431,6 +1431,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           SHARD: ${{ matrix.shard }}
+          SUITES: ${{ matrix.suites }}
           MODE: ${{ matrix.mode }}
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
@@ -1438,9 +1439,13 @@ jobs:
           NEED_RESCUE=false
           if [ "${MODE:-}" != blackbox ]; then
             source /dev/stdin <<< "$TAP_SUITES"
-            load_suite "e2e:$SHARD"
-            for f in "${suite_args[@]}"; do
-              if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+            read -ra suites <<< "${SUITES:-$SHARD}"
+            for suite in "${suites[@]}"; do
+              load_suite "e2e:$suite"
+              printf '%s\0' "${suite_args[@]}" > "$RUNNER_TEMP/$suite.argv"
+              for f in "${suite_args[@]}"; do
+                if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+              done
             done
           fi
           NEED_CLI=false
@@ -1542,28 +1547,40 @@ jobs:
               monitor=(python3 "$progress.py" "$((JOB_END - 10))")
               preload="./$progress.mjs"
             fi
-            ${monitor[@]+"${monitor[@]}"} env ${unit_env[@]+"${unit_env[@]}"} \
-              STILLFAIL_MB_STATION_BIN="$host_bin" \
-              STILLFAIL_PION_READER="$reader_bin" \
-              STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
-              STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-              STILLFAIL_RESCUE_BIN="$rescue_bin" \
-              bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-              node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
-              "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
+            runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
+            mesh_native="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
+            # Keep socket paths short even when ci-node-tmp cannot use tmpfs.
+            if [ -z "$unit_tmp" ]; then unit_tmp="$(mktemp -d /tmp/e2e-XXXXXX)"; fi
+            # Run one suite at a time. Each uses all four cores and the same job deadline.
+            for i in "${!suites[@]}"; do
+              suite=${suites[i]}
+              mkdir "$unit_tmp/$i"
+              mapfile -d '' -t suite_args < "$RUNNER_TEMP/$suite.argv"
+              status=0
+              ${monitor[@]+"${monitor[@]}"} env TMPDIR="$unit_tmp/$i" \
+                STILLFAIL_MB_STATION_BIN="$host_bin" \
+                STILLFAIL_PION_READER="$reader_bin" \
+                STILLFAIL_RUNNER="$runner_bin" \
+                STILLFAIL_MESH_NATIVE="$mesh_native" \
+                STILLFAIL_RESCUE_BIN="$rescue_bin" \
+                bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
+                node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
+                "${suite_args[@]}" > "$RUNNER_TEMP/$suite.tap" || status=$?
+              if [ "$status" -eq 0 ]; then
+                verify_suite "e2e:$suite" "$RUNNER_TEMP/$suite.tap" || status=$?
+              fi
+              echo "$suite status=$status"
+              if [ "$rc" -eq 0 ]; then rc=$status; fi
+            done
             if [ "$rc" -ne 0 ]; then
-              cat "$RUNNER_TEMP/e2e.tap" || true
+              for suite in "${suites[@]}"; do
+                echo "=== $suite ==="
+                cat "$RUNNER_TEMP/$suite.tap" || true
+              done
             fi
           fi
           at "suites ended"
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          if [ "${MODE:-}" != blackbox ]; then
-            verify_suite "e2e:$SHARD" "$RUNNER_TEMP/e2e.tap" || {
-              rc=$?
-              cat "$RUNNER_TEMP/e2e.tap" || true
-              exit "$rc"
-            }
-          fi
+          exit "$rc"
       - name: Keep the shard's black-box evidence for people to read (the gate above decided)
         if: always() && !cancelled() && matrix.mode == 'blackbox'
         continue-on-error: true
@@ -2506,11 +2523,15 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             plan_out=""
+            history_start=$SECONDS
             if ! timeout 60 bash scripts/git-history.sh main >/dev/null 2>&1; then
               echo "::warning::git-history.sh failed; failing open to full pion-station-main run"
-            elif ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --main)"; then
-              echo "::warning::main plan failed; failing open to full pion-station-main run"
-              plan_out=""
+            else
+              echo "git-history took $((SECONDS - history_start))s"
+              if ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --main)"; then
+                echo "::warning::main plan failed; failing open to full pion-station-main run"
+                plan_out=""
+              fi
             fi
             if ! validate_plan "$plan_out" 2>/dev/null; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
@@ -2521,10 +2542,10 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${MERGE_GROUP_BASE_SHA:-}"
-            if [ -n "$base" ] && printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$' && git fetch --no-tags --depth=1 origin "$base" >/dev/null 2>&1; then
-              :
-            elif bash scripts/git-history.sh main >/dev/null 2>&1; then
-              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{tree}" 2>/dev/null ||
+                git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
             else
               base=""
             fi
@@ -2553,7 +2574,7 @@ jobs:
             exit 0
           fi
           base=""
-          if bash scripts/git-history.sh main >/dev/null 2>&1; then
+          if bash scripts/git-history.sh --bounded main; then
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
           if [ -z "$base" ]; then
@@ -2584,13 +2605,15 @@ jobs:
         if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         run: |
           set -euo pipefail
-          # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
-          # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
-          # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
-          # Only station_ops and station_store read a station/test fixture here. Both use notice-bodies.json.
-          bash scripts/git-sparse-expand.sh add \
-            /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
-            /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
+          # Only the anti-drift grep needs source files on a host-only plan.
+          # native.ts reads the tracked input hashes from the Git index.
+          if [[ "${{ steps.plan.outputs.main_unit }}" == false && "${{ steps.plan.outputs.c_shims }}" == false ]]; then
+            bash scripts/git-sparse-expand.sh add /station/src/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ /.node-version
+          else
+            bash scripts/git-sparse-expand.sh add \
+              /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
+              /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
+          fi
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
 
       - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
@@ -3086,11 +3109,13 @@ jobs:
                   && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
                   base="$before"
                 fi
-              elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [ -n "${MERGE_GROUP_BASE_SHA:-}" ] \
-                && printf '%s' "$MERGE_GROUP_BASE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
-                && git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE_SHA" >/dev/null 2>&1; then
-                base="$MERGE_GROUP_BASE_SHA"
-              elif bash scripts/git-history.sh main >/dev/null 2>&1; then
+              elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+                if [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+                  base="$MERGE_GROUP_BASE_SHA"
+                  git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                    PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
+                fi
+              elif bash scripts/git-history.sh --bounded main; then
                 base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
               if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null)"; then

@@ -12,9 +12,11 @@ fn watchdog_active(remote : Remoting) -> host_upkeep::ReliefDone {
   old
 }
 
-fn watchdog_op(st : DsStation, op : String, path : String, async_reply : Bool) -> Unit {
+fn watchdog_op(st : DsStation, op : String, path : String, async_reply : Bool, upkeep~ : Bool = false) -> Unit {
   let answered = [false]
-  st.remoting.remote_node(op, [base_codec::json_str(path)], fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+  let args = [base_codec::json_str(path)]
+  if upkeep { args.push(base_codec::json_bool(true)) }
+  st.remoting.remote_node(op, args, fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
     answered[0] = r.is_ok()
   })
   if async_reply {
@@ -30,7 +32,7 @@ test "remote upkeep: room info keeps a long pass active" (w : World) {
   let remote = st.remoting
   let old = watchdog_active(remote)
   let gen = remote.upkeep_gen
-  watchdog_op(st, "roomInfo", st.data, true)
+  watchdog_op(st, "roomInfo", st.data, true, upkeep=true)
   ds_must(remote.upkeep_progress_at > remote.upkeep_active_since, "room walk made progress")
   remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
   ds_must(remote.upkeep_gen == gen && old.result().is_none(), "active relief kept its turn")

@@ -224,13 +224,15 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
 /// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
 /// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring, `""` -> nothing.
 pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> Unit {
+  let comma_side = 12.0
   parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
     m.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
     m.pick(at_once=true, fn() {
+      let comma = sf::comma_look()
       match tone() {
-        "fail" => 1
-        "need" => 2
-        "run" => 3
+        "fail" => if comma { 11 } else { 1 }
+        "need" => if comma { 12 } else { 2 }
+        "run" => if comma { 13 } else { 3 }
         "waiting" => 4
         _ => 0
       }
@@ -249,6 +251,9 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
           sf::spokes_node(d, 10.0, sf::mark_yellow, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
         }
         4 => waiting_ring_node(d, 6.0, proj_mark_ring)
+        11 => sf::comma_task_status_node(d, "alert", comma_side)
+        12 => sf::comma_task_status_node(d, "wait", comma_side)
+        13 => sf::comma_task_status_node(d, "busy", comma_side)
         _ => ()
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")

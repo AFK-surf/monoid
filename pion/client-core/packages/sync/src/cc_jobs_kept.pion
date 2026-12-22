@@ -332,7 +332,7 @@ pub fn ClientCore::job_unheld(self : ClientCore, st : String, id : Option[String
         let t = sub.1
         if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) {
           let j = topic_text(t, "id")
-          if j.length() > 0 && !ids.contains(j) {
+          if j.length() > 0 && local_port_of(j).is_none() && !ids.contains(j) {
             ids.push(j)
           }
         }
@@ -478,6 +478,10 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
     Some(ev) => return Some(ev)
     None => ()
   }
+  // (a port of the station no job has, `cc_local_page.pion`: said from its name, nothing of it asked or held)
+  if local_port_of(jid) is Some((port, session)) {
+    return Some(protocol::CoreEvent::Value(id, present::as_shaped("Job", present::job_shown(local_port_job(jid, port, session), self.station_clock())), None))
+  }
   match store::job_held(self.db, st, jid) {
     Some(j) => {
       let clock = self.station_clock()
@@ -547,7 +551,7 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
 fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = self.job_canon_station(topic_text(topic, "station"))
   let jid = topic_text(topic, "id")
-  if st.length() == 0 || jid.length() == 0 {
+  if st.length() == 0 || jid.length() == 0 || local_port_of(jid).is_some() {
     return
   }
   if !self.station_read_open(st) || store::job_held(self.db, st, jid).is_some() {

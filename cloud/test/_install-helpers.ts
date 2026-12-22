@@ -8,6 +8,27 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { installScript } from "../src/install.ts";
 
+// Clear host station-targeting variables at module load so direct `tsx --test` runs bypassing test/run.ts
+// cannot aim installer tests at the station running them.
+for (const key of [
+  "STILLFAIL_DATA",
+  "STILLFAIL_ENROLL_TOKEN",
+  "STILLFAIL_ENROLL_TOKEN_FILE",
+  "STILLFAIL_ORIGIN",
+  "STILLFAIL_CHANNEL",
+  "STILLFAIL_RELEASE_SHA256",
+  "STILLFAIL_NODE_SHA256",
+  "STILLFAIL_RELEASE_BUILD",
+  "STILLFAIL_ARCHIVE",
+  "STILLFAIL_INSTALLER_HANDED",
+  "STILLFAIL_INSTALL_LANG",
+  "STILLFAIL_CONTAINER",
+  "STILLFAIL_NO_RESCUE",
+  "STILLFAIL_NO_DRAIN",
+]) {
+  delete process.env[key];
+}
+
 export const sha256Of = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 /// A running station as ps tells it, answering a handover (SIGUSR2) as `took` says: its new release taken over (the

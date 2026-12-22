@@ -405,7 +405,7 @@ fn list_threads(
     }
   }
   let slack : Array[base_codec::Json] = [base_codec::json_str(viewer)]
-  match db.each_row("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
+  match db.each_row("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
     slack.push(cur.json(0))
   }) {
     Ok(_) => ()
@@ -1549,11 +1549,42 @@ pub fn parse_i64(text : String) -> Option[base_codec::Json] {
   }
 }
 
+/// True iff `ws` is `handed:<viewer.workspace>` with no row in `handed_over` (IM zero-file handovers where
+/// pre-handover history stays readable only on the source station).
+fn handed_no_row_visible(
+  db : sql_db::Db,
+  viewer : base_codec::Json,
+  session_key : String,
+  ws : base_codec::Json,
+) -> Result[Bool, readops_core::ReadError] {
+  if session_key == "" {
+    return Ok(false)
+  }
+  let raw_ws = match ws {
+    base_codec::Json::Str(w) => Some(w)
+    _ => None
+  }
+  let viewer_ws = match readops_core::json_val(viewer, "workspace") {
+    Some(base_codec::Json::Str(w)) => w
+    _ => ""
+  }
+  if !sql_db::handed_ws_matches(raw_ws, viewer_ws) {
+    return Ok(false)
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session = ? LIMIT 1", [base_codec::json_str(session_key)]) {
+    Ok(None) => Ok(true)
+    Ok(Some(_)) => Ok(false)
+    Err(e) if e.message.contains("no such table: handed_over") || e.message.contains("no such table: main.handed_over") => Ok(true)
+    Err(e) => Err(readops_core::ReadError::Sql(e))
+  }
+}
+
 /// store.ts `seesThread`.
 pub fn sees_thread_of(
   db : sql_db::Db,
   viewer : base_codec::Json,
   thread : base_codec::Json,
+  include_handed_no_row~ : Bool = false,
 ) -> Result[Bool, readops_core::ReadError] {
   let members = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [thread]) {
     Ok(rs) => rs
@@ -1565,8 +1596,18 @@ pub fn sees_thread_of(
   for i in 0..<members.length() {
     match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [readops_core::field(members[i], "session")]) {
       Ok(Some(s)) => {
-        if readops_chats::sees(viewer, readops_core::field(s, "ws")) {
+        let ws = readops_core::field(s, "ws")
+        if readops_chats::sees(viewer, ws) {
           return Ok(true)
+        }
+        if include_handed_no_row {
+          let skey = match readops_core::field(s, "key") {
+            base_codec::Json::Str(k) => k
+            _ => ""
+          }
+          if handed_no_row_visible(db, viewer, skey, ws)? {
+            return Ok(true)
+          }
         }
       }
       Ok(None) => ()
@@ -1599,7 +1640,7 @@ pub fn thread_of(
   if !exists {
     return Err(readops_core::refused_coded(404, "unknown thread " + id, "station.refused.chat.gone"))
   }
-  let visible = match sees_thread_of(db, viewer, n) {
+  let visible = match sees_thread_of(db, viewer, n, include_handed_no_row=true) {
     Ok(b) => b
     Err(e) => return Err(e)
   }
@@ -1720,7 +1761,8 @@ pub fn session_page(
   let key = readops_core::js_text(readops_core::json_val_or_null(args, "key"))
   match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [base_codec::json_str(key)]) {
     Ok(Some(row)) => {
-      if !readops_chats::sees(viewer, readops_core::field(row, "ws")) {
+      let ws = readops_core::field(row, "ws")
+      if !readops_chats::sees(viewer, ws) && !handed_no_row_visible(db, viewer, key, ws)? {
         return Err(readops_core::refused_coded(404, "unknown session " + key, "station.refused.chat.gone"))
       }
     }

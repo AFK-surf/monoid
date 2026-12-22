@@ -129,19 +129,22 @@ fn ClientCore::outside_hits(
   words : Array[String], project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
   let opened = self.refs_opened_in(ws)
-  match self.chat_find_outside(briefs, words, OUTSIDE_SHOWN, ws_scope, opened, project=project) {
-    Some(sql::SqlResult::Ok((shared, rest))) => {
-      let out : Array[store::SearchChatHit] = []
-      for r in shared {
-        if out.length() < OUTSIDE_SHOWN { out.push(r) }
+  let mine_only = self.membership.chats_mine_only(ws)
+  if !mine_only {
+    match self.chat_find_outside(briefs, words, OUTSIDE_SHOWN, ws_scope, opened, project=project) {
+      Some(sql::SqlResult::Ok((shared, rest))) => {
+        let out : Array[store::SearchChatHit] = []
+        for r in shared {
+          if out.length() < OUTSIDE_SHOWN { out.push(r) }
+        }
+        for r in rest {
+          if out.length() < OUTSIDE_SHOWN { out.push(r) }
+        }
+        return sql::SqlResult::Ok(out)
       }
-      for r in rest {
-        if out.length() < OUTSIDE_SHOWN { out.push(r) }
-      }
-      return sql::SqlResult::Ok(out)
+      Some(sql::SqlResult::Err(e)) => return sql::SqlResult::Err(e)
+      None => ()
     }
-    Some(sql::SqlResult::Err(e)) => return sql::SqlResult::Err(e)
-    None => ()
   }
   let eligible = fn(doc : base_codec::Json) -> Bool {
     let not_led = match base_codec::json_get(doc, "opener") {
@@ -152,7 +155,7 @@ fn ClientCore::outside_hits(
     not_led && search_in_project(doc, project) && search_title_has(views::chat_row_title_opt(doc, self.lang).unwrap_or(""), words)
   }
   let is_shared = fn(doc : base_codec::Json) -> Bool { outside_doc_shared(doc, ws_scope) }
-  match views::listed_search_outside_bounded(self.db, briefs, words, OUTSIDE_SHOWN, self.lang, eligible, is_shared, opened=opened) {
+  match views::listed_search_outside_bounded(self.db, briefs, words, OUTSIDE_SHOWN, self.lang, eligible, is_shared, opened=opened, mine_only=mine_only) {
     sql::SqlResult::Ok((shared, rest, _)) => sql::SqlResult::Ok(outside_take_bounded(shared, rest))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }

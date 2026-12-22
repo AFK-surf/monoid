@@ -12,6 +12,14 @@ import "sql"
 import "store"
 import "views"
 
+pub fn ClientCore::set_default_placeholder(self : ClientCore, v : Bool) -> Unit {
+  self.default_is_placeholder = v
+}
+
+pub fn ClientCore::is_default_placeholder(self : ClientCore) -> Bool {
+  self.default_is_placeholder
+}
+
 /// A pause alone is still drained by run_ready_from for the current app message. The timer only
 /// enqueues work: tick_while can give way to the next message between the named tasks it runs.
 fn ClientCore::fork_after_message(self : ClientCore, name : String, task : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
@@ -73,6 +81,7 @@ let PENDING_WIRE_MAX : Int = 256
 pub struct ClientCore {
   pub mut workspace : String
   pub mut station : String
+  mut default_is_placeholder : Bool
   pub rt : effect::Runtime
   pub mut db : sql::Sql
   pub md_store : store::MdStore
@@ -245,6 +254,8 @@ pub struct ClientCore {
   /// Workspaces whose legacy pace rows of stations in `profile_pace` are swept this run (`false` while due).
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
+  mut profiles_yield_now : Option[() -> Bool]
+  mut profiles_yielded : Bool
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
   /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
@@ -506,6 +517,17 @@ pub struct ClientCore {
   /// The kept windows nearest a window, by workspace and window (`data.ts` `#nearestWindows`).
   workload_nearest : Map[String, WorkloadNearest]
   mut workload_req_next : Int64
+  station_recaps : Map[String, base_codec::Json]
+  station_recap_keys : Array[String]
+  station_recaps_live : Map[String, Bool]
+  station_recaps_refused : Map[String, Int]
+  station_recaps_disk_loaded : Map[String, Bool]
+  station_recaps_inflight : Map[String, RecapInflight]
+  recap_tags : Map[String, String]
+  recap_places : ReadSlots
+  recap_out : Map[String, String]
+  recap_waiting : Map[String, (String, Int, Int, Bool)]
+  mut recap_req_next : Int64
   mut station_sync_gen_next : Int64
   station_sync_gen : Map[String, Int64]
   station_usage : StationUsageState
@@ -672,6 +694,7 @@ pub fn ClientCore::new(
   let core = ClientCore::{
     workspace: workspace,
     station: station,
+    default_is_placeholder: false,
     rt: rt,
     db: db,
     md_store: md_store,
@@ -785,6 +808,7 @@ pub fn ClientCore::new(
     pace_write_due: [],
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    profiles_yield_now: None, profiles_yielded: false,
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
     profile_parts: views::ProfilePartsMemo::new(),
@@ -958,6 +982,17 @@ pub fn ClientCore::new(
     workload_tags: Map::new(),
     workload_nearest: Map::new(),
     workload_req_next: 0L,
+    station_recaps: Map::new(),
+    station_recap_keys: [],
+    station_recaps_live: Map::new(),
+    station_recaps_refused: Map::new(),
+    station_recaps_disk_loaded: Map::new(),
+    station_recaps_inflight: Map::new(),
+    recap_tags: Map::new(),
+    recap_places: ReadSlots::new(WORKLOAD_BUDGET),
+    recap_out: Map::new(),
+    recap_waiting: Map::new(),
+    recap_req_next: 0L,
     station_sync_gen_next: 0L,
     station_sync_gen: Map::new(),
     station_usage: StationUsageState::new(),
@@ -1406,3 +1441,6 @@ fn ClientCore::attention_made_at_parts(
   self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), now))
   now
 }
+
+pub fn ClientCore::set_profiles_yield(self : ClientCore, f : Option[() -> Bool]) -> Unit { self.profiles_yield_now = f }
+pub fn ClientCore::take_profiles_yielded(self : ClientCore) -> Bool { let y = self.profiles_yielded; self.profiles_yielded = false; y }

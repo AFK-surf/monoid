@@ -90,10 +90,10 @@ fn band_new_tape(at? : BandAt) -> ui::Style {
     // list row's inner padding, not just the card's outer content margin.
     let list = sf::theme().chat_list
     let inset = sf::room_of(list.band_in + sf::heading_in_at(.Tape))
-    return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1))
+    return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1, pb=sf::room_of(side_new_under)))
   }
   let corner = sf::tape_side_corners()[1].radius(at.roots)
-  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at))))
+  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at)), pb=sf::room_of(side_new_under)))
 }
 
 ///|

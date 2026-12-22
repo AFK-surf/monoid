@@ -42,7 +42,10 @@ let PAGE_ORDER : String = "ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC
 
 // The search reads each scoped chat's narrow keys and its words once, with no order, no `t.*` and no members: the
 // matched alone are ordered in memory (`search_hit_cmp`), and only the page's rows read whole.
-let SEARCH_SCAN_KEYS : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said"
+// entries.text precedes entries.at on disk. Read text first so SQLite can reuse
+// the overflow page offsets for at with SQLITE_DIRECT_OVERFLOW_READ enabled.
+let SEARCH_SCAN_HEAD : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at"
+let SEARCH_SCAN_STAMPS : String = ", COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said"
 
 // A schema missing a column the narrow scan names reads `t.*`, and its filters are applied in memory as before.
 let SEARCH_SCAN_WIDE : String = "t.*, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said"
@@ -212,8 +215,8 @@ fn search_where(scoped : Bool, project_mode : Int, archived_mode : Int) -> (Stri
 fn search_scan_sql(wide : Bool, texts : Bool, direct : Bool, scoped : Bool, project_mode : Int, archived_mode : Int) -> String {
   let (clause, _) = search_where(scoped, project_mode, archived_mode)
   let words = if !texts { "" } else if direct { SEARCH_SCAN_TEXTS_DIRECT } else { SEARCH_SCAN_TEXTS }
-  "SELECT " + (if wide { SEARCH_SCAN_WIDE } else { SEARCH_SCAN_KEYS }) + words +
-  "\n  " + chat_from(scoped, archived_mode) + clause
+  let cols = if wide { SEARCH_SCAN_WIDE + words } else { SEARCH_SCAN_HEAD + words + SEARCH_SCAN_STAMPS }
+  "SELECT " + cols + "\n  " + chat_from(scoped, archived_mode) + clause
 }
 
 // Count and page the same keys. Restore the order after joining the wide rows.
@@ -791,9 +794,10 @@ pub fn search_chat_list_at(
       match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode), params, fn(cur : sql_db::RowCursor) -> Unit {
         rows.push(SearchRow::{
           id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
-          stamp: cur.json(5), said: cur.json(6),
-          said_text: if texts { cur.json(7) } else { base_codec::json_null() },
-          first_text: if texts { cur.json(8) } else { base_codec::json_null() },
+          said_text: if texts { cur.json(5) } else { base_codec::json_null() },
+          first_text: if texts { cur.json(6) } else { base_codec::json_null() },
+          stamp: if texts { cur.json(7) } else { cur.json(5) },
+          said: if texts { cur.json(8) } else { cur.json(6) },
           whole: none,
         })
       }) {
@@ -976,32 +980,75 @@ pub fn search_chat_list_at(
           } else {
             (row.first_text, row.said_text)
           }
-          let title_parts : Array[String] = []
-          let base_titles = [row.title, row.auto_title, fw]
-          for j in 0..<base_titles.length() {
-            match base_titles[j] {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+          let matched = if !query.contains(" ") {
+            let mut hit = false
+            let base_titles = [row.title, row.auto_title, fw]
+            for j in 0..<base_titles.length() {
+              match base_titles[j] {
+                base_codec::Json::Null => ()
+                t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                  hit = true
+                  break
+                }
+              }
             }
-          }
-          for j in 0..<members.length() {
-            match members[j].title {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+            if !hit {
+              for j in 0..<members.length() {
+                match members[j].title {
+                  base_codec::Json::Null => ()
+                  t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                    hit = true
+                    break
+                  }
+                }
+              }
             }
+            if !hit && jscase::lower(readops_core::js_text(said)).contains(query) {
+              hit = true
+            }
+            if !hit {
+              for j in 0..<members.length() {
+                if jscase::lower(readops_core::js_text(members[j].session)).contains(query) {
+                  hit = true
+                  break
+                }
+              }
+            }
+            hit
+          } else {
+            let sb = StringBuilder::new()
+            let mut wrote_title = false
+            let base_titles = [row.title, row.auto_title, fw]
+            for j in 0..<base_titles.length() {
+              match base_titles[j] {
+                base_codec::Json::Null => ()
+                t => {
+                  if wrote_title { sb.write_string(" ") }
+                  sb.write_string(readops_core::js_text(t))
+                  wrote_title = true
+                }
+              }
+            }
+            for j in 0..<members.length() {
+              match members[j].title {
+                base_codec::Json::Null => ()
+                t => {
+                  if wrote_title { sb.write_string(" ") }
+                  sb.write_string(readops_core::js_text(t))
+                  wrote_title = true
+                }
+              }
+            }
+            sb.write_string(" ")
+            sb.write_string(readops_core::js_text(said))
+            sb.write_string(" ")
+            for j in 0..<members.length() {
+              if j > 0 { sb.write_string(" ") }
+              sb.write_string(readops_core::js_text(members[j].session))
+            }
+            jscase::lower(sb.to_string()).contains(query)
           }
-          let sess_parts : Array[String] = []
-          for j in 0..<members.length() {
-            sess_parts.push(readops_core::js_text(members[j].session))
-          }
-          let haystack = jscase::lower(
-            host_shim::join_strings(title_parts, " ") +
-            " " +
-            readops_core::js_text(said) +
-            " " +
-            host_shim::join_strings(sess_parts, " "),
-          )
-          if !haystack.contains(query) {
+          if !matched {
             continue
           }
           found_first.set(readops_core::id_key(id), fw)

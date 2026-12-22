@@ -293,13 +293,13 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
     self.choose.place_routes.set(at, ChooseRoute::{ ..route, ahead: true })
   }
   let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
-  let preview = match self.choose_ask_on(read_on, of_name, None) { Ok(a) => a; Err(_) => base_codec::Json::Null }
+  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
   let picked = self.choose_picked_json(scope_ws)
   let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
   }
-  for f in ["runtime", "model", "effort"] {
+  for f in ["runtime", "model", "effort", "speed"] {
     match present::cj_text(preview, f) { Some(v) => fields.push((f, base_codec::json_str(v))); None => () }
   }
   let preset = match present::cj_text(preview, "preset") {
@@ -313,6 +313,23 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
+    if of_name == "new" && present::cj_text(preview, "model").is_some() {
+      if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
+        if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
+          let hits = self.choose_auto_matches(pool, preview)
+          if hits.length() > 0 {
+            let a = self.choose_auto_pool_options(scope_ws, hits, preview)
+            if self.choose_auto_rank(scope_ws, a) is Some(target) {
+              let there = row_text(target, "station")
+              if there != station {
+                let carry = j_set_field(preview, "picked", picked)
+                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+              }
+            }
+          }
+        }
+      }
+    }
     if station.length() > 0 {
       Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry: None })
     } else {

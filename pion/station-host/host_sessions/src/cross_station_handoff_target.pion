@@ -364,7 +364,7 @@ fn handoff_handle_prepare(
   // TOCTOU defense + P2-8 station session cap check before any DB write.
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~,exact=field(request,"reason") == "model_change")?
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change")?
   let known = prop(sess, "knownConnect")
   let known_id = { let v = field(known, "id"); if v != "" { v } else { field(sess, "connect") } }
   let known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
@@ -397,7 +397,7 @@ fn handoff_handle_prepare(
   let title = field(sess, "title")
   let created_by = field(sess, "createdBy")
   let effort = field(sess, "effort")
-  let speed = field(sess, "speed")
+  let speed = if admit_rt == rt_in { field(sess, "speed") } else { "" }
   let context_opt : Option[Int64] = match prop(sess, "context") {
     Num(n, _) => Some(n.to_int64())
     Str(s) if s != "" => match base_codec::json_parse(s) { Ok(Num(n, _)) => Some(n.to_int64()); _ => None }

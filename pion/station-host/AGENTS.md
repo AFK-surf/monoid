@@ -92,8 +92,10 @@ Rules only: a file's Node source is its head comment's to say.
 - A station says its accounts only via `describe.scheduling.accountSummary` (buckets with no account id, asking
   workspace alone, folded through `accountPolicies` first) plus `describe.runtimes` (enabled runtimes per workspace).
   An account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime,
-  egress group, billing, models, models turned off, labels, taints and priority are one with the larger cap (none where
-  either has none); others are each said with their own cap and the account's sessions. A bucket says the models its
+  egress group, billing, models, models turned off, `ultrafastModels`, labels, taints and priority are one with the larger cap (none where
+  either has none); any difference, including in `ultrafastModels`, means separate buckets, each with its own
+  cap and the account's session count. Checked Codex subscription buckets report supported models in
+  `ultrafastModels`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
   accounts keep to (none turned off), or for those keeping to none the ones turned off (`disabledModels`), so a chat of
   one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, an account's
   standing changes or shared-account sessions change, never the sampler; same bytes tell nobody. Left out until first
@@ -125,6 +127,9 @@ Rules only: a file's Node source is its head comment's to say.
   ends `aborted`, never failed.
 
 ## Native and platforms
+
+- Use station_sys for Windows paths and wide environment reads. Narrow reads can lose non-ASCII characters.
+  scripts/station-windows-posix-guard.ts checks platform-specific assumptions and reports stale exceptions.
 
 - The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
   and every outbound request, WebSocket and TLS socket goes through host_native's private shell

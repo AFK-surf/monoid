@@ -922,15 +922,15 @@ fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]
   if q.outside && outside_chat != "" { q.outside_chat = outside_chat }
   let secs=host_shim::wall_ms()/1000L
   let checked=if q.outside { match result { Ok(_) if !outside_still(self.client.store,self.inbox.reach,q,secs) => Err("peer membership changed"); _ => result } }
-  else { still_admitted(self.client.store,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }
+  else { still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }
   self.answered_reply(q, checked)
 }
 
 // An answer a part gave, as it goes out: one for a station no longer admitted in the request's workspace as the store
 // says now (removed meanwhile, its lock pending) goes out as a refusal, whatever the part had found.
-fn still_admitted(store : station_cloud::CloudStore,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String],allow_rig : Bool=false,bootstrap_peer : Bool=false) -> Result[PeerAnswer,String] {
+fn still_admitted(store : station_cloud::CloudStore,self_id : String,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String],allow_rig : Bool=false,bootstrap_peer : Bool=false) -> Result[PeerAnswer,String] {
   match result {
-    Ok(_) if eligible(store,ws,peer,secs).is_none() && !(allow_rig && (eligible_rig_peer(store,ws,peer,secs).is_some() || rig_peer(store,ws,peer,secs).is_some() || (bootstrap_peer && bootstrap_rig_peer(store,ws,peer,secs)))) => Err("peer membership changed")
+    Ok(_) if eligible(store,ws,peer,secs).is_none() && !(bootstrap_peer && bootstrap_waiting_peer(store,self_id,ws,peer,secs)) && !(allow_rig && (eligible_rig_peer(store,ws,peer,secs).is_some() || rig_peer(store,ws,peer,secs).is_some() || (bootstrap_peer && bootstrap_rig_pinning_peer(store,self_id,ws,peer,secs)))) => Err("peer membership changed")
     _ => result
   }
 }

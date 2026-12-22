@@ -397,14 +397,15 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         !side_own_bar_node(p, tabs, front, false)
       }, fn(b) {
         side_bar_clip_node(b, p_src, at, fn(inner) {
-          side_bar_node(inner, p_src, r, fn() { side_shown(p_src, r) }, false, tips)
+          side_bar_node(inner, p_src, r, fn() { side_shown(p_src, r) }, false, tips, action_src=src)
         })
       }, loc="src/sfdesk/panel_node.pion@stillfail")
       let prev_front : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
       p.on_rest(fn() { prev_front.v = Option::None }) |> ignore
       panel_on_take.v = fn() {
-        let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
-        let agent = signals::untracked(fn() { history_in_front(p_src, r) })
+        // pick_kept invokes on_take before wake(), so read outer src to avoid parked-source-raw-read on p_src.
+        let (tabs, front) = signals::untracked(fn() { side_shown(src, r) })
+        let agent = signals::untracked(fn() { history_in_front(src, r) })
         if prev_front.v is Option::None && agent != "" && agent != tab_full_mark {
           let cur_idx = collections::arr_search(tabs, front).unwrap_or(0)
           prev_front.v = Some((agent, cur_idx))
@@ -442,7 +443,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         }
       })
       let tab_enter = fn(q : view::View, agent : String, way : motion::NodeWay, dir : signals::Ref[Double]) {
-        let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
+        // pick_kept invokes on_take before wake(), so read outer src rather than p_src.
+        let (tabs, front) = signals::untracked(fn() { side_shown(src, r) })
         let cur_idx = collections::arr_search(tabs, front).unwrap_or(0)
         match prev_front.v {
           Some((old_agent, old_idx)) if old_agent != agent && agent != "" && agent != tab_full_mark && !ui::reduced_motion() => {
@@ -561,7 +563,7 @@ fn side_tab_body_node(q : view::View, src : sfbase::Source, q_src : sfbase::Sour
   } else if side_adb_tab(agent) is Some(station) {
     side_adb_node(q, src, station)
   } else if side_files_tab(agent) is Some(station) {
-    side_files_node(q, q_src, r, station, fn() { sf::foot_corner(sf::button_height(), ftab_side, ftab_under) }, tips)
+    side_files_node(q, q_src, r, station, fn() { sf::foot_corner(sf::button_height(), ftab_side, ftab_under) }, tips, action_src=src)
   } else if side_station_tab(agent) is Some(station) {
     side_station_node(q, src, station, tips, fn() { whole(q) }, false)
   } else if side_terminal_tab(agent) {
@@ -865,16 +867,16 @@ fn side_files_tab(front : String) -> Option[String] {
 /// bar): the tab made as nodes (files_tab_node) in the workspace in view, what it adds going into the chat's draft, a
 /// station's kept where it is by its own scope (station_files_scope); 添加 at its foot as `foot` lays it; what is said
 /// of what the pointer rests on in `tips`.
-fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer) -> Unit {
+fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
     s.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, id) {
       guard id is Some(ws) else { return }
       p.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       if station == "" {
-        files_tab_node(p, src, ws, tabs_key(r), r.station, foot, tips)
+        files_tab_node(p, src, ws, tabs_key(r), r.station, foot, tips, action_src?=action_src)
       } else {
-        files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station))
+        files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station), action_src?=action_src)
       }
     }, loc="src/sfdesk/panel_node.pion@stillfail")
   }, loc="src/sfdesk/panel_node.pion@stillfail")

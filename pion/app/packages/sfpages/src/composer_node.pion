@@ -1602,6 +1602,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
+    // (winter snow's crest on its top edge: STILLFAIL_SNOW alone)
+    sfnoel::snow_ledge(box, "composer:" + w.key, radius=signals::untracked(box_radius))
     // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
     // hangs on a corner of what waits in it (a quote's ✕) is drawn over the edge, not cut by it; none made otherwise)
     if comma_solid_edge {
@@ -1990,6 +1992,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // goes then: a Move over the height between them)
   let quiet_was = signals::ref_new(signals::untracked(fn() { composing_node.quiet_n.get() }))
   let first = signals::ref_new(true)
+  let shape_ways = FirstFrameWays::new(foot, [shape, morph])
   // (whether anything is in it: what is written, what waits to go)
   let held_in = fn() { w.text.get() != "" || w.field.composing() || w.files.get().length() > 0 || w.quotes.get().length() > 0 }
   // (roomy as the window's width has it: crossed by the window resized, its shape there at once, no motion)
@@ -2007,6 +2010,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     if first.v || (quiet_changed && composing_node.shown == draft) || !foot.was_placed() || resized {
       let is_first = first.v
       first.v = false
+      shape_ways.stop()
       shape.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       if !(is_first && will_focus && !on) {
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
@@ -2019,13 +2023,15 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       // under what it holds as it was sent: sent_hold's)
       let on_send = foot.cause_at() == sent_at.v
       if !is_user_move(foot) && !on_send {
+        shape_ways.stop()
         shape.put(to, loc="src/sfpages/composer_node.pion@stillfail")
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       } else {
-        // det-ok(motion-length): the field opening past ＋ and send kept off them on this clock, as the old one's
-        shape.go_ms(foot, to, composer_shape_ms, ease=.Move, loc="src/sfpages/composer_node.pion@stillfail")
-        // det-ok(motion-length): smooth morph between capsule and expanded box even when attachments arrive or leave
-        morph.go_ms(foot, to, composer_shape_ms, ease=.Move, loc="src/sfpages/composer_node.pion@stillfail")
+        // det-ok(motion-length): the field opening past ＋ and send kept off them on this clock, as the old one's; smooth
+        // morph between capsule and expanded box even when attachments arrive or leave
+        // (from the first frame that draws it, so a frame come late takes nothing of it; with something in it or sent,
+        // on its cause's clock, as what goes with it: its files' room, what was sent flying up)
+        shape_ways.go(to, composer_shape_ms, waits=!on_send && !signals::untracked(fn() { held_in() || composer_wrong(w) != "" }))
       }
     }
   })
@@ -2041,11 +2047,20 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let hint_roomy = signals::ref_new(signals::untracked(roomy))
   // (the moment its shape last changed: its way there from then, whatever comes after it in its own changes)
   let reshaped_since = signals::ref_new(-1.0e9)
+  // (the hint on its way back once that way is over: later as a frame come late has that way later)
+  let hint_waits = signals::ref_new(false)
+  shape_ways.moved = fn(over) {
+    if hint_waits.v {
+      let now = ui::clock_now()
+      hint_in.put_at(foot, 0.0, 1.0, motion::tween(sf::hint_back_ms, ease=.Out, delay=sf::dmax(0.0, over - now)), now, loc="src/sfpages/composer_node.pion@stillfail")
+    }
+  }
   // (kept a box a moment after the cursor left it: hidden then only where it holds nothing, to be let go to a capsule;
   // holding something (a quote, a file), it stays a box, at rest, the hint on it as the old one's, the cursor in a
   // quote's line or nowhere)
   foot.reacts(fn() { (hint_hidden(), shape_key()) }, fn(now) {
     let (hidden, shaped) = now
+    hint_waits.v = false
     let reshaped = shaped != hint_shape.v
     hint_shape.v = shaped
     // (the window resized across roomy: there at once, as what it is on is)
@@ -2074,7 +2089,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     } else if !hidden {
       // (once its shape's way there is over, from when it set out (composer_shape_ms, composer_hint's `going`), and what
       // was sent from it is half way out of it (`away_until`))
-      let delay = sf::dmax(0.0, sf::dmax(reshaped_since.v + composer_shape_ms - at, away_until.v - at))
+      // (its shape's way as a late frame has it, where that one set out then or later)
+      let shape_over = sf::dmax(reshaped_since.v + composer_shape_ms, shape_ways.over_at())
+      hint_waits.v = shape_over > at && shape_over >= away_until.v
+      let delay = sf::dmax(0.0, sf::dmax(shape_over - at, away_until.v - at))
       if delay > 0.0 {
         hint_in.go(foot, 1.0, motion::tween(sf::hint_back_ms, ease=.Out, delay=delay), loc="src/sfpages/composer_node.pion@stillfail")
       } else {

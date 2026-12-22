@@ -7,7 +7,6 @@ import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
 import { PUSH_COLUMNS, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { orgOfWorkspace } from "./orgs";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
 /** The moved chain a kept linear one followed and the owner's `succeed` body it was taken on (`lock_moved_returns`). */
@@ -340,7 +339,7 @@ export class DirectoryLocks {
 
   /** Stations and devices can only extend the verified chain or repeat entries already on it. */
   async appendLockInternal(workspace: string, raw: unknown, capStations = false): Promise<LockHead | null> {
-    if (orgOfWorkspace(this.#db, workspace)) fail(409, "org_managed_no_lock");
+    this.#db.enterprise.checkWorkspaceNoLock(workspace);
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
@@ -406,7 +405,7 @@ export class DirectoryLocks {
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
     // An org's workspace trusts the cloud: it takes no lock (directory/orgs.ts; safe mode is the personal workspaces').
-    if (replaceMoved !== undefined && orgOfWorkspace(this.#db, workspace)) fail(409, "org_managed_no_lock");
+    if (replaceMoved !== undefined) this.#db.enterprise.checkWorkspaceNoLock(workspace);
     if (replaceMoved !== undefined) return this.#replaceMoved(sub, workspace, entries, replaceMoved);
     try {
       return { head: await this.appendLockInternal(workspace, entries, true) };

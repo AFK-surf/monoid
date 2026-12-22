@@ -2326,7 +2326,7 @@ exec "${process.execPath}" "$@"
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
 
-  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell and CLI without natives-mac-main.
+  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell only; sessions fetches or builds cli in place.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
     station: "false",
     station_windows_test: "false",
@@ -2337,9 +2337,9 @@ exec "${process.execPath}" "$@"
     station_host_macos_sessions: "true",
   });
   assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
-  assert.equal(macHostBranch.missing_mac_reader_list, "cli:darwin-arm64");
-  assert.equal(macHostBranch.natives_mac_reader, "needed");
-  assert.ok(macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
+  assert.equal(macHostBranch.missing_mac_reader_list, "");
+  assert.equal(macHostBranch.natives_mac_reader, "ready");
+  assert.ok(!macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
   assert.equal(macHostBranch.missing_mac_list, "");
   assert.equal(macHostBranch.missing_mac_main_list, "");
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
@@ -2950,7 +2950,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     );
   }
 
-  // merge_group macOS station-host shard split: unit/build alone needs shell-apple-station only; sessions adds cli.
+  // merge_group macOS station-host shard split: neither unit/build nor sessions plans natives-mac-reader (sessions builds missing cli in place).
   {
     const unitOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_unit: "true", station_host_macos_sessions: "false" });
     assert.deepEqual(unitOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
@@ -2958,9 +2958,14 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(unitOnly.out.natives_mac_reader, "ready");
 
     const sessOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_sessions: "true" });
-    assert.deepEqual(sessOnly.missingCalls[0]!.trim().split(/\s+/).sort(), ["cli:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+    assert.deepEqual(sessOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
     assert.equal(sessOnly.out.natives_mac_shell_station, "needed");
-    assert.equal(sessOnly.out.natives_mac_reader, "needed");
+    assert.equal(sessOnly.out.natives_mac_reader, "ready");
+
+    // station=true still plans BRANCH_MAC_READER (including cli:darwin-arm64) in natives-mac-reader.
+    const withStation = runNatives("merge_group", { station: "true", station_host_macos: "true", station_host_macos_sessions: "true" });
+    assert.equal(withStation.out.natives_mac_reader, "needed");
+    assert.equal(withStation.out.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
   }
 
   // pion-station-main's wait-shell shells (plan's pion_station_need_*): each planned on its own, in the PR's and the
@@ -3294,6 +3299,46 @@ test("pipeline.yml plan gives a lone mesh the same dedicated job as a split buil
   }
 });
 
+test("pipeline.yml plan routes reader-only linux-x64 builds to natives-readers-linux on branches only", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  const cases = [
+    ["station-pion:linux-x64"],
+    ["pion-reader:linux-x64"],
+    ["pion-reader:linux-x64", "station-pion:linux-x64"],
+  ];
+  // (a) pull_request and merge_group: reader-only linux-x64 goes to natives-readers-linux without starting natives-build-linux.
+  for (const [event, ref] of [["pull_request", "refs/pull/42/merge"], ["merge_group", "refs/heads/gh-readonly-queue/main/pr-42"]] as const) {
+    for (const parts of cases) {
+      const { out } = run(event, { station: "true" }, parts, ref);
+      assert.equal(out.linux_host_matrix, '{"include":[]}', `${event} ${parts.join(" ")}`);
+      assert.deepEqual(JSON.parse(out.linux_host_readers_matrix!).include, [
+        { target: "linux-x64", parts: parts.join(" ") },
+      ], `${event} ${parts.join(" ")}`);
+      const manifests = out.branch_manifests!.split(" ").filter(Boolean);
+      assert.ok(manifests.includes("natives-linux-x64-readers"), `${event} ${parts.join(" ")}: ${out.branch_manifests}`);
+      assert.ok(!manifests.includes("natives-linux-x64"), `${event} ${parts.join(" ")}: ${out.branch_manifests}`);
+    }
+    // (c) Non-reader linux-x64 missing alongside station-pion (without shell-station) stays merged in one VM.
+    const mixed = run(event, { station: "true" }, ["runner:linux-x64", "station-pion:linux-x64"], ref).out;
+    assert.deepEqual(JSON.parse(mixed.linux_host_matrix!).include, [
+      { target: "linux-x64", slot: "default", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64" },
+    ], `${event} mixed`);
+    assert.equal(mixed.linux_host_readers_matrix, '{"include":[]}', `${event} mixed`);
+    const mixedManifests = mixed.branch_manifests!.split(" ").filter(Boolean);
+    assert.ok(mixedManifests.includes("natives-linux-x64"), `${event} mixed: ${mixed.branch_manifests}`);
+    assert.ok(!mixedManifests.includes("natives-linux-x64-readers"), `${event} mixed: ${mixed.branch_manifests}`);
+  }
+  // (b) main keeps reader-only linux-x64 in natives-build-linux for mq-station-pion reuse and publishing.
+  for (const parts of cases) {
+    const { out } = run("push", { station: "true" }, parts, "refs/heads/main");
+    assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
+      { target: "linux-x64", slot: "default", label: "linux-x64", parts: parts.join(" ") },
+    ], `main ${parts.join(" ")}`);
+    assert.equal(out.linux_host_readers_matrix, '{"include":[]}', `main ${parts.join(" ")}`);
+    assert.equal(out.branch_manifests, "", `main ${parts.join(" ")}`);
+  }
+});
+
 test("the mesh gate pins a late producer and never asks a session to build", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gate-mesh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -3490,4 +3535,18 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
   assert.deepEqual(slots(mnRun("on", ["shell-apple:ios-arm64", "launcher:darwin-arm64"])), ["default"]);
   assert.equal(mnRun("off", ["pion-reader:darwin-arm64"]).mac_matrix, '{"include":[]}');
   assert.equal(mnRun("off", []).mac_matrix, '{"include":[]}');
+});
+
+test("check-linux keeps native handoff and bounds history only on explicit planner approval", () => {
+  const yaml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const linux = yaml.split("\n  check-linux:\n")[1]!.split(/\n  [a-z][a-z0-9-]*:\n/)[0]!;
+  assert.ok(linux.includes("uses: ./.github/actions/natives"));
+  assert.ok(linux.includes("PLAN_RANGE: ${{ needs.plan.outputs.range }}"));
+  const command = linux.match(/^          if \[ .*check_linux_bounded.*\n[\s\S]*?^          fi$/m)![0];
+  for (const flag of ["true", "false", ""]) {
+    const body = command.replace("${{ needs.plan.outputs.check_linux_bounded }}", flag);
+    const args = execFileSync("bash", ["-ec", 'bash() { echo "$* / ${GIT_HISTORY_REQUIRE_ANCESTOR:-}"; }\n' + body],
+      { encoding: "utf8", env: { ...process.env, GIT_HISTORY_REQUIRE_ANCESTOR: "" } });
+    assert.equal(args.trim(), flag === "true" ? "scripts/git-history.sh --bounded main / 1" : "scripts/git-history.sh main /");
+  }
 });

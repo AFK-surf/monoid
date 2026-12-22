@@ -1216,7 +1216,7 @@ pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json
   base_codec::json_arr(kept)
 }
 
-/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `CHOOSE_NEAR`,
+/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `most`,
 /// only those still runnable; `fixed` the runtime the control cannot leave.
 pub fn frequent_combos(
   history : Array[base_codec::Json],
@@ -1227,6 +1227,7 @@ pub fn frequent_combos(
   ultrafast_available : (String) -> Bool,
   overview_known : Bool,
   lang : String,
+  most~ : Int = CHOOSE_NEAR,
 ) -> Array[base_codec::Json] {
   let count_of = fn(v : base_codec::Json) -> Double {
     match cj_num(v, "count") {
@@ -1264,7 +1265,7 @@ pub fn frequent_combos(
   let seen : Array[String] = []
   let out : Array[base_codec::Json] = []
   for i in 0..<sorted.length() {
-    if out.length() >= CHOOSE_NEAR {
+    if out.length() >= most {
       break
     }
     let v = sorted[i]

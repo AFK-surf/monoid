@@ -124,6 +124,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   drop_safe : Bool = false,
   kept : Option[MovedKept] = None,
   clear_pending : Bool = false,
+  tx_auth_epoch : Int64 = 0L,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -139,7 +140,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe || kept.is_some() || clear_pending {
+  let wrote = if drop_safe || kept.is_some() || clear_pending || tx_auth_epoch > 0L {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match store::put_workspace_pref_in_burst(b, target_ws, "lock", raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -175,6 +176,12 @@ fn ClientCore::persist_lock_state_for_workspace(
           _ => ()
         }
       }
+      if tx_auth_epoch > 0L {
+        match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       if !drop_safe {
         return sql::SqlResult::Ok(())
       }
@@ -188,6 +195,9 @@ fn ClientCore::persist_lock_state_for_workspace(
   }
   match wrote {
     sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
       Ok(())
     }

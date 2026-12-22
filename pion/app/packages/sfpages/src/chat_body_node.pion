@@ -532,6 +532,7 @@ fn chat_body_gap_room(gap : ChatBodyGap, w : Double) -> Double {
 fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyKind, Int) {
   let kind = chat_body_kind(r.entry)
   match r.entry {
+    sfbase::Entry::Said(m) if kind == .KAgent && m.joined && agent_card_kind(m) != "" => (kind, -2)
     sfbase::Entry::Said(m) if kind == .KAgent && (!m.said || chat_piece_after_first(piece)) => (kind, chat_body_piece_code(piece, agent_piece_needs_tail(m)))
     _ => (kind, -1)
   }
@@ -658,7 +659,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
     let after_first = chat_piece_after_first(piece)
     if is_last {
       if m.card is Some(card) {
-        guard card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
+        guard !m.joined && card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
         // Only choice buttons. Do not keep an editor or a sign-in flow off screen.
         guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
         // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.
@@ -862,12 +863,6 @@ fn chat_row_view(v : view::View, here : MessageNodeHere) -> ChatRowLent {
 ///|
 fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
   chat_row_view(v, here).agent_of
-}
-
-///|
-/// The agent of chat `here` whose message `m` is (its by), as the chat's view says it now; none for another's.
-fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::Agent] {
-  chat_agent_of_key(here, m.by.agent)
 }
 
 ///|
@@ -1314,45 +1309,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let listed_was : signals::Ref[Array[String]] = signals::ref_new([])
   let raw_ingested : signals::Ref[Array[String]] = signals::ref_new([])
   let raw_cache : signals::Ref[Option[(Array[String], Array[String])]] = signals::ref_new(Option::None)
-  let row_of_listed = fn(k : String) -> Option[ChatBodyRow] {
-    if k == "feedback" {
-      return if has_feedback() {
-        Some(ChatBodyRow::new(sfbase::Entry::Feedback, if listed_was.v.is_empty() { .NoGap } else { .Apart }))
-      } else {
-        Option::None
-      }
-    }
-    let r = (listed.row)(k)
-    match r {
-      Some(row) if row.entry is .Working(_) => act_rows.set(k, row)
-      _ => ()
-    }
-    r
+  let row_of_listed = chat_stage_row(listed, has_feedback, listed_was, act_rows)
+  let row_meta_of_listed = chat_stage_metadata(listed, has_feedback, row_of_listed)
+  let input = ChatStageInput::{
+    stage, row_meta_of_listed, here, listed, faces: keeps.faces, queue, out_taken, out_plans, held_by, act_rows, linger_rows,
   }
-  let row_meta_of_listed = fn(k : String) -> Option[ChatRowMeta] {
-    if k == "feedback" {
-      return if has_feedback() { Some(chat_row_meta_of_entry(.Feedback)) } else { Option::None }
-    }
-    let m = (listed.row_meta)(k)
-    if m is Some(meta) && meta.is_working { row_of_listed(k) |> ignore }
-    m
-  }
-  let recompute_bridged_pairs = fn() {
-    stage.recompute_bridged(fn(a, b) {
-      let (ra, rb) = signals::untracked(fn() { (row_of_listed(a), row_of_listed(b)) })
-      let a_mine = match ra {
-        Option::Some(pos) if (match pos.entry { sfbase::Entry::Said(m) => true, _ => false }) => match pos.entry { sfbase::Entry::Said(m) => m.mine && !m.system, _ => panic("unreachable") }
-        Option::Some(at2) if (match at2.entry { sfbase::Entry::Out(o) => true, _ => false }) => match at2.entry { sfbase::Entry::Out(o) => o.state != "failed" && !o.held, _ => panic("unreachable") }
-        _ => false
-      }
-      let b_mine = match rb {
-        Option::Some(pos) if (match pos.entry { sfbase::Entry::Out(o2) => true, _ => false }) => match pos.entry { sfbase::Entry::Out(o2) => o2.joined, _ => panic("unreachable") }
-        Option::Some(at2) if (match at2.entry { sfbase::Entry::Said(m2) => true, _ => false }) => match at2.entry { sfbase::Entry::Said(m2) => m2.mine && !m2.system && collections::ordered_map_contains_mapkey(kept.here, b), _ => panic("unreachable") }
-        _ => false
-      }
-      a_mine && b_mine
-    })
-  }
+  let recompute_bridged_pairs = fn() { chat_stage_bridges(stage, kept, row_meta_of_listed) }
   // Single scheduling entry point for all staged holds: at most one active `v.at_moment` timer for `stage.next_due_at()`.
   let due_token : signals::Ref[Int] = signals::ref_new(0)
   let due_at : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
@@ -1424,95 +1386,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       let pending_faces : Array[(String, AgentFace, AgentOutPlan)] = []
-      let step = stage.ingest(raw_ks, now, can_stage, fn(k) {
-        let row_opt = signals::untracked(fn() { row_of_listed(k) })
-        match row_opt {
-          Option::None =>
-          motion::StageIngestItem::{
-            policy: motion::StagePolicy::{
-              lane: .Content,
-              during_barrier: .Keep,
-              rekey_on_prev_change: false,
-              hold_as_anchor: true,
-              live_removable: true,
-            },
-            starts_barrier_until: Option::None,
-            custom_hold: Option::None,
-          }
-          Option::Some(pos) => match pos.entry { entry => {
-            let pol = chat_entry_policy(entry)
-            let follows = can_stage &&
-            (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
-            !ui::reduced_motion()
-            let instant = sfbase::classic_on_station_now(here.station, "instantReply")
-            let starts_barrier_until = match entry {
-              // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
-              // in before it lands (an answer, an agent's line) must not move it on its way)
-              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && !instant && sfbase::sent_from_waits(k) =>
-              Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
-              _ => Option::None
-            }
-            let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
-              sfbase::Entry::Said(m) if follows && !instant && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
-                let face = if m.author_kind == "agent" {
-                  collections::ordered_map_get_mapkey(keeps.faces, signals::untracked(fn() { message_agent_of(here, m.by.agent) }))
-                } else {
-                  None
-                }
-                let agent = signals::untracked(fn() { message_agent_of(here, m.by.agent) })
-                let from = sf::dmax(now, stage.barrier_until())
-                let plan = match face {
-                  Some(f) => agent_out_plan(f, queue.next_at(agent, from, lead=sfbase::Pose::Fold.ms()))
-                  Option::None => agent_out_plan_faceless(queue.next_at(agent, from))
-                }
-                queue.commit(agent, plan.spit_end)
-                out_plans.set(k, plan)
-                if face is Some(_) || plan.float_at > now {
-                  let ends = if face is Some(_) && m.ending != "" && !m.system {
-                    chat_agent_of(here, m)
-                  } else {
-                    None
-                  }
-                  match face {
-                    Some(f) => {
-                      held_by.set(k, (f, ends))
-                      pending_faces.push((k, f, plan))
-                    }
-                    Option::None => ()
-                  }
-                  let linger_key = match ends {
-                    Some(a) => {
-                      let ak = "act:" + a.key
-                      let row = match signals::untracked(fn() { (listed.row)(ak) }) {
-                        Some(r) => Some(r)
-                        Option::None => collections::ordered_map_get_mapkey(act_rows, ak)
-                      }
-                      match row {
-                        Some(r) => {
-                          linger_rows.set(ak, r)
-                          Some(ak)
-                        }
-                        Option::None => Option::None
-                      }
-                    }
-                    Option::None => Option::None
-                  }
-                  Some(motion::StageHoldPlan::{ release_at: plan.float_at, has_custom_plan: face is Some(_), linger_key: linger_key })
-                } else {
-                  Option::None
-                }
-              }
-              _ => Option::None
-            } }
-            let stage_policy = if follows {
-              pol.stage
-            } else {
-              motion::StagePolicy::{ ..pol.stage, during_barrier: .Keep }
-            }
-            motion::StageIngestItem::{ policy: stage_policy, starts_barrier_until: starts_barrier_until, custom_hold: custom_hold }
-          }, _ => panic("unreachable") }
-        }
-      })
+      let step = input.ingest(raw_ks, now, can_stage, fn() {
+        let follows = can_stage && (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) && !ui::reduced_motion()
+        (follows, sfbase::classic_on_station_now(here.station, "instantReply"))
+      }, pending_faces)
       let dropped_faces : Array[AgentFace] = []
       for dk in step.dropped_held {
         match collections::ordered_map_get_mapkey(held_by, dk) {
@@ -1560,15 +1437,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
     stage.visible_keys()
   }
-  // (the same keys the same object as before: worked out anew as its page is woken from rest, what lays them out finds
-  // them as it left them)
-  let keys = signals::computed(fn(was) {
-    let ks = staged_keys()
-    match was {
-      Some(prev) if physical_equal(prev, ks) || prev == ks => prev
-      _ => ks
+  let meta = fn(k : String) {
+    let lk = stage.unalias(k)
+    match row_meta_of_listed(lk) {
+      Some(m) => Some(m)
+      None => collections::opt_map(collections::ordered_map_get_mapkey(linger_rows, lk), fn(r) { chat_row_meta_of_entry(r.entry) })
     }
-  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  }
+  let staged = chat_stage_rows(stage, staged_keys, meta, comma_after_mine)
+  let keys = staged.keys
   // (what was sent from here not among the list's keys a while after it was sent, by the key it was sent as or as the
   // core's row of the viewer's own said after it: told as a fault (on a device a ui_fault report, chat_sent_unseen_said),
   // saying which step lost it, never its words)
@@ -1675,7 +1552,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.pion@stillfail"),)
     }
   })
-  let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
   let rest_sight : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let seqs = ChatSeqs::new(fn() {
     keys.get() |> ignore
@@ -1685,64 +1561,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let lk = stage.unalias(k)
     if lk == "feedback" || stage.is_lingering(lk) { None } else { (listed.seqs.read)(lk) }
   })
-  // (Comma's look: a row apart from one of the viewer's own just over it (one of its messages, or what is on its way)
-  // stands ApartAfterMine's room under it, the row before as the list's keys say it now; any other look as it was)
-  let chat_body_after_mine = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
-    guard comma_after_mine else { return r }
-    let ks = keys.get()
-    let (first, dup_last) = list_keys_index(ks)
-    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
-      Some(i) => i
-      Option::None => collections::ordered_map_get_mapkey(first, k).unwrap_or(0)
-    }
-    guard at > 0 else { return r }
-    let pk = stage.unalias(ks[at - 1])
-    let before = match row_of_listed(pk) {
-      Some(p) => Some(p)
-      Option::None => collections::ordered_map_get_mapkey(linger_rows, pk)
-    }
-    match before {
-      Some(p) =>
-      match p.entry {
-        sfbase::Entry::Said(m) if m.mine => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
-        sfbase::Entry::Out(_) => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
-        _ => r
-      }
-      Option::None => r
-    }
-  }
-  // (Comma's look: one of the viewer's own the row after which is joined to it across what is held back (bridged,
-  // recompute_bridged_pairs) is followed while it is, as it will be once what is held comes in: nothing said under it
-  // off the flow in the joined gap between them)
-  let chat_body_bridged_followed = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
-    guard comma_after_mine else { return r }
-    let unfollowed_mine = match r.entry {
-      sfbase::Entry::Said(m) => m.mine && !m.followed
-      sfbase::Entry::Out(o) => !o.followed
-      _ => false
-    }
-    guard unfollowed_mine else { return r }
-    // (told as a hold comes, by the keys it changes, and as it goes, by held_told: read before has_held, which is no
-    // signal, or a row read while nothing is held would never hear of the next hold)
-    held_told.get() |> ignore
-    let ks = keys.get()
-    guard stage.has_held() else { return r }
-    let (first, dup_last) = list_keys_index(ks)
-    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
-      Some(i) => i
-      Option::None =>
-      match collections::ordered_map_get_mapkey(first, k) {
-        Some(i) => i
-        Option::None => return r
-      }
-    }
-    guard at + 1 < ks.length() && stage.is_bridged(ks[at + 1]) else { return r }
-    match r.entry {
-      sfbase::Entry::Said(m) => ChatBodyRow::{ ..r, entry: .Said(sfbase::Message::{ ..m, followed: true }) }
-      sfbase::Entry::Out(o) => ChatBodyRow::{ ..r, entry: .Out(sfbase::Outgoing::{ ..o, followed: true }) }
-      _ => r
-    }
-  }
   let list : ChatBodyList = ChatBodyList::{
     rest_unwatched: fn() {
       place.rest_unwatched()
@@ -1750,37 +1568,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     },
     taken: listed.taken,
     keys: fn() { keys.get() },
-    keys_index: list_keys_index,
-    row_meta: fn(k) {
-      let lk = stage.unalias(k)
-      match row_meta_of_listed(lk) {
-        Some(m) => Some(m)
-        None => collections::opt_map(collections::ordered_map_get_mapkey(linger_rows, lk), fn(r) { chat_row_meta_of_entry(r.entry) })
-      }
-    },
+    keys_index: staged.index,
+    row_meta: meta,
     row: fn(k) {
       let lk = stage.unalias(k)
       let r = match row_of_listed(lk) {
         Some(r) => Some(r)
         Option::None => collections::ordered_map_get_mapkey(linger_rows, lk)
       }
-      let out = match r {
-        // (joined while bridged, read of what is let in only then: it goes back apart in the same transition)
-        Some(r) if r.gap == .Apart =>
-        if stage.is_bridged(k) {
-          held_told.get() |> ignore
-          if stage.is_bridged(k) {
-            Some(ChatBodyRow::{ ..r, gap: .Joined })
-          } else {
-            Some(chat_body_after_mine(r, k))
-          }
-        } else {
-          Some(chat_body_after_mine(r, k))
-        }
-        _ => r
-      }
-      // (whatever room is over it: one of the viewer's own the next of which is bridged to it, followed meanwhile)
-      collections::opt_map(out, fn(row) { chat_body_bridged_followed(row, k) })
+      collections::opt_map(r, fn(row) { (staged.present)(row, k) })
     },
     seqs,
     slices: fn(k) {
@@ -1809,13 +1605,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   rest_body.v = fn() {
     (rest_sight.v)()
     seqs.clear()
-    if !keys.watched() {
-      keys.dispose()
-    }
+    (staged.rest)()
     if !taken_over.watched() {
       taken_over.dispose()
     }
-    clear_list_keys_index()
     listed.seqs.clear()
     (listed.rest_unwatched)()
   }
@@ -3127,4 +2920,259 @@ fn chat_key_came(before : Array[String], k : String, index : signals::Ref[collec
     indexed.v = before
   }
   !collections::ordered_map_contains_mapkey(counts, k)
+}
+
+///|
+struct ChatStageRows {
+  keys : signals::Computed[Array[String]]
+  index : (Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])
+  present : (ChatBodyRow, String) -> ChatBodyRow
+  rest : () -> Unit
+}
+
+///|
+/// Holding a row between two visible rows can change their bridge without changing the visible keys.
+fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String], meta : (String) -> Option[ChatRowMeta], comma : Bool) -> ChatStageRows {
+  let stage_run = signals::computed(fn(was : Option[(Int, Array[String], Bool)]) {
+    let ks = staged_keys()
+    let held = stage.has_held()
+    match was {
+      Some((n, prev, _)) => (n + 1, if physical_equal(prev, ks) || prev == ks { prev } else { ks }, held)
+      None => (0, ks, held)
+    }
+  }, same=fn(a, b) { a.0 == b.0 }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let keys = signals::computed(fn(_) { stage_run.get().1 }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let has_held_c = signals::computed(fn(_) { stage_run.get().2 }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
+  let gaps : collections::OrderedMap[String, signals::Computed[Bool]] = collections::ordered_map_new()
+  let prune = fn() {
+    // A probe connects its reads only at commit. Until then watched() can miss a live reader.
+    guard signals::probe_depth() == 0 else { return }
+    let drop : Array[String] = []
+    for i in 0..<gaps.slot_len() {
+      if gaps.slot_live(i) && !gaps.slot_val(i).watched() {
+        gaps.slot_val(i).dispose()
+        drop.push(gaps.slot_key(i))
+      }
+    }
+    for k in drop { gaps.remove(k) }
+  }
+  let before = fn(k : String) -> Bool {
+    let ks = keys.get()
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None => collections::ordered_map_get_mapkey(first, k).unwrap_or(0)
+    }
+    guard at > 0 else { return false }
+    match meta(ks[at - 1]) {
+      Some(m) => m.is_mine_or_out
+      None => false
+    }
+  }
+  // Untracked layout reads also use this cache. Drop idle entries as the window moves.
+  let sweep_at = signals::ref_new(64)
+  let after_mine = fn(k : String) {
+    if collections::ordered_map_get_mapkey(gaps, k) is Some(c) { return c.get() }
+    if gaps.length() >= sweep_at.v && signals::probe_depth() == 0 {
+      prune()
+      sweep_at.v = gaps.length() + 64
+    }
+    let c = signals::computed(fn(_) { before(k) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    gaps.set(k, c)
+    c.get()
+  }
+  let chat_body_bridged_followed = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
+    let unfollowed_mine = match r.entry {
+      sfbase::Entry::Said(m) => m.mine && !m.followed
+      sfbase::Entry::Out(o) => !o.followed
+      _ => false
+    }
+    guard unfollowed_mine else { return r }
+    guard has_held_c.get() else { return r }
+    let (_, ks, _) = stage_run.get()
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None =>
+      match collections::ordered_map_get_mapkey(first, k) {
+        Some(i) => i
+        Option::None => return r
+      }
+    }
+    guard at + 1 < ks.length() && stage.is_bridged(ks[at + 1]) else { return r }
+    match r.entry {
+      sfbase::Entry::Said(m) => ChatBodyRow::{ ..r, entry: .Said(sfbase::Message::{ ..m, followed: true }) }
+      sfbase::Entry::Out(o) => ChatBodyRow::{ ..r, entry: .Out(sfbase::Outgoing::{ ..o, followed: true }) }
+      _ => r
+    }
+  }
+  let present = fn(r : ChatBodyRow, k : String) {
+    let mut row = r
+    if r.gap == .Apart {
+      let held = has_held_c.get()
+      if held { stage_run.get() |> ignore }
+      if held && stage.is_bridged(k) {
+        row = ChatBodyRow::{ ..r, gap: .Joined }
+      } else if comma && after_mine(k) {
+        row = ChatBodyRow::{ ..r, gap: .ApartAfterMine }
+      }
+    }
+    if comma { chat_body_bridged_followed(row, k) } else { row }
+  }
+  ChatStageRows::{
+    keys,
+    index: list_keys_index,
+    present,
+    rest: fn() {
+      if signals::probe_depth() == 0 {
+        prune()
+        sweep_at.v = gaps.length() + 64
+        if !keys.watched() { keys.dispose() }
+        if !has_held_c.watched() { has_held_c.dispose() }
+        if !stage_run.watched() { stage_run.dispose() }
+      }
+      clear_list_keys_index()
+    },
+  }
+}
+
+///|
+fn chat_stage_row(listed : ChatBodyList, has_feedback : () -> Bool, listed_was : signals::Ref[Array[String]], act_rows : collections::OrderedMap[String, ChatBodyRow]) -> (String) -> Option[ChatBodyRow] {
+  fn(k : String) -> Option[ChatBodyRow] {
+    if k == "feedback" {
+      return if has_feedback() {
+        Some(ChatBodyRow::new(sfbase::Entry::Feedback, if listed_was.v.is_empty() { .NoGap } else { .Apart }))
+      } else {
+        Option::None
+      }
+    }
+    let r = (listed.row)(k)
+    match r {
+      Some(row) if row.entry is .Working(_) => act_rows.set(k, row)
+      _ => ()
+    }
+    r
+  }
+}
+
+///|
+fn chat_stage_metadata(listed : ChatBodyList, has_feedback : () -> Bool, row_of_listed : (String) -> Option[ChatBodyRow]) -> (String) -> Option[ChatRowMeta] {
+  fn(k : String) -> Option[ChatRowMeta] {
+    if k == "feedback" {
+      return if has_feedback() { Some(chat_row_meta_of_entry(.Feedback)) } else { Option::None }
+    }
+    let m = (listed.row_meta)(k)
+    if m is Some(meta) && meta.is_working { row_of_listed(k) |> ignore }
+    m
+  }
+}
+
+///|
+fn chat_stage_bridges(stage : motion::ListStage, kept : ChatBodyKept, row_meta_of_listed : (String) -> Option[ChatRowMeta]) -> Unit {
+  stage.recompute_bridged(fn(a, b) {
+    let (ma, mb) = signals::untracked(fn() { (row_meta_of_listed(a), row_meta_of_listed(b)) })
+    guard ma is Some(left) && mb is Some(right) else { return false }
+    left.bridge_left && (right.bridge_right_out || (right.bridge_right_said && collections::ordered_map_contains_mapkey(kept.here, b)))
+  })
+}
+
+///|
+struct ChatStageInput {
+  stage : motion::ListStage
+  row_meta_of_listed : (String) -> Option[ChatRowMeta]
+  here : MessageNodeHere
+  listed : ChatBodyList
+  faces : collections::OrderedMap[String, AgentFace]
+  queue : motion::SerialQueue
+  out_taken : collections::OrderedMap[String, AgentOutPlan]
+  out_plans : collections::OrderedMap[String, AgentOutPlan]
+  held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])]
+  act_rows : collections::OrderedMap[String, ChatBodyRow]
+  linger_rows : collections::OrderedMap[String, ChatBodyRow]
+}
+
+///|
+fn ChatStageInput::ingest(
+  self : ChatStageInput,
+  raw_ks : Array[String],
+  now : Double,
+  can_stage : Bool,
+  flags : () -> (Bool, Bool),
+  pending_faces : Array[(String, AgentFace, AgentOutPlan)],
+) -> motion::StageStepResult {
+  // Read preferences only when the stage inspects an existing row.
+  let mut cached_flags : Option[(Bool, Bool)] = None
+  self.stage.ingest(raw_ks, now, can_stage, fn(k) {
+    guard signals::untracked(fn() { (self.row_meta_of_listed)(k) }) is Some(meta) else {
+      return motion::StageIngestItem::{ policy: chat_content_stage(), starts_barrier_until: None, custom_hold: None }
+    }
+    let (follows, instant) = match cached_flags {
+      Some(pair) => pair
+      None => {
+        let pair = flags()
+        cached_flags = Some(pair)
+        pair
+      }
+    }
+    // Keep the flight in place until it lands, even when the reader has left the foot.
+    let starts_barrier_until = if meta.instant_msg && can_stage && !instant && sfbase::sent_from_waits(k) {
+      Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
+    } else {
+      None
+    }
+    let custom_hold : Option[motion::StageHoldPlan] = if meta.hold_said && follows && !instant && !collections::ordered_map_contains_mapkey(self.out_taken, k) && ((meta.is_agent_said && meta.comes) || self.stage.barrier_until() > now) {
+      let face = if meta.is_agent_said {
+        collections::ordered_map_get_mapkey(self.faces, signals::untracked(fn() { message_agent_of(self.here, meta.by_agent) }))
+      } else {
+        None
+      }
+      let agent = signals::untracked(fn() { message_agent_of(self.here, meta.by_agent) })
+      let from = sf::dmax(now, self.stage.barrier_until())
+      let plan = match face {
+        Some(f) => agent_out_plan(f, self.queue.next_at(agent, from, lead=sfbase::Pose::Fold.ms()))
+        Option::None => agent_out_plan_faceless(self.queue.next_at(agent, from))
+      }
+      self.queue.commit(agent, plan.spit_end)
+      self.out_plans.set(k, plan)
+      if face is Some(_) || plan.float_at > now {
+        let ends = if face is Some(_) && meta.said_ends_turn {
+          chat_agent_of_key(self.here, meta.by_agent)
+        } else {
+          None
+        }
+        match face {
+          Some(f) => {
+            self.held_by.set(k, (f, ends))
+            pending_faces.push((k, f, plan))
+          }
+          Option::None => ()
+        }
+        let linger_key = match ends {
+          Some(a) => {
+            let ak = "act:" + a.key
+            let row = match signals::untracked(fn() { (self.listed.row)(ak) }) {
+              Some(r) => Some(r)
+              Option::None => collections::ordered_map_get_mapkey(self.act_rows, ak)
+            }
+            match row {
+              Some(r) => {
+                self.linger_rows.set(ak, r)
+                Some(ak)
+              }
+              Option::None => Option::None
+            }
+          }
+          Option::None => Option::None
+        }
+        Some(motion::StageHoldPlan::{ release_at: plan.float_at, has_custom_plan: face is Some(_), linger_key: linger_key })
+      } else {
+        Option::None
+      }
+    } else {
+      None
+    }
+    let stage_policy = if follows { meta.stage } else { motion::StagePolicy::{ ..meta.stage, during_barrier: .Keep } }
+    motion::StageIngestItem::{ policy: stage_policy, starts_barrier_until, custom_hold }
+  })
 }

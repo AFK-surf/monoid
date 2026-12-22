@@ -1,8 +1,7 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
-import { AdoptWorkspaceDialog, ClaimStationsDialog } from "./org-migration-dialogs.tsx";
-import { unclaimedStationsOf } from "./org-migration.ts";
+import { useAdminEnterprise } from "./enterprise.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
 import { ChevronRight, Close, Plus, UserPlus } from "@stillfail/ui/icons.tsx";
@@ -35,8 +34,9 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
       <span className={css.grow}>{m.name}</span>
       {m.managed === "org" && <Pill tone="green">{t("web-pages.admin.ws.stationManaged")}</Pill>}
       <span className={css.lineAside}>
-        {owner && <>{owner} · </>}
-        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span> · {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
+        {owner && <span>{owner}</span>}
+        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span>
+        {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
       </span>
     </div>
   );
@@ -45,8 +45,7 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
 function WorkspaceShown({ account, id, close, w, bones = false }: { account: Account; id: string; close: string; w: WorkspacePage; bones?: boolean }) {
   const toast = useToast();
   const [, navigate] = useLocation();
-  const [migration, setMigration] = useState<"adopt" | "claim" | null>(null);
-  const unclaimed = unclaimedStationsOf(w.stations);
+  const enterprise = useAdminEnterprise();
   const [deleting, setDeleting] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [limiting, setLimiting] = useState(false);
@@ -64,8 +63,8 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
       <span className={css.detailTitle}><b>{w.title}</b><span className={shellCss.mono}>{w.id}</span></span>
     </>}>
       <dl className={css.kv}>
-        <dt>{t("web-pages.chat.info.created")}</dt><dd>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")} · <Time stamp={stamp(w, "created_at")} /></dd>
-        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd><Link className={css.link} to={PATH.orgs}>{w.org.name || w.org.id}</Link></dd></>}
+        <dt>{t("web-pages.chat.info.created")}</dt><dd className={css.metadata}>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")}<Time stamp={stamp(w, "created_at")} /></dd>
+        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd>{enterprise.route ? <Link className={css.link} to={enterprise.route.path}>{w.org.name || w.org.id}</Link> : w.org.name || w.org.id}</dd></>}
         {w.plan && <><dt>{t("web-pages.admin.ws.plan")}</dt><dd>{w.plan}</dd></>}
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
@@ -90,7 +89,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         <Link key={m.id} className={css.line} to={`${PATH.users}/${encodeURIComponent(m.id)}`}>
           <Avatar account={m.person} size={20} />
           <span className={css.grow}>{m.title}</span>
-          <span className={css.lineAside}>{m.role}{stamp(m, "last_seen") && <> · <Time stamp={stamp(m, "last_seen")} fixed /></>}</span>
+          <span className={css.lineAside}><span>{m.role}</span>{stamp(m, "last_seen") && <Time stamp={stamp(m, "last_seen")} fixed />}</span>
           <ChevronRight {...ICON} />
         </Link>
       ))}
@@ -116,22 +115,18 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.invitations.map((i) => (
           <div key={i.id} className={css.line}>
             <span className={css.grow}>{i.email}</span>
-            <span className={css.lineAside}>{i.line} · {t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span>
+            <span className={css.lineAside}><span>{i.line}</span><span>{t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span></span>
           </div>
         ))}
       </>}
       <div className={css.actions}>
-        {!bones && !w.org && <Button onClick={() => setMigration("adopt")}>{t("web-pages.admin.ws.adopt")}</Button>}
-        {!bones && w.org && unclaimed.length > 0 && <Button onClick={() => setMigration("claim")}>{t("web-pages.admin.ws.claim")}</Button>}
+        {enterprise.WorkspaceOrgActions && <enterprise.WorkspaceOrgActions account={account} id={id} workspace={w} bones={bones} />}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
         {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
         {w.limits && <Button onClick={() => setLimiting(true)}>{t("web-pages.admin.ws.limits")}</Button>}
         <Button variant="danger" onClick={() => setDeleting(true)}>{t("web-pages.settings.workspace.delete")}</Button>
       </div>
-      {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
-      {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
-        stations={unclaimed} onClose={() => setMigration(null)} />}
       {enrolling && <EnrollDialog account={account} workspace={id} onClose={() => setEnrolling(false)} />}
       {owning && <AddOwnersDialog account={account} workspace={id} onClose={() => setOwning(false)} />}
       {limiting && w.limits && <LimitsDialog account={account} workspace={id} limits={w.limits} custom={w.customLimits === true} onClose={() => setLimiting(false)} />}

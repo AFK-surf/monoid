@@ -252,7 +252,16 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   if name != "" && !known.contains(name) && !local_project_exists(db,field(cloud,"workspace"),ws,name)? {
     return Err(reject("unknown project "+name))
   }
-  let thread = peer_thread(db,cloud,ws,chat)?
+  let thread = match peer_thread(db,cloud,ws,chat) {
+    Ok(t) => t
+    Err(e) if e.message == "unknown chat in this workspace" => {
+      match resolve_handed_chat(db, cloud, ws, chat)? {
+        Some(info) => return Err(reject(handed_configure_refusal(info)))
+        None => return Err(e)
+      }
+    }
+    Err(e) => return Err(e)
+  }
   let id = sql_db::row_val(thread,"id")
   let before_project = sql_db::row_val(thread,"project")
   let project = match new_project { Some(v) => base_codec::json_str(v); None => before_project }

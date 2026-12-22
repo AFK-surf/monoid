@@ -1,0 +1,33 @@
+// Which member reads are read under the event head (`shared_read_whole`), and that the actor takes it as it keeps one
+// (`MemberEvents::read_after`, members.pion): shared_event_head_test.pion reads them on the lane.
+
+import "station_sys"
+
+fn swh_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("shared_read_whole_test: " + what) }
+}
+
+test "shared event head: only the shared list read whole or what changed of it is read under the head" {
+  swh_must(shared_read_whole("GET", "/chats", "shared=1"), "whole list")
+  swh_must(shared_read_whole("GET", "/chats", "shared=1&check=1"), "its check")
+  swh_must(shared_read_whole("POST", "/changed/shared", ""), "what changed of it")
+  swh_must(!shared_read_whole("GET", "/chats", "shared=1&session=s1"), "scoped by session")
+  swh_must(!shared_read_whole("GET", "/chats", "shared=1&thread=1"), "scoped by thread")
+  swh_must(!shared_read_whole("GET", "/chats", "shared=1&archived=1"), "archived")
+  swh_must(!shared_read_whole("GET", "/chats", "marks=1&own=1"), "marks")
+  swh_must(!shared_read_whole("GET", "/chats", ""), "the old list")
+  swh_must(!shared_read_whole("POST", "/changed/chats", ""), "another list's changes")
+}
+
+test "shared event head: the actor takes the head as it keeps a shared list read, none for any other" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("shared-read-after")
+  let ev = open_member_events(dir, events_db(dir), None)
+  swh_must(ev.read_after("GET", "/chats", "shared=1") is LaneAfter::AnswerWithEvent(None), "none while none listens")
+  ev.listened = events_now()
+  let head = ev.log.at()
+  swh_must(ev.read_after("GET", "/chats", "shared=1&check=1") is LaneAfter::AnswerWithEvent(Some(h)) && h == head, "the head now")
+  swh_must(ev.read_after("POST", "/changed/shared", "") is LaneAfter::AnswerWithEvent(Some(_)), "what changed of it")
+  swh_must(ev.read_after("GET", "/chats", "shared=1&thread=1") is LaneAfter::Answer, "scoped")
+  swh_must(ev.read_after("GET", "/threads/1/entries", "after=3") is LaneAfter::Answer, "another read")
+}

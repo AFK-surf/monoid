@@ -125,11 +125,16 @@ fn exclusive_paths(
   exclusive_paths_cached(db, key, stop=stop, archive_room=archive_room)
 }
 
+fn paths_commit_sleep(delay_ms : Int) -> Unit {
+  match host_shim::world() { Some(w) => sleep_ms(w, delay_ms); None => () }
+}
+
 // A cached scanner (an archive pass's `visit_archive`) does not come again for an hour, so its torn scan is read again
 // too. A torn scan never fills the cache: only a clean one does, for the pass's next sessions to hit.
 fn exclusive_paths_cached(
   db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
   archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+  wait_for_commit~ : (Int) -> Unit = paths_commit_sleep,
 ) -> Bool {
   let mut commit_waits = 0
   let mut attempt = 0
@@ -144,7 +149,7 @@ fn exclusive_paths_cached(
         let delay_ms = 1 << commit_waits
         commit_waits += 1
         match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
-        match host_shim::world() { Some(w) => sleep_ms(w, delay_ms); None => () }
+        wait_for_commit(delay_ms)
         match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
       }
     }

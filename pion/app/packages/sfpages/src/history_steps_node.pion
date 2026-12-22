@@ -266,6 +266,9 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   // (answered before the core told the page its read: the first item it was asked past and the topic's version then,
   // looked at again as the topic is told anew)
   let older_answered : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
+  let version_seen = signals::ref_new(0)
+  let parked = signals::ref_new(false)
+  v.on_rest(fn() { parked.v = true }, wake=fn() { parked.v = false }) |> ignore
   v.reacts(fn() { steps_head_of(src, params, lkey).older }, fn(older) {
     if older != "" {
       asked_over.v = Option::None
@@ -299,6 +302,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     }, loc="src/sfpages/history_steps_node.pion@stillfail")
   }
   v.reacts(fn() { topic_version() }, fn(now) {
+    version_seen.v = now
     match older_answered.v {
       Some((first, was)) if now != was => {
         older_answered.v = Option::None
@@ -313,6 +317,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     asked_over.v = Some(first)
     older_answered.v = Option::None
     let asked_at = signals::untracked(topic_version)
+    version_seen.v = asked_at
     (src.call)("history.older", codec::Json::Object(params), fn(res) {
       match res {
         // (an entry asked for before what could be had: where it opens; not asked: asked again as it nears its top)
@@ -326,8 +331,15 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
             codec::Json::Object(o) => !(collections::ordered_map_get_mapkey(o, "more") is Some(codec::Json::False))
             _ => true
           }
-          // (what it read not told the page yet: looked at as it is, never asked again while it is on its way)
-          if more && signals::untracked(topic_version) == asked_at {
+          // (what it read not told the page yet: looked at as it is, never asked again while it is on its way;
+          // while parked, avoid raw-reading the parked source and avoid arming a retry timer)
+          if parked.v {
+            if more {
+              older_answered.v = Some((first, asked_at))
+            } else if asked_over.v == Some(first) {
+              asked_over.v = Option::None
+            }
+          } else if more && version_seen.v == asked_at {
             older_answered.v = Some((first, asked_at))
           } else {
             older_hold(first, more)

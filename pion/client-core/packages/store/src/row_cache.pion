@@ -56,12 +56,12 @@ fn row_cache_bounded_set(
   map.set(key, value)
 }
 
-fn row_cache_get_opt_str(
+fn row_cache_get_opt_str_with_gen(
   db : sql::Sql,
   cache_key : String,
   table : String,
   entry_key : String,
-) -> Option[Option[String]] {
+) -> Option[(Int64, Option[String])] {
   if !row_cache_trusted(db) || db.is_closed() {
     return None
   }
@@ -69,11 +69,23 @@ fn row_cache_get_opt_str(
   match db.row_caches.get(cache_key) {
     Some((cached_gen, map)) if cached_gen == cur_gen =>
     match map.get(entry_key) {
-      Some((Some(_), json)) => Some(Some(json))
-      Some((None, _)) => Some(None)
+      Some((Some(_), json)) => Some((cur_gen, Some(json)))
+      Some((None, _)) => Some((cur_gen, None))
       None => None
     }
     _ => None
+  }
+}
+
+fn row_cache_get_opt_str(
+  db : sql::Sql,
+  cache_key : String,
+  table : String,
+  entry_key : String,
+) -> Option[Option[String]] {
+  match row_cache_get_opt_str_with_gen(db, cache_key, table, entry_key) {
+    Some((_, v)) => Some(v)
+    None => None
   }
 }
 
@@ -146,8 +158,8 @@ fn row_cache_on_opt_str_write(
 
 // --- `account_doc` ---
 
-fn row_cache_get_account_doc(db : sql::Sql, name : String) -> Option[Option[String]] {
-  row_cache_get_opt_str(db, CACHE_ACCOUNT_DOC, "account_doc", name)
+fn row_cache_get_account_doc_with_gen(db : sql::Sql, name : String) -> Option[(Int64, Option[String])] {
+  row_cache_get_opt_str_with_gen(db, CACHE_ACCOUNT_DOC, "account_doc", name)
 }
 
 fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String, doc : Option[String]) -> Unit {

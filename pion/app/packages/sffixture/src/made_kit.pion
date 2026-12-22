@@ -90,6 +90,29 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_runtime = n.runtime
   }
   if mode == "newchat-tui-model" { new_fix.claude_mode = true }
+  // (-full: a model with an account, a runtime, a speed, a mode and a context to set, each set; -full-long: its account's
+  // name long; -full-plain: none of them set)
+  if mode.starts_with("newchat-providers-model-full") {
+    let n = new_fix
+    n.full = true
+    n.claude_mode = true
+    n.model = "claude-opus-5-5"
+    n.runtime = "claude"
+    n.effort = "high"
+    if mode != "newchat-providers-model-full-plain" {
+      n.speed = "fast"
+      n.tui = Some(true)
+      n.context = "300000"
+      n.profiles = if mode.ends_with("-long") { ["platform-engineering-release-operations@example.com"] } else { ["p1", "p3"] }
+    }
+    n.d_model = n.model
+    n.d_runtime = n.runtime
+    n.d_effort = n.effort
+    n.d_speed = n.speed
+    n.d_tui = n.tui
+    n.d_context = n.context
+    collections::arr_push_iter(n.d_profiles, collections::arr_iter(n.profiles))
+  }
   if mode == "newchat-ultrafast-model" || mode.starts_with("newchat-speed-") {
     let n = new_fix
     n.crowded = true

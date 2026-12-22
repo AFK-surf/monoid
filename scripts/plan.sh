@@ -61,11 +61,36 @@ base_empty() {
   while IFS= read -r path; do
     case "$path" in
       .github/*) [[ $path =~ $standalone_wf ]] || return 1 ;;
-      scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/org-console/*|pion/tui/*|pion/rules/*) ;;
+      client/i18n/catalog/*|pion/launcher/*|pion/client-core/*|web/public/*)
+        [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]] || return 1 ;;
+      scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/tui/*|pion/rules/*) ;;
       *) return 1 ;;
     esac
   done <<< "$1"
   selection=$(sh "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
+}
+
+# Use the unfiltered paths, including rules files. Only extend inline checks to known trees.
+linux_plan() {
+  local path selection inline=true bounded=true
+  while IFS= read -r path; do
+    case "$path" in
+      .github/*) [[ $path =~ $standalone_wf ]] || return 0; inline=false ;;
+      # The stable changelog counts commits back to the start of the repository.
+      docs/releases/*|scripts/changelog.ts) inline=false; bounded=false ;;
+      station/src/*|station/test/*|station/native/*|pion/station/*|pion/station-main/*|pion/station-host/*|pion/client-core/*|pion/launcher/*|scripts/front-generation.json) ;;
+      client/*|cloud/*|pion/*|scripts/*|shared/*|station/*|test/*|web/*|package.json|pnpm-lock.yaml|tsconfig.json) inline=false ;;
+      *) inline=false; bounded=false ;;
+    esac
+  done <<< "$1"
+  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base sh "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
+  case "$selection" in
+    inline|linux) check_linux_cache=false ;;
+    cache) ;;
+    *) return 0 ;;
+  esac
+  if [ "$selection" = inline ] && [ "$inline" = true ]; then check_linux=false; fi
+  check_linux_bounded=$bounded
 }
 
 decide() {
@@ -107,8 +132,6 @@ decide() {
   # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
   # it), the web's own pages, the native shell or the browser's iroh)
   if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web)\.ts)$)'; then static+=(admin); fi
-  # The organization console has its own Pion workspace. Film and tests never ship.
-  if has_but '^pion/org-console/(packages/|scripts/|web/|pion\.(toml|lock)$)' '(_test\.pion$|^pion/org-console/packages/org_console_film/|\.md$)' || has '^(website/assets/fonts/inter-latin\.woff2$|pion/ui/packages/sf_assets_data/src/jetbrains_mono\.ttf$|client/i18n/(brand\.ts|catalog/[^/]+/org\.json)$|pion/app/TOOLCHAIN(_SEED)?$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.org\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web|org-web)\.ts)$)'; then static+=(org); fi
   # (the preview host, cloud/src/preview.ts's files written by cloud/build-static.ts: its words (cloud/src/i18n.ts, the
   # client's common and cloud catalogs, the brand), its socket's script, and web/src/annotate bundled into it by vite
   # with what the lockfiles pin)
@@ -120,7 +143,7 @@ decide() {
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
-  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web|org-web)\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
@@ -175,7 +198,7 @@ decide() {
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows and actions that never affect launcher-windows, check-station, or check-mac.
-  local standalone_wf='^\.github/(workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
+  local standalone_wf='^\.github/(deploy-enterprise\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.
@@ -198,10 +221,6 @@ decide() {
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
-  # Gleam + OTP 29 / beamc Org control-plane check (runs on both pull_request and merge_group).
-  server_check=false
-  local server_paths='^(server/|pion/rules/|pion/sched/packages/sched_core/|pion/base/packages/base_codec/|pion/station-main/packages/(station_common|station_rules_bridge)/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/(js_json|host_shim|sql_db|sqlite_ffi|station_fs_ops)/)|cloud/test/(org-pbt\.test|_org-pbt-harness)\.ts$|cloud/src/directory/(orgs|org-iam)\.ts$|scripts/(check|plan)\.sh$|\.github/workflows/pipeline\.yml$)'
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has "$server_paths"; then server_check=true; fi
   # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, Apple native host tests, and the launcher's
   # tests on macOS, whose own code there finds a front
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
@@ -261,14 +280,22 @@ decide() {
       local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui|client-core)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py|mjs)$|pion/client-core/scripts/.*\.(mjs|sh|json)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$|pion/station-host/tests/(e2e|steady)/.*\.test\.ts$|scripts/(test-)?mq-cancel-stale\.py$|scripts/(test_)?ci_mq_native_artifact\.py$|scripts/(test_)?undone\.py$|pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*_test\.(pion|c)$|pion/client-core/test/.*\.(mjs|txt|json)$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|\.github/actions/(apt|ensure-sqlite-dev|pion-ui)/.*\.yml$|docs/|[^/]+\.md$|pion/[^/]+/.*\.md$)'
       local pure_excl='^pion/base/packages/(base_codec|wire)/'
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$|^pion/tui/(packages/[^/]+/)?pion\.(toml|lock)$"
-      # check.sh's test-sleeps, timers, and listeners gates need root deps (`prep`), so
-      # station/src/, station/native/, station/test/, and pion/(.../)?tests/ must run check-linux.
+      # This shortcut must work without a base job. Only the probe below can delegate parser gates.
       local linux_safe="${pure_safe}|^pion/base/pion\.toml$|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
     fi
   fi
+  # Pipeline PRs and queue runs provide both full SHAs. A missing or symbolic range is not proof.
+  check_linux_bounded=false
+  check_linux_cache=true
+  if [ "$check_linux" = true ] && [ "${GITHUB_REF:-}" != refs/heads/main ] &&
+     [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
+     [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
+    linux_plan "$raw_changed"
+  fi
+  # Decide after Linux: an inline Linux check can delegate parser gates to the base job.
   # With no base steps, plan already runs stable selection, undone and changelog.
   if [ "$check_base" = true ] && [ "$check_linux" = true ] &&
      [ "${GITHUB_REF:-}" != refs/heads/main ] && [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
@@ -384,12 +411,13 @@ print() {
     echo "station_tests=$station_tests"
     echo "station_tests_pr=$station_tests_pr"
     echo "pion_scale=$pion_scale"
-    echo "server_check=$server_check"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_base=$check_base"
     echo "check_base_g3=$check_base_g3"
     echo "check_linux=$check_linux"
+    echo "check_linux_bounded=$check_linux_bounded"
+    echo "check_linux_cache=$check_linux_cache"
     echo "check_rust=$check_rust"
     echo "check_rust_matrix=$check_rust_matrix"
     echo "win_installer_test=$win_installer_test"

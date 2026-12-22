@@ -299,3 +299,35 @@ test "sent_elsewhere remembers a channel's first string name and each agent's ow
   let outline = outline_places(threads, place_workspaces(overview))
   esh_must(hw_s(outline.elsewhere("C1", "en"), "name") == "#ops", "outline skips empty names")
 }
+
+test "chat_drawn: standalone approval cards join under same-agent prose without marking prose followed" {
+  let card_json = fn(seq : Int, at : Int, author : String) -> String {
+    "{\"seq\":" + seq.to_string() + ",\"createdAt\":" + at.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"\",\"card\":{\"type\":\"options\",\"rigAsk\":{\"request\":\"r" + seq.to_string() + "\",\"rig\":\"mac\"}}}"
+  }
+  let prose_json = fn(seq : Int, at : Int, author : String) -> String {
+    "{\"seq\":" + seq.to_string() + ",\"createdAt\":" + at.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"已发送申请\"}"
+  }
+  // Reordered same-turn pair + second card + later close-after card + distant card + different agent.
+  let view = esh_json(
+    "{\"agents\":[],\"newer\":false,\"outbox\":[],\"elsewhere\":[{\"key\":\"e1\",\"after\":20,\"by\":{\"name\":\"Ann\"}}],\"messages\":[" +
+    prose_json(12, 2000, "a") + "," +
+    card_json(10, 1000, "a") + "," +
+    card_json(11, 1500, "a") + "," +
+    prose_json(20, 3000, "a") + "," +
+    card_json(21, 3500, "a") + "," +
+    prose_json(30, 4000, "a") + "," +
+    card_json(31, 4500, "a") + "," +
+    card_json(32, 9000000, "a") + "," +
+    card_json(33, 9001000, "b") +
+    "]}",
+  )
+  let out = chat_drawn(view)
+  let ms = hw_arr(out, "messages")
+  esh_must(!hw_flag(ms[0], "followed") && !hw_flag(ms[0], "joined"), "prose is neither followed nor joined")
+  esh_must(hw_flag(ms[1], "joined") && !hw_flag(ms[1], "followed"), "first reordered card joins prose")
+  esh_must(hw_flag(ms[2], "joined"), "second reordered card in same turn also joins")
+  esh_must(!hw_flag(ms[4], "joined"), "elsewhere between prose and card prevents joining")
+  esh_must(hw_flag(ms[6], "joined"), "naturally ordered card within FOLLOWED_MS joins prose")
+  esh_must(!hw_flag(ms[7], "joined"), "card past FOLLOWED_MS stays standalone")
+  esh_must(!hw_flag(ms[8], "joined"), "different agent stays standalone")
+}

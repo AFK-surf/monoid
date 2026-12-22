@@ -121,6 +121,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.drop_workspace_workloads(ws, stations)
+  self.drop_workspace_recaps(ws, stations)
   self.membership.workspace_event_base.remove(ws)
   self.archive_forget_where(fn(st) { station_set.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {
@@ -411,6 +412,11 @@ fn ClientCore::drop_workspace_locked(
   // (a workspace's records' reads begun before it went take nothing of their answers, every other workspace's
   // taken as ever: cc_ws_records.pion)
   self.ws_records_ws_gone(ws)
+  let tx_auth_epoch = if !self.auth.has_auth_epoch_bumper() {
+    self.auth.allocate_tx_auth_epoch()
+  } else {
+    0L
+  }
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     if self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
@@ -434,10 +440,19 @@ fn ClientCore::drop_workspace_locked(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     sql::SqlResult::Ok(())
   })
   match tx_res {
-    sql::SqlResult::Ok(_) => Ok(stations)
+    sql::SqlResult::Ok(_) => {
+      self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      Ok(stations)
+    }
     sql::SqlResult::Err(e) => {
       // Roll back bindings & completed_purge_gen while keeping `revoked[ws]` + `pending_purges[ws]` latched!
       self.membership.restore_from_snapshot(snap)

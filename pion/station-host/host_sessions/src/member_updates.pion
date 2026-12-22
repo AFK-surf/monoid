@@ -42,21 +42,30 @@ fn updates_answer(w : World, owner : TurnOwner, pool : WaitPool, ops : MemberOps
 }
 
 fn updates_parse_ask(
+  by : String,
   path : String,
   body : base_codec::Json,
   lang : String,
   words : host_upkeep::Words,
-) -> Result[(Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk, host_http::Reply] {
+) -> Result[((Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk, Option[Array[(String, base_codec::Json)]]), host_http::Reply] {
   let which = if path.length() > 9 { path.slice(9, path.length()) } else { "" }
+  let audit = fn(extra : Array[(String, base_codec::Json)]) -> Option[Array[(String, base_codec::Json)]] {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("by", base_codec::json_str(by)),
+      ("path", base_codec::json_str(path)),
+    ]
+    for kv in extra { fields.push(kv) }
+    Some(fields)
+  }
   match which {
-    "check" => Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow(lang, r) })
+    "check" => Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow(lang, r) }, None))
     "channel" => {
       let channel = match base_codec::json_get(body, "channel") { Some(Str(c)) if c.trim() == "stable" || c.trim() == "beta" => c.trim(); _ => return Err(said(400, words.tr("station.admin.badChannel", []))) }
-      Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutChannel(channel, lang, r) })
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutChannel(channel, lang, r) }, audit([("channel", base_codec::json_str(channel))])))
     }
     "auto" => {
       let on = match base_codec::json_get(body, "on") { Some(Bool(b)) => b; _ => return Err(said(400, words.tr("station.admin.badOn", []))) }
-      Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutAuto(on, lang, r) })
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutAuto(on, lang, r) }, audit([("on", base_codec::json_bool(on))])))
     }
     "wait" => {
       let wait : Option[ImmArray[String]] = match base_codec::json_get(body, "wait") {
@@ -68,11 +77,15 @@ fn updates_parse_ask(
         }
         _ => return Err(said(400, "wait: string[] or null"))
       }
-      Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutWait(wait, lang, r) })
+      let extra : Array[(String, base_codec::Json)] = match wait {
+        None => [("cleared", base_codec::json_bool(true))]
+        Some(specs) => [("count", base_codec::json_int(specs.length()))]
+      }
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::PutWait(wait, lang, r) }, audit(extra)))
     }
     "uninstall" => {
       let id = match base_codec::json_get(body, "id") { Some(Str(i)) => i; _ => "" }
-      Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::UninstallOne(id, lang, r) })
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::UninstallOne(id, lang, r) }, audit([("id", base_codec::json_str(id))])))
     }
     _ => {
       let id = match base_codec::json_get(body, "id") { Some(Str(i)) => i; _ => "" }
@@ -82,7 +95,16 @@ fn updates_parse_ask(
         None | Some(Bool(false)) => false
         Some(_) => return Err(said(400, words.tr("station.updates.codexRepairUnavailable", [])))
       }
-      Ok(fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::UpdateOne(id, to, repair, lang, r) })
+      let effective_to : Option[String] = if repair { None } else { to }
+      let extra : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id))]
+      if repair {
+        extra.push(("repair", base_codec::json_bool(true)))
+      } else if id == "station" {
+        if let Some(t) = effective_to {
+          extra.push(("to", base_codec::json_str(t)))
+        }
+      }
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::UpdateOne(id, effective_to, repair, lang, r) }, audit(extra)))
     }
   }
 }
@@ -92,12 +114,17 @@ fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask 
   let words = member_words(w, data, ask.headers)
   let lang = station_ops::core_lang_of(ask.headers)
   let body = input_of(ask.body).unwrap_or(base_codec::json_obj([]))
-  let make = match updates_parse_ask(path, body, lang, words) {
-    Ok(m) => m
+  let (make, audit_fields) = match updates_parse_ask(ask.viewer.email, path, body, lang, words) {
+    Ok(pair) => pair
     Err(r) => return r
   }
   match door.ask(120000L, make) {
-    Ok(_) => reply(200, base_codec::json_stringify(door.view(w, data, lang)))
+    Ok(_) => {
+      if let Some(fields) = audit_fields {
+        host_upkeep::station_log_info(w, "updates", "member update request applied", fields)
+      }
+      reply(200, base_codec::json_stringify(door.view(w, data, lang)))
+    }
     Err((status, e, c)) => updates_refusal(status, e, c)
   }
 }

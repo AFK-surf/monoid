@@ -219,7 +219,7 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
     return
   }
   sf::native_over_act("close", sf::t("common.close"), "close", fn() { if !v.closing { v.shut(c) } }, lead=true)
-  if v.coming() || v.shown_kind() == Some(KWidget) {
+  if (v.coming() && !v.told_of()) || v.shown_kind() == Some(KWidget) {
     return
   }
   if vf_has_source(v) {
@@ -227,32 +227,34 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
       sf::native_over_act("source", sf::t(if v.source { "web-main.preview.rendered" } else { "web-main.preview.source" }), "code", fn() {
         v.set_source(!v.source)
       })
-      vf_native_share(v)
+      vf_native_share(v, src)
       if !downloading(v.download(src)) {
         sf::native_over_act("download", sf::t("android-chat.file.download"), "download", fn() { v.ask_save() })
       }
     }
     return
   }
-  let z = v.zoom
-  if !z.fitted {
-    sf::native_over_act("fit", sf::t("web-main.preview.fitKey"), "shrink", fn() { z.reset(at=c.moment()) })
-  } else if z.fit() < 1.0 {
-    sf::native_over_act("actual", sf::t("web-main.preview.actualKey"), "expand", fn() {
-      z.zoom_to(1.0, z.bw / 2.0, z.bh / 2.0, true, at=c.moment())
-    })
-  }
-  match v.bytes.get() {
-    Some(_) => {
-      // (marked where its picture is shown, the window's tree's: one too big to show, told of, none)
-      if v.markable() {
-        sf::native_over_act("mark", sf::t("web-main.annotate.image"), "edit", fn() { marks_start() })
-      }
-      sf::native_over_act("copy", sf::t("common.copy"), "copy", fn() { v.ask_copy() |> ignore })
+  if !v.told_of() {
+    let z = v.zoom
+    if !z.fitted {
+      sf::native_over_act("fit", sf::t("web-main.preview.fitKey"), "shrink", fn() { z.reset(at=c.moment()) })
+    } else if z.fit() < 1.0 {
+      sf::native_over_act("actual", sf::t("web-main.preview.actualKey"), "expand", fn() {
+        z.zoom_to(1.0, z.bw / 2.0, z.bh / 2.0, true, at=c.moment())
+      })
     }
-    Option::None => ()
+    match v.bytes.get() {
+      Some(_) => {
+        // (marked where its picture is shown, the window's tree's: one too big to show, told of, none)
+        if v.markable() {
+          sf::native_over_act("mark", sf::t("web-main.annotate.image"), "edit", fn() { marks_start() })
+        }
+        sf::native_over_act("copy", sf::t("common.copy"), "copy", fn() { v.ask_copy() |> ignore })
+      }
+      Option::None => ()
+    }
   }
-  vf_native_share(v)
+  vf_native_share(v, src)
   vf_native_download(v, src, v.bytes.get() is Some(_) || (v.told_of() && !v.asked))
 }
 
@@ -287,9 +289,9 @@ fn vf_native_media(v : Viewer, c : ui::Ctx, src : Source, width : Double) -> Uni
 }
 
 ///|
-/// 分享 among the actions in the system's bars, on a phone (shares_out), once it is here or told of (read whole first).
-fn vf_native_share(v : Viewer) -> Unit {
-  if shares_out() && (v.bytes.get() is Some(_) || (v.told_of() && !v.asked)) {
+/// 分享 among the actions in the system's bars, on a phone (shares_out), when the file is available or ready to download.
+fn vf_native_share(v : Viewer, src : Source) -> Unit {
+  if shares_out() && !downloading(v.download(src)) && (v.bytes.get() is Some(_) || (v.told_of() && !v.asked)) {
     sf::native_over_act("share", sf::t("android-misc.drive.share"), "share", fn() { v.ask_share() })
   }
 }

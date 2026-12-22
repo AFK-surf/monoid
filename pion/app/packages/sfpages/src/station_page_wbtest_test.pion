@@ -4387,6 +4387,19 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::set_dark(Option::None)
           panic("expected 3 更多 buttons (claude, acp, and disabled mistral), got \{mores.length()} (\{at})")
         }
+        let install_btns = collections::arr_filter(t.all(.Button), fn(b) { !b.hidden && b.label == "安装" })
+        if install_btns.length() != 2 {
+          sf::set_dark(Option::None)
+          panic("expected 2 安装 buttons, got \{install_btns.length()} (\{at})")
+        }
+        let claude_more = mores[0].rect
+        let copilot_install_btn = install_btns[0].rect
+        let more_visible_end = claude_more.0 + claude_more.2 - sw_more_end_outset()
+        let install_end = copilot_install_btn.0 + copilot_install_btn.2
+        if (more_visible_end - install_end).abs() > 1.0 {
+          sf::set_dark(Option::None)
+          panic("⋯ visible right edge must align with 安装 right edge (\{at}): more_end=\{dmath::format_double_shortest(more_visible_end)} install_end=\{dmath::format_double_shortest(install_end)}")
+        }
         let mistral_more = mores[2].rect
         if !(mistral_install.1 < mistral_more.0) || (mistral_more.1 + mistral_more.3 / 2.0 - (mistral_install.2 + mistral_install.4 / 2.0)).abs() >= 12.0 {
           sf::set_dark(Option::None)

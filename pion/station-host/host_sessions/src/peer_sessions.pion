@@ -463,6 +463,13 @@ fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner :
   let row = match peer_thread(db,cloud,ws,given) {
     Ok(r) => r
     Err(e) if e.message == "unknown chat in this workspace" => {
+      match resolve_handed_chat(db, cloud, ws, given)? {
+        Some(info) => return Err(reject(handed_configure_refusal(info, action="archive")))
+        None => ()
+      }
+      if session_is_coming_in_ws(db, ws, given)? {
+        return Err(e)
+      }
       let stripped = given.split("?")[0]
       let key = match peer_chat_location(stripped) { Some((_,_,k)) => k; None => stripped }
       if db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)])?.is_some() {

@@ -93,7 +93,9 @@ fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJ
       self.settle_lent_health_for(db,id,false,now)
       for a in self.tokens.take_quota_waiters(ticket) { answer_refused(Some(a),status,words) }
     }
+    CheckAnyByPerson(id,_,_,ticket,_,_,_) => { let _ = self.tokens.finish_check(id,ticket,now) }
     CheckAny(id,_,_,ticket,_,_,_) => {
+      let _ = self.tokens.finish_check(id,ticket,now)
       let br = self.tokens.borrowed
       if br.local_recheck.get(id) == Some(ticket) {
         let _ = br.local_recheck.remove(id)

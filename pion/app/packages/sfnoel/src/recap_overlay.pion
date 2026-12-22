@@ -108,6 +108,7 @@ pub fn recap_close(src? : Option[sfbase::Source], mark_seen? : Bool) -> Unit {
     Some(sess) => {
       recap_dispose_session(sess)
       recap_session.set(Option::None)
+      snow_lane_reset(ws_lane_recap)
       if mark_seen {
         recap_mark_seen(src)
       }
@@ -121,6 +122,8 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   if recap_session.untracked() is Some(prev) {
     recap_dispose_session(prev)
   }
+  // (its summary's cards frosted over afresh each time it opens)
+  snow_lane_reset(ws_lane_recap)
   let summary = signals::untracked(fn() { recap_data_of(src) })
   let id = recap_seq.untracked() + 1
   recap_seq.set(id)
@@ -309,7 +312,7 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           recap_fallback_card_node(slot, src, sess, sides)
         }
         if state == 5 || state == 3 {
-          // (`workspaces`/`accounts` or personal 30d `usage` come after the recap opened:
+          // (`workspaces`/`accounts` or personal full-year `usageRecap` come after the recap opened:
           // both 3D year view and fallback card follow every snapshot change, including
           // same-account reload or confirmed empty, without keeping stale cached values)
           slot.reacts(fn() {

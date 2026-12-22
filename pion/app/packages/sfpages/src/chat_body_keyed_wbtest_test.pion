@@ -37,6 +37,7 @@ fn keyed_of(chat : codec::Json) -> signals::KeyedList[String, codec::Json] {
 /// (@core.Sub::typed_messages): each read on the core's thread (core_bus::typed_chat_msg), read into JSON as it is read.
 fn typed_messages_of(chat : codec::Json) -> sfbase::ChatMessages {
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   let list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
   let keys : Array[String] = []
   let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_new()
@@ -616,6 +617,37 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
 }
 
 ///|
+test "chat_read_whole_seq and chat_open_place account for higher-seq prose ahead of a trailing joined card" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let prose = scale_message(11, "已发送批准申请")
+  let card = keyed_with(scale_message(10, ""), collections::ordered_map_from_array([("joined", codec::Json::True)]))
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([scale_message(9, "go"), prose, card]))]))
+  let head = sfbase::chat_view_made(chat_json)
+  let list = keyed_of(chat_json)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:627@stillfail")
+  let rows = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(list), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    let rs = rows.read()
+    if !(chat_read_whole_seq(rs, "m:t10", 0) == 11.0) {
+      panic("chat_read_whole_seq must include higher-seq prose ahead of trailing joined card")
+    }
+    if !(chat_read_max_seq_through(rs, rs.keys.length() - 1) == 11.0) {
+      panic("chat_read_max_seq_through must include higher-seq prose ahead of trailing joined card")
+    }
+    let kept_bottom = Some(sfbase::KeptPlace::{ top: 9.0, offset: 0.0, piece: -1, piece_offset: 0.0, bottom: 11.0 })
+    if !(chat_open_place(rows, head, kept_bottom, 1.0, 0.0, 0.0, 0.0, 390.0) is Option::None) {
+      panic("bottom-pinned reopen on trailing [prose(11), card(10)] must stay at bottom")
+    }
+  })
+  watch.stop()
+  era.dispose()
+}
+
+///|
 test "keyed chat_page_body_node renders collapsed notice group, keeps openedChat and actionable notice standalone, and expands cleanly" {
   sfbase::reset()
   reset()
@@ -1160,6 +1192,23 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
   t.run_for(ui::frame_period_default)
   if turns.answered.get(agent.key) != Some("turn") { panic("agent line was not retired") }
   t.dispose()
+  let anonymous = sfbase::Message::{ ..m, by: sfbase::By::{ ..m.by, agent: "" } }
+  let card = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("key"))])))])))])))
+  if card.card is None { panic("missing card fixture") }
+  for msg in [anonymous, card, sfbase::Message::{ ..m, mine: true }, sfbase::Message::{ ..m, mine: true, system: true }, sfbase::Message::{ ..m, system: true }] {
+    let meta = chat_row_meta_of_said(sfbase::chat_said_of_message(msg))
+    if meta != chat_row_meta_of_entry(.Said(msg)) || meta.bridge_left != (msg.mine && !msg.system) || meta.bridge_right_said != meta.bridge_left || meta.said_ends_turn != (msg.ending != "" && !msg.system) { panic("said metadata") }
+  }
+  if !chat_row_meta_of_entry(.Said(anonymous)).said_ends_turn || chat_agent_of_key(here, "") is Some(_) { panic("empty agent key") }
+  for state in ["failed", "sending"] {
+    for held in [true, false] {
+      for joined in [true, false] {
+        let out = sfbase::Outgoing::{ ..chat_body_no_out, state, held, joined }
+        let meta = chat_row_meta_of_entry(.Out(out))
+        if meta.stage != chat_entry_policy(.Out(out)).stage || meta.bridge_left != (state != "failed" && !held) || meta.bridge_right_out != joined || meta.bridge_right_said || meta.hold_said { panic("outgoing metadata") }
+      }
+    }
+  }
   let entries : Array[sfbase::Entry] = [.Top,.Foot,.Older(""),.Newer,.Empty,.Line,.Said(m),.NoticeGroup(group),.Sent(sfbase::elsewhere_of(empty)),.Out(chat_body_no_out),.Working(agent),.State("","",""),.CacheCold("","","",false),.MoveFailed("","","",0.0),.SwitchStation(sfbase::ChatSwitchStation::{ session: "s", reason: "limit", at: 0.0, targets: [] }),.Archived,.Away,.Feedback]
   for e in entries {
     let rows = ChatBodyRows::{ keys: ["k"], rows: collections::ordered_map_from_array([("k", ChatBodyRow::new(e,.Apart))]) }

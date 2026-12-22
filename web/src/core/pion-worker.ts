@@ -16,7 +16,7 @@ import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from ".
 export type PickedFileEntry = readonly [number, Blob];
 
 export interface PionWebCore {
-  connect(): number;
+  connect(rejoinId?: string): number;
   disconnect(client: number): void;
   receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void;
   stop(): Promise<void>;
@@ -138,6 +138,28 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
   const clientPicked = new Map<number, Map<number, number>>();
   let lastAuth: unknown = null;
+  const pendingRejoin = new Map<number, string>();
+  const authDelivered = new Set<number>();
+
+  function isFullAuthSnapshot(frame: unknown): frame is { auth: Record<string, unknown> } {
+    if (!frame || typeof frame !== "object" || !("auth" in frame)) return false;
+    const auth = frame.auth;
+    return !!auth && typeof auth === "object" && !Array.isArray(auth) && "scopes" in auth && "vaults" in auth;
+  }
+
+  // Only the joining page gets its correlation id, once. The cached broadcast stays shared.
+  function emitAuthForClient(client: number, frame: unknown) {
+    if (isFullAuthSnapshot(frame)) {
+      authDelivered.add(client);
+      const rejoinId = pendingRejoin.get(client);
+      if (rejoinId) {
+        pendingRejoin.delete(client);
+        emit(client, { ...frame, auth: { ...frame.auth, rejoinId } });
+        return;
+      }
+    }
+    emit(client, frame);
+  }
   let closed = false;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   let shellShutdown: (() => void) | undefined;
@@ -193,8 +215,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (closed || typeof frame !== "object" || frame === null) return;
     const msg = frame as Record<string, unknown>;
     if ("auth" in msg && (msg.id === 0 || msg.id === undefined)) {
-      lastAuth = frame;
-      for (const client of connected) emit(client, frame);
+      if (isFullAuthSnapshot(frame)) lastAuth = frame;
+      for (const client of connected) emitAuthForClient(client, frame);
       return;
     }
     if (typeof msg.id === "number") {
@@ -431,15 +453,20 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   return {
-    connect(): number {
+    connect(rejoinId?: string): number {
       const client = ++nextClient;
       connected.add(client);
       subMux.connect(client);
-      if (lastAuth !== null) queueMicrotask(() => { if (!closed && connected.has(client)) emit(client, lastAuth) });
+      if (rejoinId) pendingRejoin.set(client, rejoinId);
+      if (lastAuth !== null) queueMicrotask(() => {
+        if (!closed && connected.has(client) && !authDelivered.has(client) && lastAuth !== null) emitAuthForClient(client, lastAuth);
+      });
       return client;
     },
     disconnect(client: number): void {
       if (!connected.delete(client)) return;
+      pendingRejoin.delete(client);
+      authDelivered.delete(client);
       const byClient = clientPicked.get(client);
       if (byClient) {
         for (const workerId of byClient.values()) {

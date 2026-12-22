@@ -110,6 +110,7 @@ fn Plane::member_duplex_open(
     reverse_reqs: Some(self.members.reverse_reqs),
     media:media,
     media_token:media_token,
+    asked_at: clock_monotonic_us(),
   }
   if !sink.try_push(move open_msg) {
     let _ = self.members.duplex.remove(token)
@@ -623,6 +624,7 @@ fn Plane::peer_duplex_open(
     reverse_reqs: None,
     media:None,
     media_token:0L,
+    asked_at: clock_monotonic_us(),
   }
   sink.push_reserved(move open_msg)
   if self.members.duplex.contains(token) && !client_fin {

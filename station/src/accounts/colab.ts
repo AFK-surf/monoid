@@ -687,7 +687,7 @@ export function makeColabServiceAdapter(urls?: ColabUrls): ServiceProfileAdapter
         if (res.signedOut) {
           return { state: "login", detail: tr(lang, "station.profile.signedOut"), models: null, checkedAt: 0 };
         }
-        return { state: "failed", detail: res.detail, models: null, checkedAt: 0 };
+        return { state: "failed", reason: "transient", detail: res.detail, models: null, checkedAt: 0 };
       }
       const detail = [tr(lang, "station.profile.signedIn"), res.auth.email ?? ""].filter(Boolean).join(tr(lang, "station.list.comma"));
       return { state: "ok", detail, models: null, checkedAt: 0 };

@@ -423,7 +423,10 @@ test "search merged: a store with no edit reads no merged, asks no thread for an
     }
   }
   // The same store read as before: every page through merged (one DROP INDEX instead of 24 DROP+CREATE rebuilds).
+  // Keep `merged`'s correlated edit lookup indexed via a test-only name so ReadingStepper still hits `FROM merged`
+  // without O(N^2) scanning 400-row threads 16 times.
   debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "drop")
+  debug_assert(db.exec("CREATE INDEX sme_ref_target ON entries (thread, target, n) WHERE target IS NOT NULL").is_ok(), "sme_ref_target")
   for item in cases {
     let (kinds, prefilter, bounded, word, what, got) = item
     let (want, old) = sme_search(db, dir, kinds, word, prefilter, bounded)
@@ -572,6 +575,8 @@ test "search merged: an edit index dropped while a page paused reads the later p
         let _ = station_sys::unlink(path)
         debug_assert(station_sys::write_file_mode(path, drop_tpl), "write template " + what)
         let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+        // Keep `merged`'s correlated edit lookup indexed under a test-only name after `writer` drops `entries_edits`.
+        debug_assert(db.exec("CREATE INDEX IF NOT EXISTS sme_ref_target ON entries (thread, target, n) WHERE target IS NOT NULL").is_ok(), "drop sme_ref_target")
         let writer = if other { match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) } } else { db }
         // With the index kept, no page asks the schema (`PRAGMA schema_version`, told to the timing hook alone): what
         // the search began with stands till a page is refused (identical across `other` before `writer` drops).

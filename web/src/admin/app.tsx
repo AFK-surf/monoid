@@ -12,6 +12,7 @@ import { signInFrom } from "../login/return-to.ts";
 import { signInAnother } from "../login/select-account.ts";
 import { ToastProvider } from "@stillfail/ui/toast.tsx";
 import { Button, WaitLine } from "../ui.tsx";
+import { AdminEnterpriseContext, NO_ADMIN_ENTERPRISE, setAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Console } from "./console.tsx";
 import { useAdminAccount } from "./account.ts";
 import { loadAccounts, retryAccounts, useAccounts, useRetired, useStorageFailure } from "./auth.ts";
@@ -145,7 +146,8 @@ function NoPermission() {
   );
 }
 
-export async function show(root: HTMLElement): Promise<void> {
+export async function show(root: HTMLElement, enterprise: AdminEnterprisePlugin = NO_ADMIN_ENTERPRISE): Promise<void> {
+  setAdminEnterprise(enterprise);
   followAppearance();
   startScrollbars();
   // (the accounts and the words at once: neither waits on the other; either failing is said as the page is drawn)
@@ -156,5 +158,5 @@ export async function show(root: HTMLElement): Promise<void> {
   if (signedIn.length === 1) followEarly(signedIn[0]!.sub);
   // (in place of the splash index.html paints first)
   root.replaceChildren();
-  createRoot(root).render(<StrictMode><I18nRoot><AdminApp /></I18nRoot></StrictMode>);
+  createRoot(root).render(<StrictMode><I18nRoot><AdminEnterpriseContext.Provider value={enterprise}><AdminApp /></AdminEnterpriseContext.Provider></I18nRoot></StrictMode>);
 }

@@ -38,7 +38,7 @@ test "chat_asks_slim shared answers move the digest alone" {
   )
   let first = slim_put(core.events, row)
   let saved = slim_saved(db)
-  ch_must(first.chat_writes == 1 && j_bool(saved, "mine") && !j_has(saved, "answered"), "only mine projected")
+  ch_must(first.chat_writes == 1 && j_bool(saved, "mine") && !j_has(saved, "answered") && !j_has(saved, "answeredBy"), "only mine projected")
   let start = sh.ran.length()
   let next = slim_put(core.events, j_set_field(row, "answeredBy", cue_json("[]")))
   ch_must(!next.changed && next.chat_writes == 0 && slim_chat_writes(sh, start) == 0, "same row after answer expired")
@@ -107,6 +107,8 @@ test "chat_asks_slim keeps independent decisions and custom fields" {
   }
   let clean = cue_json("{\"note\":\"wide\"}")
   ch_must(physical_equal(clean, slim_chat_asks(clean)), "unchanged ordinary row")
+  let answered_by_only = cue_json("{\"note\":\"wide\",\"answeredBy\":[{\"seq\":4,\"by\":{\"id\":\"lin@example.com\"}}]}")
+  ch_must(base_codec::json_stringify(slim_chat_asks(answered_by_only)) == "{\"note\":\"wide\"}", "answeredBy stripped alone")
 }
 
 test "chat_asks_slim dismiss SSE clears the options card" {

@@ -38,8 +38,13 @@ struct ChooseState {
   show_unrunnable : Map[String, Bool]
   lent : Map[String, ChooseLent]
   lent_keys : Array[String]
+  /// The borrowing on its way for each control (`choose_borrow_slot`), by its number: none once it is answered, or let
+  /// go of before (`choose_borrow_void`).
+  borrowing : Map[String, Int]
+  mut borrow_seq : Int
   adding : Map[String, base_codec::Json]
   saving : Map[String, Int]
+  saved_next : Map[String, base_codec::Json]
   drop_after_save : Map[String, Bool]
   /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
   /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
@@ -51,6 +56,9 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
+  auto_pick_stations : Map[String, Bool]
+  /// The same of a preset's automatic control (`connect-new:preset-auto`), whose pool is not the new chat page's.
+  auto_preset_stations : Map[String, Bool]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
   /// `newChat.create` of that key on that station alone.
   placements : Map[String, ChoosePlacement]
@@ -150,8 +158,11 @@ fn ChooseState::new() -> ChooseState {
     show_unrunnable: Map::new(),
     lent: Map::new(),
     lent_keys: [],
+    borrowing: Map::new(),
+    borrow_seq: 0,
     adding: Map::new(),
     saving: Map::new(),
+    saved_next: Map::new(),
     drop_after_save: Map::new(),
     hub_rev: Map::new(),
     hub_sent: Map::new(),
@@ -159,6 +170,8 @@ fn ChooseState::new() -> ChooseState {
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    auto_pick_stations: Map::new(),
+    auto_preset_stations: Map::new(),
     placements: Map::new(),
     place_routes: Map::new(),
     checked: Map::new(),
@@ -204,12 +217,16 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.hub_saved.clear()
   self.lent.clear()
   self.lent_keys.clear()
+  self.borrowing.clear()
   self.adding.clear()
   self.saving.clear()
+  self.saved_next.clear()
   self.drop_after_save.clear()
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.auto_pick_stations.clear()
+  self.auto_preset_stations.clear()
   self.placements.clear()
   self.place_routes.clear()
   self.checked.clear()
@@ -258,10 +275,12 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.other_stations, pick_of), fn(k : String) -> Unit { self.other_stations.remove(k) })
   maps_drop(choose_keys_where(self.show_unrunnable, pick_of), fn(k : String) -> Unit { self.show_unrunnable.remove(k) })
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
   maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
   maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
   maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })
   maps_drop(choose_keys_where(self.hub_saved, pick_of), fn(k : String) -> Unit { self.hub_saved.remove(k) })
+  maps_drop(choose_keys_where(self.borrowing, pick_of), fn(k : String) -> Unit { self.borrowing.remove(k) })
   maps_drop(choose_keys_where(self.lent, pick_of), fn(k : String) -> Unit { self.lent.remove(k) })
   let left : Array[String] = []
   for i in 0..<self.lent_keys.length() {
@@ -289,6 +308,8 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  maps_drop(choose_keys_where(self.auto_pick_stations, of_ws), fn(k : String) -> Unit { self.auto_pick_stations.remove(k) })
+  maps_drop(choose_keys_where(self.auto_preset_stations, of_ws), fn(k : String) -> Unit { self.auto_preset_stations.remove(k) })
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
   maps_drop(choose_keys_where(self.place_routes, of_ws), fn(k : String) -> Unit { self.place_routes.remove(k) })
   self.touched = true
@@ -513,8 +534,8 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
   if self.membership.role_of(ws).is_some() {
     return true
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(_)) => true
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k.text.is_some()
     _ => false
   }
 }

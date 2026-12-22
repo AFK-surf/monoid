@@ -123,7 +123,9 @@ extern "C" fn stq_column_type(stmt : Int64, index : Int) -> Int
 extern "C" fn stq_column_int64(stmt : Int64, index : Int) -> Int64
 extern "C" fn stq_column_double(stmt : Int64, index : Int) -> Double
 extern "C" fn stq_column_text(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_column_text_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
 extern "C" fn stq_column_blob(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_column_blob_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
 extern "C" fn stq_format_js_double(value : Double, out_len : Ptr) -> Ptr
 extern "C" fn stq_free(ptr : Ptr) -> Unit
 
@@ -180,11 +182,7 @@ pub fn is_valid_checkpoint_mode(mode : Int) -> Bool {
 }
 
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn take_c_bytes(p : Ptr, out_len : Ptr) -> Bytes {
@@ -211,17 +209,12 @@ pub fn free_ptr(p : Ptr) -> Unit {
   stq_free(p)
 }
 
-fn take_c_bytes_reuse(p : Ptr, out_len : Ptr) -> Bytes {
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  if ptr_is_null(p) || n <= 0.to_int64() {
-    if !ptr_is_null(p) {
-      stq_free(p)
-    }
+fn copy_borrowed_bytes(p : Ptr, out_len : Ptr) -> Bytes {
+  let n = ptr_read_i64(out_len, 0L)
+  if ptr_is_null(p) || n <= 0L {
     return Bytes::new(0)
   }
-  let out = bytes_from_ptr(p, n.to_int())
-  stq_free(p)
-  out
+  bytes_from_ptr(p, n.to_int())
 }
 
 pub fn format_js_double(value : Double) -> String {
@@ -569,36 +562,47 @@ pub fn Stmt::column_double(self : Stmt, index : Int) -> Double {
 }
 
 pub fn Stmt::column_text(self : Stmt, index : Int) -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = stq_column_text(self.handle, index, out_len)
-  bytes_to_str(take_c_bytes(p, out_len))
+  let out_len = alloc_len_buf()
+  let s = self.column_text_with(index, out_len)
+  ptr_free(out_len)
+  s
+}
+
+/// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
+pub fn Stmt::column_text_with(self : Stmt, index : Int, out_len : Ptr) -> String {
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = stq_column_text_borrowed(self.handle, index, out_len)
+  let n = ptr_read_i64(out_len, 0L)
+  if ptr_is_null(p) || n <= 0L { return "" }
+  bytes_from_ptr(p, n.to_int()).to_string()
 }
 
 pub fn Stmt::column_text_bytes(self : Stmt, index : Int) -> Bytes {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = stq_column_text(self.handle, index, out_len)
-  take_c_bytes(p, out_len)
+  let out_len = alloc_len_buf()
+  let b = self.column_text_bytes_with(index, out_len)
+  ptr_free(out_len)
+  b
 }
 
+/// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
 pub fn Stmt::column_text_bytes_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = stq_column_text(self.handle, index, out_len)
-  take_c_bytes_reuse(p, out_len)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = stq_column_text_borrowed(self.handle, index, out_len)
+  copy_borrowed_bytes(p, out_len)
 }
 
 pub fn Stmt::column_blob(self : Stmt, index : Int) -> Bytes {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = stq_column_blob(self.handle, index, out_len)
-  take_c_bytes(p, out_len)
+  let out_len = alloc_len_buf()
+  let b = self.column_blob_with(index, out_len)
+  ptr_free(out_len)
+  b
 }
 
+/// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
 pub fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = stq_column_blob(self.handle, index, out_len)
-  take_c_bytes_reuse(p, out_len)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = stq_column_blob_borrowed(self.handle, index, out_len)
+  copy_borrowed_bytes(p, out_len)
 }
 
 /// The handle tables' use: connections open now and the most at once, statements prepared now and the most at once

@@ -233,10 +233,11 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
         const closedPromise = watchConn.closed();
         const revWatch = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: relayEp.id() });
         assert.equal(revWatch.error, false, revWatch.text + "\n" + detail());
+        let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           closedPromise,
-          new Promise((_, reject) => setTimeout(() => reject(new Error("watch connection did not close after revocation")), 10_000)),
-        ]);
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("watch connection did not close after revocation")), 10_000); }),
+        ]).finally(() => clearTimeout(timer));
       } finally {
         watchConn.close(0, "watch test done");
       }

@@ -570,35 +570,7 @@ pub fn ClientCore::check_restores(
             } else {
               match self.local_outbox.plan_restore_settled(st, op_id) {
                 Some((cur_ov, drop_ids, kept_ovs)) => {
-                  let tx_res = self.local_outbox.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
-                    let b = w.burst
-                    match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
-                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                      sql::SqlResult::Ok(_) => ()
-                    }
-                    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
-                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                      sql::SqlResult::Ok(_) => ()
-                    }
-                    for did in drop_ids {
-                      match w.write(st, did, None) {
-                        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                        sql::SqlResult::Ok(_) => ()
-                      }
-                    }
-                    sql::SqlResult::Ok(())
-                  })
-                  match tx_res {
-                    sql::SqlResult::Ok(_) => {
-                      if let Some(ev) = self.station_events(st) { ev.touch_shared_slice(row_id) }
-                      self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
-                      self.forget_drawn_chats(st, [row_id])
-                      self.rows_memo.row_told(st, row_id, None, None)
-                      self.outbox.tell(CoreEvent::ChatsChanged(st, [row_id]))
-                      self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, row_id)])
-                    }
-                    sql::SqlResult::Err(_) => ()
-                  }
+                  self.settle_missing_restore(st, row_id, cur_ov, drop_ids, kept_ovs)
                 }
                 None => ()
               }
@@ -1137,4 +1109,77 @@ fn ClientCore::station_name_of(self : ClientCore, station : String, host : Topic
     }
   }
   station
+}
+
+// A cold list has no totals to patch. Read only the deletion preimage,
+// without the joins and derived columns used for a warm row.
+fn restore_preimage(db : sql::Sql, st : String, id : String, mode : views::CountRead) -> sql::SqlResult[Option[(String, Option[Int64], Option[views::ListCountRow])]] {
+  if mode is views::CountRead::Skip {
+    return store::row_typed(db, "SELECT id, json, unread FROM chat WHERE station = ? AND archived = 0 AND id = ?",
+      [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) { (r.col_text(1), r.col_opt_int64(2), None) })
+  }
+  match read_chat_alone(db, st, 0, id, mode) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(r)) => sql::SqlResult::Ok(Some((r.json, r.unread, r.count_old)))
+  }
+}
+
+/// Read the live row under the same write lock as the removal. Publish its
+/// delta before removing the overlay, whose callback can read the list.
+fn ClientCore::settle_missing_restore(
+  self : ClientCore, st : String, id : String, cur : ChangingOverlay, drop_ids : Array[Int], kept : Array[ChangingOverlay],
+) -> Unit {
+  let first = opened_chat_gen(self.db)
+  let observed = self.chat_gen_now()
+  let losses = self.db.soon_rollback_count()
+  let mode = self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row"))
+  let result = self.local_outbox.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Option[(String, Option[Int64], Option[views::ListCountRow])]] {
+    let b = w.burst
+    if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    let prior = match restore_preimage(self.db, st, id, mode) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => r
+    }
+    let args = [base_codec::json_str(st), base_codec::json_str(id)]
+    if prior.is_some() {
+      if b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=args) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    if b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=args) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    for did in drop_ids {
+      if w.write(st, did, None) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(prior)
+  })
+  let prior = match result { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(_) => return }
+  let last = opened_chat_gen(self.db)
+  if prior is Some((raw, unread, old)) && first >= 0L && last == first + 1L && self.db.soon_rollback_count() == losses {
+    self.carry_other_stations(st, "chat", first, last)
+    if self.station_events(st) is Some(ev) && ev.rd.hot_chats.burst.is_none() {
+      ev.rd.hot_chats.texts.carry(self.db.id, true, id, first, last, losses)
+    }
+    let span = (first, last)
+    let now = self.chat_gen_now()
+    let before = chat_row_held(raw, unread)
+    if before is Some(doc) && j_str(doc, "id") == id {
+      let counts = if old.is_some() { Some(views::ListCountDelta::{ old, next: None }) } else { None }
+      let row = RowTold::{ opened: None, id, before, after: None, counts }
+      self.rows_memo.commit_restore_delete(self.db, st, id, doc, counts, span)
+      self.opened_chats_committed(st, [row], observed, now, ArchivedTold::{ touched: false, all: false, keys: [] }, span)
+    } else {
+      self.advance_arc_over_untracked(st, Some(span))
+      self.rows_memo.count_commit(Some(span), rows_complete=false)
+      self.rows_memo.invalidate_station(st)
+      self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], ArchivedTold::{ touched: true, all: true, keys: [] }, first, last)
+      self.advance_untracked_chat_memos(st, None, span, (-1L, -1L, []), Some((observed, now)))
+    }
+  }
+  if let Some(ev) = self.station_events(st) {
+    ev.touch_shared_slice(id)
+    ev.forget_shared_event(id)
+  }
+  self.local_outbox.apply_restore_settled(st, cur, kept)
+  self.forget_drawn_chats(st, [id])
+  self.outbox.tell(CoreEvent::ChatsChanged(st, [id]))
+  self.refresh_chat_rows_and_fleet_for_station(st, false, [(st, id)])
 }

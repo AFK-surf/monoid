@@ -69,8 +69,11 @@ fn AndroidVideo::sample(self : AndroidVideo, raw : Bytes) -> Result[Option[Scree
   let flags = self.header[0].to_int()
   let units = avc_annex_b(raw)?
   if (flags & 64) != 0 {
-    let description = avc_sample_description(units)?
-    self.config = screen_video_config("h264",self.width,self.height,description)
+    // A config without both its SPS and PPS says nothing new: the one before it stays (a view is never ended for it).
+    match avc_sample_description(units) {
+      Ok(description) => self.config = screen_video_config("h264",self.width,self.height,description)
+      Err(_) => ()
+    }
     return Ok(None)
   }
   let key = (flags & 32) != 0

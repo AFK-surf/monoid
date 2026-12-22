@@ -293,6 +293,11 @@ fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase
 }
 
 ///|
+fn loose_bare_alone(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
+  gk == "unclassified" && ds.length() == 1 && ds[0].key == "unclassified" && ds[0].label == ""
+}
+
+///|
 fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, list_width? : () -> Double) -> Unit {
   // (the Arc sidebar's list: its pinned chats and folders mixed at its top, what is not sorted yet below them)
   let query = fn() { sfbase::pane_list_query(src, id, filter) }
@@ -358,10 +363,14 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // its days in the order shown, and its rows by their names: worked out once as what is read, or the hand on it,
   // changes (held_order), what its lines and rows read
   let ordered : signals::Signal[Array[sfbase::ChatDay]] = signals::signal([])
+  let group_is_collapsed = fn(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
+    !loose_bare_alone(ds, gk) && sfbase::group_collapsed(src, id, gk)
+  }
   let chat_in_collapsed = fn(ref_opt : Option[sfbase::ChatRef]) -> Bool {
     guard ref_opt is Some(chat_ref) else { return false }
-    for d in ordered.untracked() {
-      if sfbase::group_collapsed(src, id, d.key) {
+    let ds = ordered.untracked()
+    for d in ds {
+      if group_is_collapsed(ds, d.key) {
         for it in d.items {
           if sfbase::row_is(it, chat_ref) {
             return true
@@ -410,7 +419,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       Option::None => { lead = "agents"; ([], false) }
     }
     // Keep rows already on screen during the push. A chat opened before the first frame still has Home under it.
-    if !physical_equal(days, seen.v) && (seen.v.is_empty() || !keep_rows()) {
+    if !physical_equal(days, seen.v) && (seen.v.is_empty() || !keep_rows()) && !sidebar_same_days(days, seen.v) {
       seen.v = days
       stamp.v += 1
     }
@@ -491,7 +500,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let arrived : Array[sfbase::ChatDay] = []
       let waiting : Array[String] = []
       for d in shown {
-        if d.group_kind == "folder" && collections::ordered_map_contains_mapkey(pending, d.key) && !signals::untracked(fn() { sfbase::group_collapsed(src, id, d.key) }) {
+        if (d.group_kind == "folder" || d.group_kind == "unclassified") && collections::ordered_map_contains_mapkey(pending, d.key) && !signals::untracked(fn() { group_is_collapsed(shown, d.key) }) {
           if d.collapsed { waiting.push(d.key) } else { arrived.push(d) }
         }
       }
@@ -512,8 +521,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
     let apply = fn() {
       ordered.set(shown)
-      rows.reset(names, by_name)
-      day_lines.set(lines)
+      sidebar_publish(rows, names, by_name, day_lines, lines)
       revision.set(revision.untracked() + 1)
     }
     if motion.watched || curtain_plan.v is Some(_) {
@@ -567,7 +575,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     ""
   }
   // (a folder act told: once the core shows it, each line goes to its place: folder_flip's)
-  flip_watch(v, days, fn(gk) { signals::untracked(fn() { sfbase::group_collapsed(src, id, gk) }) })
+  flip_watch(v, days, fn(gk) { signals::untracked(fn() { group_is_collapsed(days(), gk) }) })
   // its lines' keys before its days (its room under the bar, what the frame puts at its top, its states) and whether
   // its days follow: worked out anew as what is read changes, what follows it told only where these do, not as a row's
   // words or state do
@@ -634,16 +642,18 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let active_rk = active_row_key_in(cur_days, signals::untracked(open_chat))
     let pins = signals::untracked(fn() { pin_rows.get() })
     let is_pin = fn(k : String) { collections::ordered_map_contains_mapkey(pins, k) }
-    let before = grouped_visible_curtain_keys(mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(gk) { waiting_for_rows(gk) || signals::untracked(fn() { sfbase::group_collapsed(src, id, gk) }) }, is_pin~, arc=true)
-    let after = grouped_visible_curtain_keys(mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(k) { waiting_for_rows(k) || next_collapsed(k) }, is_pin~, arc=true)
+    let before = grouped_visible_curtain_keys(mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(gk) { waiting_for_rows(gk) || signals::untracked(fn() { group_is_collapsed(cur_days, gk) }) }, is_pin~, arc=true)
+    let after = grouped_visible_curtain_keys(mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(k) { waiting_for_rows(k) || (!loose_bare_alone(cur_days, k) && next_collapsed(k)) }, is_pin~, arc=true)
     plan_curtain(before, after)
   }
   let on_toggle_collapse = fn(gk : String) {
+    let cur_days = ordered.untracked()
+    if loose_bare_alone(cur_days, gk) { return }
     let mut deferred = waiting_for_rows(gk)
     pending.remove(gk)
     if signals::untracked(fn() { sfbase::group_collapsed(src, id, gk) }) {
-      for d in ordered.untracked() {
-        if d.key == gk && d.collapsed && d.group_kind == "folder" {
+      for d in cur_days {
+        if d.key == gk && d.collapsed && (d.group_kind == "folder" || d.group_kind == "unclassified") {
           pending.set(gk, true)
           deferred = true
           break
@@ -663,7 +673,8 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   }
   let on_set_all_collapsed = fn(collapsed : Bool) {
     pending.clear()
-    arm_curtain(fn(k) { collapsed && k != "unclassified" && !k.starts_with("pin:") })
+    let cur_days = ordered.untracked()
+    arm_curtain(fn(k) { collapsed && !k.starts_with("pin:") && !loose_bare_alone(cur_days, k) })
     view::transition(within=v, fn() {
       sfbase::set_all_groups_collapsed(src, id, collapsed)
     })
@@ -675,7 +686,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       if hook_token.v != 0 {
         sfbase::unregister_grouped_collapse_hook(id, hook_token.v)
       }
-      hook_token.v = sfbase::register_grouped_collapse_hook(id, fn() { sfbase::all_groups_collapsed(src, id, collections::arr_map(collections::arr_filter(days(), fn(d) { d.group_kind != "pin" }), fn(d) { d.key })) }, on_set_all_collapsed)
+      hook_token.v = sfbase::register_grouped_collapse_hook(id, fn() {
+        let ds = days()
+        sfbase::all_groups_collapsed(src, id, collections::arr_map(collections::arr_filter(ds, fn(d) { d.group_kind != "pin" && !loose_bare_alone(ds, d.key) }), fn(d) { d.key }))
+      }, on_set_all_collapsed)
     } else if hook_token.v != 0 {
       pending.clear()
       let tok = hook_token.v
@@ -738,7 +752,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             finish()
             project = if lk.starts_with("h/folder:") { lk } else { "" }
             let group = utf16::exact_view(lk, start=2)
-            cur_collapsed = sfbase::group_collapsed(src, id, group)
+            cur_collapsed = group_is_collapsed(cur_days, group)
             // A refused write may roll back the preference without changing the chats topic.
             if cur_collapsed && !pending.is_empty() { pending.remove(group) }
             // A closed snapshot may carry a chat that this window is not showing.
@@ -933,9 +947,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let open = open_chat()
     let collapsed_flags : Array[Bool] = []
     if cur && grp {
-      for d in signals::untracked(days) {
+      let ds = signals::untracked(days)
+      for d in ds {
         if d.group_kind != "pin" {
-          collapsed_flags.push(sfbase::group_collapsed(src, id, d.key))
+          collapsed_flags.push(group_is_collapsed(ds, d.key))
         }
       }
     }
@@ -945,8 +960,9 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let grp = signals::untracked(fn() { is_grouped.get() })
       let cur_open = signals::untracked(open_chat)
       let vis : Array[sfbase::ChatItem] = []
-      for d in signals::untracked(days) {
-        if !grp || !signals::untracked(fn() { sfbase::group_collapsed(src, id, d.key) }) {
+      let ds = signals::untracked(days)
+      for d in ds {
+        if !grp || !signals::untracked(fn() { group_is_collapsed(ds, d.key) }) {
           vis.extend(d.items)
 
         } else {
@@ -1031,8 +1047,9 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let grp = is_grouped.get()
       let cur_open = open_chat()
       let rows_in : Array[(String, sfbase::ChatItem)] = []
-      for d in days() {
-        if !grp || !sfbase::group_collapsed(src, id, d.key) {
+      let ds = days()
+      for d in ds {
+        if !grp || !group_is_collapsed(ds, d.key) {
           for item in d.items {
             rows_in.push((d.label, item))
           }
@@ -1390,7 +1407,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         "fbar" => folders_bar_node(line, src, id, frame.at)
         "fsec" => folder_section_node(line, src, id, frame.at, tips, days, fn() { is_grouped.get() }, has_more=fn() { more.get() > 0 }, compact=fn() { sfbase::list_compact(src) })
         _ if k.starts_with("fempty/") => {
-          folder_none_node(line, frame.at, src, id, row_width, if k.starts_with("fempty/folder:") { utf16::exact_view(k, start=14) } else { "" })
+          folder_none_node(line, frame.at, src, id, days, row_width, utf16::exact_view(k, start=7))
         }
         "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
         _ if k.starts_with("gmore/") => {
@@ -1732,14 +1749,14 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
       4 =>
       p.box(fn(b) {
         sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1470:11-1470:48@stillfail")
-        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
+        sf::drawable_node(b, new_scene_name(sf::theme().dark), illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1472:11-1472:97@stillfail") |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1469:9-1473:11@stillfail")
       |> ignore
       _ =>
       p.box(fn(b) {
         sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
-        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
+        sf::drawable_node(b, new_scene_name(sf::theme().dark), illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
         match filter {
           "mine" => {
             sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore
@@ -2415,4 +2432,42 @@ fn is_grouped_now(read : () -> (Option[sfbase::ChatsView], Option[String])) -> B
     Some(vw) => vw.grouped
     Option::None => false
   }
+}
+
+///|
+fn sidebar_same_days(days : Array[sfbase::ChatDay], old : Array[sfbase::ChatDay]) -> Bool {
+  guard days.length() == old.length() else { return false }
+  for i, day in days {
+    let prev = old[i]
+    if physical_equal(day, prev) { continue }
+    guard day.key == prev.key && day.label == prev.label && day.group_kind == prev.group_kind &&
+    day.group_folder == prev.group_folder && day.group_icon == prev.group_icon && day.collapsed == prev.collapsed &&
+    day.chat_count == prev.chat_count && day.running_count == prev.running_count && day.alert_count == prev.alert_count &&
+    day.asking_count == prev.asking_count && day.unread_count == prev.unread_count && day.day_breaks == prev.day_breaks &&
+    day.items.length() == prev.items.length() else { return false }
+    for j, item in day.items {
+      if !physical_equal(item, prev.items[j]) { return false }
+    }
+  }
+  true
+}
+
+///|
+fn sidebar_publish(rows : signals::KeyedList[String, sfbase::ChatItem], names : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], day_lines : signals::Signal[Array[String]], lines : Array[String]) -> Unit {
+  if names == rows.peek_keys() {
+    let mut batched = false
+    for name in names {
+      let item = collections::opt_unwrap(collections::ordered_map_get_mapkey(by_name, name))
+      if rows.peek(name) is Some(prev) && physical_equal(prev, item) { continue }
+      if !batched {
+        signals::start_batch()
+        batched = true
+      }
+      rows.put(name, item)
+    }
+    if batched { signals::end_batch() }
+  } else {
+    rows.reset(names, by_name)
+  }
+  if lines != day_lines.untracked() { day_lines.set(lines) }
 }

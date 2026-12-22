@@ -38,6 +38,8 @@ pub struct Sql {
   mut occupied : Option[Int64]
   mut bin_supported : Bool
   mut closed : Bool
+  mut soon_dirty_bytes : Int64
+  mut soon_dirty_writes : Int64
   mut soon_open : Bool
   mut soon_deadline_ms : Option[Int64]
   mut soon_ready : Option[Array[Bool]]
@@ -84,7 +86,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_dirty_bytes: 0L, soon_dirty_writes: 0L, soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -326,6 +328,14 @@ fn sql_index_definition(s : String) -> Bool {
   depth == 0 && !quoted
 }
 
+/// Invalidate readers when a deferred row becomes visible, before its physical write.
+pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
+  self.generation += 1L
+  let old = self.table_gens.get(table).unwrap_or(0L)
+  self.table_gens.set(table, old + 1L)
+  self.any_table_gen + old
+}
+
 fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
   if is_exec {
     if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") {
@@ -363,6 +373,10 @@ pub fn Sql::clear_wal_dirty_writes(self : Sql) -> Unit {
 
 /// A write that changed `changed` rows (0: unknown, taken as one) with `payload` bytes of text and blobs.
 fn Sql::note_wal_write(self : Sql, changed : Int, payload : Int64) -> Unit {
+  if self.soon_open {
+    self.soon_dirty_writes += 1L
+    self.soon_dirty_bytes += payload
+  }
   if !self.temporary && !self.read_only {
     self.wal_dirty_writes += 1L
     let rows = (if changed > 0 { changed } else { 1 }).to_int64() * WAL_ROW_BYTES
@@ -513,6 +527,11 @@ fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[
 fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true) -> SqlResult[Unit] {
   if self.read_only {
     return SqlResult::Ok(())
+  }
+  // Both in_soon_tx and a lazy Burst can start or abandon the batch.
+  if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" {
+    self.soon_dirty_writes = 0L
+    self.soon_dirty_bytes = 0L
   }
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)

@@ -758,6 +758,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 1,
     deadline_ms: 5000L,
+    unposted_text: false,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L }, on_busy=fn() -> Unit {
     if busy_hits.fetch_add(1) == 0 {
@@ -771,7 +772,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   debug_assert(poll_mid_turn_waits(db, owner, 806000L) == 0, "expired waiting timer must not steer after all_done committed")
   // Drain the actor mailbox entry as actor.pion::run does: apply post-commit then deliver reply.
   match owner.box.receive() {
-    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, Some((done, rep_out)))) => {
       apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 806000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
       let _ = done.send(rep_out)
     }
@@ -883,11 +884,12 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
+    unposted_text: false,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "legacy retry reply waits for actor StateWriteDone")
   match owner.box.receive() {
-    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, Some((done, rep_out)))) => {
       apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 20000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
       let _ = done.send(rep_out)
     }
@@ -908,7 +910,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   //     (ii) stopped mailbox (box.send == false) falls back to direct done.send immediately.
   {
     let stop_ch1 : Channel[host_http::Reply] = Channel::new(1)
-    let queued = Request::StateWriteDone(key, "turn-legacy-retry", "all_done", 0L, false, true, 1L, 1L, Some((host_http::Pending::waiting(stop_ch1), reply(200, "{\"ok\":1}"))))
+    let queued = Request::StateWriteDone(key, "turn-legacy-retry", "all_done", 0L, false, true, true, 1L, 1L, Some((host_http::Pending::waiting(stop_ch1), reply(200, "{\"ok\":1}"))))
     refuse_stopping(queued)
     let r1 = match stop_ch1.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("refuse_stopping must deliver queued StateWriteDone reply") }
     debug_assert(r1.status == 200 && r1.body == "{\"ok\":1}", "refuse_stopping preserved committed reply: " + r1.body)
@@ -929,6 +931,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       done: host_http::Pending::waiting(stop_ch2),
       busy_wait_ms: 5000,
       deadline_ms: 5000L,
+      unposted_text: false,
     }
     stopped_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
     let r2 = match stop_ch2.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply") }
@@ -1035,7 +1038,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     // While actor has not yet drained `StateWriteDone`, HTTP 200 must stay withheld.
     debug_assert(!(ext_wait_ch.try_recv() is Ok(Some(_))), "external chat_post(waiting) must withhold HTTP 200 until actor processes StateWriteDone")
     match owner.box.receive() {
-      Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+      Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, Some((done, rep_out)))) => {
         apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 500000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
         let _ = done.send(rep_out)
       }

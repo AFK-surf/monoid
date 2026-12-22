@@ -48,7 +48,7 @@ pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,
     }
     if targets.length() == 0 { targets.push(key) }
     if anchor == "" { anchor = key }
-    let _ = t.run("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE home = ?1",[base_codec::json_str(anchor)])?
+    let _ = t.all_outflow_threads("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE home = ?1 RETURNING id",[base_codec::json_str(anchor)])?
     let sessions : Array[String] = []
     for k in targets { push_new_str(sessions,k) }
     let threads : Array[Int64] = []

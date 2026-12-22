@@ -41,7 +41,12 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
+      let saved = self.profiles_yield_now
+      if previous.is_some() || !(topic.name == "profilesOverview" || (topic.name == "profiles" && topic.param("rows").is_none())) { self.profiles_yield_now = None }
+      self.profiles_yielded = false
       let ev = self.router.handle(asked)
+      self.profiles_yield_now = saved
+      if self.profiles_yielded { let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false)); return None }
       // (answered what was kept of the page let go of last: made again after, a background step of its own, never
       // on this message: `router_retained.pion`)
       match self.router.take_answered_retained() {

@@ -1328,7 +1328,7 @@ test "a secret_save request on an untrusted device (noKey) opens Security, a mis
     } }
     let t = ask_card(src, save=true, typed="token", answer="noKey")
     t.draw()
-    if t.find("这台设备未获授权") is None || t.find("开启密钥库") is Some(_) || vt_field(t) is Some(_) { panic("unexpected secret input or setup") }
+    if t.find("此设备未获此库授权") is None || t.find("这台设备未获授权") is Some(_) || t.find("开启密钥库") is Some(_) || vt_field(t) is Some(_) { panic("unexpected secret input or setup") }
     let action = if outside { "去批准这台设备" } else { "前往授权" }
     if t.query(.Button, label=action) is None || t.query(.Button, label="不存") is None { panic("missing noKey actions") }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })

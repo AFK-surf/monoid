@@ -30,7 +30,6 @@ const FILE_WEIGHT_MS: Record<string, number> = {
   "test/admin-scale-cursors.test.ts": 7500,
   "test/org-security.test.ts": 7500,
   "test/org-ui-config.test.ts": 7000,
-  "test/org-bridge-contract.test.ts": 7000,
   "test/admin-hardening.test.ts": 6500,
   "test/push.test.ts": 6000,
   "test/provision-keys.test.ts": 6000,
@@ -77,12 +76,33 @@ try {
   await writeBundles(bundles);
   process.env.NODE_COMPILE_CACHE ??= join(dir, "compile-cache");
   process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+  // Strip host station-targeting variables so installer tests never act on the station running this suite.
+  // Runner-owned settings (STILLFAIL_CLOUD_POOL_WORKER, STILLFAIL_NODE_TEST_JOBS, STILLFAIL_BROTLI_CACHE_DIR) stay intact.
+  const sanitizedEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of [
+    "STILLFAIL_DATA",
+    "STILLFAIL_ENROLL_TOKEN",
+    "STILLFAIL_ENROLL_TOKEN_FILE",
+    "STILLFAIL_ORIGIN",
+    "STILLFAIL_CHANNEL",
+    "STILLFAIL_RELEASE_SHA256",
+    "STILLFAIL_NODE_SHA256",
+    "STILLFAIL_RELEASE_BUILD",
+    "STILLFAIL_ARCHIVE",
+    "STILLFAIL_INSTALLER_HANDED",
+    "STILLFAIL_INSTALL_LANG",
+    "STILLFAIL_CONTAINER",
+    "STILLFAIL_NO_RESCUE",
+    "STILLFAIL_NO_DRAIN",
+  ]) {
+    delete sanitizedEnv[key];
+  }
   if (flags.length === 0) {
     // LPT-sharded persistent workers (`--test-isolation=none`): each shard boots Node+tsx and one warm
     // Miniflare/workerd slot (`test/harness.ts`) once and reuses them across all files in that shard, eliminating
     // ~89 Node+tsx and ~68 workerd cold boots while keeping every test's DO/R2/env state isolated per harness gen.
     const workerEnv = {
-      ...process.env,
+      ...sanitizedEnv,
       [BUNDLES_ENV]: bundles,
       ...(memory ? { TMPDIR: temporary } : {}),
       STILLFAIL_CLOUD_POOL_WORKER: "1",
@@ -225,7 +245,7 @@ try {
   } else {
     const child = spawn(process.execPath, ["--import", "tsx", "--test", "--test-timeout=60000", ...flags, ...files], {
       stdio: "inherit",
-      env: { ...process.env, [BUNDLES_ENV]: bundles, ...(memory ? { TMPDIR: temporary } : {}) },
+      env: { ...sanitizedEnv, [BUNDLES_ENV]: bundles, ...(memory ? { TMPDIR: temporary } : {}) },
     });
     // ^C and a runner's stop reach the tests too (one process group); this waits for them to end before cleaning up.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));

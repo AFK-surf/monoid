@@ -361,10 +361,10 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
   }
   let asked = base_codec::json_arr(asked_ids)
   let _ = db.query_each(
-    "SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
+    "SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
     [sql::SqlParam::Text(base_codec::json_stringify(asked)), sql::SqlParam::Text(st)],
     fn(r : sql::SqlRow) -> Bool {
-      match base_codec::json_parse(r.col_text(0)) {
+      match base_codec::json_parse(thread_json_read(db, st, r.col_int(4), r.col_text(0))) {
         base_codec::JsonParseResult::Ok(v) => out.push(thread_with_marks(v, [r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3)]))
         base_codec::JsonParseResult::Err(_) => ()
       }
@@ -592,7 +592,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
   let tg = db.table_generation("thread")
   for pair in key_ids {
     let key = pair.0
-    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key)) is Some(text) {
+    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key)) is Some(text) {
       if card_array(parsed_opt(Some(text))) is Some(xs) {
         let mut i = 0
         while i + 1 < xs.length() {
@@ -627,7 +627,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
       "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(all_ids))), sql::SqlParam::Text(st)],
       fn(r : sql::SqlRow) -> Bool {
-        match base_codec::json_parse(r.col_text(1)) {
+        match base_codec::json_parse(thread_json_read(db, st, r.col_int(0), r.col_text(1))) {
           base_codec::JsonParseResult::Ok(v) => {
             threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
             places.push((r.col_int64(5), r.col_int64(6), r.col_int(0)))
@@ -962,6 +962,7 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
   }
   let ranks = session_ranks(keys, have)
   let rows : Array[Array[base_codec::Json]] = []
+  let row_summaries : Array[base_codec::Json] = []
   for j in 0..<keys.length() {
     let key = keys[j]
     let i = last_at.get(key).unwrap_or(0)
@@ -992,8 +993,13 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
       session_int_col_same(h, 5, 9, archived) && session_int_col_same(h, 6, 10, turns) && session_col_same(h[7], summary)
       None => false
     }
-    if !same { rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary]) }
+    if !same {
+      rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary])
+      row_summaries.push(s)
+    }
   }
+  let mut last_before_sess : Option[Int64] = None
+  let mut any_owner_changed = false
   let mut at = 0
   while at < rows.length() {
     let n = if rows.length() - at < SESSION_UPSERT_BATCH { rows.length() - at } else { SESSION_UPSERT_BATCH }
@@ -1021,6 +1027,28 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
         None => fresh = true
       }
     }
+    let mut batch_owners_unchanged = !fresh && !moved[0]
+    if batch_owners_unchanged {
+      for j in at..<(at + n) {
+        let key = sql::col_text(rows[j], 1)
+        let same_owner = match have.get(key) {
+          Some(h) => match h[7] {
+            base_codec::Json::Str(old_raw) =>
+            match base_codec::json_parse(old_raw) {
+              base_codec::JsonParseResult::Ok(old) if base_codec::json_stringify(old) == old_raw =>
+              match (session_owner_from_json(old), session_owner_from_json(row_summaries[j])) {
+                (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
+                _ => false
+              }
+              _ => false
+            }
+            _ => false
+          }
+          None => false
+        }
+        if !same_owner { batch_owners_unchanged = false; break }
+      }
+    }
     let set : Array[String] = []
     for c in 0..<SESSION_LISTED_SET.length() {
       if moved[c] { set.push(SESSION_LISTED_SET[c] + " = excluded." + SESSION_LISTED_SET[c]) }
@@ -1029,7 +1057,11 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let stmt = if n == 1 { one } else { one.replace(SESSION_UPSERT_ROW, values.join(", ")) }
     let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
-      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
+      sql::SqlResult::Ok(_) => {
+        session_summary_caches_preserved(b.db, before_sess, st, changed, owners_unchanged=batch_owners_unchanged)
+        last_before_sess = Some(before_sess)
+        if !batch_owners_unchanged { any_owner_changed = true }
+      }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     at = at + n
@@ -1051,7 +1083,11 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     }
     let before_sess = b.db.table_generation("session")
     match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key IN (" + marks.join(", ") + ")", params=params) {
-      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
+      sql::SqlResult::Ok(_) => {
+        session_summary_caches_preserved(b.db, before_sess, st, changed)
+        last_before_sess = Some(before_sess)
+        any_owner_changed = true
+      }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     from = from + n
@@ -1063,9 +1099,26 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     return sql::SqlResult::Ok(())
   }
   match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[st_j]) {
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  if any_owner_changed && last_before_sess is Some(last_before) {
+    // `keys` is in strict ascending `ord` order (from strictly increasing `ranks` or deduplicated ascending `i`),
+    // every row absent from `last_at` was unlisted above, and every row in `keys` holds canonical `json_stringify(s)`.
+    let entries : Array[(String, Option[String], Option[String])] = []
+    let mut can_publish = true
+    for key in keys {
+      let i = last_at.get(key).unwrap_or(0)
+      match session_owner_from_json(list[i]) {
+        Some((ok, ow)) => entries.push((key, ok, ow))
+        None => { can_publish = false; break }
+      }
+    }
+    if can_publish {
+      session_listed_owners_publish_after_write(b.db, last_before, st, entries)
+    }
+  }
+  sql::SqlResult::Ok(())
 }
 
 /// `data.listed(station, "sessions")`: whether a station's sessions were ever listed, as its `list` row keeps it (one
@@ -1226,20 +1279,78 @@ fn detail_jobs_patched(
 }
 
 pub fn sql_sessions_listed_owners() -> String {
-  "SELECT summary -> '$.key', summary -> '$.workspace' FROM session WHERE station = ? AND listed = 1 AND summary IS NOT NULL AND json_valid(summary) ORDER BY ord"
+  "SELECT key, summary -> '$.key', summary -> '$.workspace' FROM session WHERE station = ? AND listed = 1 AND summary IS NOT NULL AND json_valid(summary) ORDER BY ord"
+}
+
+fn session_owner_json(owner_key : Option[String], owner_ws : Option[String]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  if owner_key is Some(k) { fields.push(("key", base_codec::json_str(k))) }
+  if owner_ws is Some(w) { fields.push(("workspace", base_codec::json_str(w))) }
+  base_codec::Json::Obj(fields)
+}
+
+/// Clean `(key, workspace)` owner tuple for a summary object, or `None` when it is not an object, repeats either
+/// field name, or carries a NUL character that SQLite JSON extraction could handle differently.
+pub fn session_owner_from_json(s : base_codec::Json) -> Option[(Option[String], Option[String])] {
+  match s {
+    base_codec::Json::Obj(fields) => {
+      let mut seen_key = false
+      let mut seen_ws = false
+      let mut ok : Option[String] = None
+      let mut ow : Option[String] = None
+      for f in fields {
+        if f.0 == "key" {
+          if seen_key { return None }
+          seen_key = true
+          match f.1 {
+            base_codec::Json::Str(k) => {
+              if k.contains("\u{0}") { return None }
+              ok = Some(k)
+            }
+            _ => ()
+          }
+        } else if f.0 == "workspace" {
+          if seen_ws { return None }
+          seen_ws = true
+          match f.1 {
+            base_codec::Json::Str(w) => {
+              if w.contains("\u{0}") { return None }
+              ow = Some(w)
+            }
+            _ => ()
+          }
+        }
+      }
+      Some((ok, ow))
+    }
+    _ => None
+  }
+}
+
+/// Read listed owners along with each row's primary-key `key` for incremental owner-cache maintenance.
+pub fn sessions_listed_owners_entries(
+  db : sql::Sql,
+  st : String,
+) -> sql::SqlResult[(Array[(String, Option[String], Option[String])], Array[base_codec::Json])] {
+  let entries : Array[(String, Option[String], Option[String])] = []
+  let owners : Array[base_codec::Json] = []
+  match db.query_each(sql_sessions_listed_owners(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let row_key = r.col_text(0)
+    let owner_key = match parsed_opt(r.col_opt_text(1)) { Some(base_codec::Json::Str(k)) => Some(k); _ => None }
+    let owner_ws = match parsed_opt(r.col_opt_text(2)) { Some(base_codec::Json::Str(w)) => Some(w); _ => None }
+    entries.push((row_key, owner_key, owner_ws))
+    owners.push(session_owner_json(owner_key, owner_ws))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok((entries, owners))
+  }
 }
 
 /// Keep workspace-only rows too. The first matching workspace wins even without a key.
 pub fn sessions_listed_owners(db : sql::Sql, st : String) -> sql::SqlResult[Array[base_codec::Json]] {
-  let out : Array[base_codec::Json] = []
-  match db.query_each(sql_sessions_listed_owners(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-    let fields : Array[(String, base_codec::Json)] = []
-    if parsed_opt(r.col_opt_text(0)) is Some(base_codec::Json::Str(k)) { fields.push(("key", base_codec::json_str(k))) }
-    if parsed_opt(r.col_opt_text(1)) is Some(base_codec::Json::Str(w)) { fields.push(("workspace", base_codec::json_str(w))) }
-    out.push(base_codec::Json::Obj(fields))
-    true
-  }) {
+  match sessions_listed_owners_entries(db, st) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(out)
+    sql::SqlResult::Ok(pair) => sql::SqlResult::Ok(pair.1)
   }
 }

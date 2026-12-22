@@ -108,6 +108,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   profile: { opt: "WorkspaceProfile" },
   usage: "UsageView",
   usageWorkload: "UsageWorkloadView",
+  usageRecap: "UsageRecapView",
   agentRates: "AgentRatesView",
   fleet: "FleetView",
   stationUpdates: "StationUpdates",

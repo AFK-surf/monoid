@@ -67,7 +67,7 @@ pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : S
   // here would read entry for a status none of these pages displays.
   let summary = match rec { Some(t) => Some(parse_json_or_null(t.json)); None => None }
   let agents = match summary {
-    Some(t) => chat_agents_raw_many(db, station, thread_member_keys(t), row).0
+    Some(t) => chat_agents_raw_many(db, station, thread_member_keys(t), row, compact_jobs=true).0
     None => session_state::raw_sessions_of_row(row)
   }
   let connect = j_opt_str_any(row, "connect")

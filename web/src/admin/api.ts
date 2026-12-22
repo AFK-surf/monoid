@@ -1,82 +1,69 @@
 // The operator's calls go to this origin's /v1/admin/*, refreshing once on refusal. A write waits for
 // new reads of the lists it changed (store.ts afterWrite).
-import { ApiError } from "./error.ts";
+import { ApiError, errorWords } from "./error.ts";
 export { ApiError } from "./error.ts";
 import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
-import { BYOD_RESOURCES, type ByodCounts, type PreviewStation } from "./org-migration.ts";
+import { getAdminEnterprise } from "./enterprise.ts";
 import { afterWrite } from "./store.ts";
-import type { AdminWorkspace, AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
+import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
 
 // The cloud's codes said in words, as the core says them (client/core-ts/src/cloud.ts `cloudError`, held to it by
 // test/admin-runtime.test.ts).
-const WORDS: Record<string, string> = {
-  workspace_not_found: "core-misc.cloud.workspace_not_found",
-  member_not_found: "core-misc.cloud.member_not_found",
-  station_not_found: "core-misc.cloud.station_not_found",
-  invitation_not_found: "core-misc.cloud.invitation_not_found",
-  invitation_for_other_email: "core-misc.cloud.invitation_for_other_email",
-  forbidden: "core-misc.cloud.forbidden",
-  invalid_name: "core-misc.cloud.invalid_name",
-  invalid_emoji: "core-misc.cloud.invalid_emoji",
-  invalid_icon: "core-misc.cloud.invalid_icon",
-  l4es_unavailable: "core-misc.cloud.l4es_unavailable",
-  l4es_unreachable: "core-misc.cloud.l4es_unreachable",
-  l4es_not_configured: "core-misc.cloud.l4es_not_configured",
-  l4es_misconfigured: "core-misc.cloud.l4es_misconfigured",
-  l4es_refused: "core-misc.cloud.l4es_refused",
-  l4es_in_use: "core-misc.cloud.l4es_in_use",
-  l4es_not_connected: "core-misc.cloud.l4es_not_connected",
-  hub_not_configured: "core-misc.cloud.hub_not_configured",
-  station_image_unavailable: "core-misc.cloud.station_image_unavailable",
-  l4es_images_full: "core-misc.cloud.l4es_images_full",
-  invalid_relay: "core-misc.cloud.invalid_relay",
-  invalid_relays: "core-misc.cloud.invalid_relays",
-  already_member: "core-misc.cloud.already_member",
-  last_owner: "core-misc.cloud.last_owner",
-  sole_owner: "core-misc.cloud.sole_owner",
-  last_station: "core-misc.cloud.last_station",
-  locked_workspace: "core-misc.cloud.locked_workspace",
-  station_in_others: "core-misc.cloud.station_in_others",
-  too_many_workspaces: "core-misc.cloud.too_many_workspaces",
-  too_many_invitations: "core-misc.cloud.too_many_invitations",
-  too_many_members: "core-misc.cloud.too_many_members",
-  too_many_stations: "core-misc.cloud.too_many_stations",
-  too_many_rigs: "core-misc.cloud.too_many_rigs",
-  invalid_session: "core-misc.cloud.invalid_session",
-  rate_limited: "core-misc.cloud.rate_limited",
-  owner_invitation_needs_email: "core-misc.cloud.owner_invitation_needs_email",
-  referral_invalid: "core-misc.cloud.referral_invalid",
-  referral_self: "core-misc.cloud.referral_self",
-  referral_already_claimed: "core-misc.cloud.referral_already_claimed",
-  referral_cycle: "core-misc.cloud.referral_cycle",
-  referral_ineligible: "core-misc.cloud.referral_ineligible",
-  not_beta: "core-misc.cloud.not_beta",
-  invalid_limits: "core-misc.cloud.invalid_limits",
-  org_byod_required: "web-pages.admin.orgs.error.org_byod_required",
-  already_in_org: "web-pages.admin.orgs.error.already_in_org",
-  workspace_in_other_org: "web-pages.admin.orgs.error.workspace_in_other_org",
-  locked_workspace_must_unlock_first: "web-pages.admin.orgs.error.locked_workspace_must_unlock_first",
-  workspace_has_external_members: "web-pages.admin.orgs.error.workspace_has_external_members",
-  station_in_other_org: "web-pages.admin.orgs.error.station_in_other_org",
-  agent_station_single_workspace: "web-pages.admin.orgs.error.agent_station_single_workspace",
-  station_already_managed: "web-pages.admin.orgs.error.station_already_managed",
-  station_owner_not_in_org: "web-pages.admin.orgs.error.station_owner_not_in_org",
-  invalid_policy: "web-pages.admin.orgs.error.invalid_policy",
-  org_not_found: "core-misc.cloud.org_not_found",
-  invalid_status: "core-misc.cloud.invalid_status",
-  org_suspended: "core-misc.cloud.org_suspended",
-  org_seats_full: "core-misc.cloud.org_seats_full",
-  org_workspaces_full: "core-misc.cloud.org_workspaces_full",
-};
+// Keep full keys for the catalog scanner. Each code is the last part of its key.
+const WORDS = errorWords([
+  "core-misc.cloud.workspace_not_found",
+  "core-misc.cloud.member_not_found",
+  "core-misc.cloud.station_not_found",
+  "core-misc.cloud.invitation_not_found",
+  "core-misc.cloud.invitation_for_other_email",
+  "core-misc.cloud.forbidden",
+  "core-misc.cloud.invalid_name",
+  "core-misc.cloud.invalid_emoji",
+  "core-misc.cloud.invalid_icon",
+  "core-misc.cloud.l4es_unavailable",
+  "core-misc.cloud.l4es_unreachable",
+  "core-misc.cloud.l4es_not_configured",
+  "core-misc.cloud.l4es_misconfigured",
+  "core-misc.cloud.l4es_refused",
+  "core-misc.cloud.l4es_in_use",
+  "core-misc.cloud.l4es_not_connected",
+  "core-misc.cloud.hub_not_configured",
+  "core-misc.cloud.station_image_unavailable",
+  "core-misc.cloud.l4es_images_full",
+  "core-misc.cloud.invalid_relay",
+  "core-misc.cloud.invalid_relays",
+  "core-misc.cloud.already_member",
+  "core-misc.cloud.last_owner",
+  "core-misc.cloud.sole_owner",
+  "core-misc.cloud.last_station",
+  "core-misc.cloud.locked_workspace",
+  "core-misc.cloud.station_in_others",
+  "core-misc.cloud.too_many_workspaces",
+  "core-misc.cloud.too_many_invitations",
+  "core-misc.cloud.too_many_members",
+  "core-misc.cloud.too_many_stations",
+  "core-misc.cloud.too_many_rigs",
+  "core-misc.cloud.invalid_session",
+  "core-misc.cloud.rate_limited",
+  "core-misc.cloud.owner_invitation_needs_email",
+  "core-misc.cloud.referral_invalid",
+  "core-misc.cloud.referral_self",
+  "core-misc.cloud.referral_already_claimed",
+  "core-misc.cloud.referral_cycle",
+  "core-misc.cloud.referral_ineligible",
+  "core-misc.cloud.not_beta",
+  "core-misc.cloud.invalid_limits",
+]);
 
 /** The error for a cloud's code, in the person's language where the core has words for it. */
 export function cloudError(code: string, status: number): ApiError {
   if (code === "invalid_email") return new ApiError(code, t("core-misc.cloud.invalid_email", { brand: NAME }), status);
-  const key = Object.prototype.hasOwnProperty.call(WORDS, code) ? WORDS[code]! : null;
+  const extra = getAdminEnterprise().extraErrorWords;
+  const key = Object.hasOwn(WORDS, code) ? WORDS[code] : extra && Object.hasOwn(extra, code) ? extra[code] : null;
   return new ApiError(code, key ? t(key) : code, status);
 }
 
@@ -154,7 +141,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
 
 /** A write as `sub`: answered once the lists it changed are read again. One whose answer did not come whole may have
  * been done: never made again, the lists read again all the same (so the page shows what the cloud has), and said. */
-async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true): Promise<T> {
+export async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true): Promise<T> {
   // (made as one sign-in: answered, and its lists read again, only while that sign-in is the account's; else signed out)
   const session = sessionOfSub(sub);
   const same = () => {
@@ -194,71 +181,8 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
   return out as Partial<T>;
 }
 
-type AdoptInput = { workspace: string; preserve_ui_config?: boolean; claim_stations?: boolean };
-type AdoptionPreview = {
-  workspace: string;
-  adopted: false;
-  guests: Guest[];
-  unclaimed_stations: PreviewStation[];
-  // Older clouds omit both fields.
-  byod_required?: ByodCounts | null;
-  shared_stations?: PreviewStation[];
-};
-const stationList = (rows: unknown) => Array.isArray(rows) && rows.every((s) => s && text(s.id) && typeof s.name === "string");
-type Guest = { sub: string | null; email: string; role: string };
-
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
-  saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number | boolean>) =>
-    id ? write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, input, (a) => text(a.id)) : post(sub, "/v1/admin/orgs", input, (a) => text(a.id)),
-  importOrgMembers: (sub: string, orgId: string, emails: string[]) =>
-    post<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/members/import`, { emails },
-      (a) => texts(a.joined) && texts(a.invited) && texts(a.already) && texts(a.suspended)),
-  async previewAdoptWorkspace(sub: string, orgId: string, input: { workspace: string }) {
-    const a = await call<AdoptionPreview>(sub, "POST", `/v1/admin/orgs/${at(orgId)}/adopt`, { workspace: input.workspace, dry_run: true });
-    const counts = a.byod_required;
-    if (a.workspace !== input.workspace || a.adopted !== false || !Array.isArray(a.guests) ||
-      !a.guests.every((g) => g && typeof g.email === "string" && (g.sub === null || text(g.sub)) && text(g.role)) ||
-      !stationList(a.unclaimed_stations) || (a.shared_stations !== undefined && !stationList(a.shared_stations)) ||
-      (counts != null && !BYOD_RESOURCES.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0))) {
-      throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
-    }
-    return a;
-  },
-  adoptWorkspace: (sub: string, orgId: string, input: AdoptInput) =>
-    post<{ workspace: string; adopted: boolean; guests: Guest[] }>(sub, `/v1/admin/orgs/${at(orgId)}/adopt`, input,
-      (a) => text(a.workspace) && a.adopted === true),
-  claimOrgStations: (sub: string, orgId: string, input: { workspace: string; stations: string[] }) =>
-    post<{ workspace: string; claimed: string[]; already: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/stations/claim`, input,
-      (a) => text(a.workspace) && texts(a.claimed) && texts(a.already)),
-  async searchWorkspaces(sub: string, q: string) {
-    const path = "/v1/admin/workspaces";
-    const query = q.trim();
-    const url = path + "?filter=all&sort=active&limit=50" + (query ? "&q=" + at(query) : "");
-    type Page = { workspaces: AdminWorkspace[]; has_more?: boolean; next_cursor?: string | null };
-    let cursor = "";
-    // The cloud pages all workspaces. Skip up to three pages of already assigned ones.
-    for (let i = 0; i < 4; i++) {
-      let page: Page;
-      let filter = "";
-      try {
-        page = await call<Page>(sub, "GET", url + (cursor ? "&cursor=" + at(cursor) : ""));
-      } catch (e) {
-        if (!(e instanceof ApiError && e.status === 404)) throw e;
-        page = await call<Page>(sub, "GET", path);
-        filter = query.toLowerCase();
-      }
-      if (!Array.isArray(page.workspaces)) throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
-      const matches = page.workspaces.filter((w) => !w.org &&
-        (!filter || w.name.toLowerCase().includes(filter) || w.id.toLowerCase().includes(filter)));
-      if (matches.length) return matches.slice(0, 20).map((w) => ({
-        id: w.id, name: w.name, membersCount: w.members.length, stationsCount: w.stations.length,
-      }));
-      if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) break;
-      cursor = page.next_cursor;
-    }
-    return [];
-  },
   me: (sub: string) => call<{ email: string }>(sub, "GET", "/v1/admin/me"),
   /** With `beta`, whoever redeems it is let into the test channel too; each with its sign-up link on the web app. */
   createCode: (sub: string, note: string, days: number, beta = false) =>

@@ -253,11 +253,8 @@ fn slot_effective_me_doc(slot : RuntimeSession) -> Option[base_codec::Json] {
   let sid = slot.core.account_sessions.get(sub).unwrap_or("")
   match slot.core.pending_account_me(sub, sid) {
     Some(doc) => Some(doc)
-    None => match store::get_account_doc(slot.db, "me") {
-      sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(j) => Some(j)
-        _ => None
-      }
+    None => match store::get_account_doc_json(slot.db, "me") {
+      sql::SqlResult::Ok(Some(Ok(j))) => Some(j)
       _ => None
     }
   }
@@ -561,10 +558,13 @@ fn reread_after_write_k(
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
             let _ = reconcile_station_autodial(sess)
           }
-          Err(msg) => if msg == "reentrant_membership_commit" {
-            match sess.cloud {
-              Some(cs) => cs.trigger_me_reconcile()
-              None => ()
+          Err(msg) => {
+            log_runtime_warn("took_cloud_write failed (" + ws + "): " + msg)
+            if msg == "reentrant_membership_commit" {
+              match sess.cloud {
+                Some(cs) => cs.trigger_me_reconcile()
+                None => ()
+              }
             }
           }
           _ => ()
@@ -584,7 +584,7 @@ fn reread_after_write_k(
       }
     }
     for i in 0..<plan.workspaces.length() {
-      runtime_reread_workspace_k(sess, plan.workspaces[i], one_done)
+      runtime_reread_workspace_k(sess, plan.workspaces[i], one_done, retry_on_lost=true)
     }
     // (the account's sign-ins, where the write was of them: `afterWrite`'s `/v1/auth/`)
     if plan.sessions {
@@ -674,7 +674,7 @@ fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
 /// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a
 /// read in the background, whose pages are told and stations dialled with the others of its wave
 /// (`cloud_commit_told_soon`); one a person's write waits on tells them before it is answered.
-fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L, told_soon : Bool = false) -> Unit {
+fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L, told_soon : Bool = false, retry_on_lost : Bool = false) -> Unit {
   let req_gen = sess.session_gen
   // (`seq`: asked as already, `read_workspace_view`; else asked now, held out until it ends)
   let ws_seq = if seq > 0L { seq } else {
@@ -732,6 +732,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
               clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
               // (an event's read held back by the account's gate left its hint: this read is the one it asked for)
               sess.core.memberships_workspace_committed(w.id, same_rev_hint=cs.take_memberships_hint(w.id))
+              rebind_default_if_placeholder(sess, w.id)
               if told_soon {
                 cloud_commit_told_soon(sess, w.id)
               } else {
@@ -744,8 +745,13 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
             } else {
               lost = true
             }
-            Err(msg) => if msg == "reentrant_membership_commit" {
-              cs.trigger_me_reconcile()
+            Err(msg) => {
+              log_runtime_warn("workspace commit failed (" + ws + "): " + msg)
+              if msg == "reentrant_membership_commit" {
+                cs.trigger_me_reconcile()
+              } else if retry_on_lost && msg != "unauthenticated" && msg != "session_invalidated" {
+                lost = true
+              }
             }
           }
           effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 || herr.status == 404 {
@@ -767,7 +773,15 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
       }
       done()
       if lost {
-        workspace_view_read_lost(sess, req_gen, ws, ws_seq)
+        if retry_on_lost && !sess.stopped && sess.session_gen == req_gen && sess.core.can_read_workspace(ws) {
+          if sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws) {
+            read_workspace_view(sess, ws)
+          } else {
+            workspace_view_read_lost(sess, req_gen, ws, ws_seq, transient_event=true)
+          }
+        } else {
+          workspace_view_read_lost(sess, req_gen, ws, ws_seq)
+        }
       }
     })
   })

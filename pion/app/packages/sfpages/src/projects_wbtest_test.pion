@@ -148,15 +148,23 @@ test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persi
   if sfbase::group_collapsed(src, ws, "folder:monoid") { panic("assertion failed at projects_wbtest.mbt:1257: expected false") }
   if sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "folder:farview"]) { panic("assertion failed at projects_wbtest.mbt:1258: expected false") }
 
-  let fixed = [["unclassified"], ["pin:st1/c1", "unclassified"]]
+  let fixed = [["pin:st1/c1"]]
   for keys in fixed {
     if sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default open") }
   }
-  // Collapse all -> existing AND future (near_foot) groups are collapsed, and persisted to prefs.groupCollapsed!
+  if sfbase::group_collapsed(src, ws, "unclassified") { panic("unclassified default open") }
+  // Collapse all -> existing AND future (near_foot) groups (including unclassified) are collapsed, and persisted to prefs.groupCollapsed!
   sfbase::set_all_groups_collapsed(src, ws, true)
   for keys in fixed {
     if !sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default closed") }
   }
+  if !(sfbase::group_collapsed(src, ws, "unclassified")) { panic("unclassified should collapse under collapse all") }
+  if !(sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "unclassified"])) { panic("unclassified counted in all_groups_collapsed") }
+  sfbase::toggle_group_collapsed(src, ws, "unclassified")
+  if sfbase::group_collapsed(src, ws, "unclassified") { panic("toggle should expand unclassified") }
+  if sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "unclassified"]) { panic("open unclassified means not all collapsed") }
+  sfbase::set_group_collapsed(src, ws, "unclassified", true)
+  if !(sfbase::group_collapsed(src, ws, "unclassified")) { panic("set_group_collapsed should collapse unclassified") }
   if !(sfbase::group_collapsed(src, ws, "folder:monoid")) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") }
   if !(sfbase::group_collapsed(src, ws, "folder:farview")) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") }
   if !(sfbase::group_collapsed(src, ws, "folder:future_loaded")) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") }
@@ -1139,6 +1147,250 @@ test "Arc folder keeps both actions and its ground while the pointer enters More
   sf::close_all_presented()
   t.run_for(ui::move_most_ms)
   if key.opener_active() || row.opener_active_in() || sf::lit_in_node(row) || actions() != (0, 0) { panic("folder stayed active after dismissal") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "lone bare unclassified stays expanded in listed and warm_run even when prefs default-collapsed" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-lone-bare-listed"
+  let bare_json = codec::Json::Object(collections::ordered_map_from_array([
+    ("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])),
+    ("leading", codec::Json::String("agents")),
+    ("folders", codec::Json::True),
+    ("projectsWritable", codec::Json::True),
+    ("days", codec::Json::Array([])),
+    ("groups", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("unclassified")),
+        ("kind", codec::Json::String("unclassified")),
+        ("label", codec::Json::String("")),
+        ("chatCount", codec::Json::Number(3.0, Option::None)),
+        ("runningCount", codec::Json::Number(0.0, Option::None)),
+        ("alertCount", codec::Json::Number(0.0, Option::None)),
+        ("askingCount", codec::Json::Number(0.0, Option::None)),
+        ("unreadCount", codec::Json::Number(0.0, Option::None)),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("u1")), ("session", codec::Json::String("u1")), ("title", codec::Json::String("Bare Chat 1")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1"))])),
+          codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("u2")), ("session", codec::Json::String("u2")), ("title", codec::Json::String("Bare Chat 2")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1"))])),
+          codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("u3")), ("session", codec::Json::String("u3")), ("title", codec::Json::String("Bare Chat 3")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1"))])),
+        ])),
+      ])),
+    ])),
+  ]))
+  let src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("{\"d\":true,\"x\":[]}"))]))),
+      ])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
+        Some(bare_json)
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  sfbase::set_all_groups_collapsed(src, ws, true)
+  let ws_obj : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "Bare WS", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 }, under: fn() { 0.0 }, foot: fn() { 0.0 }, ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] }, after: fn(_, _) { [] }, others: [], shown: fn() { 0 }, at: .Side, watched: fn() { true },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(o, src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=320.0, h=500.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if t.find("Bare Chat 1") is None || t.find("Bare Chat 2") is None || t.find("Bare Chat 3") is None {
+    panic("lone bare unclassified rows hidden when prefs default-collapsed")
+  }
+  if listed.v.length() != 3 {
+    panic("expected listed.v to keep all 3 lone bare unclassified chats, got " + listed.v.length().to_string())
+  }
+  t.dispose()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "project_rows_remaining computes lone_bare per array when ordered is held across folder removal/addition" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  let ws = "ws-rem-lone-bare"
+  let src = sffixture::fixture("home")
+  sfbase::set_group_collapsed(src, ws, "unclassified", true)
+  let mk_item = fn(id : String) -> sfbase::ChatItem {
+    let raw = codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("session", codec::Json::String(id)),
+      ("title", codec::Json::String(id)),
+      ("station", codec::Json::String("ws/s1")),
+      ("stationName", codec::Json::String("S1")),
+    ]))
+    sfbase::chat_item(raw)
+  }
+  let loose = sfbase::ChatDay::{
+    key: "unclassified", label: "", group_kind: "unclassified", group_folder: None,
+    chat_count: 3, running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
+    collapsed: false, day_breaks: [], group_icon: "",
+    items: [mk_item("u1"), mk_item("u2"), mk_item("u3")],
+  }
+  let folder = sfbase::ChatDay::{
+    key: "folder:f1", label: "f1", group_kind: "folder", group_folder: Some("f1"),
+    chat_count: 1, running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
+    collapsed: false, day_breaks: [], group_icon: "",
+    items: [mk_item("f1")],
+  }
+  let mk_view = fn(ds : Array[sfbase::ChatDay]) -> sfbase::ChatsView {
+    sfbase::ChatsView::{
+      stations: 1, days: ds, leading: "agents", note: None, syncing: None, interrupted: [],
+      projects: false, projects_writable: true, folders: true, grouped: true,
+    }
+  }
+  // Folder removed in `raw.days` (now lone bare -> 3 expanded) while `ordered` still holds `[folder, loose]` (folder=1 expanded, loose collapsed=0): held = 3 - 1 = 2.
+  let (_, held1) = sfbase::project_rows_remaining(src, ws, [folder, loose], mk_view([loose]), 0)
+  if held1 != 2 { panic("expected held=2 when raw dropped folder to lone bare, got " + held1.to_string()) }
+  // Folder added in `raw.days` (`[folder, loose]` -> folder=1, loose collapsed=0) while `ordered` holds lone bare `[loose]` (3 expanded): held = max(0, 1 - 3) = 0.
+  let (_, held2) = sfbase::project_rows_remaining(src, ws, [loose], mk_view([folder, loose]), 0)
+  if held2 != 0 { panic("expected held=0 when raw added folder over lone bare, got " + held2.to_string()) }
+  sfbase::projects_reset()
+  sfbase::reset()
+}
+
+///|
+test "Arc empty folder measures its display label, not its folder ID, and updates on rename" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-empty-label"
+  let short_fid = "p_0123456789ab"
+  let long_fid = "f_0123456789abcdef01234567"
+  let short_lbl = signals::signal("Shelf")
+  let long_lbl = "Monoid Machine Workspace"
+  let mk_group = fn(fid : String, lbl : String) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("folder:" + fid)),
+      ("kind", codec::Json::String("folder")),
+      ("label", codec::Json::String(lbl)),
+      ("folder", codec::Json::String(fid)),
+      ("chatCount", codec::Json::Number(0.0, Option::None)),
+      ("items", codec::Json::Array([])),
+    ]))
+  }
+  let src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("{\"d\":false,\"x\":[]}"))]))),
+      ])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
+        let groups = [mk_group(long_fid, short_lbl.get()), mk_group(short_fid, long_lbl)]
+        Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])),
+          ("leading", codec::Json::String("agents")),
+          ("folders", codec::Json::True),
+          ("projectsWritable", codec::Json::True),
+          ("days", codec::Json::Array([])),
+          ("groups", codec::Json::Array(groups)),
+        ])))
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_obj = sfbase::Workspace::{ id: ws, name: "Empty Label WS", emoji: "", icon: "", email: "" }
+  let w = 240.0
+  let fits_ref : signals::Ref[(Bool, Bool, Bool, Bool)] = signals::ref_new((false, false, false, false))
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    fits_ref.v = (
+      folder_plus_fits(root, .Side, w, short_lbl.untracked(), 0.0, false),
+      folder_plus_fits(root, .Side, w, long_fid, 0.0, false),
+      folder_plus_fits(root, .Side, w, long_lbl, 0.0, false),
+      folder_plus_fits(root, .Side, w, short_fid, 0.0, false),
+    )
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(o, src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, list_width=fn() { w })
+    }, loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
+  }, w=w, h=600.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (s_lbl_fit, s_id_fit, l_lbl_fit, l_id_fit) = fits_ref.v
+  if !s_lbl_fit || s_id_fit || l_lbl_fit || !l_id_fit {
+    panic("expected label vs ID widths to diverge at w=\{w}: short=(\{s_lbl_fit},\{s_id_fit}) long=(\{l_lbl_fit},\{l_id_fit})")
+  }
+  let hint_text = sf::t("web-main.folders.empty_hint")
+  let create_text = sf::t("web-main.folders.new_chat")
+  let plus_label = sf::t("web-main.folders.new_chat_in")
+  let (sx, sy) = collections::opt_unwrap(t.find("Shelf"))
+  let (lx, ly) = collections::opt_unwrap(t.find(long_lbl))
+  let hints = collections::arr_filter(t.words(), fn(wd) { wd.0 == hint_text && wd.5 > 0.5 })
+  let creates = collections::arr_filter(t.words(), fn(wd) { wd.0 == create_text && wd.5 > 0.5 })
+  if hints.length() != 1 || !(hints[0].2 > sy && hints[0].2 < ly) {
+    panic("expected gray hint under Shelf (long f_ ID), got \{hints.length()} hints")
+  }
+  if creates.length() != 1 || !(creates[0].2 > ly) {
+    panic("expected + 新建对话 under long label (short p_ ID), got \{creates.length()} create rows")
+  }
+  // Heading hover + visibility must match each empty row.
+  t.move_to(sx, sy)
+  t.run_for(ui::move_most_ms)
+  if t.all(.Button, label=plus_label).length() != 1 { panic("Shelf heading must show + on hover") }
+  t.move_to(lx, ly)
+  t.run_for(ui::move_most_ms)
+  if t.all(.Button, label=plus_label).length() != 0 { panic("long label heading must hide + on hover") }
+  // Clicking the empty row's + 新建对话 must still target the internal folder ID.
+  t.tap(creates[0].1 + creates[0].3 / 2.0, creates[0].2 + creates[0].4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfbase::new_chat_folder(ws) != Some(short_fid) {
+    panic("expected new_chat_folder to receive folder ID \{short_fid}, got \{sfbase::new_chat_folder(ws).unwrap_or("")}")
+  }
+  // Renaming Shelf to a long title updates its empty row reactively from hint to + 新建对话.
+  short_lbl.set(long_lbl)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(t.words()).any(fn(wd) { wd.0 == hint_text && wd.5 > 0.5 }) {
+    panic("renamed long folder still showed gray empty hint")
+  }
+  if collections::arr_filter(t.words(), fn(wd) { wd.0 == create_text && wd.5 > 0.5 }).length() != 2 {
+    panic("expected both empty folders to show + 新建对话 after rename")
+  }
+  t.dispose()
   sfbase::projects_reset()
   sfbase::reset()
   reset()

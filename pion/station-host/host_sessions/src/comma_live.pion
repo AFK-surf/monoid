@@ -498,6 +498,7 @@ fn handle_comma_put(
       match acp_run {
         Some(run) => inbound_session_made(t,key,connect_id,"thread",creator.unwrap_or(""),run,wd,token,now,ws_json)?
         None => {
+          if prof == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
           station_store::insert_session_in(t, station_store::NewSession::{
             ..station_store::new_session(key, connect_id, "thread", rt, prof, wd, token, now, told_now()),
             created_by: creator, model: chosen_model, ws: row_text(ws_json),

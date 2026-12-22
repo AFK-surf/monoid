@@ -88,7 +88,7 @@ pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active
     let num = fn(i : Int) -> Option[Int] { match r.col_opt_int64(i) { Some(n) => Some(n.to_int()); None => None } }
     let rec = match num(0) {
       Some(id) => Some(ThreadRecord::{ id, last: num(1), read: num(2), unread: num(3), sort_at: r.col_int64(4),
-        created_at: r.col_int64(5), surface: r.col_opt_text(6), first_member: r.col_opt_text(7), json: r.col_text(8) })
+        created_at: r.col_int64(5), surface: r.col_opt_text(6), first_member: r.col_opt_text(7), json: thread_json_read(db, station, thread, r.col_text(8)) })
       None => None
     }
     let row = match r.col_opt_text(11) {

@@ -679,6 +679,7 @@ pub fn project_chat(
   let entry_deletes : Map[Int, Bool] = Map::new()
   let mut oldest_opt : Option[Int] = None
   let mut newest_opt : Option[Int] = None
+  let card_settled_at : Map[Int, Int] = Map::new()
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -701,6 +702,12 @@ pub fn project_chat(
           match entry_edits.get(t) {
             Some(steps) => steps.push(raw)
             None => entry_edits.set(t, [raw])
+          }
+          if edit_settles_system_ask(raw) {
+            match card_settled_at.get(t) {
+              Some(prev) if prev <= n => ()
+              _ => card_settled_at.set(t, n)
+            }
           }
         }
         _ => ()
@@ -767,7 +774,7 @@ pub fn project_chat(
     None => base_codec::json_null()
   }
   let (chat_agents_raw, chat_agents_jobs) : (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
-    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc)
+    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc, compact_jobs=compact)
     None => ([], [])
   }
   if thread_rec.is_none() {
@@ -777,7 +784,7 @@ pub fn project_chat(
       let key = j_str(r, "key")
       if key.length() > 0 { keys.push(key) }
     }
-    let cards = store::session_agent_cards_many(db, station, keys)
+    let cards = store::session_agent_cards_many(db, station, keys, compact_jobs=compact)
     for r in agents {
       let key = j_str(r, "key")
       chat_agents_raw.push(session_state::raw_session(r))
@@ -1244,6 +1251,9 @@ pub fn project_chat(
   let shown_messages = if has_any_notice {
     notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
   } else { under }
+  let shown_messages = if has_any_card {
+    place_approval_cards_after_reply(shown_messages, card_settled_at)
+  } else { shown_messages }
   // (its people as its thread names them, `views.ts` `#chat`: each named as the viewer knows them as it goes out)
   let chat_people_out = match thread_rec {
     Some(_) => j_arr(thread_json, "people")
@@ -1339,7 +1349,14 @@ pub fn project_chat(
   push_opt_int(out, "lastEntry", newest_opt)
   // The unread line (`attend.ts` `chat`'s `unreadLine`, as the chat opens): over the first message past what the viewer
   // read, said by then, not theirs; none while its page starts past the first unread (older pages to find it).
-  let first_seq = if shown_messages.length() > 0 { j_opt_int(shown_messages[0], "seq").unwrap_or(0) } else { 0 }
+  // Use the minimum seq in `shown_messages` because same-turn approval cards may be placed after the reply that follows them.
+  let mut first_seq = 0
+  for m in shown_messages {
+    let s = j_opt_int(m, "seq").unwrap_or(0)
+    if s > 0 && (first_seq == 0 || s < first_seq) {
+      first_seq = s
+    }
+  }
   if !(has_more && (shown_messages.length() == 0 || first_seq > read_cursor + 1)) {
     for m in shown_messages {
       let end = match j_opt_int(base_codec::json_get(m, "notice").unwrap_or(base_codec::Json::Null), "lastSeq") {

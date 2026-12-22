@@ -356,6 +356,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.workload_waiting.clear()
   self.workload_tags.clear()
   self.workload_nearest.clear()
+  self.clear_all_recaps()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.usage_memo.clear()
@@ -409,9 +410,13 @@ pub fn ClientCore::rebind_default_station(
   self.local_outbox.transport_for(eff_st).is_some()
   let keep_prev = preserve_attached && preserve_prev &&
   prev_st != eff_st &&
+  !self.default_is_placeholder &&
   prev_events.workspace != "ws-default" &&
   prev_sync.workspace == prev_events.workspace &&
   self.local_outbox.transport_for(prev_st).is_some()
+  if prev_st != eff_st && !keep_prev && self.default_is_placeholder {
+    self.station_links.remove(prev_st)
+  }
   if keep_prev {
     match self.extra_events.get(prev_st) {
       Some(stale_ev) => {
@@ -443,6 +448,7 @@ pub fn ClientCore::rebind_default_station(
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws
   if !keep_same {
+    self.default_is_placeholder = eff_st == "st-local"
     let promoted = if preserve_attached {
       match (self.extra_events.get(eff_st), self.extra_sync.get(eff_st)) {
         (Some(ev), Some(sy)) => {
@@ -939,13 +945,23 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     None => ()
   }
   let mut moved_changed = false
+  let mut moved_tx_committed = false
+  let mut moved_made : Option[MovedPrecomp] = None
+  let moved_now = self.rt.now().to_double() / 1000.0
   // A web page has no personal pin. Its person's signed log still supplies the effective
   // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`): where the chain moved, or moved nowhere and
   // binds its members to their own logs (`bindsLogs`).
   if self.device_kind == "web" && (self.vault_moved_here(ws) || self.lock_binds_held(ws)) {
     match person_opt {
       Some(base_codec::Json::Arr(chains)) => {
-        moved_changed = self.keep_moved_logs(ws, chains) is Ok(true)
+        match self.keep_moved_logs_tx(ws, chains, moved_now) {
+          Ok((ch, txc, made)) => {
+            if ch { moved_changed = true }
+            if txc { moved_tx_committed = true }
+            if ch || txc { moved_made = made }
+          }
+          _ => ()
+        }
       }
       _ => ()
     }
@@ -966,15 +982,23 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   match out_opt {
     Some(out_obj) => if self.vault_moved_here(ws) {
       match base_codec::json_get(out_obj, "logs") {
-        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_logs(ws, xs) {
-          Ok(true) => moved_changed = true
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_logs_tx(ws, xs, moved_now) {
+          Ok((ch, txc, made)) => {
+            if ch { moved_changed = true }
+            if txc { moved_tx_committed = true }
+            if ch || txc { moved_made = made }
+          }
           _ => ()
         }
         _ => ()
       }
       match base_codec::json_get(out_obj, "bodies") {
-        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_bodies(ws, xs) {
-          Ok(true) => moved_changed = true
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_bodies_tx(ws, xs, moved_now) {
+          Ok((ch, txc, made)) => {
+            if ch { moved_changed = true }
+            if txc { moved_tx_committed = true }
+            if ch || txc { moved_made = made }
+          }
           _ => ()
         }
         _ => ()
@@ -982,8 +1006,8 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     }
     None => ()
   }
-  if moved_changed {
-    self.refresh_moved_effective(ws, from_refusal=true)
+  if moved_changed || moved_tx_committed {
+    self.refresh_moved_effective(ws, from_refusal=true, now_secs_opt=Some(moved_now), tx_epoch_committed=moved_tx_committed, made_opt=moved_made)
     advanced = true
   }
   advanced

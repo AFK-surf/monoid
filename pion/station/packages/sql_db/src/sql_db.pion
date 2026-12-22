@@ -380,8 +380,9 @@ pub struct Db {
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
   /// Process-level file commit stamp tracking (file_stamp.pion).
-  mut file_stamp_key : String
+  opened_file_key : Option[String]
   mut conn_has_temp : Bool
+  mut conn_has_untrusted_temp : Bool
   mut query_only : Bool
   mut skipped_readonly_temp_probe : Bool
   mut tx_notes_enabled : Bool
@@ -911,8 +912,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
-    file_stamp_key: "",
+    opened_file_key: file_stamp_key_for_path(path),
     conn_has_temp: false,
+    conn_has_untrusted_temp: false,
     query_only: false,
     skipped_readonly_temp_probe: false,
     tx_notes_enabled: false,
@@ -936,10 +938,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
   // every shared generation on each attach because it treats an unknown write target conservatively.
   match db.set_synchronous_normal() {
-    Ok(_) => {
-      db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
-      Ok(db)
-    }
+    Ok(_) => Ok(db)
     Err(e) => {
       db.close()
       Err(sql_error(e.code, e.message))
@@ -965,7 +964,6 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
-  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
   bump_all_shared_writes()
   Ok(db)
 }
@@ -984,7 +982,6 @@ pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
   db.isolated_shared_writes = true
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
-  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
   Ok(db)
 }
 
@@ -1091,8 +1088,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
-    file_stamp_key: "",
+    opened_file_key: None,
     conn_has_temp: false,
+    conn_has_untrusted_temp: false,
     query_only: false,
     skipped_readonly_temp_probe: false,
     tx_notes_enabled: false,
@@ -1122,6 +1120,8 @@ pub fn Db::path(self : Db) -> String {
 
 /// This connection's handle: never another's of the process, as sqlite_ffi's slot generations only grow.
 pub fn Db::handle_id(self : Db) -> Int64 {
+  // The slot can be used through sqlite_ffi without going through schema_note.
+  self.conn_has_untrusted_temp = true
   self.raw.handle
 }
 
@@ -1312,7 +1312,7 @@ fn Db::stop_said(self : Db) -> Bool {
 
 /// The connection's handle in `sqlite_ffi`'s table: which connection this is, for counting what ran on whose.
 pub fn Db::id(self : Db) -> Int64 {
-  self.raw.handle
+  self.handle_id()
 }
 
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
@@ -1361,8 +1361,10 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   if queries.length() == 0 {
     return Ok(out)
   }
+  // An unqualified column lookup sees a TEMP table before main. Its columns
+  // cannot be read from or kept under main's cookie, even on this connection.
   let sql = "SELECT 1 AS x FROM pragma_table_info(?1) WHERE name = ?2 LIMIT 1"
-  if !self.schema_usable()? {
+  if (self.conn_has_untrusted_temp && self.conn_has_temp) || !self.schema_usable()? {
     for q in queries {
       match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
         Ok(r) => out.push(r is Some(_))
@@ -1379,7 +1381,14 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   let file_key = self.schema_file_key()
   let asked : Array[(String, Bool)] = []
   for q in queries {
-    let key = q.0 + "\u{0}" + q.1
+    let key = match column_cache_key(q.0, q.1) {
+      Some(k) => k
+      None => {
+        let row = self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)])?
+        out.push(row is Some(_))
+        continue
+      }
+    }
     match self.cols.get(key) {
       Some(b) => {
         out.push(b)
@@ -1416,6 +1425,12 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
     }
   }
   Ok(out)
+}
+
+// Numbered TEMP snapshots can come and go without changing main's cookie.
+fn column_cache_key(table : String, column : String) -> Option[String] {
+  if table.length() > "history_session_snapshot_".length() && is_reserved_readonly_temp_snapshot_name(tg_ascii_lower(table)) { return None }
+  Some(table + "\u{0}" + column)
 }
 
 pub fn Db::kept_len(self : Db) -> Int {
@@ -1465,6 +1480,7 @@ pub fn Db::backup_from_template(self : Db, src : BackupTemplate) -> Result[Unit,
 }
 
 fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError] {
+  self.conn_has_untrusted_temp = true
   if self.iter_depth > 0 {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
@@ -1477,7 +1493,6 @@ fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError
     Ok(_) => {
       shared_schema_forget_path(self.path)
       file_stamp_forget_path(self.path)
-      self.file_stamp_key = file_stamp_key_for_path(self.path).unwrap_or("")
       if !self.isolated_shared_writes { bump_all_shared_writes() }
       self.kept.drop_all()
       Ok(())
@@ -1503,7 +1518,14 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
   self.start_tx_notes(sql)
   let set_read_only = self.before_pragma(sql)
-  if self.readonly_temp_probe(sql) {
+  // A batch starting with transaction control may skip note_file_write_sql.
+  if !self.conn_has_temp && sql.contains(";") && is_tx_word(sql) && sql_creates_temp_or_attach(sql) {
+    self.conn_has_temp = true
+  }
+  let snapshot = self.note_snapshot_sql(sql, false)
+  if snapshot {
+    // No main write to bracket.
+  } else if self.readonly_temp_probe(sql) {
     self.skipped_readonly_temp_probe = true
   } else if was_auto && is_begin_or_savepoint_word(sql) {
     self.tx_before_tc = self.raw.total_changes()
@@ -1610,7 +1632,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
   if set_read_only && done is Ok(_) { self.query_only = true }
-  self.schema_after_exec(sql, was_auto, done is Ok(_))
+  if snapshot { self.flush_shared_writes_with(done is Ok(_)) } else { self.schema_after_exec(sql, was_auto, done is Ok(_)) }
   let mut over : Option[String] = None
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
@@ -1827,6 +1849,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  if !self.conn_has_untrusted_temp && sql_starts(sql, "pragma") && sql != "PRAGMA schema_version" && sql != "PRAGMA data_version" { self.conn_has_untrusted_temp = true }
   // Some PRAGMAs take effect during prepare, even if binding then fails.
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
@@ -1898,15 +1921,6 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
       reset_stmt(kept.stmt)
       return Err(SqlError::{ code: rc, message: self.errmsg() })
     }
-  }
-  // After binding, every autocommit writer steps next (including streaming RETURNING).
-  // Budget probes that only prepare a write run inside a transaction.
-  if !kept.reads_only && self.raw.autocommit() {
-    let touches = match sql_write_target_table(sql) {
-      Some(tbl) => sessions_conv_write_touches(tbl, sql)
-      None => true
-    }
-    if touches { self.begin_sessions_conv_commit() }
   }
   Ok(kept)
 }
@@ -2128,7 +2142,7 @@ pub fn Db::run_opened_view_session(
   }
   self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
   self.projects_live_touch = if session_key.contains("\u{0}") { None } else { Some(ProjectsLiveTouch::Session(session_key)) }
-  if affects_waiting && session_key.length() > 0 && !session_key.contains("\u{0}") && is_plain_delete_sql(sql, "sessions") { self.outflow_session = Some(session_key) }
+  if session_key.length() > 0 && !session_key.contains("\u{0}") { self.outflow_session = Some(session_key) }
   let out = self.run(sql, params)
   self.outflow_session = None
   self.opened_view_touch = None
@@ -2150,9 +2164,12 @@ pub fn Db::all_opened_view_sessions(
     return self.all(sql, params)
   }
   self.opened_view_returning_sessions = Some(affects_waiting)
+  self.outflow_returning = 4
   self.projects_live_returning = 1
   let out = self.all(sql, params)
   self.opened_view_returning_sessions = None
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
   self.projects_live_returning = 0
   self.thread_project_returning_hit = false
   self.projects_live_returning_hit = false
@@ -3302,6 +3319,81 @@ fn note_name(s : String) -> String {
     buf.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { bytes[i] })
   }
   buf.to_string()
+}
+
+// Only the two history readers own these names. An arbitrary TEMP name could
+// shadow a main table while the schema cookie and the shared caches stand.
+fn is_reserved_readonly_temp_snapshot_name(name : String) -> Bool {
+  for prefix in ["history_session_snapshot_", "history_runtime_snapshot_"] {
+    if !name.starts_with(prefix) || name.length() == prefix.length() { continue }
+    for i in prefix.length()..<name.length() {
+      let c = name.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+    }
+    return true
+  }
+  false
+}
+
+fn snapshot_statement(sql : String) -> Array[(String, Bool)] {
+  if sql.contains("--") || sql.contains("/*") || sql.contains("\u{0}") { return [] }
+  let end = sql.trim()
+  for i in 0..<end.length() {
+    if end.code_unit_at(i) == 59 && i + 1 != end.length() { return [] }
+  }
+  let rows = control_tokens(sql)
+  if rows.length() != 1 { return [] }
+  rows[0]
+}
+
+fn is_pure_temp_table_as_select_sql(sql : String) -> Bool {
+  let row = snapshot_statement(sql)
+  if row.length() < 7 || row[0].0 != "create" || (row[1].0 != "temp" && row[1].0 != "temporary") || row[2].0 != "table" { return false }
+  let name = if row[3].0 == "if" && row[4].0 == "not" && row[5].0 == "exists" { 6 } else { 3 }
+  if row.length() <= name + 3 { return false }
+  for i in 0..<(name + 3) {
+    if row[i].1 { return false }
+  }
+  if !is_reserved_readonly_temp_snapshot_name(row[name].0) || row[name + 1].0 != "as" { return false }
+  if row[name + 2].0 != "select" && row[name + 2].0 != "with" { return false }
+  for i in (name + 3)..<row.length() {
+    if row[i].1 { continue }
+    match row[i].0 {
+      "create" | "insert" | "update" | "delete" | "replace" | "drop" | "alter" | "attach" | "detach" |
+      "pragma" | "vacuum" | "reindex" | "begin" | "commit" | "rollback" | "savepoint" | "release" => return false
+      _ => ()
+    }
+  }
+  true
+}
+
+fn is_drop_temp_table_sql(sql : String) -> Bool {
+  let row = snapshot_statement(sql)
+  if row.length() < 5 || row[0].0 != "drop" || row[1].0 != "table" { return false }
+  for token in row { if token.1 { return false } }
+  let schema = if row[2].0 == "if" && row[3].0 == "exists" { 4 } else { 2 }
+  row.length() == schema + 3 && row[schema].0 == "temp" && row[schema + 1].0 == "." &&
+  is_reserved_readonly_temp_snapshot_name(row[schema + 2].0)
+}
+
+// A DROP can cascade through a foreign key to a TEMP trigger writing main.
+// Once arbitrary DDL or an attachment was possible, never trust this handle
+// again, even across rollback. SQLite calls ATTACH and some PRAGMAs readonly.
+fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
+  if self.conn_has_untrusted_temp { return false }
+  if readonly && (sql_starts(sql, "select") || sql_starts(sql, "with")) && !sql.contains(";") { return false }
+  if is_tx_control_sql(sql) || sql == "ROLLBACK" { return false }
+  if !self.query_only && ((sql_starts(sql, "create") && is_pure_temp_table_as_select_sql(sql)) ||
+    (sql_starts(sql, "drop") && is_drop_temp_table_sql(sql))) {
+    self.conn_has_temp = true
+    return true
+  }
+  if is_pure_dml_sql(sql) {
+    let lower = note_name(sql)
+    if !lower.contains("temp") && !lower.contains("attach") { return false }
+  }
+  self.conn_has_untrusted_temp = true
+  false
 }
 
 fn Db::readonly_temp_probe(self : Db, sql : String) -> Bool {

@@ -684,7 +684,9 @@ fn run_devices_actor(
     install_async_rig_release(s, mailbox, store, rig_reqs)
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
     let mut has_active_tunnels = false
+    let live = DevicesLive::new()
     while !host_runtime::cancelled(token) {
+      live.tell(phones.length(), retired_phones.length(), doors.length(), sends.length(), rig_tunnels.length(), event_subs.length())
       let wall = now_ms_fn()
       let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
       let link_wait = next_phone_link_wait_ms(phones, wall)
@@ -726,6 +728,7 @@ fn run_devices_actor(
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
     }
+    live.forget()
     mailbox.stop()
     rig_reqs.outbox.async_flush = None
     rig_reqs.outbox.async_delegate_release = None

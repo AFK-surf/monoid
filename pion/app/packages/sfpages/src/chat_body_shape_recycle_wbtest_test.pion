@@ -94,4 +94,29 @@ test "chat_body_shape pools settled mine messages with quotes safely and merges 
   if chat_body_made_as(r_att, Some(pcs[2])) == mid_made {
     panic("expected trailing-file last slice to have distinct chat_body_made_as")
   }
+  // Joined standalone approval card uses its own made_as discriminator and never reuses the standalone approval pool
+  let vault_card = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("ts", s("3")),
+    ("text", s("")),
+    ("authorKind", s("agent")),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", s("options")),
+      ("vault", s("r1")),
+      ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([
+        ("request", s("r1")),
+        ("name", s("deploy key")),
+      ]))),
+    ]))),
+  ])))
+  let r_standalone = ChatBodyRow::new(.Said(sfbase::Message::{ ..vault_card, joined: false, said: false }), .Apart)
+  let r_joined = ChatBodyRow::new(.Said(sfbase::Message::{ ..vault_card, joined: true, said: false }), .Joined)
+  if chat_body_shape(here, r_standalone, Option::None) != Some(chat_approval_shape) {
+    panic("expected standalone approval card to use chat_approval_shape")
+  }
+  if chat_body_shape(here, r_joined, Option::None) is Some(_) {
+    panic("expected joined approval card not to reuse standalone chat_approval_shape")
+  }
+  if chat_body_made_as(r_joined, Option::None) == chat_body_made_as(r_standalone, Option::None) {
+    panic("expected joined approval card to have distinct chat_body_made_as from standalone")
+  }
 }

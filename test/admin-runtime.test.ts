@@ -228,10 +228,6 @@ test("each write invalidates only its lists, unknown paths invalidate all", asyn
   const { adminListsForWrite } = await import("../web/src/admin/store.ts");
   const groups: [string[], string[]][] = [
     [[], ["me", "keys", "keys/k/revoke", "keys/scoped", "hub", "hub/rotate-key"]],
-    [["orgs"], ["orgs", "orgs/o"]],
-    [["orgs", "users"], ["orgs/o/members/import"]],
-    [["orgs", "workspaces", "users"], ["orgs/o/adopt"]],
-    [["orgs", "workspaces"], ["orgs/o/stations/claim"]],
     [["feedback"], ["feedback/F1/status", "feedback/F1/reply"]],
     [["invite-codes"], ["invite-codes", "invite-codes/C/revoke"]],
     [["users", "workspaces"], ["pending", "pending/remove", "users/u/may-create"]],
@@ -2051,67 +2047,4 @@ test("an invite code's links not a list are left out, its URL kept", async () =>
   const made = await api.admin.createCode("op", "n", 14);
   assert.equal(made.url, "https://x.test/?invite=C");
   assert.equal("links" in made, false);
-});
-
-test("an adoption preview never invalidates an open list, and a confirmed move does", async () => {
-  const { idb } = browser();
-  const { api, store } = await signedIn(idb, [account()]);
-  const input = { workspace: "w", preserve_ui_config: true };
-  const preview = { workspace: "w", adopted: false, guests: [], unclaimed_stations: [] };
-  const path = "/v1/admin/orgs/o/adopt";
-  answer = (c) => c.method === "GET" ? json({ workspaces: [] }) :
-    json((c.body as { dry_run?: boolean }).dry_run ? preview : { ...preview, adopted: true });
-  const stop = store.show("op", "workspaces");
-  try {
-    await store.settledForTests();
-    const reads = () => calls.filter(to("/v1/admin/workspaces")).length;
-    const before = reads();
-    assert.deepEqual(await api.admin.previewAdoptWorkspace("op", "o", input), preview);
-    assert.equal(reads(), before);
-    assert.equal((await api.admin.adoptWorkspace("op", "o", input)).adopted, true);
-    assert.equal(reads(), before + 1);
-    assert.deepEqual(calls.filter(to(path)).map((c) => c.body), [{ workspace: "w", dry_run: true }, input]);
-    answer = () => json({ ...preview, workspace: "another" });
-    await assert.rejects(api.admin.previewAdoptWorkspace("op", "o", input), { code: "invalid_response" });
-  } finally { stop(); }
-});
-
-test("workspace search normalizes pages, falling back on 404 alone, with the same limit", async () => {
-  const { idb } = browser();
-  const { api } = await signedIn(idb, [account()]);
-  const row = { id: "W", name: "Blue sky", members: [{}], stations: [{}, {}] };
-  answer = () => json({ workspaces: [row] });
-  assert.deepEqual(await api.admin.searchWorkspaces("op", " blue sky "), [{
-    id: "W", name: row.name, membersCount: 1, stationsCount: 2,
-  }]);
-  assert.ok(calls.at(-1)!.url.endsWith("/v1/admin/workspaces?filter=all&sort=active&limit=50&q=blue%20sky"));
-  answer = (c) => c.url.includes("?") ? json({}, 404) : json({ workspaces: [
-    { ...row, org: { id: "o", name: "Studio" } }, { ...row, name: "unrelated" }, { ...row, id: "BLUE", name: "Studio" }, ...Array(22).fill(row),
-  ] });
-  const found = await api.admin.searchWorkspaces("op", "bLue");
-  assert.equal(found.length, 20);
-  assert.equal(found[0]?.id, "BLUE");
-  answer = () => json({}, 403);
-  const before = calls.length;
-  await assert.rejects(api.admin.searchWorkspaces("op", ""), { status: 403 });
-  assert.equal(calls.length, before + 1);
-});
-
-test("workspace search skips assigned pages, carries the query and cursor, and stops after four pages", async () => {
-  const { idb } = browser();
-  const { api } = await signedIn(idb, [account()]);
-  const row = { id: "w", name: "Studio", members: [], stations: [] };
-  const assigned = { ...row, org: { id: "o", name: "Acme" } };
-  const urls: string[] = [];
-  answer = (c) => {
-    urls.push(c.url);
-    return json({ workspaces: urls.length === 2 ? [assigned, row] : Array(50).fill(assigned), has_more: true, next_cursor: "a+b/c" });
-  };
-  assert.deepEqual(await api.admin.searchWorkspaces("op", "Studio"), [{ id: "w", name: "Studio", membersCount: 0, stationsCount: 0 }]);
-  assert.equal(urls.length, 2);
-  assert.ok(urls[1]!.endsWith("?filter=all&sort=active&limit=50&q=Studio&cursor=a%2Bb%2Fc"));
-  let pages = 0;
-  answer = () => json({ workspaces: [assigned], has_more: true, next_cursor: String(++pages) });
-  assert.deepEqual(await api.admin.searchWorkspaces("op", ""), []);
-  assert.equal(pages, 4);
 });

@@ -137,6 +137,8 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     }
     ToolResult(call_id, req_ws_gen, resp_json) => p.handle_tool_result_msg(call_id, req_ws_gen, resp_json, now, secs)
     ToolProcessStarted(call_id, req_ws_gen, tok, err_json) => p.handle_tool_proc_started_msg(call_id, req_ws_gen, tok, err_json, now, secs)
+    OrgRpcResult(call_id, req_ws_gen, status, resp_json) => { let _ = p.take_org_rpc_result(call_id, req_ws_gen, status, resp_json, now, secs) }
+    LocalAsk(method, path, headers, body, reply) => p.local_asked(method, path, headers, body, reply, now, secs)
     ToolMemberAsk(viewer, method, path, body, reply) => {
       match p.members.sink {
         None => { let _ = reply.send((0, "")) }

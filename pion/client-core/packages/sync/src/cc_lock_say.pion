@@ -443,16 +443,44 @@ pub fn ClientCore::keep_said_bodies(self : ClientCore, ws : String, bodies : Arr
       None => ()
     }
   }
+  let mut now_secs_opt : Option[Double] = None
+  let mut tx_auth_epoch = 0L
+  let mut made_opt : Option[MovedPrecomp] = None
   if added.length() > 0 {
-    match store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(next)) {
-      sql::SqlResult::Ok(_) => ()
+    let now_secs = self.rt.now().to_double() / 1000.0
+    now_secs_opt = Some(now_secs)
+    let (tx_ep, made) = self.moved_tx_auth_epoch_if_changes(ws, None, Some(next), now_secs)
+    tx_auth_epoch = tx_ep
+    made_opt = made
+    let wrote = if tx_auth_epoch > 0L {
+      sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match store::put_workspace_pref_in_burst(b, ws, "lockBodies", mv_bodies_json(next)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string())
+      })
+    } else {
+      store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(next))
+    }
+    match wrote {
+      sql::SqlResult::Ok(_) => {
+        if tx_auth_epoch > 0L {
+          self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+        }
+      }
       sql::SqlResult::Err(e) => return Err(storage("failed to persist statement bodies to local storage: " + e.to_string()))
     }
   }
   // (read back from the disk: every body this act says is there)
   let stored = match self.moved_bodies_held(ws) {
     Ok(b) => b
-    Err(e) => return Err(storage(e))
+    Err(e) => {
+      if tx_auth_epoch > 0L {
+        self.auth.advance_auth_epoch()
+      }
+      return Err(storage(e))
+    }
   }
   let there : Map[String, Bool] = Map::new()
   for i in 0..<stored.length() {
@@ -463,11 +491,14 @@ pub fn ClientCore::keep_said_bodies(self : ClientCore, ws : String, bodies : Arr
   }
   for i in 0..<wanted.length() {
     if there.get(wanted[i]).is_none() {
+      if tx_auth_epoch > 0L {
+        self.auth.advance_auth_epoch()
+      }
       return Err(storage("failed to persist statement bodies to local storage"))
     }
   }
   if added.length() > 0 {
-    self.refresh_moved_effective(ws)
+    self.refresh_moved_effective(ws, now_secs_opt=now_secs_opt, tx_epoch_committed=tx_auth_epoch > 0L, made_opt=made_opt)
   }
   Ok(added)
 }
@@ -513,8 +544,28 @@ fn ClientCore::drop_said_bodies(self : ClientCore, ws : String, hashes : Array[S
     left.push(kept[i])
   }
   if left.length() != kept.length() {
-    let _ = store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(left))
-    self.refresh_moved_effective(ws)
+    let now_secs = self.rt.now().to_double() / 1000.0
+    let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, None, Some(left), now_secs)
+    let wrote = if tx_auth_epoch > 0L {
+      sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match store::put_workspace_pref_in_burst(b, ws, "lockBodies", mv_bodies_json(left)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string())
+      })
+    } else {
+      store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(left))
+    }
+    match wrote {
+      sql::SqlResult::Ok(_) => {
+        if tx_auth_epoch > 0L {
+          self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+        }
+        self.refresh_moved_effective(ws, now_secs_opt=Some(now_secs), tx_epoch_committed=tx_auth_epoch > 0L, made_opt=made_opt)
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
 }
 

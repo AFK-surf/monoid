@@ -52,7 +52,7 @@ pub struct StationOverviewLoaded {
 
 fn overview_row_of(r : sql::SqlRow) -> StationDocRow {
   let profiles = r.col_opt_text(4)
-  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_profiles_json(merge_overview_fields_json(r.col_text(2), r.col_opt_text(5)), profiles), confirmed: r.col_opt_int64(3) }
+  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_fields_and_profiles_json(r.col_text(2), r.col_opt_text(5), profiles), confirmed: r.col_opt_int64(3) }
 }
 
 pub fn has_overview_profiles(db : sql::Sql) -> Bool {

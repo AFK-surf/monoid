@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -230,7 +230,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
     if (path === "needs.publish-mac-station-pion-mq.outputs.published") return opts.published ?? "";
-    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (m[3] === "missing_natives" ? "" : "false") : "") : all[m[1]!];
+    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (/^missing_(?:mac_|other_)?natives$/.test(m[3]) ? "" : "false") : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
@@ -635,8 +635,68 @@ test("jobs independent of Wasm restore only their platform's receipts", () => {
   for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
     "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
     const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
-    assert.ok(jobBlock(pipeline, job).includes(`with: { targets: ${target}, manifests:`), job);
+    const expected = job === "station-host-sessions"
+      ? `with: { targets: ${target}, exclude-parts: 'pion-reader,station-pion', manifests:`
+      : `with: { targets: ${target}, manifests:`;
+    assert.ok(jobBlock(pipeline, job).includes(expected), job);
   }
+});
+
+test("natives-readers-linux runs when natives-build-linux is skipped and station-host-sessions skips reader receipts", () => {
+  const readerMatrix = '{"include":[{"target":"linux-x64","parts":"station-pion:linux-x64"}]}';
+  for (const opts of [pr, queue]) {
+    const withReaders = { ...opts, outputs: { linux_host_readers_matrix: readerMatrix } };
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "success" }, withReaders), true);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, withReaders), true);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "failure" }, withReaders), false);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "cancelled" }, withReaders), false);
+    assert.equal(evalJob("natives-readers-linux", { plan: "failure", "natives-build-linux": "skipped" }, withReaders), false);
+    assert.equal(
+      evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, { ...opts, outputs: { linux_host_readers_matrix: '{"include":[]}' } }),
+      false,
+    );
+  }
+
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const readerJob = jobs["natives-readers-linux"]!;
+  assert.equal((readerJob as { env?: Record<string, string> }).env?.STAGE1_OK, "${{ needs.natives-build-linux.result }}");
+  const readerNatives = readerJob.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  for (const [stage1, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(readerNatives.with?.manifests), {
+      lookup: (p: string) => p === "env.STAGE1_OK" ? stage1 : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `natives-readers-linux manifests when STAGE1_OK=${stage1}`);
+  }
+
+  assert.deepEqual(needsOf(jobBlock(pipeline, "station-host-sessions")), ["plan", "natives-build-linux"]);
+  const sessionsNatives = jobs["station-host-sessions"]!.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  assert.equal(sessionsNatives.with?.targets, "linux-x64");
+  assert.equal(sessionsNatives.with?.["exclude-parts"], "pion-reader,station-pion");
+  for (const [buildResult, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(sessionsNatives.with?.manifests), {
+      lookup: (p: string) => p === "needs.natives-build-linux.result" ? buildResult : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `station-host-sessions manifests when natives-build-linux=${buildResult}`);
+  }
+
+  // GitHub Actions compiles any `run:` containing `${{ ... }}` into `format(...)`, capped at 21,000 chars.
+  const planNatives = jobs.plan!.steps!.find((step) => step.id === "natives")!;
+  const run = String(planNatives.run ?? "");
+  const parts = run.split(/(\$\{\{.*?\}\})/s);
+  const exprArgs: string[] = [];
+  const fmt = parts.map((p) => {
+    if (p.startsWith("${{")) {
+      exprArgs.push(p.slice(3, -2).trim());
+      return `{${exprArgs.length - 1}}`;
+    }
+    return p.replaceAll("'", "''").replaceAll("{", "{{").replaceAll("}", "}}");
+  }).join("");
+  const exprLen = `format('${fmt}', ${exprArgs.join(", ")})`.length;
+  assert.ok(exprLen < 21000, `plan natives run expression length ${exprLen} >= 21000`);
 });
 
 test("native status jobs cover every build and main bypasses the join", () => {
@@ -669,10 +729,11 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
   ));
 });
 
-test("beta-station: wait-natives gates station when missing_natives is non-empty", () => {
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "mesh:linux-x64" } }), true);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "" } }), false);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_natives: "mesh:linux-x64" } }), false);
+test("beta-station: wait-natives gates station-mac when missing_mac_natives is non-empty", () => {
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "mesh:darwin-arm64" } }), true);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "", missing_other_natives: "mesh:linux-x64" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_mac_natives: "mesh:darwin-arm64" } }), false);
 
   assert.equal(evalStationJob("station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
   assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
@@ -700,10 +761,42 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }
 
+  // Execute plan's partition loop directly against empty, mac-only, other-only, and mixed inputs.
+  const partitionMatch = planBlock.match(/missing_mac_natives=\n[\s\S]*?echo "missing_other_natives=\$\{missing_other_natives:-none\}"/);
+  assert.ok(partitionMatch, "plan partitions missing_natives into mac and other outputs");
+  const tmpOut = mkdtempSync(join(tmpdir(), "beta-plan-part-"));
+  try {
+    for (const [input, wantMac, wantOther] of [
+      ["", "", ""],
+      ["station-pion:darwin-arm64 helper:darwin-arm64", "station-pion:darwin-arm64 helper:darwin-arm64", ""],
+      ["mesh:linux-x64 station-pion:win32-arm64", "", "mesh:linux-x64 station-pion:win32-arm64"],
+      [
+        "station-pion:darwin-arm64 shell-station:linux-x64 mesh:win32-x64 shell-apple-station:darwin-arm64 pion-reader:linux-arm64",
+        "station-pion:darwin-arm64 shell-apple-station:darwin-arm64",
+        "shell-station:linux-x64 mesh:win32-x64 pion-reader:linux-arm64",
+      ],
+    ] as const) {
+      const ghOut = join(tmpOut, "out");
+      writeFileSync(ghOut, "");
+      execFileSync("bash", ["-euo", "pipefail", "-c", `missing_natives="$INPUT"\n${partitionMatch[0]!}`], {
+        env: { ...process.env, INPUT: input, GITHUB_OUTPUT: ghOut },
+      });
+      const lines = Object.fromEntries(readFileSync(ghOut, "utf8").trim().split("\n").map(l => {
+        const idx = l.indexOf("=");
+        return [l.slice(0, idx), l.slice(idx + 1)];
+      }));
+      assert.deepEqual(lines, { missing_natives: input, missing_mac_natives: wantMac, missing_other_natives: wantOther });
+    }
+  } finally {
+    rmSync(tmpOut, { recursive: true, force: true });
+  }
+
   const waitBlock = jobBlock(betaStation, "wait-natives");
+  const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
   assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
-  assert.match(waitBlock, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
-  assert.match(waitBlock, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
+  assert.match(waitBlock, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
+  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
+  assert.match(waitScript, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
 });
 
 test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
@@ -720,15 +813,25 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
   assert.match(merge, /release\.sh station --station-merge/);
   const other = jobBlock(betaStation, "station-other");
   assert.match(other, /runs-on: ubuntu-24\.04/);
+  assert.match(other, /needs: \[plan\]/);
+  assert.match(other, /^    timeout-minutes: 12$/m);
+  assert.match(other, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
+  assert.match(other, /bash scripts\/wait-natives\.sh/);
+  assert.match(other, /--ready-dir "\$ready_dir"/);
+  assert.match(other, /--platforms "linux-x64 linux-arm64 win32-x64 win32-arm64"/);
+  assert.match(other, /STILLFAIL_NATIVE_READY_DIR="\$ready_dir"/);
+  assert.match(other, /STILLFAIL_MISSING_NATIVES="\$MISSING_OTHER_NATIVES"/);
   assert.match(other, /release\.sh station --station-other/);
   assert.doesNotMatch(other, /KEYCHAIN|RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.equal(evalStationJob("station-other", {}, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("station-other", {}, { outputs: { station: "false" } }), false);
+  assert.equal(evalStationJob("station-other", {}, { ref: "refs/heads/feature", outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("station-other", { plan: "failure" }, { outputs: { station: "true" } }), false);
+  assert.match(mac, /needs: \[plan, wait-natives\]/);
   assert.doesNotMatch(merge, /actions\/(setup|natives)|pnpm/);
   assert.match(merge, /STILLFAIL_HAND_EXPECT_SHA256="\$\{digest:\?/);
   assert.match(merge, /STILLFAIL_UNSTAGE_MATCH="stillfail-station-\$p"/);
   for (const job of ["station-mac", "station-other"]) {
-    const block = jobBlock(betaStation, job);
-    assert.match(block, /needs: \[plan, wait-natives\]/);
-    assert.equal(block.match(/^    if: .+$/m)?.[0], mac.match(/^    if: .+$/m)?.[0]);
     assert.ok(merge.includes("needs." + job + ".outputs.hand_sha256"));
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(evalStationJob("station", { [job]: result }, { outputs: { station: "true" } }), false);
@@ -742,11 +845,14 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
 
 test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
   const putBlock = jobBlock(betaStation, "put-station");
-  assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station", "plan", "station"]);
+  assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station-mac", "deltas-station-other", "plan", "station"]);
   assert.equal(evalStationJob("put-station", {}), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "failure" }), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "skipped" }), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "cancelled" }), true);
+  for (const delta of ["deltas-station-mac", "deltas-station-other"]) {
+    for (const r of ["failure", "skipped", "cancelled"]) {
+      assert.equal(evalStationJob("put-station", { [delta]: r }), true, `${delta} ${r}`);
+    }
+  }
+  assert.equal(evalStationJob("put-station", { "deltas-station-mac": "failure", "deltas-station-other": "cancelled" }), true);
   for (const r of ["failure", "cancelled", "skipped"]) {
     assert.equal(evalStationJob("put-station", { station: r }), false, `station ${r}`);
   }
@@ -758,7 +864,9 @@ test("beta-station: put-station is independent of client jobs, ignores deltas fa
   assert.match(putBlock, /DELTAS: deltas-station-\*-\$\{\{ github\.sha \}\}/);
   assert.match(putBlock, /node scripts\/release-deltas\.ts --merge "\$RUNNER_TEMP\/release"/);
   assert.match(putBlock, /STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/);
-  assert.match(jobBlock(betaStation, "deltas-station"), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
+  for (const job of ["deltas-station-mac", "deltas-station-other"]) {
+    assert.match(jobBlock(betaStation, job), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
+  }
 });
 
 test("beta-station: done-station moves deployed/beta-station only when station=true and put-station succeeded", () => {
@@ -1126,7 +1234,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
       "natives-build-linux", "natives-readers-linux", "natives-mac", "natives-mac-reader", "natives-mac-station-pion",
-      "natives-mac-main",
+      "natives-mac-main", "station-host-macos-sessions",
     ]],
     "main-natives-linux.yml": [mainNatives, [
       "publish", "publish-readers", "publish-mac", "publish-mac-reader", "publish-mac-station-pion",
@@ -1138,7 +1246,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
     "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
-    "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build",
+    "station-host-sessions", "station-host-macos", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
@@ -1180,19 +1288,168 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   assert.match(jobBlock(stable, "station-natives-linux"), /^    steps: &station-natives-linux-steps$/m);
 });
 
-test("beta-station: wait-natives waits out a cold publisher: 12 minutes, its deadline 695 s, still failing fast", () => {
+test("beta-station: wait-natives and station-other wait out a cold publisher: 12 minutes, 695 s deadline, still failing fast", () => {
   const wait = jobBlock(betaStation, "wait-natives");
-  assert.match(wait, /^    timeout-minutes: 12$/m);
-  assert.match(wait, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
+  const other = jobBlock(betaStation, "station-other");
+  const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
+  for (const [name, block] of [["wait-natives", wait], ["station-other", other]] as const) {
+    assert.match(block, /^    timeout-minutes: 12$/m, name);
+    assert.match(block, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/, name);
+  }
   assert.ok(695 <= 12 * 60 - 5 - 10, "the deadline ends before the runner cuts the job");
-  assert.match(wait, /grace=30/);
-  assert.match(wait, /last_liveness=0/);
-  assert.ok(wait.includes('if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge 15 ]; then'));
-  assert.match(wait, /last_liveness=\$now\s+pipe_json=\$\(gh api/);
-  assert.ok(wait.includes("sleep $(( rem < 5 ? rem : 5 ))"));
-  assert.match(wait, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
+  assert.match(wait, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
+  assert.match(waitScript, /grace=30/);
+  assert.match(waitScript, /liveness_interval=15/);
+  assert.match(waitScript, /poll_interval=2/);
+  assert.match(waitScript, /last_liveness=0/);
+  assert.ok(waitScript.includes('if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge "$liveness_interval" ]; then'));
+  assert.match(waitScript, /last_liveness=\$now\s+pipe_json=\$\(gh api/);
+  assert.ok(waitScript.includes("sleep $(( rem < poll_interval ? rem : poll_interval ))"));
+  assert.match(waitScript, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
   const timeouts = readFileSync(new URL("../scripts/ci-timeouts.py", import.meta.url), "utf8");
   assert.match(timeouts, /^    \("beta-station\.yml", "wait-natives"\): 12,$/m);
+  assert.match(timeouts, /^    \("beta-station\.yml", "station-other"\): 12,$/m);
+});
+
+test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwin-arm64 in place", () => {
+  const block = jobBlock(pipeline, "station-host-macos-sessions");
+  assert.deepEqual(needsOf(block), ["plan", "natives-mac-shell-station"]);
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const job = jobs["station-host-macos-sessions"]!;
+  assert.doesNotMatch(String(job.if ?? ""), /needs\.natives-mac-reader/);
+  for (const opts of [pr, queue, { event: "workflow_dispatch", ref: "refs/heads/main" }]) {
+    const withSessions = { ...opts, outputs: { station_host_macos_sessions: "true" } };
+    for (const shell of ["success", "skipped"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "failure" }, withSessions), true);
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "cancelled" }, withSessions), true);
+    }
+    for (const shell of ["failure", "cancelled"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell }, withSessions), false);
+    }
+  }
+
+  const nativesStep = job.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  assert.equal(nativesStep.with?.targets, "darwin-arm64");
+  assert.equal(nativesStep.with?.["exclude-parts"], "pion-reader");
+  assert.equal(nativesStep.with?.pattern, "natives-mac-shell-station-${{ github.sha }}");
+  assert.doesNotMatch(String(nativesStep.with?.manifests ?? ""), /natives-mac-reader/);
+  for (const [shell, want] of [["success", "natives-mac-shell-station"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(nativesStep.with?.manifests), {
+      lookup: (p: string) => p === "needs.natives-mac-shell-station.result" ? shell : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `station-host-macos-sessions manifests when natives-mac-shell-station=${shell}`);
+  }
+
+  const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
+  const testStep = job.steps!.find((step) => step.name === "Run macOS host_sessions unit tests")!;
+  const envOf = (step: { env?: Record<string, string> }) => step.env ?? {};
+  assert.equal(envOf(installStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  assert.equal(envOf(testStep).GH_TOKEN, "${{ github.token }}");
+  assert.equal(envOf(testStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  const testRun = String(testStep.run ?? "");
+  const pioncAt = testRun.indexOf("ensure-pionc.sh --print-path");
+  const authAt = testRun.indexOf("GIT_CONFIG_VALUE_0=");
+  const pathAt = testRun.indexOf('export PATH="$(dirname "$compiler"):$PATH"');
+  const ensureCliAt = testRun.indexOf("node scripts/native.ts ensure cli:darwin-arm64");
+  const testAt = testRun.indexOf("pionc test --json --timings --package host_sessions");
+  assert.ok(pioncAt > 0 && authAt > pioncAt && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
+    "cli:darwin-arm64 fallback must run after ensure-pionc.sh, PION_TOKEN git auth, and PATH setup, and before pionc test");
+  const readerHeader = pipeline.slice(pipeline.indexOf("  # Build the Mac reader"), pipeline.indexOf("  natives-mac-reader:"));
+  assert.doesNotMatch(readerHeader, /needs only the CLI from this job/);
+
+  // Execute the actual Install step and cold fallback block with a stub `node` for hot, cold, and stale STILLFAIL_CLI paths.
+  const tmp = mkdtempSync(join(tmpdir(), "mac-sessions-cli-"));
+  try {
+    const binDir = join(tmp, "bin");
+    const shellDir = join(tmp, "shell");
+    const cliDir = join(tmp, "cli");
+    mkdirSync(binDir);
+    mkdirSync(shellDir);
+    mkdirSync(cliDir);
+    writeFileSync(join(cliDir, "stillfail-cli"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(cliDir, "stillfail-cli"), 0o755);
+    writeFileSync(join(binDir, "node"), `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "$CALL_LOG"
+case "$*" in
+  "scripts/native.ts fetch shell-apple-station darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
+  "scripts/native.ts ensure runner:darwin-arm64") exit 0 ;;
+  "scripts/native.ts path runner darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
+  "scripts/native.ts fetch cli darwin-arm64")
+    if [ "\${FAKE_CLI_PREBUILT:-0}" = "1" ]; then echo "$FAKE_CLI_DIR"; exit 0; fi
+    echo "cli darwin-arm64 not prebuilt" >&2
+    exit 1
+    ;;
+  "scripts/native.ts ensure cli:darwin-arm64") exit 0 ;;
+  "scripts/native.ts file cli darwin-arm64") echo "$FAKE_CLI_DIR/stillfail-cli" ;;
+  *) echo "unexpected node call: $*" >&2; exit 2 ;;
+esac
+`);
+    chmodSync(join(binDir, "node"), 0o755);
+
+    const fallbackMatch = /(if \[ -z "\$\{STILLFAIL_CLI:-\}" \] \|\| \[ ! -x "\$STILLFAIL_CLI" \]; then[\s\S]*?\nfi)/.exec(testRun);
+    assert.ok(fallbackMatch, "Run macOS host_sessions unit tests has STILLFAIL_CLI fallback guard");
+    const fallbackScript = `${fallbackMatch[1]!}\nprintf '%s' "$STILLFAIL_CLI" > "$RESULT_FILE"\n`;
+
+    const runCase = (name: string, prebuilt: string, presetCli?: string) => {
+      const caseDir = join(tmp, name);
+      mkdirSync(caseDir);
+      const ghEnv = join(caseDir, "github.env");
+      const callLog = join(caseDir, "calls.log");
+      const resultFile = join(caseDir, "cli.out");
+      const runnerTemp = join(caseDir, "tmp");
+      mkdirSync(runnerTemp);
+      writeFileSync(ghEnv, "");
+      writeFileSync(callLog, "");
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_ENV: ghEnv,
+        CALL_LOG: callLog,
+        RESULT_FILE: resultFile,
+        FAKE_SHELL_DIR: shellDir,
+        FAKE_CLI_DIR: cliDir,
+        FAKE_CLI_PREBUILT: prebuilt,
+      };
+      const inst = spawnSync("bash", ["-euo", "pipefail", "-c", String(installStep.run ?? "")], { env, encoding: "utf8" });
+      assert.equal(inst.status, 0, `${name} install failed: ${inst.stderr}`);
+      const envMap: Record<string, string> = {};
+      for (const l of readFileSync(ghEnv, "utf8").trim().split("\n").filter(Boolean)) {
+        const i = l.indexOf("=");
+        envMap[l.slice(0, i)] = l.slice(i + 1);
+      }
+      const fbEnv: NodeJS.ProcessEnv = { ...env };
+      if (presetCli !== undefined) fbEnv.STILLFAIL_CLI = presetCli;
+      else if (envMap.STILLFAIL_CLI) fbEnv.STILLFAIL_CLI = envMap.STILLFAIL_CLI;
+      else delete fbEnv.STILLFAIL_CLI;
+      const fb = spawnSync("bash", ["-euo", "pipefail", "-c", fallbackScript], {
+        env: fbEnv,
+        encoding: "utf8",
+      });
+      assert.equal(fb.status, 0, `${name} fallback failed: ${fb.stderr}`);
+      return { envMap, calls: readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean), cli: readFileSync(resultFile, "utf8") };
+    };
+
+    const hot = runCase("hot", "1");
+    assert.equal(hot.envMap.STILLFAIL_CLI, join(cliDir, "stillfail-cli"));
+    assert.equal(hot.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(!hot.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "hot path skips cli ensure");
+
+    const cold = runCase("cold", "0");
+    assert.equal(cold.envMap.STILLFAIL_CLI, undefined, "cold install leaves STILLFAIL_CLI unset");
+    assert.equal(cold.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(cold.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "cold path runs cli ensure");
+    assert.ok(cold.calls.includes("scripts/native.ts file cli darwin-arm64"), "cold path resolves cli path");
+
+    const stale = runCase("stale", "0", join(tmp, "missing-cli"));
+    assert.equal(stale.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(stale.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "stale STILLFAIL_CLI triggers cli ensure");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve and ~10 s upload need", () => {
@@ -1208,12 +1465,22 @@ test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve
 test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and --terminal-hub-tail once, as four parts", () => {
   const build = jobBlock(pipeline, "station-host-macos-build");
   const count = (re: RegExp) => build.split("\n").filter((l) => re.test(l)).length;
-  // (-a and -b are --terminal-hub-core's cases; --read-lane, --linux-desktop-media and --tail-only --terminal-hub-tail's)
-  for (const flag of ["--terminal-hub-core-a", "--terminal-hub-core-b", "--read-lane", "--linux-desktop-media", "--tail-only"]) {
+  for (const flag of ["--terminal-hub-core-a", "--terminal-hub-core-b", "--read-lane", "--linux-desktop-media", "--tail-only", "--feishu-wsr", "--r2-parity"]) {
     assert.equal(count(new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} once`);
   }
   assert.equal(count(/"\$hc_bin" --terminal-hub-(core|tail)( |$)/), 0, "the whole core or tail is not run beside its parts");
   const main = readFileSync(new URL("../pion/station-host/host_connects/tests/src/main.pion", import.meta.url), "utf8");
+  assert.match(build, /\( t_lane=\$\(date \+%s\); rc_l=0; TMPDIR="\$hc_a_tmp" "\$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 \|\| rc_l=\$\?; echo "station-host-macos-build: phase2 hc-a in \$\(\( \$\(date \+%s\) - t_lane \)\)s"; exit "\$rc_l" \) & p_hc_a=/);
+  const fast = build.slice(build.indexOf("rc_fast=0"), build.indexOf('exit "$rc_fast"'));
+  const flags = [...fast.matchAll(/TMPDIR="\$hc_lane_tmp" "\$hc_bin" (--[\w-]+) \|\| .*rc_fast=1/g)].map((m) => m[1]);
+  assert.deepEqual(flags, ["--read-lane", "--linux-desktop-media", "--feishu-wsr", "--r2-parity"]);
+  const moved = ["feishu_ws_reliability_e2e", "group_connect_parity_e2e", "r2_parity_e2e_all"];
+  const standalone = main.slice(main.indexOf('args[1] == "--feishu-wsr"'), main.indexOf('args[1] == "--wave10b"'));
+  assert.deepEqual([...standalone.matchAll(/match test_(\w+)\(w, base\)/g)].map((m) => m[1]), moved);
+  assert.ok(main.includes('let on_read_lane = core_a && args.length() == 3 && args[2] == "--without-feishu-group-r2"'));
+  const guarded = main.match(/  if !on_read_lane \{\n([\s\S]*?)\n  \}/)?.[1];
+  assert.ok(guarded, "core A leaves the read lane cases out only when requested");
+  assert.deepEqual([...guarded.matchAll(/run_e2e_step\(w, "(\w+)"/g)].map((m) => m[1]), moved);
   const b = main.slice(main.indexOf("fn run_terminal_hub_core_b("), main.indexOf("fn run_terminal_hub_tail("));
   const bCases = [...b.matchAll(/run_e2e_step\(w, "([a-z0-9_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(bCases, ["comma_ws_inflight_and_surface_scope", "wave7b_cc_feishu_failover_e2e", "account_profile_e2e"]);
@@ -1573,6 +1840,7 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
 type Step = {
+  name?: string;
   env?: Record<string, string>;
   id?: string;
   if?: string;
@@ -1584,50 +1852,98 @@ type Step = {
   "timeout-minutes"?: number;
   "continue-on-error"?: boolean;
 };
-const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+type WorkflowInputs = { workflow_dispatch?: { inputs?: Record<string, { description?: string; default?: string; options?: string[] }> } };
+const docs: Record<string, { on?: WorkflowInputs; true?: WorkflowInputs; env?: Record<string, string | number>; jobs?: Record<string, { if?: string; env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
   ].join("\n")], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 8 << 20 }));
 
-test("only main Linux station builds reuse queue archives, and mixed builds keep the reader cache", () => {
+test("main reuses queue stations before setup and keeps build tools for mixed jobs", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  for (const [job, target] of [["natives-build-linux", "linux-x64"], ["natives-build", "linux-arm64"]] as const) {
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    const job = target === "linux-x64" ? "natives-build-linux" : "natives-build";
     assert.match(jobBlock(pipeline, job), /^      actions: read/m);
     const steps = jobs[job]!.steps!;
     const mq = steps.find(step => step.id === "mq-station-pion")!;
     const cas = steps.find(step => step.id === "pion-cas")!;
     const build = steps.find(step => step.id === "build")!;
     const save = steps.find(step => step.uses === "./.github/actions/pion-cas" && step.with?.mode === "save")!;
+    const setup = steps.find(step => step.uses === "./.github/actions/setup-native-linux")!;
+    const zig = steps.filter(step => step.with?.path === "~/.cache/zig");
+    const toolchain = steps.filter(step => step.with?.path === "~/.cache/pion-station-toolchain");
+    assert.equal(steps[steps.indexOf(mq) - 1]?.uses, "./.github/actions/node");
+    assert.ok(steps.indexOf(mq) < steps.indexOf(setup));
     assert.ok(steps.indexOf(mq) < steps.indexOf(cas) && steps.indexOf(cas) < steps.indexOf(build));
     assert.ok(mq["continue-on-error"]);
     assert.match(mq.run!, /ci_mq_native_artifact\.py fetch/);
     assert.match(build.run!, /native\.ts ensure --publish/);
     assert.match(build.run!, /file station-pion linux-arm64/);
     const values: Record<string, string> = {
-      "matrix.target": target, "matrix.parts": "station-pion:" + target,
+      "matrix.target": target, "matrix.parts": "station-pion:" + target, "matrix.slot": "default",
       "github.ref": "refs/heads/main", "github.event_name": "push", "runner.temp": "/tmp",
       "steps.mq-station-pion.outputs.hit": "true", "steps.pion-cas.outcome": "skipped",
     };
     const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+    function checkTools(expected: boolean) {
+      assert.equal(runs(setup.if, ctx), expected);
+      for (const caches of [zig, toolchain]) {
+        assert.equal(caches.filter(step => runs(step.if, ctx)).length, expected ? 1 : 0);
+      }
+    }
+    checkTools(false);
     const inbox = build.env!.STILLFAIL_NATIVE_INBOX!;
     assert.ok(runs(mq.if, ctx));
     assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox");
     assert.ok(!runs(cas.if, ctx) && !runs(save.if, ctx));
     for (const hit of ["false", ""]) {
       values["steps.mq-station-pion.outputs.hit"] = hit;
+      checkTools(true);
       assert.equal(evaluate(inbox, ctx).value, "");
       assert.ok(runs(cas.if, ctx));
     }
     values["steps.mq-station-pion.outputs.hit"] = "true";
     values["matrix.parts"] = "pion-reader:" + target + " station-pion:" + target;
     values["steps.pion-cas.outcome"] = "success";
+    checkTools(true);
     assert.ok(runs(mq.if, ctx) && runs(cas.if, ctx) && runs(save.if, ctx));
     for (const [key, value] of [["github.event_name", "merge_group"], ["github.ref", "refs/heads/topic"],
-      ["matrix.parts", "pion-reader:" + target], ["matrix.target", "win32-arm64"]] as const) {
+      ["matrix.parts", "pion-reader:" + target], ["matrix.target", "darwin-arm64"]] as const) {
       const other = { ...values, [key]: value };
       if (key === "matrix.target") other["matrix.parts"] = "station-pion:" + value;
       assert.ok(!runs(mq.if, { ...ctx, lookup: k => other[k] }), value);
+    }
+  }
+});
+
+test("only Windows queue builds offer a station archive and upload is optional", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["natives-build"]!.steps!;
+  const pack = steps.find(step => step.id === "mq-pack")!;
+  const upload = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.artifact_name }}")!;
+  assert.ok(steps.findIndex(step => step.id === "build") < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(upload));
+  assert.equal(pack["continue-on-error"], true);
+  assert.match(pack.run!, /JOB_END .*< 20/);
+  assert.match(pack.run!, /native\.ts file station-pion "\$TARGET"/);
+  assert.match(pack.run!, /ci_mq_native_artifact\.py pack/);
+  assert.match(pack.run!, /JOB_END .*>= 20 .*ready=true/);
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(upload["continue-on-error"], true);
+  assert.equal(upload.with?.["retention-days"], 1);
+  assert.equal(upload.with?.["compression-level"], 1);
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    for (const event of ["merge_group", "push", "pull_request"]) {
+      for (const parts of ["pion-reader", "station-pion", "pion-reader station-pion"]) {
+        const values: Record<string, string> = {
+          "github.event_name": event, "matrix.target": target,
+          "matrix.parts": parts.split(" ").map(part => part + ":" + target).join(" "),
+        };
+        const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+        const eligible = event === "merge_group" && target.startsWith("win32-") && parts.includes("station-pion");
+        assert.equal(runs(pack.if, ctx), eligible);
+        assert.ok(!runs(upload.if, ctx));
+        if (eligible) values["steps.mq-pack.outputs.ready"] = "true";
+        assert.equal(runs(upload.if, ctx), eligible);
+      }
     }
   }
 });
@@ -1640,25 +1956,6 @@ test("only the Ubuntu native uploads opt into four concurrent chunks", () => {
       const hosted = /^natives-(build|readers-linux|linux-readers|win-reader)/.test(name);
       assert.equal(step.env?.STILLFAIL_NATIVE_PUT_CONCURRENCY, hosted ? "4" : undefined, name);
     }
-  }
-});
-
-test("full server checks reuse only source-independent tools, read-only in merge groups", () => {
-  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["server-check-full"]!.steps!;
-  const caches = steps.filter(step => String(step.with?.path).includes("server/_build/"));
-  assert.equal(caches.length, 2);
-  const [save, restore] = caches;
-  assert.equal(save!.uses, "actions/cache@v6");
-  assert.equal(save!.if, "github.event_name != 'merge_group'");
-  assert.equal(restore!.uses, "actions/cache/restore@v6");
-  assert.equal(restore!.if, "github.event_name == 'merge_group'");
-  assert.deepEqual(restore!.with, save!.with);
-  const { path, key } = save!.with!;
-  assert.doesNotMatch(String(path), /dual_beamc/);
-  assert.doesNotMatch(String(key), /server\/(src|test)\//);
-  for (const input of ["server/fetch-beamc.sh", "server/pion_helper/**", "pion/station/TOOLCHAIN",
-    "pion/station/packages/js_json/**", "server/native/crypto_nif/**", "server/native/pion_nif/**"]) {
-    assert.ok(String(key).includes(input), input);
   }
 });
 
@@ -2198,7 +2495,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
         }
       }
-      for (shard of job === "station-host-e2e" ? ["faults-0", "moves-0", "blackbox-0"] : [""]) {
+      for (shard of job === "station-host-e2e" ? ["faults", "moves-0", "blackbox-0"] : [""]) {
         for (const step of steps) check(step);
       }
     }
@@ -2724,58 +3021,74 @@ test("beta-station plans and waits for natives from the sparse checkout", () => 
 });
 
 test("each station shard downloads only delta inputs and shares one worker pool", () => {
-  const block = jobBlock(betaStation, "deltas-station");
-  assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
-  assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
-  assert.doesNotMatch(block, /tar\.xz/);
-  const station = jobBlock(betaStation, "station");
-  assert.deepEqual(needsOf(block), ["plan", "wait-natives", "station-mac", "station-other"]);
-  assert.equal(block.match(/^    if: .+$/m)?.[0], station.match(/^    if: .+$/m)?.[0]);
-  const opts = { outputs: { station: "true" } };
-  for (const result of ["success", "skipped", "failure", "cancelled"]) {
-    for (const pack of ["station-mac", "station-other"]) {
-      assert.equal(evalStationJob("deltas-station", { [pack]: result }, opts), result === "success");
-    }
-    assert.equal(evalStationJob("deltas-station", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
-  }
-  assert.ok(block.includes('STILLFAIL_HAND_EXPECT_SHA256="${2:?'));
-  assert.ok(block.includes('restore mac "$MAC_DIGEST" "$MAC_HAND"'));
-  assert.ok(block.includes('restore other "$OTHER_DIGEST" "$OTHER_HAND"'));
-  assert.ok(block.includes('--station-build "$BUILD_NUMBER" --channel beta'));
-  assert.ok(block.includes('platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")'));
-  assert.ok(block.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
-  assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
-  assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
-  assert.equal(block.match(/release-put\.sh --files/g)?.length, 2);
-  assert.deepEqual([...block.matchAll(/- name: (\S+)\n +platforms: "([^"]+)"/g)].map(m => m.slice(1)), [
-    ["darwin-arm64", "darwin-arm64"],
+  const macBlock = jobBlock(betaStation, "deltas-station-mac");
+  const otherBlock = jobBlock(betaStation, "deltas-station-other");
+  const deltaScript = readFileSync(new URL("../scripts/station-deltas.sh", import.meta.url), "utf8");
+  assert.equal(docs[".github/workflows/beta-station.yml"]!.jobs!["deltas-station"], undefined);
+  assert.ok(deltaScript.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
+  assert.ok(deltaScript.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
+  assert.doesNotMatch(deltaScript, /tar\.xz/);
+  assert.ok(deltaScript.includes('STILLFAIL_HAND_EXPECT_SHA256="${2:?'));
+  assert.ok(deltaScript.includes('restore mac "${MAC_DIGEST:-}" "${MAC_HAND:-}"'));
+  assert.ok(deltaScript.includes('restore other "${OTHER_DIGEST:-}" "${OTHER_HAND:-}"'));
+  assert.ok(deltaScript.includes('--station-build "$BUILD_NUMBER" --channel beta'));
+  assert.ok(deltaScript.includes('platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")'));
+  assert.ok(deltaScript.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
+  assert.equal(deltaScript.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
+  assert.match(deltaScript, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
+  assert.equal(deltaScript.match(/release-put\.sh --files/g)?.length, 2);
+
+  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac"]);
+  assert.deepEqual(needsOf(otherBlock), ["plan", "station-other"]);
+  assert.match(macBlock, /PART: station-darwin-arm64/);
+  assert.match(macBlock, /PLATFORMS: "darwin-arm64"/);
+  assert.doesNotMatch(macBlock, /OTHER_HAND|STATION_LINUX|STATION_WIN32/);
+  assert.doesNotMatch(otherBlock, /MAC_HAND|STATION_MAC_SHA256/);
+  assert.deepEqual([...otherBlock.matchAll(/- name: (\S+)\n +platforms: "([^"]+)"/g)].map(m => m.slice(1)), [
     ["linux-x64-win32-arm64", "linux-x64 win32-arm64"],
     ["linux-arm64-win32-x64", "linux-arm64 win32-x64"],
   ]);
-  assert.doesNotMatch(block, /pion\/app\/android/);
-  assert.match(block, /compression-level: 0/);
+  for (const block of [macBlock, otherBlock]) {
+    assert.match(block, /run: bash scripts\/station-deltas\.sh/);
+    assert.doesNotMatch(block, /pion\/app\/android|tar\.xz/);
+    assert.match(block, /compression-level: 0/);
+  }
+  const opts = { outputs: { station: "true" } };
+  for (const result of ["success", "skipped", "failure", "cancelled"]) {
+    assert.equal(evalStationJob("deltas-station-mac", { "station-mac": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-mac", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
+    assert.equal(evalStationJob("deltas-station-other", { "station-other": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "wait-natives": result }, opts), true);
+  }
 });
 
-for (const mode of ["success", "retry", "wrong hash"]) {
-  test(`station delta archive upload: ${mode}`, { skip: process.platform !== "linux" }, t => {
-    const dir = mkdtempSync(join(tmpdir(), "delta-upload-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(join(dir, "scripts"));
-    const digest = createHash("sha256").update("package").digest("hex");
-    const key = `station/archive/beta/42-${digest}-darwin-arm64.tar.gz`;
-    const fragment = "station-beta.deltas.darwin-arm64.json";
-    const script = (name: string, body: string) => writeFileSync(join(dir, "scripts", name), body);
-    script("with-timeout.sh", 'shift; exec "$@"');
-    script("release-put.sh", `set -eu
+const deltaScript = readFileSync(new URL("../scripts/station-deltas.sh", import.meta.url), "utf8");
+for (const shard of [
+  { label: "mac", platforms: ["darwin-arm64"], handEnv: "MAC" },
+  { label: "other", platforms: ["linux-x64", "win32-arm64"], handEnv: "OTHER" },
+] as const) {
+  for (const mode of ["success", "retry", "wrong hash"]) {
+    test(`station delta archive upload (${shard.label}): ${mode}`, { skip: process.platform !== "linux" }, t => {
+      const dir = mkdtempSync(join(tmpdir(), "delta-upload-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, "scripts"));
+      writeFileSync(join(dir, "scripts/station-deltas.sh"), deltaScript, { mode: 0o755 });
+      const digest = createHash("sha256").update("package").digest("hex");
+      const extOf = (p: string) => (p.startsWith("win32-") ? "zip" : "tar.gz");
+      const keys = shard.platforms.map((p) => `station/archive/beta/42-${digest}-${p}.${extOf(p)}`);
+      const fragments = shard.platforms.map((p) => `station-beta.deltas.${p}.json`);
+      const script = (name: string, body: string) => writeFileSync(join(dir, "scripts", name), body);
+      script("with-timeout.sh", 'shift; exec "$@"');
+      script("release-put.sh", `set -eu
 test "$CLOUDFLARE_API_TOKEN" = fixture
 case "$1" in
-  --unhand) test "$3" = mac; mkdir -p "$2/beta" ;;
+  --unhand) test "$3" = "${shard.handEnv.toLowerCase()}"; mkdir -p "$2/beta" ;;
   --unstage) printf package > "$2/beta/$STILLFAIL_UNSTAGE_MATCH" ;;
   --files)
     cd "$2"
     echo "$2" >> "$RUNNER_TEMP/calls"
     if [ "$2" = "$RUNNER_TEMP/archives" ]; then
-      test "$(cat "${key}")" = package
+      for key in ${keys.join(" ")}; do test "$(cat "$key")" = package; done
       if [ "$MODE" = retry ]; then exit 1; fi
     fi
     for file in station/archive/beta/*; do
@@ -2785,29 +3098,45 @@ case "$1" in
     done ;;
   *) exit 2 ;;
 esac`);
-    script("release-deltas.ts", `import { mkdirSync, writeFileSync } from "node:fs";
+      script("release-deltas.ts", `import { mkdirSync, writeFileSync } from "node:fs";
 if ("CLOUDFLARE_API_TOKEN" in process.env) process.exit(1);
 mkdirSync("deltas/station/archive/beta", { recursive: true });
-writeFileSync("deltas/${key}", "package");
-writeFileSync("deltas/${key}.delta", "delta");
-writeFileSync("deltas/${fragment}", "{}");`);
-    const steps = docs[".github/workflows/beta-station.yml"]!.jobs!["deltas-station"]!.steps!;
-    const run = steps.find(s => s.run?.includes("release-deltas.ts"))!.run!;
-    execFileSync("bash", ["-ec", run], { cwd: dir, env: {
-      PATH: process.env.PATH, RUNNER_TEMP: dir, BUILD_NUMBER: "42", MODE: mode,
-      MAC_HAND: "mac", MAC_DIGEST: "digest", PLATFORMS: "darwin-arm64",
-      STATION_MAC_SHA256: mode === "wrong hash" ? "0".repeat(64) : digest, CLOUDFLARE_API_TOKEN: "fixture",
-    } });
-    if (mode === "wrong hash") {
-      assert.ok(!existsSync(join(dir, "calls")));
-      assert.deepEqual(readdirSync(join(dir, "deltas")), []);
-      return;
-    }
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), `${dir}/archives\n${dir}/deltas\n`);
-    assert.deepEqual(readFileSync(join(dir, "uploaded"), "utf8").trim().split("\n").sort(), [key, key + ".delta"]);
-    assert.equal(readFileSync(join(dir, "deltas", fragment), "utf8"), "{}");
-    assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
-  });
+for (const key of ${JSON.stringify(keys)}) {
+  writeFileSync("deltas/" + key, "package");
+  writeFileSync("deltas/" + key + ".delta", "delta");
+}
+for (const frag of ${JSON.stringify(fragments)}) {
+  writeFileSync("deltas/" + frag, "{}");
+}`);
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH, RUNNER_TEMP: dir, BUILD_NUMBER: "42", MODE: mode,
+        PLATFORMS: shard.platforms.join(" "), CLOUDFLARE_API_TOKEN: "fixture",
+      };
+      if (shard.handEnv === "MAC") {
+        env.MAC_HAND = "mac";
+        env.MAC_DIGEST = "digest";
+        env.STATION_MAC_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+      } else {
+        env.OTHER_HAND = "other";
+        env.OTHER_DIGEST = "digest";
+        env.STATION_LINUX_X64_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+        env.STATION_WIN32_ARM64_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+      }
+      execFileSync("bash", ["scripts/station-deltas.sh"], { cwd: dir, env });
+      if (mode === "wrong hash") {
+        assert.ok(!existsSync(join(dir, "calls")));
+        assert.deepEqual(readdirSync(join(dir, "deltas")), []);
+        return;
+      }
+      assert.equal(readFileSync(join(dir, "calls"), "utf8"), `${dir}/archives\n${dir}/deltas\n`);
+      const expected = keys.flatMap((k) => [k, k + ".delta"]).sort();
+      assert.deepEqual(readFileSync(join(dir, "uploaded"), "utf8").trim().split("\n").sort(), expected);
+      for (const frag of fragments) {
+        assert.equal(readFileSync(join(dir, "deltas", frag), "utf8"), "{}");
+      }
+      assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
+    });
+  }
 }
 
 test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {
@@ -2915,4 +3244,142 @@ test("plan collects all three base guards with or without a Linux job, and propa
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("plan names the base owner and only check-linux can skip its check cache", () => {
+  const plan = jobBlock(pipeline, "plan");
+  assert.ok(plan.includes("STILLFAIL_CHECK_BASE_RUNS: ${{ steps.plan.outputs.check_base }}"));
+  for (const output of ["check_linux_cache", "check_linux_bounded"]) {
+    assert.ok(plan.includes(output + ": ${{ steps.plan.outputs." + output + " }}"));
+  }
+  const linux = jobBlock(pipeline, "check-linux");
+  const cache = linux.split(/^      - /m).filter(s => s.includes("~/.cache/stillfail-check"));
+  assert.equal(cache.length, 4);
+  for (const step of cache) assert.ok(step.includes("if: needs.plan.outputs.check_linux_cache != 'false'"));
+  for (const name of ["plan", "check-base"]) {
+    assert.ok(jobBlock(pipeline, name).includes("bash scripts/git-history.sh main"));
+    assert.ok(!jobBlock(pipeline, name).includes("git-history.sh --bounded"));
+  }
+});
+
+test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejects unknown or empty parts", () => {
+  const doc = docs[".github/workflows/monoid.yml"]!;
+  const input = (doc.on ?? doc.true)?.workflow_dispatch?.inputs?.parts;
+  assert.ok(input?.default && input.description);
+  assert.doesNotMatch(input.description, /\bshare\b/);
+  const parts = input.default.trim().split(/\s+/);
+  assert.ok(parts.length > 0);
+  assert.ok(!parts.includes("share"));
+
+  const deployParts = JSON.parse(execFileSync("python3", [
+    "-c",
+    'import importlib.util, json; s = importlib.util.spec_from_file_location("deploy", "cloud/deploy.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(list(m.PARTS)))',
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { ...process.env, STILLFAIL_CLOUD: "" } })) as string[];
+  const known = new Set(deployParts);
+  for (const part of parts) assert.ok(known.has(part), `unknown default part in monoid.yml: ${part}`);
+
+  const script = doc.jobs!.deploy!.steps!.find((s) => s.id === "parts")!.run!;
+  const dir = mkdtempSync(join(tmpdir(), "monoid-parts-"));
+  try {
+    const out = join(dir, "out");
+    const run = (raw: string) => {
+      writeFileSync(out, "");
+      return {
+        res: spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", script], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, BASH_ENV: "", ENV: "", RAW_PARTS: raw, GITHUB_OUTPUT: out },
+        }),
+        output: readFileSync(out, "utf8"),
+      };
+    };
+
+    const ok = run(input.default);
+    assert.equal(ok.res.status, 0, ok.res.stderr);
+    assert.equal(ok.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview\nhas_admin=true\n");
+
+    const all = run(deployParts.join(" "));
+    assert.equal(all.res.status, 0, all.res.stderr);
+    assert.equal(all.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview status site site-beta\nhas_admin=true\n");
+
+    for (const [bad, want] of [["relay api share admin", "share"], ["*", "*"]] as const) {
+      const r = run(bad);
+      assert.equal(r.res.status, 1, `expected failure for ${bad}`);
+      assert.equal(r.res.stderr.trim(), `::error::unknown deploy part: ${want}`);
+      assert.equal(r.output, "");
+    }
+    for (const empty of ["", "   "]) {
+      const r = run(empty);
+      assert.equal(r.res.status, 1, `expected failure for ${JSON.stringify(empty)}`);
+      assert.match(r.res.stderr, /::error::deploy parts must not be empty/);
+      assert.equal(r.output, "");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deploy-enterprise.yml deploys org only to monoid and rejects org on stillfail", () => {
+  const doc = docs[".github/workflows/deploy-enterprise.yml"]!;
+  const inputs = (doc.on ?? doc.true)?.workflow_dispatch?.inputs;
+  assert.match(inputs?.target?.description ?? "", /\borg\b.*\bmonoid\b/i);
+  assert.match(inputs?.cloud?.description ?? "", /\borg\b.*\bmonoid\b/i);
+
+  const steps = doc.jobs!.deploy!.steps!;
+  assert.ok(!steps.some((s) => s.name === "Deploy org to stillfail"));
+  for (const name of [
+    "Deploy api to stillfail",
+    "Deploy admin to stillfail",
+    "Deploy api to monoid",
+    "Deploy admin to monoid",
+  ]) {
+    assert.ok(steps.some((s) => s.name === name), name);
+  }
+
+  const orgSteps = steps.filter((s) => /deploy-enterprise\.sh[^\n]*\borg\b/.test(s.run ?? ""));
+  assert.equal(orgSteps.length, 1);
+  const org = orgSteps[0]!;
+  assert.equal(org.name, "Deploy org to monoid");
+  assert.equal(org.env?.STILLFAIL_CLOUD, "monoid");
+
+  const guard = steps.find((s) => s.if?.includes("inputs.target == 'org'") && s.if?.includes("inputs.cloud == 'stillfail'"));
+  assert.ok(guard, "missing fail-fast guard for target=org and cloud=stillfail");
+  assert.ok(guard.run, "fail-fast guard must define run");
+  const checkoutIdx = steps.findIndex((s) => s.uses?.startsWith("actions/checkout"));
+  assert.ok(checkoutIdx >= 0 && steps.indexOf(guard) < checkoutIdx);
+
+  const targets = ["all", "api-admin", "api", "admin", "org"];
+  const clouds = ["both", "stillfail", "monoid"];
+  for (const target of targets) {
+    for (const cloud of clouds) {
+      const evalCtx = (monoidCi: string): Ctx => {
+        const values: Record<string, string> = {
+          "inputs.target": target,
+          "inputs.cloud": cloud,
+          "vars.MONOID_CI": monoidCi,
+        };
+        return { cancelled: false, needs: [], lookup: (path) => values[path] };
+      };
+      assert.equal(
+        runs(guard.if, evalCtx("on")),
+        target === "org" && cloud === "stillfail",
+        `guard mismatch for target=${target} cloud=${cloud}`,
+      );
+      for (const monoidCi of ["on", "off", ""]) {
+        const wantOrg = (target === "all" || target === "org") && (cloud === "monoid" || (cloud === "both" && monoidCi === "on"));
+        assert.equal(
+          runs(org.if, evalCtx(monoidCi)),
+          wantOrg,
+          `org mismatch for target=${target} cloud=${cloud} MONOID_CI=${monoidCi}`,
+        );
+      }
+    }
+  }
+
+  const res = spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", guard.run], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: "", ENV: "" },
+  });
+  assert.equal(res.status, 1);
+  assert.equal(res.stderr.trim(), "::error::org console only deploys to monoid (org.monoid.build)");
 });

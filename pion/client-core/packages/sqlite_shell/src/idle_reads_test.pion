@@ -151,3 +151,15 @@ test "a kept read is counted run by run as one prepared afresh: the same rows, s
   must(seen[0] == seen[1], "kept as fresh:\n" + seen[0] + "\n" + seen[1])
   must(seen[0].contains(" calls 5"), "five calls counted: " + seen[0])
 }
+
+test "text outlives the row, its cached statement and the shell" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let q = "SELECT 'café😀', '' UNION ALL SELECT '', 'next'"
+  let rows = ir_rows(db, q)
+  let _ = ir_rows(db, q)
+  db.close()
+  s.dispose()
+  s.dispose()
+  must(ir_json(rows) == "[[\"café😀\",\"\"],[\"\",\"next\"]]", "text survives reset and close")
+}

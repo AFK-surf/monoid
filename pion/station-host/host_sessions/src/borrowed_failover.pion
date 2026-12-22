@@ -2,6 +2,7 @@
 // waits for a slot or a login. Delivery cannot recover a prompt already acknowledged by Written.
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_ops"
 import "station_store"
 
@@ -18,14 +19,22 @@ struct PendingFailover {
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
+// A turn adopted across station handover or self-started has no saved opening prompt (`run.prompt == ""`).
+// Failover onto a new conversation must send a valid UserInput continuation line so `noted_prompt` keeps the
+// read-back note and ACP runtimes do not reject `session/prompt` with Empty prompt.
+fn failover_prompt(prompt : String, fallback : String) -> String {
+  if prompt.trim() != "" { prompt } else { user_line(fallback) }
+}
+
 fn failover_launch(
   row : Map[String, base_codec::Json],
   run : Running,
   tried : Array[String],
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+  fallback~ : String = station_drivers::GO_ON_AFTER_FAILOVER,
 ) -> PendingFailover {
   PendingFailover::{
-    row, turn: run.turn, prompt: run.prompt, tried, pending: run.relaunch_pending(),
+    row, turn: run.turn, prompt: failover_prompt(run.prompt, fallback), tried, pending: run.relaunch_pending(),
     thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
   }
 }
@@ -140,10 +149,15 @@ fn resume_deferred_failover(
     Ok(_) => return
     Err(e) => e
   }
+  if borrow_open_failed(w, engine, db, owner, key, launch.turn, launch.pending, err, now, owner.mono_ms()) { return }
+  borrow_forget(owner, key)
   match launch.pending { Some(p) => fail_input(owner, key, p.newest); None => () }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
-  match finish_with(w, engine, db, key, launch.turn, Some(err), now, ran=true, fail_kind=failure[0],
+  let user_err = if is_missing_or_disabled_profile_error(err) {
+    format_missing_profile_user_error(w, owner.data, key, text_column(launch.row, "runtime"), text_column(launch.row, "profile"), err)
+  } else { err }
+  match finish_with(w, engine, db, key, launch.turn, Some(user_err), now, ran=true, fail_kind=failure[0],
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
     data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }
@@ -166,7 +180,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }
   let rt = text_column(row, "runtime")
-  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true) {
+  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed")) {
     Ok(p) => p
     Err(_) => return launch
   }

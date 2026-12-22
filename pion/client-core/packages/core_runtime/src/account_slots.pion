@@ -111,6 +111,13 @@ struct SlotSet {
   /// The files a station sends this phone being fetched now, by name (`adb.ts` `#fetch`): one place they are staged
   /// on the device, whichever account's slot lends to the station.
   adb_fetching : Map[String, Bool]
+  /// Immutable auth_epoch baseline published at startup (`wire_runtime_auth_epoch`) and accounts already checked
+  /// once in this process so secondary-slot recovery fires even after primary bumps without re-bumping on remount.
+  mut startup_auth_epoch_base : Int64
+  /// This device's own space (`local_space.pion`): whether it is open, and its station's door as the app last said it.
+  mut local_open : Bool
+  mut local_door : Option[LocalDoor]
+  auth_epoch_checked_subs : Map[String, Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -145,6 +152,10 @@ fn SlotSet::new() -> SlotSet {
     verified: None,
     keys_shown: None,
     adb_fetching: Map::new(),
+    startup_auth_epoch_base: 0L,
+    local_open: false,
+    local_door: None,
+    auth_epoch_checked_subs: Map::new(),
   }
 }
 
@@ -264,6 +275,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     startup_trace: None,
     telemetry: ClientTelemetry::sharing_steps(dev.telemetry.steps),
     station_online: Map::new(),
+    deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
     router_typed: RouterTyped::new(),
@@ -278,6 +290,8 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
+    hub_missing_station_refresh_at: Map::new(),
+    station_removed_refresh_at: Map::new(),
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,
@@ -756,7 +770,14 @@ fn strs_remove(xs : Array[String], x : String) -> Unit {
 /// `<dir>/accounts` left as it is (its place in the sign-in order is what owns its workspaces). `Err` where its database
 /// could not be installed (its staging let go of).
 fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : StagedAccountDb) -> Result[Unit, String] {
+  let pre_db_ep = db_auth_epoch(staged.new_db)
   install_staged_account_db(slot, staged, a.sub, a.session)?
+  let dev = slot_dev(slot)
+  let first_mount = !dev.slots.auth_epoch_checked_subs.contains(a.sub)
+  dev.slots.auth_epoch_checked_subs.set(a.sub, true)
+  if first_mount && pre_db_ep > 0L && pre_db_ep > dev.slots.startup_auth_epoch_base {
+    let _ = dev.core.auth.bump_all()
+  }
   slot.login_gen += 1L
   slot.active_account_gen += 1L
   let _ = bump_runtime_session_gen(slot)
@@ -834,6 +855,8 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.autodialed.clear()
   slot.ws_detail_inflight.clear()
   slot.ws_detail_fetched.clear()
+  slot.hub_missing_station_refresh_at.clear()
+  slot.station_removed_refresh_at.clear()
   ws_confirm_let_go(slot)
   clear_all_ws_confirm_401_state(slot)
   match slot.cloud {
@@ -902,7 +925,13 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
     set.others.push(s)
   }
   set.others.push(old)
+  next.device_auth_epoch = old.device_auth_epoch
+  next.persisted_auth_epoch = old.persisted_auth_epoch
+  next.pending_auth_epoch_gen = old.pending_auth_epoch_gen
+  next.pending_auth_epoch_target = old.pending_auth_epoch_target
+  next.auth_epoch_persist_failed = old.auth_epoch_persist_failed
   set.primary = Some(next)
+  next.core.auth.set_account_key(runtime_account_key(next))
   set_current_session(Some(next))
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)
@@ -1098,6 +1127,7 @@ fn add_account_slot_k(
       Some(slot)
     }
     slot_opened(dev, new_stored.sub, opened)
+    if opened.is_some() { local_space_settle(dev) }
     done()
   })
 }
@@ -1149,7 +1179,7 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
 
 /// Whether subscription `id` is one slot `sess` answers (its own or its core's router's).
 fn is_held_by(sess : RuntimeSession, id : Int64) -> Bool {
-  sess.runtime_subs.get(id).is_some() || sess.core.router.active_sub_topic(id).is_some()
+  sess.runtime_subs.get(id).is_some() || sess.core.router.active_sub_topic(id).is_some() || has_deferred(sess, id)
 }
 
 fn prefs_map_to_json(m : Map[String, base_codec::Json]) -> base_codec::Json {

@@ -17,6 +17,7 @@ fn StationEvents::apply_sse_thread(
   replaced : Array[(Int, Int)],
   entry_writes : Array[Int],
   sub_ends : Array[Int] = [],
+  eligible_md_threads : Option[Map[Int, Bool]] = None,
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -44,6 +45,7 @@ fn StationEvents::apply_sse_thread(
   }
   match existing_thread {
     Some((listed, prior)) => {
+      if let Some(m) = eligible_md_threads { m.set(id, listed != 0 && !j_bool(prior, "archived")) }
       let before_view = if replaced.length() > first { revised_burst_message(prior, entries, existing_last.to_int64(), sub_ends, replaced, first) } else { prior }
       if replaced.length() > first {
         if update_last_attachments(b, self.station, id, prior, before_view) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -490,7 +492,7 @@ fn StationEvents::apply_one_sse_event_untimed(
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes, sub_ends~)
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes, sub_ends~, eligible_md_threads=self.burst_eligible_md)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {
@@ -656,6 +658,7 @@ fn StationEvents::apply_one_sse_event_untimed(
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     self.woke.shared_dirty_gen += 1
+    self.note_shared_dirty(cid)
     return match self.drop_shared_row_in_burst(b, cid, changed_chats) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
@@ -790,7 +793,7 @@ fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) 
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
-  "v1\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+  "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
 fn StationEvents::write_overview(
@@ -1452,6 +1455,7 @@ fn StationEvents::apply_shared_row(
         return sql::SqlResult::Ok(0)
       }
       self.woke.shared_dirty_gen += 1
+      self.note_shared_dirty(cid)
       match self.drop_shared_tag_in_burst(b) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()

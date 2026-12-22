@@ -884,7 +884,7 @@ export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string 
     "More tabs: `browser` action open (with `url`) opens one and gives its port; action close (with `tab`) closes one. A page that opens a new window (a link to _blank, window.open) gets a tab of its own: action tabs shows it.",
     "There is no DevTools address: Playwright and chrome-devtools-mcp do not drive it.",
     "Its tabs share one profile: cookies, storage and passkeys are this chat's alone and stay until the chat is archived. A site's sign-in: `sign_in` puts one the vault keeps into it, or asks a person on a card, as with Chrome. A site's passkey sign-in (or its \"add a passkey\") is done by Farview's own authenticator with no prompt, as Chrome's is.",
-    "A person can see and drive each tab from their app (the `screen` tool gives the link, by the tab's id); when they act on it, it is theirs: the agent is told \"the person took the tab back\" and waits until they say it is done.",
+    "A person can see and drive each tab from their app (the `screen` tool gives the link, by the tab's id); while they control it, agent input pauses (\"the person took the tab back\") until they finish or approve you taking control.",
     "`browser` with engine chrome gives this chat Chrome instead (Farview's tabs end; its profile stays).",
   ].join("\n");
 }

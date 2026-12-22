@@ -3,7 +3,7 @@
 // its parts, so none runs everything, and one names cloud-tests, so an `all` run (a change to CI) runs them once,
 // neither skipped nor twice. A change to the parts or to check.sh's two gates fails here first.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -293,4 +293,115 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
     assert.deepEqual(run(station, "", linuxRuns), ["parser_gates", "plan-covers"]);
     assert.deepEqual(run(both, "", linuxRuns), ["parser_gates", "plan-covers"]);
   }
+});
+
+test("the Linux probe rejects unmarked steps and each independent parser gate", () => {
+  const probe = (path: string, base: boolean, source = check) => execFileSync("sh",
+    ["-c", source, "scripts/check.sh", "plan-linux"], {
+      input: path + "\n", encoding: "utf8", cwd: root,
+      env: { ...process.env, STILLFAIL_NO_PREP: "1", STILLFAIL_CHECK_BASE_RUNS: String(base) },
+    }).trim();
+  const path = "station/test/foo.test.ts";
+  assert.equal(probe(path, true), "inline");
+  assert.equal(probe(path, false), "linux");
+  assert.equal(probe("pion/client-core/scripts/gen-pc-scale-fixture.mjs", true), "linux");
+  assert.equal(probe("scripts/station-slice.sh", true), "linux");
+  const marker = 'step --inline "AGENTS.md paths and sizes"';
+  assert.ok(check.includes(marker));
+  for (const call of ['step "new check" false', 'prep new false', 'wasm_pkg', 'remembered new inputs false']) {
+    assert.equal(probe(path, true, check.replace(marker, call + "\n  " + marker)), "linux", call);
+  }
+  for (const file of ["test-sleeps", "timers", "check-listeners"]) {
+    // Exercise the independent calls even if another selector would first ask for root dependencies.
+    const call = check.split("\n").find(l => l.includes("parsed ") && l.includes("node --test test/" + file + ".test.ts"));
+    assert.ok(call);
+    assert.equal(probe(path, true, check.replace(marker, call + "\n  " + marker)), "linux");
+    const body = check.slice(check.indexOf("parsed() {"), check.indexOf("\n}", check.indexOf("parsed() {")) + 2);
+    const r = spawnSync("sh", ["-ec", body + "\n" + call], {
+      encoding: "utf8", env: { ...process.env, STILLFAIL_NO_PREP: "1", STILLFAIL_CHECK_BASE_RUNS: "true" },
+    });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /cannot run parser gate in plan/);
+  }
+});
+
+test("plan and base together run each shared guard once", () => {
+  // Run both parts' real selectors. Record each call instead of installing or running tests.
+  const host = check.slice(check.indexOf("# Host-only changes"), check.indexOf("# The cloud's tests on their own"));
+  const gates = check.slice(check.indexOf("delegate=false"), check.indexOf("# What makes check-linux"));
+  const station = check.split("\n").find(l => l.includes("then parser_gates; fi"));
+  assert.ok(station && host && gates);
+  const script = [
+    check.match(/^touches\(\).*$/m)![0], check.match(/^part\(\).*$/m)![0],
+    'mode=all tmp=$1 tests_ran=0 changed=$2',
+    'parsed() { echo "$1"; }', 'step() { echo "$2"; }',
+    gates, "if part ts; then parser_gates; fi", host, station,
+  ].join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "check-owners-"));
+  try {
+    const run = (parts: string, base: string) => execFileSync("sh", ["-ec", script, "sh", dir,
+      "station/src/cli.ts\nstation/test/foo.test.ts\npion/station-host/host_main/src/a.pion"], {
+      encoding: "utf8", env: { ...process.env, STILLFAIL_CHECK_PART: parts, STILLFAIL_CHECK_LINUX_RUNS: "0",
+        STILLFAIL_NO_PREP: parts === "ts" ? "1" : "", STILLFAIL_CHECK_BASE_RUNS: base },
+    });
+    const expected = [
+      "the tests' real waits only fall (scripts/test-sleeps.allow.json)",
+      "no polling between still.fail's parts (in what this adds)",
+      "stations listen on this machine only, and name no tunnel",
+      "station: shared table writes go through host_sessions",
+      "station shared table guard test",
+      "station: Windows paths and environment reads",
+      "station Windows POSIX guard test",
+    ].sort();
+    const calls = (output: string) => output.split("\n").filter(Boolean).sort();
+    const delegated = run("ts", "true");
+    const owner = run("station core cloud-tests", "");
+    assert.equal(delegated, "");
+    assert.deepEqual(calls(owner), expected);
+    const combined = calls(delegated + owner);
+    assert.equal(combined.length, 7);
+    assert.equal(new Set(combined).size, 7);
+    assert.deepEqual(calls(run("ts", "false")), expected);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("base preparation follows the selected checks and keeps unknown steps on the full path", { skip: process.platform === "win32" }, () => {
+  const select = (paths: string[], linux = "0") => execFileSync("sh", ["scripts/check.sh", "base-deps"], {
+    input: paths.join("\n") + "\n", encoding: "utf8", env: { ...process.env, STILLFAIL_CHECK_LINUX_RUNS: linux },
+  }).trim();
+  const host = "pion/station-host/host_main/src/main.pion";
+  const tests = "pion/station-host/tests/example.pion";
+  assert.equal(select([host]), "host-only");
+  assert.equal(select(["pion/station-main/packages/station_sys/src/main.pion"]), "host-only");
+  assert.equal(select([host, tests]), "");
+  assert.equal(select([host, tests], "1"), "host-only");
+  assert.equal(select(["station/src/main.ts"]), "packages");
+  assert.equal(select(["cloud/src/index.ts"]), "cloud");
+  assert.equal(select(["station/src/main.ts", "cloud/src/index.ts"]), "cloud");
+  for (const path of ["cloud/src/index.ts", "station/test/example.test.ts", "station/src/main.ts", "pion/cli/src/main.pion"]) {
+    assert.equal(select([host, path]), "", path);
+  }
+  assert.equal(select([host, "unknown/file"]), "");
+  const marker = "tests_ran=0";
+  assert.ok(check.includes(marker));
+  for (const call of ['step "extra" false', 'prep extra false', 'remembered extra inputs false', 'wasm_pkg']) {
+    const source = check.replace(marker, call + "\n" + marker);
+    assert.equal(execFileSync("sh", ["-c", source, "scripts/check.sh", "base-deps"], {
+      input: host + "\n", encoding: "utf8", cwd: root,
+    }), "", call);
+  }
+  assert.equal(select(["pion/cli/src/main.pion"]), "");
+  const body = jobs.find((j) => j.name === "check-base")!.body;
+  const probe = body.indexOf("deps=$(sh scripts/check.sh base-deps");
+  assert.ok(body.indexOf("then range=all") >= 0 && body.indexOf("then range=all") < probe);
+  assert.ok(probe < body.indexOf("uses: ./.github/actions/setup"));
+  assert.ok(body.includes("host-only) echo \"pnpm=false\""));
+  assert.ok(body.includes("cloud) echo \"natives=false\""));
+  assert.ok(body.includes("packages) echo \"natives=false\" >> \"$GITHUB_OUTPUT\"; echo \"cache=false\""));
+  assert.ok(body.includes("steps.base-inputs.outputs.range"));
+  assert.ok(body.includes("steps.base-inputs.outputs.pnpm != 'false'"));
+  assert.ok(body.includes("steps.base-inputs.outputs.natives != 'false'"));
+  assert.equal(body.split("steps.base-inputs.outputs.cache != 'false'").length - 1, 4);
 });

@@ -39,7 +39,7 @@ esac
 if [ "$2" = -headers ]; then echo "8664 machine (x64)"; else echo KERNEL32.dll; fi
 `);
     const result = run(`
-      export STILLFAIL_IN_WIN_SH=1 INVAR_BUILD=12 STILLFAIL_VARIANT=beta
+      export STILLFAIL_IN_WIN_SH=1 INVAR_BUILD=12 STILLFAIL_NO_STATION=1 STILLFAIL_VARIANT=beta
       . "${new URL("../pion/app/scripts/win.sh", import.meta.url).pathname}"
       mkdir -p windows out/setup-bare
       cp "$A/variants.json" .

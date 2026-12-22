@@ -132,6 +132,7 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   let data_dir = scratch("connects-ws-iso")
   debug_assert(station_sys::mkdir_p(data_dir), "mkdir test data dir")
+  debug_assert(station_sys::write_file_atomic(data_dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
 
   let ev_a = host_connects::ConnectInboundEvent::{
     kind: "slack",
@@ -399,7 +400,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     told: None,
     connect_bots: Map::new(), people: None,
     tags_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(), said_turns: Map::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,

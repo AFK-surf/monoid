@@ -589,8 +589,8 @@ export async function receiveIncidents(request: Request, env: Env): Promise<Resp
   return reply({ ok: true });
 }
 
-/** The workflows that put releases in the bucket (their feeds last): pipeline.yml's on main, stable.yml's. */
-const RELEASING = ["pipeline.yml", "stable.yml"];
+/** The workflows that put releases in the bucket (their feeds last): pipeline.yml's and beta-station.yml's on main, stable.yml's. */
+const RELEASING = ["pipeline.yml", "beta-station.yml", "stable.yml"];
 
 /**
  * POST /v1/releases/out: a release's feeds were just put in the bucket (by one of RELEASING, believed by the OIDC token
