@@ -586,3 +586,16 @@ test "小屏: reader bars keep chapter prefix and full percentage at 1.3x and 1.
     phone_reader_bars_check("light \{dmath::format_double_shortest(scale)}x 1-ch", scale, false, "43%", "", false, Some(one_ch), Some([codec::Json::Number(0.0, Option::None)]))
   }
 }
+
+///|
+test "phone reader layout slider value stays readable at large system text sizes" {
+  let text = "170%"
+  for scale in [1.0, 2.0] {
+    let t = screen_in("reader-layout", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=scale)
+    let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+      f.contains("「170%") && (f.contains("cut short") || f.contains("cut off") || f.contains("cut to 0 characters"))
+    })
+    if !faults.is_empty() { panic(faults.join("\n")) }
+    if t.find(text) is Option::None { panic("The full label should be present") }
+  }
+}
