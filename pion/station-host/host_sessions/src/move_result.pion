@@ -29,7 +29,7 @@ fn accept_move_result(db : sql_db::Db, owner : TurnOwner, ws : String, home : St
     if note.text == text { return false }
   }
   match owner.notices.push(db, key, text, now) {
-    Ok(true) => { cancel_waiting(owner, key); true }
+    Ok(true) => { abandon_waiting(owner, key); true }
     _ => false
   }
 }

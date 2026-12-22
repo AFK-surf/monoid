@@ -505,7 +505,7 @@ fn stop_remote_connect_sessions(
           wake_turn_waiters(owner, key)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           cancel_model_switch(owner, key)
-          cancel_waiting(owner, key)
+          abandon_waiting(owner, key)
           clear_failed_input(owner, key)
           match left { Some(n) => told_session_pending(owner, key, n); None => () }
           if stopped_wait { told_session(owner, key) }
@@ -822,9 +822,10 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-      cancel_waiting(owner,key)
+      abandon_waiting(owner,key)
       let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
-      resume_turn(w,s,e,db,owner,now_row,key,thread,station_drivers::GO_ON_AFTER_SPENT)
+      let _ = resume_turn(w,s,e,db,owner,now_row,key,thread,station_drivers::GO_ON_AFTER_SPENT)?
+      Ok(())
     }
     None => {
       if !pinned {

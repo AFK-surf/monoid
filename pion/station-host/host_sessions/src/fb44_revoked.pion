@@ -475,25 +475,7 @@ fn handle_open_failure_failover(
     return false
   }
   if is_share_not_lent_error(err) {
-    match owner.failover.on_mark_borrow_unavailable {
-      Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
-      None => ()
-    }
-    let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
-    let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
-    if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
-    let rt = text_column(row, "runtime")
-    let model = optional(text_column(row, "model"))
-    let ws = optional(text_column(row, "ws"))
-    let listed = parse_session_profiles(row)
-    let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=text_column(row, "speed")) {
-      Ok(p) => p
-      Err(_) => return false
-    }
-    let (updated, _) = match commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms) {
-      Some(pair) => pair
-      None => return false
-    }
+    let updated = match switch_unlent_profile(w_opt, db, owner, row, key, err, tried, now_ms) { Some(r) => r; None => return false }
     let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
     return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
@@ -532,4 +514,35 @@ fn handle_open_failure_failover(
     return ok
   }
   false
+}
+
+fn is_transient_borrow_not_lent_error(err : String) -> Bool {
+  !is_login_over_error(err) && !is_share_not_renewed_error(err) && host_upkeep::says_not_lent(err)
+}
+
+fn switch_unlent_profile(
+  w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json],
+  key : String, err : String, tried : Array[String], now_ms : Int64,
+) -> Option[Map[String, base_codec::Json]] {
+  let prof_id = text_column(row, "profile")
+  match owner.failover.on_mark_borrow_unavailable {
+    Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
+    None => ()
+  }
+  let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
+  let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+  if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
+  let rt = text_column(row, "runtime")
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let listed = parse_session_profiles(row)
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=text_column(row, "speed")) {
+    Ok(p) => p
+    Err(_) => return None
+  }
+  let (updated, _) = match commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms) {
+    Some(pair) => pair
+    None => return None
+  }
+  Some(updated)
 }

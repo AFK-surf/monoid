@@ -41,7 +41,7 @@ let NOTICE_CONTINUE : Array[String] = ["rate_limit", "blocked", "denied", "conte
 
 /// What failed that is clearly not still.fail's (`NON_REPORTABLE_DETAIL`).
 let NOTICE_NON_REPORTABLE : Array[String] = [
-  "rate_limit:", "limit:", "overloaded:", "auth:", "refused:", "blocked:", "denied:", "network:", "context:",
+  "rate_limit:", "limit:", "overloaded:", "auth:", "refused:", "blocked:", "denied:", "network:", "borrow_not_lent:", "context:",
 ]
 
 /// The marks of what a notice offers, in the order they are looked for (`foldNotices`).
@@ -445,7 +445,7 @@ pub fn mark_turn_notices(
       false
     }
     let capped = failed && status == "queued" && detail == "other: session_cap"
-    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && session_state::is_session_waiting(raw) {
+    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:")) && session_state::is_session_waiting(raw) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
       Some("againSession")

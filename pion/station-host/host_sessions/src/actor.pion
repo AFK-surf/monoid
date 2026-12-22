@@ -1548,7 +1548,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Archive(key) => {
                     cancel_waiting(owner,key)
                     let _ = owner.failover.overloaded_retries.remove(key)
-                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
+                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => { borrow_forget(owner, key); reply(200,"{}") }; Err(e) => said(409,e.message) }
                   }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
@@ -2063,6 +2063,11 @@ fn actor_handle_ended_with(
   match owner.switching.get(key) {
     Some(t) if t != turn || owner.stopping.get(key) != Some(turn) || owner.suspending.get(key) == Some(turn) => { let _ = owner.switching.remove(key) }
     _ => ()
+  }
+  if owner.stopping.get(key) == Some(turn) {
+    borrow_forget(owner, key)
+  } else if user_or_suspend || !(error is Some(msg) && is_transient_borrow_not_lent_error(msg)) {
+    borrow_turn_finished(owner, key)
   }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)

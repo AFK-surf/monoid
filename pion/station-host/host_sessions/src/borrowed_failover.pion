@@ -149,6 +149,8 @@ fn resume_deferred_failover(
     Ok(_) => return
     Err(e) => e
   }
+  if borrow_open_failed(w, engine, db, owner, key, launch.turn, launch.pending, err, now, owner.mono_ms()) { return }
+  borrow_forget(owner, key)
   match launch.pending { Some(p) => fail_input(owner, key, p.newest); None => () }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)

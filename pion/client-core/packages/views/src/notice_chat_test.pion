@@ -594,3 +594,11 @@ test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ li
   let words = base_codec::json_stringify(drawn_words(words_units("[D1](" + bad_link + ") [c](" + cloud_link + ")"), false))
   nc_must(words.contains("\"text\":\"[D1](\"") && words.contains("\"text\":\"c\"") && words.contains("\"ref\":true"), "bad ref falls back to plain while cloud ref folds")
 }
+
+test "borrow retry: the waiting notice can be cancelled and cannot be reported" {
+  let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ 本轮出错：boom", 2)]
+  let turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
+  let messages = nc_messages(nc_chat(entries, nc_agent(turn), "{\"feedback\":true}"))
+  nc_must(j_opt_str(nc_notice(messages[1]), "retrySession") == Some("k"), "cancel the current retry")
+  nc_must(!j_bool(messages[1], "reportable"), "do not report loan failures")
+}

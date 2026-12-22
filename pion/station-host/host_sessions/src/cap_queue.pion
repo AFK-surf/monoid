@@ -13,7 +13,7 @@ import "station_sessions"
 
 enum QueuedAutoTurn {
   WaitingWake(Map[String, base_codec::Json], Int64)
-  ResumeWake(Int64, String, Bool, Option[PendingInput])
+  ResumeWake(Int64, String, Bool, Option[PendingInput], String)
 }
 
 struct CapPausedInfo {
@@ -652,7 +652,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     }
     if let Some(b) = live.get(key) {
       // The first input replaces the resume in its FIFO position.
-      if info.queued_auto.is_some() { info.newest = cap_latest_person_msg(db, key); cancel_waiting(owner, key) }
+      if info.queued_auto.is_some() { info.newest = cap_latest_person_msg(db, key); abandon_waiting(owner, key) }
       info.queued_auto = None
       out.push(InputWork(b))
       added.set(key, true)
@@ -687,7 +687,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
     let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
-      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), station_drivers::RESUME_AFTER_RESTART, true, None))
+      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), station_drivers::RESUME_AFTER_RESTART, true, None, text_column(prev, "id")))
     } else {
       if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))
@@ -719,7 +719,7 @@ fn drain_auto(db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedA
   if info.turn != "" && !is_session_cap_paused_in_db(db, key) {
     let _ = queue.remove(key)
     owner.release_slot(key)
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     return
   }
   // Only an actual cap refusal during this drain can block the next waiter.

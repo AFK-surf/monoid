@@ -40,7 +40,7 @@ fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
 // `actor_base.pion` `retrying`, `net_retrying`), as a Node station left it.
 fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
   let detail = text_column(row, "detail")
-  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:"))
+  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:"))
 }
 
 // True when a failed turn hit a rate limit and should recover its refill check on restart (`hub.ts` `takeRefill`).

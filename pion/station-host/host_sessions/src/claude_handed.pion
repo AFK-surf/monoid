@@ -446,9 +446,24 @@ fn Borrowing::drop_parked_of(self : Borrowing, key : String) -> Unit {
 // bound to it); a retry, compaction or resume asked is let go of, as all that is kept for a login is (none of it is
 // kept on disk).
 fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int64, release : (host_runtime::Mailbox[String]) -> Unit) -> Unit {
+  for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
+    borrow_forget(owner, item.key)
+    manual_resume_notice(None, db, owner, item.key, item.turn, at)
+  }
   let keys : Array[String] = []
-  for k in owner.failover.login_holds.keys() { keys.push(k) }
+  let queue = owner.failover.cap_queue
+  queue.state.with_lock(fn(st) { for k in st.order { keys.push(k) } })
   for key in keys {
+    if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart)) && restart != "" {
+      let _ = queue.remove(key)
+      owner.release_slot(key)
+      borrow_drop_resume(carry_slot_key(owner.data, key))
+      manual_resume_notice(None, db, owner, key, restart, at)
+    }
+  }
+  let held : Array[String] = []
+  for k in owner.failover.login_holds.keys() { held.push(k) }
+  for key in held {
     let turn = owner.failover.login_holds.get(key).unwrap_or("")
     owner.borrow.drop_parked_of(key)
     let_go_login_hold(owner, key, release)
