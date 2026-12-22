@@ -1,0 +1,176 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// A row with a note and a button at its end on a card drawn as Comma's (list_row_flush), a phone's: the button, taller
+// than the first line it stands on, as far under the row's top as in from its end (text_in), its lead, its title and the
+// button across one middle, its note as near under its title as with no button. Nothing more over a row whose button has
+// no edge at rest, a face's, or once its button is gone. Each test says what failed only after it has put the look back.
+
+///|
+/// What stands at the row's end.
+enum LrcControl {
+  Bare
+  Edged
+  Quiet
+  QuietDanger
+}
+
+///|
+/// The row drawn: its own node, its lead's and its button's, each where the last frame has it.
+struct LrcRow {
+  t : ui::Tester
+  row : view::View
+  lead : signals::Ref[Option[view::View]]
+  button : signals::Ref[Option[view::View]]
+}
+
+///|
+/// One row on a card, `control` at its end as it says now, at words' size `size`.
+fn lrc_row(control : signals::Signal[LrcControl], size : Double, face? : Bool) -> LrcRow {
+  let face = face.unwrap_or(false)
+  let row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let lead : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let button : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let l = "src/controls/link_row_control_comma_wbtest_test.pion@ui"
+  set_comma_look(true)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=400.0, dark=false, platform=2, loc="src/controls/link_row_control_comma_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  t.set_font_scale(size)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(true)
+    root.box(fn(page) {
+      page.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc=l) |> ignore
+      group_node(page, fn(g) {
+        // (the row alone in a box of its own, as tall as it is)
+        g.box(fn(b) {
+          row.v = Some(b)
+          link_row_node(b, fn() { "Title" }, fn() { }, note=fn() { "Note" }, goes=false, chevron=false, face=face, lead=.LeadLine(fn(m) {
+            m.box(fn(k) {
+              k.width(.Is(Some(16.0)), loc=l).height(.Is(Some(16.0)), loc=l) |> ignore
+              lead.v = Some(k)
+            }, loc=l)
+            |> ignore
+          }), control=fn(e) {
+            e.pick(fn() { control.get() }, at_once=true, fn(b, k) {
+              button.v = match k {
+                Bare => Option::None
+                Edged => Some(button_node(b, fn() { "Use" }, fn() { }, tone=.Primary, compact=true, loc=l))
+                Quiet => Some(row_end_button_node(b, fn() { "Use" }, fn() { }, loc=l))
+                QuietDanger => Some(row_end_button_node(b, fn() { "Use" }, fn() { }, tone=.GhostDanger, loc=l))
+              }
+            }, loc=l)
+          }, loc=l)
+        }, loc=l)
+        |> ignore
+      }, loc=l)
+    }, loc=l)
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  LrcRow::{ t, row: collections::opt_unwrap(row.v), lead, button }
+}
+
+///|
+/// Where words `s` stand under the row's top, and how tall they are.
+fn LrcRow::words(self : LrcRow, s : String) -> (Double, Double) {
+  let (_, top, _, _) = self.row.placed_window_now()
+  for w in self.t.words() {
+    if w.0 == s { return (w.2 - top, w.4) }
+  }
+  panic("no words \{s}")
+}
+
+///|
+/// The row's button: how far under the row's top, how far in from its end, and its middle under the row's top.
+fn LrcRow::button_at(self : LrcRow) -> (Double, Double, Double) {
+  let (x, y, w, _) = self.row.placed_window_now()
+  let (bx, by, bw, bh) = collections::opt_unwrap(self.button.v).placed_window_now()
+  (by - y, x + w - (bx + bw), by - y + bh / 2.0)
+}
+
+///|
+fn LrcRow::height(self : LrcRow) -> Double {
+  self.row.placed_window_now().3
+}
+
+///|
+fn lrc_near(fails : Array[String], what : String, got : Double, want : Double, off : Double) -> Unit {
+  if (got - want).abs() > off { fails.push("\{what}: \{got}, not \{want}") }
+}
+
+///|
+fn lrc_done(fails : Array[String]) -> Unit {
+  set_comma_look(false)
+  if fails.length() > 0 { panic(fails.join("; ")) }
+}
+
+///|
+test "Comma: a row's button on its title's line stands as far under the card's top as in from its end, lead, title and button across one middle, the note where it was under the title" {
+  let fails : Array[String] = []
+  for size in [1.0, 1.3] {
+    // (each Tester read before the next is made)
+    let bare = lrc_row(signals::signal(LrcControl::Bare), size)
+    let note_under = bare.words("Note").0 - bare.words("Title").0
+    let r = lrc_row(signals::signal(LrcControl::Edged), size)
+    // (large words' lines are drawn a little off the theme's own, so the middles there are near, not the same)
+    let off = if size == 1.0 { 0.05 } else { 1.5 }
+    let (top, end, middle) = r.button_at()
+    lrc_near(fails, "\{size} end", end, text_in, 0.05)
+    lrc_near(fails, "\{size} top", top, text_in, if size == 1.0 { 0.05 } else { 1.0 })
+    let (ty, th) = r.words("Title")
+    lrc_near(fails, "\{size} title's middle", ty + th / 2.0, middle, off)
+    let (_, y, _, _) = r.row.placed_window_now()
+    let (_, ly, _, lh) = collections::opt_unwrap(r.lead.v).placed_window_now()
+    lrc_near(fails, "\{size} lead's middle", ly - y + lh / 2.0, middle, off)
+    let (ny, _) = r.words("Note")
+    lrc_near(fails, "\{size} note under title", ny - ty, note_under, 0.05)
+    let corners = r.t.corner_faults()
+    if corners.length() > 0 { fails.push("\{size}: " + corners.join(", ")) }
+  }
+  lrc_done(fails)
+}
+
+///|
+test "Comma: a row whose button has no edge at rest, and a face's row, take no more room over them" {
+  let fails : Array[String] = []
+  let at = fn(k : LrcControl, face : Bool) {
+    let r = lrc_row(signals::signal(k), 1.0, face=face)
+    (r.words("Title").0, r.height())
+  }
+  let (title, tall) = at(LrcControl::Bare, false)
+  for k in [LrcControl::Quiet, LrcControl::QuietDanger] {
+    let (y, h) = at(k, false)
+    lrc_near(fails, "quiet: title", y, title, 0.05)
+    lrc_near(fails, "quiet: height", h, tall, 0.05)
+  }
+  let (title, tall) = at(LrcControl::Bare, true)
+  let (y, h) = at(LrcControl::Edged, true)
+  lrc_near(fails, "face: title", y, title, 0.05)
+  lrc_near(fails, "face: height", h, tall, 0.05)
+  lrc_done(fails)
+}
+
+///|
+test "Comma: a row's room over it follows its button as that changes: for a quiet one, for none, and back" {
+  let fails : Array[String] = []
+  let control = signals::signal(LrcControl::Edged)
+  let bare = lrc_row(signals::signal(LrcControl::Bare), 1.0)
+  let (title, tall) = (bare.words("Title").0, bare.height())
+  let over = (button_h - ui::tree_theme().text_size(.Body).1) / 2.0
+  let r = lrc_row(control, 1.0)
+  for step in [(LrcControl::Quiet, 0.0), (LrcControl::Edged, over), (LrcControl::Bare, 0.0), (LrcControl::Edged, over)] {
+    let (k, more) = step
+    control.set(k)
+    r.t.draw()
+    r.t.run_for(ui::move_most_ms)
+    r.t.draw()
+    lrc_near(fails, "title", r.words("Title").0, title + more, 0.05)
+    lrc_near(fails, "height", r.height(), tall + more, 0.05)
+  }
+  lrc_done(fails)
+}

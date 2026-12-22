@@ -1432,19 +1432,33 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   }
   // (the corner it is drawn with, its press's too: one place)
   let drawn = if in_panel is Option::None { corner } else { look_corner(corner) }
+  // (on a card drawn as Comma's, a button taller than the first line it stands on is over that line's top by half of
+  // what it is taller: as much more room over the line, so the button stands text_in under the row's top as it does in
+  // from its end, its lead and its title across its middle still and its note as near under them)
+  let stands_off = control is Some(_) && list_row_flush(parent) && !face && !(lead is .LeadTile(_))
+  let tall = signals::signal(0.0)
+  let tall_held : signals::Ref[Array[Double]] = signals::ref_new([])
+  let control_over = fn(v : view::View) {
+    let line = node_sp(v, ui::tree_theme().text_size(.Body).1)
+    if under() { dmax(0.0, (tall.get() - line) / 2.0) } else { 0.0 }
+  }
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
     .gap(.Is(12.0), loc="src/controls/page_node.pion@ui")
     .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.pion@ui")
-    // (a tile leading it: the row as tall as the tile and the ladder's inset over and under it, or its words and theirs,
-    // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
-    // 2026-11-08: 「workspace 怎么不居中」)
-    .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui")
     .radius(.Is(drawn), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
     |> ignore
+    if stands_off {
+      r.padding(.By(fn() { (side, text_in + control_over(r), side, text_in) }), loc="src/controls/page_node.pion@ui") |> ignore
+    } else {
+      // (a tile leading it: the row as tall as the tile and the ladder's inset over and under it, or its words and theirs,
+      // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
+      // 2026-11-08: 「workspace 怎么不居中」)
+      r.padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui") |> ignore
+    }
     if disabled is Some(d) {
       r.alpha(.By(fn() { if d() { select_disabled_alpha } else { 1.0 } }), loc="src/controls/page_node.pion@ui") |> ignore
     }
@@ -1627,7 +1641,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
           |> ignore
         }
         // (what is done here, at its end: on its first line where lines are under it, as high as that line)
-        row_control_node(first, control, under, false, false)
+        let on_line : Option[(view::View) -> Unit] = if stands_off { Some(fn(e) {
+          e.lends(control_tall_lent, (tall, tall_held)) |> ignore
+        }) } else { None }
+        row_control_node(first, control, under, false, false, on_line?=on_line)
       }, loc="src/controls/page_node.pion@ui")
       |> ignore
       words.show(fn() { note() != "" }, fn(n) {
@@ -1680,11 +1697,35 @@ fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown 
 }
 
 ///|
+/// A button drawn with an edge, `height` tall, made in `parent`: told to the row whose control it is in
+/// (control_tall_lent), if any, till `parent` is let go.
+fn control_tall_said(parent : view::View, height : Double) -> Unit {
+  guard parent.lent(control_tall_lent) is Some((tall, held)) else { return }
+  let say = fn() {
+    let mut most = 0.0
+    for h in held.v { most = dmax(most, h) }
+    tall.set(most, loc="src/controls/page_node.pion@ui")
+  }
+  held.v.push(height)
+  say()
+  parent.owns(fn() {
+    let kept : Array[Double] = []
+    let mut gone = false
+    for h in held.v {
+      if !gone && h == height { gone = true } else { kept.push(h) }
+    }
+    held.v = kept
+    say()
+  })
+  |> ignore
+}
+
+///|
 /// What is done at a row's end (link_row's `control`), made in `at`: on its first line (`by_row` false) where it does not
 /// stand `by_side`, as high as that line where lines are under it (line_end_node), else as it is; by the whole row's
 /// side, across its middle (`by_row`), where it stands `by_side` with lines under it (wide under a finger). Each while
-/// that says.
-fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], under : () -> Bool, by_side : Bool, by_row : Bool) -> Unit {
+/// that says. `on_line`: given what holds it on that first line, before it is made.
+fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], under : () -> Bool, by_side : Bool, by_row : Bool, on_line? : (view::View) -> Unit) -> Unit {
   guard control is Some(make) else { return }
   if by_row {
     at.show(fn() { by_side && under() }, fn(e) {
@@ -1696,7 +1737,10 @@ fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], und
   at.pick(fn() { if by_side && under() { 0 } else if under() { 1 } else { 2 } }, fn(e, k) {
     e.row(.Is(true), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui") |> ignore
     match k {
-      1 => line_end_node(e, make, loc="src/controls/page_node.pion@ui")
+      1 => {
+        if on_line is Some(f) { f(e) }
+        line_end_node(e, make, loc="src/controls/page_node.pion@ui")
+      }
       2 => make(e)
       _ => ()
     }
