@@ -1373,6 +1373,12 @@ test "wide: account, runtime, speed, run mode and context all set: who runs it a
       if !(r.0 >= px && r.0 + r.2 <= px + pw && r.1 >= py && r.1 + r.3 <= foot.1 && wholly_in_view(t, r)) { panic("\{mode}: \{head} not wholly in the column: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}") }
     }
     if !(pw < 720.0) { panic("\{mode}: the panel held wide by its foot: \{dmath::format_double_shortest(pw)}") }
+    // (what it runs on right after who runs it, wherever it can run as TUI too: never pushed to the foot's far end)
+    let runtime = t.get(.Button, label="Claude Code").rect
+    if mode == "newchat-providers-model-full" {
+      let who = t.get(.Button, label="2 个账号").rect
+      if !(runtime.0 > who.0 + who.2 && runtime.0 - (who.0 + who.2) < 16.0) { panic("\{mode}: what it runs on apart from who runs it: \{dmath::format_double_shortest(who.0 + who.2)} to \{dmath::format_double_shortest(runtime.0)}") }
+    }
     if ph <= 0.0 { panic("no panel") }
   }
 }
