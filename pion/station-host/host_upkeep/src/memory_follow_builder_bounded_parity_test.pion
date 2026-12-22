@@ -64,7 +64,8 @@ fn mfbb_explain_no_sessions_scan(db : sql_db::Db, captured : Array[(String, Arra
   }
 }
 
-test "wave2 memory-follow: FOLLOW_MOST over flag and real OS inotify/kqueue event delivery on create/write/delete" {
+test "wave2 memory-follow: FOLLOW_MOST over flag and real OS inotify/kqueue event delivery on create/write/delete" (w : World) {
+  station_sys::set_world(w)
   // 1. FOLLOW_MOST cap: 50 skills with subdirs (>100 dirs) bounded to most=20 sets `over: true` and opens at most 20 watches.
   let (parent, root) = cp3_tmp_dir("mem-follow-most")
   for i in 0..<50 {
@@ -280,7 +281,8 @@ test "wave2 memory-runners-bounded & dirs-bounded: set_query_observer 40 vs 400 
   debug_assert(dir_steps[0] == dir_steps[1], "resolve_session_dir_arguments VM steps invariant 40 vs 400: " + dir_steps[0].to_string() + " vs " + dir_steps[1].to_string())
 }
 
-test "memory-dirs-bounded parity: live directory takes precedence while old archived answer remains cached across delete/reinsert" {
+test "memory-dirs-bounded parity: live directory takes precedence while old archived answer remains cached across delete/reinsert" (w : World) {
+  station_sys::set_world(w)
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
   let db = st.db
   mfbb_insert_session(db, "old", "/same", "old", 1L, Some(1L))
@@ -350,9 +352,7 @@ test "memory-dirs-bounded parity: live directory takes precedence while old arch
       mfbb_insert_session(db_f, "proc-live", my_cwd, "proc-live", 3L, None)
       debug_assert(resolve_session_by_proc_cwd(data_dir, [pid]) == Some("proc-live"), "live session beats cached archived in resolve_session_by_proc_cwd")
       db_f.close()
-      let m = PROC_CWD_ARCHIVED_CACHE.lock()
-      let _ = m.remove(data_dir)
-      PROC_CWD_ARCHIVED_CACHE.unlock()
+      PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) { let _ = m.remove(data_dir) })
       let _ = remove_tree_under_root(parent, data_dir)
     }
     _ => ()

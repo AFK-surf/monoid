@@ -1,0 +1,58 @@
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_sessions"
+import "station_sys"
+
+fn rpd_http_get(w : World, port : Int, path : String) -> String {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(fd >= 0, "connect to rig agents door")
+  let req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nConnection: close\r\n\r\n"
+  debug_assert(tcp_write(w, fd, req) > 0, "write request")
+  let sb = StringBuilder::new()
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { break }
+    sb.write_string(chunk)
+  }
+  tcp_close(w, fd)
+  sb.to_string()
+}
+
+test "rig agents door registers /peer route via register_rig_agents_routes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "ephemeral listener")
+  let port = tcp_local_port(w, listener)
+  debug_assert(port > 0, "ephemeral port")
+  let pub_opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let pub_box = match pub_opened { Ok(b) => b; Err(e) => panic(e) }
+  let job_opened : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(8)
+  let job_notices = match job_opened { Ok(b) => b; Err(e) => panic(e) }
+  let plane = host_mesh::PlaneInbox::new()
+  let token = host_runtime::CancelToken::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = host_http::Routes::new()
+      register_rig_agents_routes(routes, job_notices, plane)
+      let _ = host_http::serve_routes(w, None, token, listener, host_http::Door::Agents, pub_box, fn() -> String { "{}" }, ready, routes)
+    })
+    debug_assert(ready.recv() == Some(true), "rig agents door ready")
+
+    // Valid /peer path hits register_peer_door (503 while gate port is 0, NOT 404 unknown path).
+    let resp_ok = rpd_http_get(w, port, "/peer/alpha/8080/health")
+    debug_assert(resp_ok.contains("503") && resp_ok.contains("not on the mesh yet"), "valid /peer routed to peer_door: " + resp_ok)
+
+    // Malformed /peer path returns peer_door's usage hint, NOT generic unknown path.
+    let resp_bad = rpd_http_get(w, port, "/peer/alpha")
+    debug_assert(resp_bad.contains("404") && resp_bad.contains("/peer/<station name or id>/<port>/<path>"), "malformed /peer routed to peer_door: " + resp_bad)
+
+    host_runtime::cancel(token)
+  })
+  tcp_close(w, listener)
+  pub_box.stop()
+  pub_box.release(w)
+  job_notices.stop()
+  job_notices.release(w)
+}

@@ -104,29 +104,33 @@ pub fn outflow_install(db : sql_db::Db) -> Result[Unit, builders_core::StepError
   )
 }
 
+// Each of its writes is of `thread`'s rows alone (`sql_db::Db::run_outflow_thread`): what is kept of other chats'
+// answers stands.
 fn outflow_refresh(db : sql_db::Db, thread : base_codec::Json) -> Result[Unit, builders_core::StepError] {
   let sc = outflow_scope_expr("s.ws")
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "DELETE FROM outflow_chat_order WHERE thread = ?1 AND (NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = ?1) OR NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND " +
     sc +
     " = outflow_chat_order.scope))",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "UPDATE outflow_chat_order SET at = (SELECT " +
     OUTFLOW_LAST_AT +
     " FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1 AND (dirty <> 0 OR at IS NOT (SELECT " +
     OUTFLOW_LAST_AT +
     " FROM threads t WHERE t.id = ?1))",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, " +
     sc +
     ", " +
@@ -135,6 +139,7 @@ fn outflow_refresh(db : sql_db::Db, thread : base_codec::Json) -> Result[Unit, b
     sc +
     ")",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))

@@ -1,0 +1,26 @@
+test "child cancellation is local and parent cancellation wakes a child reactor" (w : World) {
+  let parent = CancelToken::new()
+  let local = CancelToken::child(parent)
+  cancel(local)
+  debug_assert(cancelled(local) && !cancelled(parent))
+  let child = CancelToken::child(parent)
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let opened : Result[Reactor[Int], String] = Reactor::open(w, child)
+      let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+      let _ = ready.send(true)
+      match reactor.wait(w, -1) {
+        Ok(events) => debug_assert(events.length() == 1 && events[0] is Cancelled)
+        Err(e) => panic(e)
+      }
+      reactor.close(w)
+    })
+    let _ = ready.recv()
+    parent.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 1) })
+    cancel(parent)
+    debug_assert(cancelled(child))
+  })
+  parent.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 0) })
+  child.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 0) })
+}

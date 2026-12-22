@@ -1,0 +1,30 @@
+test "sidebar order: independent groups, offline revision, time, deletion, prefix and UTF-16 ties" {
+  let row = fn(keys : Array[String], rev : Int64, at : Int64) { SidebarOrder::{ keys, rev, at } }
+  let a = row(["s/a"], 2L, 1L)
+  for pair in [(row(["s/z"], 1L, 9L), a), (row([], 2L, 0L), a), (a, row([], 2L, 1L)), (a, row(["s/a", "s/b"], 2L, 1L)), (row(["s/😀"], 2L, 1L), row(["s/\u{e000}"], 2L, 1L))] {
+    let left : Map[String, SidebarOrder] = Map::new()
+    let right : Map[String, SidebarOrder] = Map::new()
+    left.set("folder:a", pair.0)
+    left.set("folder:b", a)
+    right.set("folder:a", pair.1)
+    for merged in [sidebar_merge(left, right), sidebar_merge(right, left)] {
+      records_must(!sidebar_wins(pair.1, merged["folder:a"]) && !sidebar_wins(merged["folder:a"], pair.1), "wrong order")
+      records_must(merged["folder:b"].keys[0] == "s/a", "lost independent move")
+    }
+  }
+}
+
+test "sidebar order: reject a malformed batch, trim only the oldest project clear" {
+  let old = SidebarOrder::{ keys: [], rev: 1L, at: 1L }
+  let left : Map[String, SidebarOrder] = Map::new()
+  left.set("top", old)
+  for i in 0..<200 { left.set("folder:" + i.to_string(), old) }
+  let right : Map[String, SidebarOrder] = Map::new()
+  right.set("folder:z", SidebarOrder::{ keys: [], rev: 2L, at: 1L })
+  let merged = sidebar_merge(left, right)
+  records_must(merged.contains("top") && merged.contains("folder:z") && !merged.contains("folder:0") && sidebar_fits(merged), "wrong clear trimmed")
+  records_must(sidebar_parse(sidebar_document(merged)).is_some(), "round trip")
+  merged.set("top", SidebarOrder::{ keys: ["pin:s/a", "pin:s/a"], rev: 1L, at: 0L })
+  records_must(sidebar_parse(sidebar_document(merged)).is_none(), "duplicate key")
+  records_must(!sidebar_valid("folder:", []) && !sidebar_valid("top", ["project:"]), "empty name")
+}

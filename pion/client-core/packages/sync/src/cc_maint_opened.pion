@@ -1,0 +1,61 @@
+// Bound the scan before testing JSON. A single large parent consumes its own turn.
+// The cursor and both records move together, including when a budget interrupts the step.
+import "store"
+import "sql"
+import "base_codec"
+
+fn opened_split_step(db : sql::Sql, budget : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let limit = if n < 1 { 1 } else if n > 32 { 32 } else { n }
+  let cap = match budget {
+    Some(b) if b.ms.unwrap_or(6L) > 5L => Some(sql::Budget::{ ..b, ms: Some(5L) })
+    other => other
+  }
+  let w = store::maint_within(db, cap, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let b = sql::Burst::in_step(d)
+    let rows : Array[(String, Int, String, String)] = []
+    let mut bytes = 0
+    match b.query_each("SELECT station,archived,id,CASE WHEN instr(json,'\"opened\"')>0 THEN json END FROM chat WHERE (station,archived,id) > (SELECT coalesce(json_extract(value,'$[0]'),''),coalesce(json_extract(value,'$[1]'),-1),coalesce(json_extract(value,'$[2]'),'') FROM (SELECT (SELECT value FROM meta WHERE key='chat_opened_split_cursor') AS value)) ORDER BY station,archived,id LIMIT ?", [sql::SqlParam::Int(limit)], fn(r : sql::SqlRow) -> Bool {
+      let text = r.col_opt_text(3).unwrap_or("")
+      rows.push((r.col_text(0), r.col_int(1), r.col_text(2), text))
+      bytes += text.length()
+      bytes < 32768
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    for row in rows {
+      let (st, arch, id, raw) = row
+      if raw == "" { continue }
+      let doc = parse_lineage_json(raw)
+      if !j_has(doc, "opened") { continue }
+      match rewrite_split_chat(b, st, id, arch, doc) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    if bytes < 32768 && rows.length() < limit {
+      match b.run("DELETE FROM meta WHERE key='chat_opened_split_cursor'") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.run("INSERT OR REPLACE INTO meta(key,value) VALUES('chat_opened_split_done','1')") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => return sql::SqlResult::Ok(false)
+      }
+    }
+    let last = rows[rows.length() - 1]
+    match b.run("INSERT OR REPLACE INTO meta(key,value) VALUES('chat_opened_split_cursor',json_array(?,?,?))", params=[base_codec::json_str(last.0), base_codec::json_int(last.1), base_codec::json_str(last.2)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(true)
+    }
+  })
+  if w is sql::Within::Done(false) { db.tasks_later.remove("chat.opened") }
+  store::maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}
+
+/// Also used immediately after an imported chat was inserted, never on an ignored conflict.
+pub fn rewrite_split_chat(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json) -> sql::SqlResult[Int] {
+  put_chat_edit(b, st, id, arch, doc, "UPDATE chat SET json=?1, made=CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station=?2 AND archived=?3 AND id=?4", [
+    sql::SqlParam::Text(st), sql::SqlParam::Int(arch), sql::SqlParam::Text(id),
+  ])
+}

@@ -13,9 +13,12 @@ import { wall } from "../../src/ops/fibers.ts";
 import { STATION_AUTHOR } from "../../src/store/rows.ts";
 import { ASKER_BEFORE } from "../../src/store/card-kinds.ts";
 import { type Notice } from "../../src/read/notices.ts";
+import { forPush, type NoticeCode } from "../../src/ops/notice-code.ts";
 
 export * from "../../src/read/notices.ts";
+export { MAX_MENTION_NOTICES, memberMentionsIn } from "../../src/read/mentions.ts";
 export { type Notice };
+import { memberMentionsIn } from "../../src/read/mentions.ts";
 
 /// How long a notice's text is kept, in characters (still.fail cloud cuts it shorter).
 const TEXT = 400;
@@ -56,18 +59,35 @@ function emailsOf(s: Store, creator: string | null, said: string[], sessions: st
 /// A notice of a chat: its name and whom to tell, each looked up alone. As lists have the chat, its every message was
 /// counted besides (unread, for no one): many pages of a chat of many messages, 3 to 16 s each time on a station short of
 /// memory (2026-11-02), every telling after it waiting.
-function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null): Notice | null {
+function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null, mentioned: string[] = [], onlyMentioned = false, noticeCode?: NoticeCode): Notice | null {
   const t = store.getThread(s, thread);
   if (t === null) return null;
-  const sessions = store.threadSessions(s, thread).map((m) => m.session);
-  // (what a card asks of one person, its assignee, is told to them alone)
-  const recipients = only !== null ? [only.toLowerCase()] : emailsOf(s, t.createdBy, store.threadPeople(s, thread, t.surface), sessions, except);
-  const muted = store.mutedViewers(s, thread, recipients);
-  const to = recipients.filter((email) => !muted.has(email));
+  const recipients = onlyMentioned
+    ? []
+    : only !== null
+      ? [only.toLowerCase()]
+      : emailsOf(s, t.createdBy, store.threadPeople(s, thread, t.surface), store.threadSessions(s, thread).map((m) => m.session), except);
+  const muted = recipients.length > 0 ? store.mutedViewers(s, thread, recipients) : new Set<string>();
+  const to: string[] = [];
+  const seen = new Set<string>();
+  const not = except?.toLowerCase() ?? null;
+  for (const raw of mentioned) {
+    const email = raw.toLowerCase();
+    if (email !== not && !seen.has(email)) {
+      seen.add(email);
+      to.push(email);
+    }
+  }
+  for (const email of recipients) {
+    if (!muted.has(email) && !seen.has(email)) {
+      seen.add(email);
+      to.push(email);
+    }
+  }
   if (to.length === 0) return null;
   // Our own chats use their given title or the untitled label, never the first message (core's chatTitle rule).
   const first = t.surface === STILLFAIL_SURFACE ? null : store.firstText(s, thread);
-  return { to, kind, session, thread, seq, title: titleOf(t, first, null), by, text: [...text].slice(0, TEXT).join(""), at: wall.now() };
+  return { to, kind, session, thread, seq, title: titleOf(t, first, null), by, text: [...text].slice(0, TEXT).join(""), ...(noticeCode ? { noticeCode } : {}), at: wall.now() };
 }
 
 /// Whoever started a chat, by their address (null: no one the workspace knows).
@@ -90,6 +110,10 @@ function askedOf(s: Store, thread: number, createdBy: string | null, n: number |
   return starterOf(createdBy);
 }
 
+/// Whether another chat's agent leads this one: what goes wrong in it is that agent's to hear, never pushed to a person.
+const isLed = (s: Store, key: string) =>
+  store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined;
+
 /// A session changed: its last turn, if it ended since `since` and is not `ended` (the end already told), told to its
 /// chats. Gives the end it saw.
 export function turnNotices(s: Store, key: string, since: number, ended: number | null, lang: Lang): { ended: number | null; notices: Notice[] } {
@@ -99,7 +123,7 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
   if (turn === null || typeof at !== "number" || at < since) return { ended, notices: [] };
   if (at === ended) return { ended, notices: [] };
   // A chat another chat's agent leads (chat_create for me) asks that agent, not its people: they are told nothing.
-  if (store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined) return { ended: at, notices: [] };
+  if (isLed(s, key)) return { ended: at, notices: [] };
   const api = apiOf(s);
   const missing: number[] = [];
   const found: { thread: ReturnType<typeof store.sessionThreads>[number]; last: MessageRow | null }[] = [];
@@ -129,30 +153,54 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
 }
 
 /// Entries written in a chat: a person's message (the chat's other people hear it), the station saying something
-/// went wrong (everyone does).
+/// went wrong (everyone does). Workspace membership filtering of `to` happens in cloud's `pushTargets`.
 export function saidNotices(s: Store, id: number, entries: EntryRow[], since: number, lang: Lang): Notice[] {
   useNames(s);
   const fresh = entries.filter((e) => e.kind === "message" && e.at >= since);
-  const person = fresh.filter((e) => e.authorKind === "person").at(-1);
+  const personEntries = fresh.filter((e) => e.authorKind === "person");
+  const person = personEntries.at(-1);
+  const personMentions = personEntries.flatMap((e) => {
+    const mentioned = memberMentionsIn(e.text ?? "", e.author);
+    return mentioned.length === 0 ? [] : [{ entry: e, mentioned }];
+  });
   const wrong = fresh.filter((e) => e.authorKind === STATION_AUTHOR).flatMap((e) => {
     const what = e.text === null ? null : wentWrong(e.text);
-    return what === null ? [] : [{ n: e.n, what }];
+    return what === null ? [] : [{ n: e.n, what, code: forPush(e.noticeCode) }];
   }).at(-1);
-  if (person === undefined && wrong === undefined) return [];
+  const agentMentions = fresh.filter((e) => e.authorKind === "agent").flatMap((e) => {
+    const mentioned = e.text === null ? [] : memberMentionsIn(e.text);
+    return mentioned.length === 0 ? [] : [{ entry: e, mentioned }];
+  });
+  if (person === undefined && wrong === undefined && agentMentions.length === 0) return [];
   const thread = store.getThread(s, id);
   if (thread === null || thread.surface !== STILLFAIL_SURFACE || thread.hiddenAt !== null) return [];
   const session = store.threadSessions(s, id)[0]?.session;
   if (session === undefined) return [];
   const out: Notice[] = [];
   if (person !== undefined) {
-    const by = authorNames(apiOf(s), id, translate(lang, "station.author.admin"))("person", person.author) ?? person.author;
-    const text = person.text !== null && person.text.trim() !== "" ? person.text : translate(lang, "station.notice.file");
-    const n = notice(s, id, person.n, session, "message", by, text, person.author);
+    const names = authorNames(apiOf(s), id, translate(lang, "station.author.admin"));
+    for (const { entry, mentioned } of personMentions) {
+      if (entry.n === person.n) continue;
+      const by = names("person", entry.author) ?? entry.author;
+      const raw = entry.text ?? "";
+      const text = raw.trim() !== "" ? raw : translate(lang, "station.notice.file");
+      const n = notice(s, id, entry.n, session, "message", by, text, entry.author, null, mentioned, true);
+      if (n !== null) out.push(n);
+    }
+    const by = names("person", person.author) ?? person.author;
+    const raw = person.text ?? "";
+    const text = raw.trim() !== "" ? raw : translate(lang, "station.notice.file");
+    const n = notice(s, id, person.n, session, "message", by, text, person.author, null, memberMentionsIn(raw, person.author));
     if (n !== null) out.push(n);
   }
   const starter = starterOf(thread.createdBy);
-  if (wrong !== undefined && starter !== null) {
-    const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter);
+  if (wrong !== undefined && starter !== null && !isLed(s, session)) {
+    const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter, [], false, wrong.code);
+    if (n !== null) out.push(n);
+  }
+  for (const { entry, mentioned } of agentMentions) {
+    const by = authorNames(apiOf(s), id, translate(lang, "station.author.admin"))("agent", entry.author) ?? entry.author;
+    const n = notice(s, id, entry.n, session, "message", by, entry.text ?? "", null, null, mentioned, true);
     if (n !== null) out.push(n);
   }
   return out;

@@ -9,7 +9,7 @@ import { SLACK_WRITES, SPEAKS, SPEAKS_WRITING, isSlackWrite } from "../src/tools
 import { stationTools } from "./station-tools.ts";
 
 /// By these a session says or does something in a chat as itself: a subagent's call is refused.
-const SPEAK = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"];
+const SPEAK = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"];
 /// Speaks where its method writes, reads otherwise: a subagent's writes are refused.
 const SPEAKS_IN_WRITES = "slack_api";
 /// These put a card before a person (a request to approve, a sign-in, a login, a retirement's step, a whole station's
@@ -17,14 +17,14 @@ const SPEAKS_IN_WRITES = "slack_api";
 /// one, or send a report to the still.fail team: no message of the caller's own in the chat, though a card says its
 /// reason. A subagent is not kept from them; whether it should be is the owner's to decide (not decided, 2026-11-14).
 const ASKS = [
-  "secret_use", "secret_save", "secret_describe", "secret_delete", "secret_reask", "secret_cancel", "password_use", "password_cancel", "sign_in", "login", "station_use", "device_use", "phone_use",
+  "secret_use", "secret_save", "secret_describe", "secret_delete", "secret_reask", "secret_cancel", "password_use", "password_cancel", "sign_in", "login", "station_use", "station_enroll", "folders_organize", "device_use", "phone_use",
   "station_retire", "station_move", "feedback_send", "feedback_reply", "mcp_servers",
 ];
 /// These say nothing in any chat: they read, or work on the station, its jobs, its screens, its devices and its other
 /// stations. feishu_api among them: it refuses to send, answer or change a message, and adds only reactions.
 const QUIET = [
-  "chat_history", "chat_list", "chat_read", "session_history", "session_usage", "archive_policy", "station_list", "station_task", "station_file", "station_rescue", "workspace_limit",
-  "job_start", "job_list", "job_log", "job_stop", "screen", "permissions", "computer", "peer_forward", "relays", "phone_send", "adb_devices", "browser",
+  "chat_history", "chat_list", "chat_read", "session_history", "session_usage", "station_list", "station_task", "station_file", "station_rescue", "workspace_limit",
+  "job_start", "job_list", "job_log", "job_stop", "job_manage", "screen", "permissions", "computer", "peer_forward", "relays", "phone_send", "adb_devices", "browser",
   "device_list", "device_control", "feishu_api", "skill_read", "search", "secret_list", "secret_run", "password_run", "station_version", "git_identity",
 ];
 

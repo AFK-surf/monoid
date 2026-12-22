@@ -1,0 +1,247 @@
+import "base_codec"
+import "sql_db"
+
+// `RevIndex::write` writes the rows changed and the tombstones a few statements at a time (`put_rows`, `tombstone`),
+// each statement writing a key once, and tells a write cache's scopes each new row's rowid as the write said it. Every
+// write here runs beside a twin given the same rows and written by `RevIndex::oracle_write` (one statement a row,
+// comma_index_diff_test.pion), and both are dumped and compared byte for byte, with the counts each returns.
+
+struct Bw {
+  db : sql_db::Db
+  twin : sql_db::Db
+  index : RevIndex
+  twin_index : RevIndex
+  counts : Map[String, Int]
+  sqls : Array[String]
+}
+
+fn bw_count(counts : Map[String, Int], k : String) -> Unit { counts.set(k, counts.get(k).unwrap_or(0) + 1) }
+
+// Both databases with `name` made, the age index's triggers on both when `age`, seeded alike with `seed` and the rows
+// of keys `tomb` removed.
+fn bw_new(name : String, age : Bool, seed : Array[(String, String, String)], tomb : Array[String]) -> Bw {
+  let db = dt_db()
+  let twin = dt_db()
+  let index = match RevIndex::open(db, name) { Ok(i) => i; Err(e) => panic(e) }
+  let twin_index = match RevIndex::open(twin, name) { Ok(i) => i; Err(e) => panic(e) }
+  for d in [db, twin] {
+    if age { match install_stats_age(d) { Ok(_) => (); Err(e) => panic(e) } }
+    let i = match RevIndex::open(d, name) { Ok(i) => i; Err(e) => panic(e) }
+    match d.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { i.oracle_write(seed, fn(_r : base_codec::Json) -> Bool { false }) }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
+    for k in tomb { let _ = d.run("UPDATE " + name + " SET removed = 1 WHERE key = ?1", [base_codec::json_str(k)]) }
+  }
+  let counts : Map[String, Int] = Map::new()
+  let sqls : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _a : Int, _b : Int) -> Unit {
+    sqls.push(sql)
+    if sql.starts_with("INSERT INTO " + name + " ") {
+      bw_count(counts, "insert")
+      // (each key once in a statement: its first of every five parameters)
+      let keys : Map[String, Bool] = Map::new()
+      let mut at = 0
+      while at < p.length() {
+        let k = match p[at] { Str(s) => s; _ => "" }
+        if keys.contains(k) { bw_count(counts, "insert:repeat") }
+        keys.set(k, true)
+        at = at + 5
+      }
+    }
+    if sql.starts_with("UPDATE " + name + " SET removed = 1") { bw_count(counts, "tombstone") }
+    if sql.starts_with("SELECT rowid AS id FROM") { bw_count(counts, "rowid") }
+    if sql.contains("RETURNING") { bw_count(counts, "returning") }
+    if sql.contains("CAST(x'") { bw_count(counts, "literal") }
+  }))
+  Bw::{ db, twin, index, twin_index, counts, sqls }
+}
+
+fn bw_done(x : Bw) -> Unit {
+  x.db.close()
+  x.twin.close()
+}
+
+fn bw_age_dump(db : sql_db::Db) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row("SELECT id, generation, kind, day, station FROM comma_stats_age ORDER BY id", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sb.write_string(cur.i64(0, -1L).to_string() + "|" + cur.i64(1, -1L).to_string() + "|" + cur.i64(2, -1L).to_string() + "|" + cur.str(3) + "|" + cur.str(4) + "\n")
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  sb.to_string()
+}
+
+// A cache holding every active row of `name` as one scope, read now.
+fn bw_warm(db : sql_db::Db, name : String) -> TableWriteCache {
+  let c = TableWriteCache::new(4096, 4096, 8, 11L, 13L)
+  let sql = "SELECT rowid, lower(hex(CAST(key AS BLOB))), json FROM " + name + " WHERE removed = 0 ORDER BY rowid"
+  match c.load_scope(db, sql, [], INDEX_TASK_SCOPE, true, None, "") { Ok(true) => (); Ok(false) => panic("the scope did not fit"); Err(e) => panic(e) }
+  c
+}
+
+// Whether `c`'s scope holds what the index keeps active, in rowid order, with its rowids.
+fn bw_scope_true(c : TableWriteCache, db : sql_db::Db, name : String) -> Bool {
+  let s = match c.scopes.get(INDEX_TASK_SCOPE) { Some(s) => s; None => return false }
+  let order : Array[String] = []
+  let ids : Array[Int64] = []
+  let mut most = 0L
+  match db.each_row("SELECT rowid, lower(hex(CAST(key AS BLOB))) FROM " + name + " WHERE removed = 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+    ids.push(cur.raw_i64(0))
+    order.push(cur.str(1))
+    most = cur.raw_i64(0)
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  s.order == order && s.rowids == ids && s.max_rowid == most && s.set.length() == order.length()
+}
+
+// The write and the reference given the same rows and tombstone rule: their counts, the dumps compared.
+fn bw_both(x : Bw, given : Array[(String, String, String)], drop : (base_codec::Json) -> Bool, cache : Option[TableWriteCache], what : String) -> Int {
+  x.counts.clear()
+  let n = match x.db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { x.index.write(given, drop, cache=cache) }, index_db_err) { Ok(n) => n; Err(e) => panic(what + ": " + e) }
+  let on = match x.twin.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { x.twin_index.oracle_write(given, drop) }, index_db_err) { Ok(n) => n; Err(e) => panic(what + ": " + e) }
+  let a = dt_dump(x.db, x.index.name)
+  let b = dt_dump(x.twin, x.index.name)
+  debug_assert(n == on, what + ": changed " + n.to_string() + " vs " + on.to_string())
+  debug_assert(a == b, what + ": rows differ\n" + a + "\n---\n" + b)
+  n
+}
+
+fn bw_none() -> (base_codec::Json) -> Bool { fn(_r : base_codec::Json) -> Bool { false } }
+
+// A row whose `n` is in [lo, hi) is tombstoned when not given.
+fn bw_drop_range(lo : Int, hi : Int) -> (base_codec::Json) -> Bool {
+  fn(r : base_codec::Json) -> Bool { match prop(r, "n") { Num(d, _) => d.to_int() >= lo && d.to_int() < hi; _ => false } }
+}
+
+test "comma-index-batch: rows written and tombstoned a few statements at a time are the reference's, byte for byte" {
+  for name in ["stats_index", "task_index"] {
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<400 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+    seed.push(("", "usage", "{\"n\":1000}"))
+    seed.push(("\u{0}", "usage", "{\"n\":1001}"))
+    let tomb = [dt_key(3), dt_key(4), dt_key(5), dt_key(30)]
+    let x = bw_new(name, false, seed, tomb)
+    let given : Array[(String, String, String)] = []
+    // (changed in place; three removed given again, one as it was; new keys, with NULs; a key twice and back)
+    for i in 0..<300 { given.push((dt_key(i), "usage", dt_body(i, if i % 3 == 0 { 0 } else { 1 }))) }
+    given.push((dt_key(30), "usage", dt_body(30, 0)))
+    for i in 400..<470 { given.push((dt_key(i), "usage", dt_body(i, 0))) }
+    given.push(("new\u{0}", "usage", "{\"n\":2000}"))
+    given.push((dt_key(7), "usage", dt_body(7, 9)))
+    given.push((dt_key(7), "usage", dt_body(7, 1)))
+    given.push(("\u{0}", "usage", "{\"n\":1001,\"x\":1}"))
+    // (every row of n 300..400 not given, the empty key among them, tombstoned)
+    let n = bw_both(x, given, fn(r : base_codec::Json) -> Bool { match prop(r, "n") { Num(d, _) => (d.to_int() >= 300 && d.to_int() < 400) || d.to_int() == 1000; _ => false } }, None, name + " mixed")
+    debug_assert(n > 300, name + ": changed " + n.to_string())
+    debug_assert(x.counts.get("insert").unwrap_or(0) <= 20, name + ": inserts " + x.counts.get("insert").unwrap_or(0).to_string())
+    debug_assert(x.counts.get("tombstone").unwrap_or(0) <= 5 && x.counts.get("tombstone").unwrap_or(0) > 0, name + ": tombstones " + x.counts.get("tombstone").unwrap_or(0).to_string())
+    debug_assert(x.counts.get("insert:repeat").unwrap_or(0) == 0 && x.counts.get("literal").unwrap_or(0) == 0, name + ": a key once a statement, no literal key")
+    // the empty key and the NUL key were tombstoned and written as the reference did: given again, revived
+    let back = [("", "usage", "{\"n\":1000}"), (dt_key(350), "usage", dt_body(350, 0))]
+    let _ = bw_both(x, back, bw_none(), None, name + " revived")
+    bw_done(x)
+  }
+}
+
+test "comma-index-batch: a warm scope learns new rows' rowids from the write, never asking SQLite one a row" {
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<200 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+  let x = bw_new("stats_index", false, seed, [])
+  let c = bw_warm(x.db, "stats_index")
+  // (50 rows changed in place and 100 new, in one batch)
+  let given : Array[(String, String, String)] = []
+  for i in 0..<50 { given.push((dt_key(i), "usage", dt_body(i, 1))) }
+  for i in 200..<300 { given.push((dt_key(i), "usage", dt_body(i, 0))) }
+  let n = bw_both(x, given, bw_none(), Some(c), "warm")
+  debug_assert(n == 150, "changed " + n.to_string())
+  let inserts = x.counts.get("insert").unwrap_or(0)
+  debug_assert(inserts <= 6, "150 rows in " + inserts.to_string() + " statements")
+  debug_assert(x.counts.get("rowid").unwrap_or(0) == 0, "rowids asked " + x.counts.get("rowid").unwrap_or(0).to_string())
+  debug_assert(x.counts.get("returning").unwrap_or(0) == inserts, "every write said its rowids")
+  debug_assert(bw_scope_true(c, x.db, "stats_index"), "the scope holds what the index keeps, in order, kept")
+  bw_done(x)
+}
+
+test "comma-index-batch: a key changed twice in a batch is written twice in its order, never twice in a statement" {
+  let seed = [("k1", "usage", "{\"n\":1}"), ("k2", "usage", "{\"n\":2}")]
+  for warm in [false, true] {
+    let x = bw_new("stats_index", false, seed, [])
+    let cache = if warm { Some(bw_warm(x.db, "stats_index")) } else { None }
+    // k1 -> v1 then k1 -> v2: two statements, revisions in order
+    let _ = bw_both(x, [("k1", "usage", "{\"n\":1,\"v\":1}"), ("k1", "usage", "{\"n\":1,\"v\":2}")], bw_none(), cache, "twice")
+    debug_assert(x.counts.get("insert").unwrap_or(0) == 2, "two statements: " + x.counts.get("insert").unwrap_or(0).to_string())
+    // k1 -> v1 twice: written once
+    let _ = bw_both(x, [("k1", "usage", "{\"n\":1,\"v\":1}"), ("k1", "usage", "{\"n\":1,\"v\":1}")], bw_none(), cache, "same twice")
+    debug_assert(x.counts.get("insert").unwrap_or(0) == 1, "one statement: " + x.counts.get("insert").unwrap_or(0).to_string())
+    // k1, k2, new, k1 again, k2 as it is now: the three before k1 again go one a statement, then k1 (with k1 among
+    // them the four would have gone as one)
+    let mixed = [("k1", "usage", "{\"n\":1,\"v\":3}"), ("k2", "usage", "{\"n\":2,\"v\":1}"), ("k3", "usage", "{\"n\":3}"), ("k1", "usage", "{\"n\":1,\"v\":4}"), ("k2", "usage", "{\"n\":2,\"v\":1}")]
+    let _ = bw_both(x, mixed, bw_none(), cache, "mixed")
+    debug_assert(x.counts.get("insert").unwrap_or(0) == 4 && x.counts.get("insert:repeat").unwrap_or(0) == 0, "split at the key again: " + x.counts.get("insert").unwrap_or(0).to_string())
+    debug_assert(x.counts.get("rowid").unwrap_or(0) == 0, "no rowid asked")
+    match cache { Some(c) => debug_assert(bw_scope_true(c, x.db, "stats_index"), "scope kept true"); None => () }
+    bw_done(x)
+  }
+}
+
+test "comma-index-batch: tombstones go a few statements at a time, keys with NULs bound as hex, through the key's index" {
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<160 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+  let x = bw_new("stats_index", false, seed, [])
+  // (100 rows, two of every three keys with NULs, tombstoned in the order they are read)
+  let n = bw_both(x, [], bw_drop_range(30, 130), None, "drop")
+  debug_assert(n == 100, "tombstoned " + n.to_string())
+  let t = x.counts.get("tombstone").unwrap_or(0)
+  debug_assert(t <= 5, "100 tombstones in " + t.to_string() + " statements")
+  debug_assert(x.counts.get("literal").unwrap_or(0) == 0, "no key written into the statement")
+  for analyzed in [false, true] {
+    if analyzed { match x.db.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.message) } }
+    for k in [1, 4, 16, 64] {
+      let params : Array[base_codec::Json] = []
+      for i in 0..<k { params.push(base_codec::json_str(str_hex_lower(dt_key(i)))); params.push(base_codec::json_int(i)) }
+      let plan = dt_plan(x.db, index_tombstone_sql("stats_index", k), params)
+      let what = "n=" + k.to_string() + " analyzed=" + analyzed.to_string() + ":\n" + plan
+      debug_assert(plan.contains("SEARCH stats_index USING ") && plan.contains("INDEX sqlite_autoindex_stats_index_1 (key=?)"), "the key's index: " + what)
+      debug_assert(!plan.contains("SCAN stats_index"), "no scan of the index: " + what)
+    }
+  }
+  debug_assert(index_write_size(1) == 1 && index_write_size(3) == 1 && index_write_size(15) == 4 && index_write_size(63) == 16 && index_write_size(500) == 64, "sizes")
+  bw_done(x)
+}
+
+test "comma-index-batch: with no cache, or one with no scope, rows go a few statements at a time and no rowid is asked" {
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<100 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+  for cached in [false, true] {
+    let x = bw_new("task_index", false, seed, [])
+    let cache = if cached { Some(TableWriteCache::new(4096, 4096, 8, 3L, 5L)) } else { None }
+    let given : Array[(String, String, String)] = []
+    for i in 0..<160 { given.push((dt_key(i), "usage", dt_body(i, 1))) }
+    let n = bw_both(x, given, bw_drop_range(0, 0), cache, "no scope " + cached.to_string())
+    debug_assert(n == 160, "changed " + n.to_string())
+    debug_assert(x.counts.get("insert").unwrap_or(0) <= 4, "160 rows in " + x.counts.get("insert").unwrap_or(0).to_string() + " statements")
+    debug_assert(x.counts.get("rowid").unwrap_or(0) == 0 && x.counts.get("returning").unwrap_or(0) == 0, "nothing asked of the rows written")
+    bw_done(x)
+  }
+}
+
+test "comma-index-batch: the age index's triggers see each row as the reference's statements left it" {
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<120 { seed.push((wc_key("st-a", i), "usage", "{\"day\":\"2026-12-1" + (i % 9).to_string() + "\",\"station\":\"st-a\",\"n\":" + i.to_string() + "}")) }
+  let tomb = [wc_key("st-a", 2), wc_key("st-a", 3)]
+  for warm in [false, true] {
+    let x = bw_new("stats_index", true, seed, tomb)
+    // (the age index filed by a few steps on both alike)
+    for d in [x.db, x.twin] {
+      let mut more = true
+      while more { match stats_age_step(d, limit=64) { Ok((_, done)) => more = !done; Err(e) => panic(e) } }
+    }
+    let cache = if warm { Some(bw_warm(x.db, "stats_index")) } else { None }
+    let given : Array[(String, String, String)] = []
+    // (changed, revived, new; those of n 80..100 not given tombstoned)
+    for i in 0..<80 { given.push((wc_key("st-a", i), "usage", "{\"day\":\"2026-12-1" + ((i + 1) % 9).to_string() + "\",\"station\":\"st-a\",\"n\":" + i.to_string() + "}")) }
+    for i in 120..<170 { given.push((wc_key("st-b", i), "usage", "{\"day\":\"2026-12-15\",\"station\":\"st-b\",\"n\":" + i.to_string() + "}")) }
+    let _ = bw_both(x, given, bw_drop_range(80, 100), cache, "age " + warm.to_string())
+    let a = bw_age_dump(x.db)
+    let b = bw_age_dump(x.twin)
+    debug_assert(a == b, "age rows differ (warm " + warm.to_string() + ")\n" + a + "\n---\n" + b)
+    // (a row revived has a rowid before the scope's last: the scope is let go, as when its rowid was asked)
+    match cache { Some(c) => debug_assert(c.scopes.get(INDEX_TASK_SCOPE) is None && x.counts.get("rowid").unwrap_or(0) == 0, "scope let go, no rowid asked"); None => () }
+    bw_done(x)
+  }
+}

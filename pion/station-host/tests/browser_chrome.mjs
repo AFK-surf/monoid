@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isProcessGoneError } from "../../../station/test/child-processes.ts";
 
 const require = createRequire(new URL("../../../station/package.json", import.meta.url));
 const WebSocket = require("ws");
@@ -218,7 +219,7 @@ try {
     const signal = AbortSignal.timeout(10000);
     for (;;) {
       const stat = await readFile("/proc/" + oldProcess.pid + "/stat", "utf8").catch(error => {
-        if (error.code === "ENOENT") return "";
+        if (isProcessGoneError(error)) return "";
         throw error;
       });
       if (stat === "" || stat[stat.lastIndexOf(")") + 2] === "Z") break;

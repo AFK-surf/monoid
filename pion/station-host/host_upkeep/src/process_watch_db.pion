@@ -1,0 +1,104 @@
+import "sql_db"
+import "station_sys"
+
+// The process watch's own read connection to the store, kept from one look or sample to the next on its one thread
+// (`ProcessWatchHandle::start`), so each look finds the pages, statements and schema the last one read instead of
+// opening the file anew every few seconds. It reads alone (`query_only`): every read of the watch is a snapshot read,
+// and a write would be refused rather than taken. Its page cache is small (WATCH_DB_CACHE_KIB) beside the read lane's.
+// It is taken again only while its file is the one it opened (the same device and inode, looked at before each use):
+// one removed, put back or renamed over is closed and opened anew, and one whose file cannot be looked at (or names no
+// inode) is opened for that use alone. One a use failed on is closed, never kept; the watch's end closes it.
+let WATCH_DB_CACHE_KIB : Int = 4096
+
+struct WatchDbKept {
+  db : sql_db::Db
+  id : String
+}
+
+struct WatchDb {
+  mut kept : Option[WatchDbKept]
+  // (how many were opened and how many taken again: for tests)
+  mut opened : Int
+  mut reused : Int
+}
+
+fn WatchDb::new() -> WatchDb {
+  WatchDb::{ kept: None, opened: 0, reused: 0 }
+}
+
+// The file at `path` as the device and inode it is now; None when it cannot be told.
+fn watch_file_id(path : String) -> Option[String] {
+  match station_sys::stat_raw(path) {
+    Some(raw) => {
+      let parts = raw.split("|")
+      if parts.length() < 6 || parts[0] != "file" { return None }
+      let ino = parts[5]
+      if ino == "" || ino == "0" { None } else { Some(parts[4] + ":" + ino) }
+    }
+    None => None
+  }
+}
+
+fn watch_db_open(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  let db = sql_db::Db::attach(path, wait_ms=5000)?
+  // (settings of the connection alone: no write generation of the process moves)
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.set_cache_size_kib(WATCH_DB_CACHE_KIB) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  Ok(db)
+}
+
+// `f` on a read connection to `<data>/stillfail.db`: the kept one while its file is the one it opened, else one
+// opened now (kept from then when its file could be told). Err when none could be opened; a failed `f` closes it.
+fn WatchDb::with_db[T](self : WatchDb, data : String, f : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> Result[T, sql_db::SqlError] {
+  let path = data + "/stillfail.db"
+  // (looked at before the open: a file changed between the two is taken as changed at the next use)
+  let id = watch_file_id(path)
+  let held = match self.kept {
+    Some(k) if id == Some(k.id) => { self.reused = self.reused + 1; Some(k.db) }
+    Some(k) => { k.db.close(); self.kept = None; None }
+    None => None
+  }
+  let db = match held {
+    Some(db) => db
+    None => {
+      let db = watch_db_open(path)?
+      self.opened = self.opened + 1
+      match id {
+        Some(i) => { self.kept = Some(WatchDbKept::{ db: db, id: i }); db }
+        None => {
+          let res = f(db)
+          db.close()
+          return res
+        }
+      }
+    }
+  }
+  let res = f(db)
+  if res is Err(_) { self.close() }
+  res
+}
+
+fn WatchDb::close(self : WatchDb) -> Unit {
+  match self.kept { Some(k) => k.db.close(); None => () }
+  self.kept = None
+}
+
+// `f` on the store: on `kept`'s connection when given, else on one opened for this alone (as before: tests and a
+// caller off the watch's thread).
+fn watch_with_db[T](kept : Option[WatchDb], data : String, f : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> Result[T, sql_db::SqlError] {
+  match kept {
+    Some(w) => w.with_db(data, f)
+    None => {
+      let db = sql_db::Db::attach(data + "/stillfail.db")?
+      let res = f(db)
+      db.close()
+      res
+    }
+  }
+}

@@ -11,7 +11,7 @@
 // station's archives kept under their own names (station/archive/<channel>/…) while their channel's feed names them,
 // as its build, a base of its deltas or a release a station may go back to (its `earlier`), or are newer than it, and
 // its deltas while it offers them. The web archives
-// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to mbui's): the one its
+// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to Invar's): the one its
 // feed names, any newer, and the newest 5. What a station's job staged (staged/<when>-<commit>/: scripts/release-put.sh
 // --stage) and no put took back and deleted: after two days. An Android release's native symbols (symbols/android/…:
 // scripts/release.sh, read by scripts/crash-symbols.ts) once older than 30 days by the time the bucket says it was put
@@ -81,6 +81,12 @@ const SYMBOLS_SECONDS = 30 * 24 * 3600;
  * copied again by its next run. The store's other parts (prebuilt by hand or shell libraries: shell, shell-apple-station, engine, ghostty-vt…) never go. */
 const READER_NATIVE = /^natives\/(?:(?:pion-)?reader|station-pion)-(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)-[0-9a-f]{24}\.tar\.gz$/;
 const READER_NATIVE_SECONDS = 14 * 24 * 3600;
+/** Web WASM binary deltas and compressed base snapshots (`scripts/web-deltas.ts`), pruned after 14 days unless still listed in `web-deltas/bases.json` or `web.json`. */
+const WEB_DELTA_BASES_KEY = "web-deltas/bases.json";
+const WEB_RELEASE_FEED_KEY = "web.json";
+const WEB_DELTA_OBJECT = /^web-deltas\/(?:(?:stillfail_web|core)-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta|bases\/(stillfail_web|core)-([0-9a-f]{16})\.wasm\.zst)$/;
+const WEB_DELTA_SECONDS = 14 * 24 * 3600;
+const WEB_DELTA_HASH16 = /^[0-9a-f]{16}$/;
 /** The station's archives under their own names, and their deltas (scripts/release-deltas.ts). */
 const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/(\d+)-([0-9a-f]{64})-([a-z0-9-]+?)(\.tar\.gz|\.zip|\.from-\d+-[0-9a-f]{16}\.delta)$/;
 /** The station's signed included-changes manifests (scripts/release-included.ts). */
@@ -98,7 +104,7 @@ const older = (a: string, b: string) => {
 /** An installer's group (its name without the version), version, and what it is beside an installer. */
 const installer = (key: string) => {
   const m = key.match(INSTALLER);
-  // (still.fail mbui's, android/stillfail-mbui-<n>.apk, kept as a beta's)
+  // (still.fail preview's, android/stillfail-mbui-<n>.apk, kept as a beta's)
   return m ? { group: m[1]! + m[3]!, version: m[2]!, beta: m[1]!.endsWith("beta-") || m[1]!.endsWith("mbui-"), extra: m[4] ?? "" } : null;
 };
 
@@ -159,12 +165,75 @@ function tuiRetention(keys: string[], feeds: Record<string, string>) {
   return { named, oldest, newest };
 }
 
+/** Strictly parses `web-deltas/bases.json`: both `stillfail_web` and `core` must be arrays of 16-hex hashes. */
+export function parseWebDeltaBasesManifest(text: string): { stillfail_web: string[]; core: string[] } | null {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (!Array.isArray(parsed.stillfail_web) || !Array.isArray(parsed.core)) return null;
+    const out: { stillfail_web: string[]; core: string[] } = { stillfail_web: [], core: [] };
+    for (const name of ["stillfail_web", "core"] as const) {
+      const seen = new Set<string>();
+      for (const h of parsed[name] as unknown[]) {
+        if (typeof h !== "string" || !WEB_DELTA_HASH16.test(h)) return null;
+        if (!seen.has(h)) {
+          seen.add(h);
+          out[name].push(h);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWebDeltaBases(text: string): Set<string> | null {
+  const manifest = parseWebDeltaBasesManifest(text);
+  if (!manifest) return null;
+  const kept = new Set<string>();
+  for (const name of ["stillfail_web", "core"] as const) {
+    for (const h of manifest[name]) kept.add(`${name}-${h}`);
+  }
+  return kept;
+}
+
+/** Extracts active stable WASM base ids (`<name>-<16hex>`) from `web.json`'s `wasmHashes` when present. */
+export function parseWebFeedWasmBases(text: string): Set<string> | null {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const kept = new Set<string>();
+    const hashes = parsed.wasmHashes;
+    if (hashes && typeof hashes === "object" && !Array.isArray(hashes)) {
+      const map = hashes as Record<string, unknown>;
+      for (const [file, name] of [["stillfail_web.wasm", "stillfail_web"], ["core.wasm", "core"]] as const) {
+        const val = map[file] ?? map[name];
+        if (typeof val === "string" && /^[0-9a-f]{16,}$/.test(val)) {
+          kept.add(`${name}-${val.slice(0, 16)}`);
+        }
+      }
+    }
+    return kept;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Which of the bucket's `keys` go: `feeds` the feeds' text by name (a feed not there: absent), `webNamed` the build the
  * web archives' feed names, `now` seconds since 1970, `putAt` when each key was put by the bucket's word (seconds since
- * 1970; a key without one: not known).
+ * 1970; a key without one: not known), `webDeltaBases` active base ids (`<name>-<16hex>`) from `web-deltas/bases.json`
+ * (`null` when unreadable: conservatively keeps all `web-deltas/bases/*.wasm.zst`).
  */
-export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed: number | null, now: number, putAt: ReadonlyMap<string, number> = new Map()): string[] {
+export function doomedOf(
+  keys: string[],
+  feeds: Record<string, string>,
+  webNamed: number | null,
+  now: number,
+  putAt: ReadonlyMap<string, number> = new Map(),
+  webDeltaBases?: ReadonlySet<string> | null,
+): string[] {
   const { current, offered, bases } = appFeeds(feeds);
   // The station's feeds: by channel, the build each names, the archives (by sha256) it names as its own or as a base
   // of its deltas, and its deltas.
@@ -218,6 +287,16 @@ export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed
     if (READER_NATIVE.test(key)) {
       const put = putAt.get(key);
       return put !== undefined && Number.isFinite(put) && put < now - READER_NATIVE_SECONDS;
+    }
+    if (key === WEB_DELTA_BASES_KEY) return false;
+    const webDelta = WEB_DELTA_OBJECT.exec(key);
+    if (webDelta) {
+      if (webDelta[1] && webDelta[2]) {
+        if (webDeltaBases === null) return false;
+        if (webDeltaBases?.has(`${webDelta[1]}-${webDelta[2]}`)) return false;
+      }
+      const put = putAt.get(key);
+      return put !== undefined && Number.isFinite(put) && put < now - WEB_DELTA_SECONDS;
     }
     const web = Number(key.match(WEB_ARCHIVE)?.[1]);
     if (Number.isSafeInteger(web)) return webNamed !== null && web < webNamed && webBuilds.indexOf(web) >= WEB_ARCHIVES;
@@ -761,7 +840,39 @@ if (import.meta.main) {
     if (!webFeed.ok && webFeed.status !== 404) throw new Error(`${WEB_FEED}: ${webFeed.status}`);
     const webNamed = webFeed.ok ? Number((await webFeed.json()).build) : null;
 
-    doomed = doomedOf(keys, feeds, webNamed, now, putAt);
+    let webDeltaBases: Set<string> | null = null;
+    try {
+      const basesRes = await api(`${objects}/${encodeObjectKey(WEB_DELTA_BASES_KEY)}`);
+      if (basesRes.status === 404) webDeltaBases = new Set();
+      else if (basesRes.ok) webDeltaBases = parseWebDeltaBases(await basesRes.text());
+      else console.warn(`release-prune: could not read ${WEB_DELTA_BASES_KEY} (HTTP ${basesRes.status}), keeping active web delta bases`);
+    } catch (error) {
+      console.warn(`release-prune: could not read ${WEB_DELTA_BASES_KEY}, keeping active web delta bases: ${error}`);
+    }
+    if (webDeltaBases !== null) {
+      try {
+        const stableWebRes = await api(`${objects}/${encodeObjectKey(WEB_RELEASE_FEED_KEY)}`);
+        if (stableWebRes.status === 404) {
+          // No stable web.json yet.
+        } else if (stableWebRes.ok) {
+          const stableBases = parseWebFeedWasmBases(await stableWebRes.text());
+          if (stableBases === null) {
+            console.warn(`release-prune: could not parse ${WEB_RELEASE_FEED_KEY}, keeping active web delta bases`);
+            webDeltaBases = null;
+          } else {
+            for (const id of stableBases) webDeltaBases.add(id);
+          }
+        } else {
+          console.warn(`release-prune: could not read ${WEB_RELEASE_FEED_KEY} (HTTP ${stableWebRes.status}), keeping active web delta bases`);
+          webDeltaBases = null;
+        }
+      } catch (error) {
+        console.warn(`release-prune: could not read ${WEB_RELEASE_FEED_KEY}, keeping active web delta bases: ${error}`);
+        webDeltaBases = null;
+      }
+    }
+
+    doomed = doomedOf(keys, feeds, webNamed, now, putAt, webDeltaBases);
     // (said each, so that what goes can be read from CI's log)
     for (const key of aheadOf(keys, feeds)) console.log(`above its feed: ${key}`);
     console.log(`${keys.length} files, ${doomed.length} old installers, deltas, blockmaps, archives, staged files, symbols and readers to delete`);

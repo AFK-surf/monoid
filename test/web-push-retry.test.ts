@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PUSH_RETRY_DELAYS_MS, PushSubscriber } from "../web/src/mbui/push.ts";
+import { PUSH_RETRY_DELAYS_MS, PushSubscriber } from "../web/src/app/push.ts";
 
 const settled = () => new Promise<void>((done) => setImmediate(done));
 

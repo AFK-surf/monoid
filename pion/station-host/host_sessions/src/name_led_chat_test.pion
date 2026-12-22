@@ -1,0 +1,91 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A chat an agent opened is named as an agent names one (name_chat.pion `name_opened_chat`), and the chat that leads it
+// renames it (name_chat.pion `name_led_chat`) as chat-configure.test.ts holds Node's.
+
+fn nl_db() -> sql_db::Db {
+  match station_store::Store::open(":memory:", now_ms=1000L) { Ok(s) => s.db; Err(e) => panic(e.message) }
+}
+
+fn nl_chat(db : sql_db::Db, title : String, at : Int64) -> (String, Int64) {
+  let data = station_sys::tmpdir() + "/sf-nl-" + station_sys::random_hex(6).unwrap_or("x")
+  let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
+    new_chat_with_mkdir(t, data, title, base_codec::json_str("lin@example.com"), base_codec::json_str("claude"), base_codec::json_str("cc"), base_codec::json_null(), base_codec::json_null(), base_codec::json_str("w1"), at, fn(_d : String) -> Bool { true })
+  })
+  match made { Ok(p) => p; Err(e) => panic(e.message) }
+}
+
+fn nl_lead(db : sql_db::Db, child : String, parent_station : String, parent : String, title : base_codec::Json) -> Unit {
+  match db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,?2,?3,?1,?4,1,1)", [base_codec::json_str(child), base_codec::json_str(parent_station), base_codec::json_str(parent), title]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+fn nl_text(db : sql_db::Db, sql : String, key : base_codec::Json, column : String) -> String {
+  match db.first(sql, [key]) { Ok(Some(r)) => text_column(r, column); _ => panic("no row: " + sql) }
+}
+
+fn nl_check(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn nl_refused(r : Result[(String, Int64), sql_db::SqlError], why : String) -> Unit {
+  match r {
+    Ok(_) => panic("renamed, though " + why)
+    Err(e) => nl_check(e.message.contains(why), "refused as " + e.message + ", not " + why)
+  }
+}
+
+test "an agent's chat_create title is the agent's name, never people's" (w : World) {
+  station_sys::set_world(w)
+  let db = nl_db()
+  let (key, thread) = nl_chat(db, "", 2000L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "  Build Android ") }) { Ok(_) => (); Err(e) => panic(e.message) }
+  let tid = base_codec::json_int64(thread)
+  nl_check(nl_text(db, "SELECT title FROM threads WHERE id=?1", tid, "title") == "", "people's title stays empty")
+  nl_check(nl_text(db, "SELECT auto_title FROM threads WHERE id=?1", tid, "auto_title") == "Build Android", "the agent's name is kept trimmed")
+  nl_check(nl_text(db, "SELECT title FROM sessions WHERE key=?1", base_codec::json_str(key), "title") == "Build Android", "its session is named by it")
+  // (the agent's own chat_post title is still held to how often it may change it)
+  nl_check(may_name(db, thread, "Other").is_err(), "people have said too little since")
+}
+
+test "the chat that leads a chat renames it, as often as it likes, never over people's name" (w : World) {
+  station_sys::set_world(w)
+  let db = nl_db()
+  let (leader, _) = nl_chat(db, "", 2000L)
+  let (child, thread) = nl_chat(db, "", 2001L)
+  let (named, _) = nl_chat(db, "People", 2002L)
+  nl_lead(db, child, "", leader, base_codec::json_str("Kept"))
+  nl_lead(db, named, "", leader, base_codec::json_null())
+  let rename = fn(by_station : String, by : String, who : String, title : String) -> Result[(String, Int64), sql_db::SqlError] {
+    db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] { name_led_chat(t, who, by_station, by, title) })
+  }
+  let (text, told) = match rename("", leader, child, "  Build   Android ") { Ok(p) => p; Err(e) => panic(e.message) }
+  nl_check(text == "Titled the chat \"Build Android\".", text)
+  nl_check(told == thread, "its thread is told")
+  let _ = rename("", leader, child, "[-1] Build Android")
+  let _ = rename("", leader, child, "[-2] Build Android")
+  let tid = base_codec::json_int64(thread)
+  nl_check(nl_text(db, "SELECT auto_title FROM threads WHERE id=?1", tid, "auto_title") == "[-2] Build Android", "renamed each time")
+  nl_check(nl_text(db, "SELECT CAST(auto_title_changes AS TEXT) AS c FROM threads WHERE id=?1", tid, "c") == "0", "not counted against its own agent")
+  nl_check(nl_text(db, "SELECT title FROM opened_chats WHERE child=?1", base_codec::json_str(child), "title") == "[-2] Build Android", "what its leader opened says it")
+  nl_check(nl_text(db, "SELECT title FROM sessions WHERE key=?1", base_codec::json_str(child), "title") == "[-2] Build Android", "its session says it (chat_list)")
+  nl_refused(rename("", "chat:someone", child, "Mine"), "only the chat that leads it")
+  nl_refused(rename("near", leader, child, "Mine"), "only the chat that leads it")
+  nl_refused(rename("", leader, named, "Other"), "people named this chat")
+  nl_refused(rename("", leader, child, " "), "must not be empty")
+  nl_refused(rename("", leader, child, "\u{3000}"), "must not be empty")
+  match led_title("A\u{3000}\u{00A0}B") { Ok(t) => nl_check(t == "A B", "white space beyond ASCII collapses as JavaScript's: " + t); Err(e) => panic(e.message) }
+}
+
+test "chat_list says the name a chat's agent gave it since it was opened" (w : World) {
+  station_sys::set_world(w)
+  let db = nl_db()
+  let (key, thread) = nl_chat(db, "", 2000L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "Opened") }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.run("UPDATE threads SET auto_title='Renamed' WHERE id=?1", [base_codec::json_int64(thread)]) { Ok(_) => (); Err(e) => panic(e.message) }
+  let listed = match chat_query(db, key, "chat_list", base_codec::json_obj([("query", base_codec::json_str("renamed"))])) { Ok(t) => t; Err(e) => panic(e.message) }
+  nl_check(listed.contains(key + " Renamed"), "listed as " + listed)
+}

@@ -1,0 +1,242 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+///|
+test "surface shortcuts: resolve layer before priority, recency and sole filtering" {
+  new_run()
+  let calls : Array[String] = []
+  let modal = signals::signal(true)
+  let t = ui::Tester::tree(fn(root) {
+    sfbase::surface_register(root, fn() { Some(.SidePanel) }, fn() { true }, fn(_) { calls.push("covered"); true }, priority=20)
+    for item in [("old", 1), ("new", 1), ("low", 0)] {
+      sfbase::surface_register(root, fn() { Some(.FullTab) }, fn() { true }, fn(_) { calls.push(item.0); item.0 == "old" }, priority=item.1)
+    }
+    sfbase::surface_register(root, fn() { if modal.untracked() { Some(.ModalOverlay) } else { None } }, fn() { false }, fn(_) { calls.push("modal"); false })
+  }, platform=0)
+  t.frame()
+  if sfbase::surface_shown(sole_only=true) || sfbase::surface_act("web.reload", sole_only=true) { panic("sole filter uncovered a lower layer") }
+  if sfbase::surface_act("web.reload") || calls != ["modal"] { panic("modal leaked") }
+  modal.set(false)
+  if !sfbase::surface_act("web.close") || calls != ["modal", "new", "old"] { panic("same-layer dispatch") }
+}
+
+///|
+fn shortcut_desk(platform : Int) -> ui::Tester {
+  new_run()
+  let src = sffixture::fixture("chat-info")
+  sfbase::open_chat(cw_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=platform)
+  beside_windows(t, w=1160.0, h=800.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::accounts_subs_sync(["acct-a"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "surface shortcuts: service side, full tab, detached service and browser host" {
+  for platform in [0, 3, 5, 4] {
+    let t = shortcut_desk(platform)
+    let m = if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    t.run_for(ui::move_most_ms)
+    let p = sfbase::service_page_for("ws1/st1", "j-web")
+    let id = collections::opt_unwrap(p.site).id()
+    let reloads = fn() { collections::arr_filter(t.views(), fn(v) { v == "control \{id} 7 0" }).length() }
+    if settings::binding_of(ui::key_code_f5, 0) != Some("F5") { panic("missing F5") }
+    let reload = fn() {
+      let before = reloads()
+      t.key(ui::key_of_char('r'), mods=m)
+      t.key(ui::key_of_char('r'), mods=m | ui::mod_shift_key)
+      t.key(ui::key_code_f5)
+      let count = match platform { 4 => 0, 0 => 2, _ => 3 }
+      if reloads() != before + count { panic("reload count on \{platform}") }
+    }
+    reload()
+    if platform == 4 { continue }
+    if sfbase::surface_shown(sole_only=true) { panic("side took chat keys") }
+    t.key(ui::key_of_char('l'), mods=m)
+    t.frame()
+    if !p.address.focused() { panic("service address") }
+    sfbase::tab_full_open(cw_chat, "service:j-web")
+    t.run_for(ui::move_most_ms)
+    reload()
+    t.key(ui::key_of_char('f'), mods=m)
+    t.frame()
+    if !p.find_open.get() || !p.find_field.focused() { panic("service find") }
+    t.key(ui::key_escape)
+    t.frame()
+    if p.find_open.get() || sfbase::tab_full.get() is None { panic("Escape closed the page") }
+    for step in [('=', 1.1), ('-', 1.0), ('-', 0.9), ('0', 1.0)] {
+      t.key(ui::key_of_char(step.0), mods=m)
+      if p.zoom.get() != step.1 { panic("service scale") }
+    }
+    t.key(ui::key_of_char('w'), mods=m)
+    t.run_for(ui::move_most_ms)
+    if sfbase::tab_full.get() is Some(_) || !sfbase::surface_shown() { panic("lost service tab") }
+    let label = sf::t("web-pages.screen.window")
+    if t.query(.Button, label=label) is Some(_) {
+      t.click(.Button, label=label)
+    } else {
+      t.click(.Button, label=sf::t("web-main.menu.more"))
+      t.run_for(ui::move_most_ms)
+      t.click(.MenuItem, label=label)
+    }
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    if sfbase::surface_act("web.reload") { panic("service still in main window") }
+    t.in_window(wid, fn() {
+      reload()
+      t.key(ui::key_of_char('w'), mods=m)
+    })
+    t.run_for(ui::move_most_ms)
+    if !t.windows_beside().is_empty() { panic("service window stayed open") }
+  }
+}
+
+///|
+test "surface shortcuts: HTML preview and file tab close before chat" {
+  let t = shortcut_desk(0)
+  for tab in [sfdesk::file_tab("s-c1", "work/s-c1/release.html", "release.html"), sfbase::view_tab_key("ws1/st1", "s-c1", made_file("说明.md"), None, false)] {
+    sfbase::tab_full_open(cw_chat, tab, lone=true)
+    t.run_for(ui::move_most_ms)
+    if !sfbase::surface_shown(sole_only=true) { panic("missing full tab") }
+    if sfbase::surface_act("web.address") || sfbase::surface_act("web.reload") != tab.starts_with("file:") { panic("file capabilities") }
+    if !tab.starts_with("file:") {
+      let vw = collections::opt_unwrap(sfbase::tab_viewer(sfdesk::tabs_key(cw_chat), tab))
+      t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+      t.run_for(ui::move_most_ms)
+      if sf::reader_panel_of(vw.read_key()) != .Find || t.find(sf::t("web-pages.drive.reader.findPlaceholder")) is None { panic("reader find did not open") }
+    }
+    t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    if sfbase::tab_full.get() is Some(_) { panic("full tab open") }
+  }
+}
+
+///|
+test "surface shortcuts: HTML, image and reader over service, detached visualization" {
+  let t = shortcut_desk(0)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  t.run_for(ui::move_most_ms)
+  let id = collections::opt_unwrap(sfbase::service_page_for("ws1/st1", "j-web").site).id()
+  for name in ["报告.html", "compare.png", "说明.md"] {
+    sfbase::open_preview("ws1/st1", "s-c1", made_file(name), beside=false)
+    t.run_for(ui::move_most_ms)
+    if !viewer_of(name) || sfbase::surface_act("web.reload") != (name == "报告.html") { panic("viewer reload: " + name) }
+    if sfbase::surface_act("web.find") != (name == "说明.md") { panic("viewer find: " + name) }
+    if t.views().contains("control \{id} 7 0") { panic("covered service reloaded") }
+    t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    if sfbase::preview_open() { panic("viewer stayed open") }
+  }
+  let pair = detached_chat("chat-file-links")
+  pair.t.in_window(pair.wid, fn() { pair.t.tap_run("发布节奏") })
+  pair.settle()
+  pair.t.in_window(pair.wid, fn() {
+    if !sfbase::viz_full_open() || !sfbase::surface_act("web.reload") { panic("viz reload") }
+    pair.t.key(ui::key_of_char('w'), mods=ui::mod_ctrl)
+  })
+  pair.settle()
+  pair.t.in_window(pair.wid, fn() {
+    if sfbase::viz_full_open() { panic("viz stayed open") }
+  })
+}
+
+///|
+test "surface shortcuts: OpenWeb history and reload in full page and full tab" {
+  for platform in [0, 3, 5] {
+    let t = shortcut_desk(platform)
+    let m = if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+    let url = "https://example.com/"
+    let at = sfbase::web_page_new_at(url, "acct-a")
+    let s = collections::opt_unwrap(sfbase::web_session(at))
+    sfbase::app.nav.push(.WebPage(at))
+    t.run_for(ui::move_most_ms)
+    let id = s.view.id()
+    t.key(ui::key_of_char('r'), mods=m | ui::mod_shift_key)
+    if t.browser_reloads(id) != 1 { panic("page reload") }
+    t.browser_follows(id, "https://example.com/next")
+    t.run_for(ui::move_most_ms)
+    for pair in [(ui::key_of_char('['), m, url), (ui::key_of_char(']'), m, "https://example.com/next"), (ui::key_code_left, ui::mod_alt, url), (ui::key_code_right, ui::mod_alt, "https://example.com/next")] {
+      if platform == 0 && pair.1 == ui::mod_alt { continue }
+      t.key(pair.0, mods=pair.1)
+      t.run_for(ui::move_most_ms)
+      if s.view.page_at().0 != pair.2 { panic("page history on \{platform}") }
+    }
+    t.key(ui::key_of_char('w'), mods=m)
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() is .Chat(_)) { panic("page stayed open") }
+    let other = sfbase::web_page_new_at(url, "acct-a")
+    sfbase::web_tab_adopt(other)
+    sfbase::tab_full_open(cw_chat, sfbase::web_tab_key(other), lone=true)
+    t.run_for(ui::move_most_ms)
+    let tab = collections::opt_unwrap(sfbase::web_session_of(other))
+    t.key(ui::key_of_char('r'), mods=m)
+    if t.browser_reloads(tab.view.id()) != 1 { panic("tab reload") }
+    t.key(ui::key_of_char('w'), mods=m)
+    t.run_for(ui::move_most_ms)
+    if sfbase::tab_full.get() is Some(_) { panic("web tab stayed open") }
+  }
+}
+
+///|
+test "surface shortcuts: a Mac's Option arrows move in a field without navigating a side browser" {
+  let t = shortcut_desk(0)
+  sfbase::open_link_in_app("https://example.com/")
+  t.run_for(ui::move_most_ms)
+  let front = sfbase::web_side_front(sfbase::web_side_key("acct-a", sfdesk::tabs_key(cw_chat)))
+  let (id, url, owner) = collections::opt_unwrap(sfbase::web_tab_parse(front))
+  let at = collections::opt_unwrap(sfbase::web_tab_at(id, url, owner))
+  let s = collections::opt_unwrap(sfbase::web_session_of(at))
+  t.browser_follows(s.view.id(), "https://example.com/next")
+  t.run_for(ui::move_most_ms)
+  let composer = collections::opt_unwrap(collections::arr_iter(t.all(.TextField)).find_first(fn(f) { f.label != sf::t("web-pages.webPage.address") }))
+  t.tap(composer.rect.0 + 20.0, composer.rect.1 + composer.rect.3 / 2.0)
+  t.type_text("one two")
+  t.frame()
+  if !ui::field_has_focus() || !s.view.page_at().1 { panic("need a focused field and browser history") }
+  t.key(ui::key_code_left, mods=ui::mod_alt)
+  t.run_for(ui::move_most_ms)
+  if s.view.page_at().0 != "https://example.com/next" { panic("Option left navigated the side browser") }
+}
+
+///|
+test "surface shortcuts: Ctrl W leaves a non-browser side panel to the Windows and Linux keymap" {
+  for platform in [3, 5] {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode="chat-history-side", platform=platform)
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_of_char('w'), mods=ui::mod_ctrl)
+    if !named(calls, "chat.tabs.clear").is_empty() { panic("Ctrl W used the Mac panel action") }
+  }
+}
+
+///|
+test "surface shortcuts: the switcher keeps keys away from the browser underneath" {
+  let t = shortcut_desk(0)
+  let at = sfbase::web_page_new_at("https://example.com/", "acct-a")
+  let s = collections::opt_unwrap(sfbase::web_session(at))
+  sfbase::app.nav.push(.WebPage(at))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::switcher_open() { panic("switcher did not open over the web page") }
+  if !sfpages::finder_field().focused() { panic("switcher field did not receive focus") }
+  if sfbase::app.nav.top() != .WebPage(at) { panic("switcher replaced the browser") }
+  for key in ['l', 'r', 'f'] {
+    t.key(ui::key_of_char(key), mods=ui::mod_cmd)
+    t.frame()
+    if s.field.focused() || t.browser_reloads(s.view.id()) != 0 || s.find_open.get() || !sfpages::finder_field().focused() {
+      panic("browser took a switcher key")
+    }
+  }
+}

@@ -24,7 +24,8 @@ fn ts_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn ts_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+fn ts_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, fresh_schema : Bool = false) -> ClientCore {
+  if !fresh_schema { seed_empty_account(s, name) }
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("read bounds: open: " + e.message)
@@ -92,13 +93,20 @@ test "read bounds: a step event reads as many of SQLite's steps of a transcript 
   let core = ts_core(rt, s, "acct-span")
   ts_fill(core, "short", 1000)
   ts_fill(core, "long", 10000)
-  // (once first: what a core reads once a run, whatever it reads after, is not of either)
+  // (each once first: what a core reads once a transcript (whether it was let go of for room), whatever it reads
+  // after, is not of either)
   let _ = ts_step_event(core, s, "short")
+  let _ = ts_step_event(core, s, "long")
+  core.transcripts.ends.clear()
   let (short_steps, short_calls) = ts_step_event(core, s, "short")
   let (long_steps, long_calls) = ts_step_event(core, s, "long")
   ts_must(short_calls >= 1, "a step event reads the transcript's highest number")
   ts_must(short_calls == long_calls, "statements " + short_calls.to_string() + " vs " + long_calls.to_string())
   ts_must(short_steps == long_steps, "steps " + short_steps.to_string() + " at 1,000 items vs " + long_steps.to_string() + " at 10,000")
+  for key in ["short", "long"] {
+    let (steps, calls) = ts_step_event(core, s, key)
+    ts_must(calls == 0 && steps == 0L, "warm step must run no SQL for " + key)
+  }
   // (what a count of it costs, as it was read before: it grows with the transcript, the ends do not)
   let _ = ts_steps(s)
   let _ = store::transcript_span(core.db, TS_ST, "short")
@@ -351,7 +359,7 @@ test "read bounds: a session removed deletes its chats each by its key, every st
   let cell = core.station_searches.chat_table_gen
   let untracked : Array[String] = []
   core.events.chat_gen_of = Some(fn() -> Int64 { cell.gen })
-  core.events.on_rows_untracked = fn(st : String) -> Unit { untracked.push(st) }
+  core.events.on_rows_untracked = fn(st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit { untracked.push(st) }
   for case in [("none", 0), ("c7", 1), ("dup", 2), ("two", 2)] {
     let (key, n) = case
     let before = cell.gen

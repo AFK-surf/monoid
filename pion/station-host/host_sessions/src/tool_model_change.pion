@@ -1,0 +1,112 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "station_sessions"
+import "jscase"
+
+fn SettingsDestination::agent(self : SettingsDestination) -> Bool {
+  self is McpSettings(_,_) || self is PeerSettings(_,_,_,_)
+}
+
+fn settings_error(r : host_http::Reply) -> String {
+  match base_codec::json_parse(r.body) { Ok(j) => optional(field(j,"error")).unwrap_or(r.body); Err(_) => r.body }
+}
+
+fn submit_model_rpc(submit : (String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply],key : String,c : base_codec::Json,session : String,done : host_http::Pending,rid : String) -> Option[host_http::Reply] {
+  match submit(key,c,"agent:" + session,McpSettings(done,rid)) {
+    Some(r) => Some(model_rpc_reply(r,rid))
+    None => None
+  }
+}
+
+fn model_rpc_reply(r : host_http::Reply,rid : String) -> host_http::Reply {
+  let id = match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let result = if r.status == 200 { text_result(r.body,false) } else { text_result(settings_error(r),true) }
+  reply(200,RpcResult::{jsonrpc:"2.0",id,result}.to_json())
+}
+
+fn model_peer_reply(r : host_http::Reply,key : String,title : String,link : String) -> Result[base_codec::Json,String] {
+  if r.status != 200 { return Err(settings_error(r)) }
+  Ok(base_codec::json_obj([
+    ("text",base_codec::json_str(r.body)),("target",base_codec::json_str(key)),
+    ("title",nullable_text(title)),("link",nullable_text(link)),("leadChanged",base_codec::json_bool(false)),
+  ]))
+}
+
+fn tool_model_eligible(db : sql_db::Db,ws : String,key : String,c : base_codec::Json) -> Bool {
+  if base_codec::json_get(c,"runtime").is_none() && base_codec::json_get(c,"model").is_none() { return false }
+  if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return false }
+  match sched_policy_standing(db,ws) { Ok(p) if p.enforced().is_some() => (); _ => return false }
+  match db.first("SELECT runtime,profile_pinned,profiles FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)",[base_codec::json_str(key)]) {
+    Ok(Some(row)) => text_column(row,"runtime") != "acp" && int_column(row,"profile_pinned") == 0L && parse_session_profiles(row).length() == 0
+    _ => false
+  }
+}
+
+// Leave the existing configure path responsible for reads, validation errors and lead changes.
+fn tool_model_change(w : World,db : sql_db::Db,owner : TurnOwner,cloud : base_codec::Json,workspace : Option[String],caller : String,args : base_codec::Json) -> Option[(String,base_codec::Json)] {
+  if base_codec::json_get(args,"profile").is_some() || base_codec::json_get(args,"profiles").is_some() { return None }
+  if base_codec::json_get(args,"for").is_some() || has_classification(args) || is_external_plugin_session(db,caller) { return None }
+  let c = match parse_change(args,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) }) { Ok(Some(v)) => v; _ => return None }
+  let ws = workspace.unwrap_or(field(cloud,"workspace"))
+  let key = match configured_chat(db,cloud,ws,caller,field(args,"chat").trim()) { Ok(k) => k; _ => return None }
+  if tool_model_eligible(db,ws,key,c) { Some((key,c)) } else { None }
+}
+
+fn try_peer_model_change(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,cloud : base_codec::Json,ws : String,req : host_mesh::PeerRequest,ask : base_codec::Json) -> Bool {
+  for k in ["leadMirror","parentUnbind","title","lead"] { if base_codec::json_get(ask,k).is_some() { return false } }
+  let c = prop(ask,"change")
+  if !(c is Obj(_)) { return false }
+  let thread = match peer_thread(db,cloud,ws,field(ask,"chat").trim()) { Ok(t) => t; _ => return false }
+  let key = text_column(thread,"home")
+  if key == "" || !tool_model_eligible(db,ws,key,c) { return false }
+  let title = match db.first("SELECT title FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(row)) => optional(text_column(thread,"title")).unwrap_or(text_column(row,"title"))
+    _ => return false
+  }
+  let link = peer_chat_link(cloud,ws,key)
+  let by = peer_configure_by(req.peer,ask)
+  if let Some(r) = settings_submit(w,s,engine,db,owner,key,c,by,PeerSettings(req,key,title,link)) {
+    reply_peer(req,model_peer_reply(r,key,title,link))
+  }
+  true
+}
+
+fn ambiguous_runtime(model : String,matches : Array[String]) -> String {
+  "model " + model + " runs on multiple runtimes (" + matches.join(", ") + "): pass runtime"
+}
+
+fn peer_model_runtime(probed : Array[(String,base_codec::Json)],model : String) -> Result[(String,String),String] {
+  let mut spelling = model
+  let matches : Array[String] = []
+  for peer in probed {
+    for m in described_models(peer.1) {
+      if let Some(pm) = m.model {
+        if station_sessions::same_model(pm,model) && !matches.contains(m.runtime) {
+          matches.push(m.runtime)
+          // Wasm guests can match exact catalog names. Preserve any requested suffix.
+          if jscase::lower(pm) == jscase::lower(model) { spelling = pm }
+        }
+      }
+    }
+  }
+  match matches.length() {
+    0 => Err("No station can run " + model)
+    1 => Ok((matches[0],spelling))
+    _ => Err(ambiguous_runtime(model,matches))
+  }
+}
+
+fn resolved_model_target(original : base_codec::Json,done : Option[HandoffReply],rt : String,model : String) -> (base_codec::Json,Option[HandoffReply]) {
+  let c = match done {
+    Some(ModelChange(_,text,_)) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    _ => base_codec::json_obj([])
+  }
+  let change = with_key(with_key(c,"runtime",base_codec::json_str(rt)),"model",base_codec::json_str(model))
+  let reply_to = match done {
+    Some(ModelChange(dest,_,by)) => Some(HandoffReply::ModelChange(dest,base_codec::json_stringify(change),by))
+    _ => done
+  }
+  (apply_handoff_target(original,Some(change)),reply_to)
+}

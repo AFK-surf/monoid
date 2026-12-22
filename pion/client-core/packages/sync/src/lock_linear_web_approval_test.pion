@@ -1,0 +1,115 @@
+import "base_codec"
+import "effect"
+import "form"
+import "protocol"
+
+test "linear web: pairing reads bound logs after a cloud GET or shared pull" {
+  for bound in [false, true] {
+    for shared in [false, true] {
+      let rt = effect::Runtime::new()
+      let keys = lw_keys()
+      let station = MvStation::new(rt)
+      let person = llw_log([])
+      let genesis = mv_genesis(keys, [mv_st()])
+      let chain = [genesis]
+      if bound {
+        chain.push(lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "person",
+          form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(person[0])))])))
+      }
+      let core = mv_core(rt, mv_db(rt, "linear-web-pair-read-" + bound.to_string() + shared.to_string()), keys, station, mv_st(), chain)
+      let page = lw_pub_hex(lw_seed(83))
+      core.device_kind = "web"
+      let _ = core.set_device_identity(page, None)
+      let cloud = LwCloud::new(rt)
+      cloud.wire(core)
+      let approved = llw_log([("web", form::Json::Obj([
+        ("id", lw_s(page)), ("label", lw_s("Fixture browser")), ("exp", form::Json::Num(llw_now() + 86400.0)),
+      ]))])
+      let after = (chain.length() - 1).to_string()
+      station.routes.set("GET /lock?after=" + after, (200, base_codec::json_stringify(mv_lock_answer(chain, "[\"told\",\"logs\"]"))))
+      station.routes.set("GET /lock/logs", (200, base_codec::json_stringify(base_codec::json_obj([
+        ("chains", base_codec::json_arr([mv_log_json(lw_hash(approved[0]), approved)])),
+      ]))))
+      if shared {
+        core.pull_workspace_lock("u-alice", LW_WS, lw_hash(chain[chain.length() - 1]))
+      }
+      let done = [0]
+      core.pair_read_lock_k("u-alice", LW_WS, fn() -> Unit { done[0] += 1 })
+      llw_must(cloud.asked.length() == 1 && station.seen.length() == 0, "pairing waits for the single cloud read")
+      cloud.reply(200, base_codec::json_obj([("entries", lw_codec(chain))]))
+      llw_must(done[0] == 1 && cloud.asked.length() == 1, "pairing settles without a duplicate cloud request")
+      llw_must(station.count("GET /lock/logs") == (if bound { 1 } else { 0 }), "only a bound lock needs the station's logs: " + station.seen.join(", "))
+      llw_must(core.safe_mode_view_for(LW_WS).me.confirmed == bound, "the signed bound log confirms the page")
+      core.stop()
+    }
+  }
+}
+
+test "linear web: a signed pair wakes a parked station and retries a behind refusal without left or person" {
+  for bound in [false, true] {
+    let (h, core) = b6b1b2_fixture_mesh("linear-web-pair-retry-" + bound.to_string())
+    let keys = lw_keys()
+    let page = lw_pub_hex(lw_seed(83))
+    core.device_kind = "web"
+    let _ = core.set_device_identity(page, None)
+    let workspace = b6b1b2_mesh_genesis(keys)
+    let root = lw_hash(workspace)
+    let seed = lw_seed(511)
+    let person = lw_person_genesis(seed, "sub-alice")
+    let chain = [workspace]
+    if bound {
+      chain.push(lw_entry(keys.a1_sign, DA_WS1, 1, Some(root), 1.0, "person",
+        form::Json::Obj([("sub", lw_s("sub-alice")), ("person", lw_s(lw_hash(person)))])))
+    }
+    llw_must(core.apply_lock_chain(chain, root) is Ok(_), "kept workspace chain")
+    let head = lock_head_json(chain.length() - 1, lw_hash(chain[chain.length() - 1]), root)
+    h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(head)
+    let transport = b6b1b2_attach_mesh(h, core)
+    core.start()
+    let _ = h.rt.run_ready()
+    llw_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "an unapproved page parks normally")
+    let cloud = LwCloud::new(h.rt)
+    cloud.wire(core)
+    let trying = PairTry::{
+      run: core.pair.runs, begin_seq: core.pair.begin_seq, epoch: core.account_epoch,
+      sub: "sub-alice", base: page, state: "code", asking: false, left: None,
+      error: None, lost: false, approved_in: None, workspaces: [DA_WS1], met: Map::new(),
+      met_order: [], approvers: Map::new(), credential_errors: Map::new(), searching: false,
+      last_ends: [], off_reread: false, answering: Map::new(), answered: [], asked: [],
+      active: 0, credentialed: [], hello: None, hello_parts: None, boxed: None,
+      oversized: false, on_signed: None, personal: None, bound_personal: None, adopt: None,
+    }
+    core.pair.trying = Some(trying)
+    let (_, _, peer, _) = pt_link(h.rt, 1)
+    let met = PairMet::{
+      uid: 1, id: lw_pub_hex(keys.a1_base), line: PairLine::new(peer), hello: base_codec::json_null(),
+      workspaces: [DA_WS1], until: h.rt.now(), confirmed: true, roots: None, roots_kept: false, v2: false, retried: false,
+    }
+    let reply = base_codec::json_obj([("workspaces", base_codec::json_arr([base_codec::json_str(DA_WS1)]))])
+    let done : Array[Bool] = []
+    core.pair_conclude_k(trying, [(met, PairTried::Approved(reply))], [met],
+      fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { done.push(r is Ok(_)) })
+    let _ = h.rt.run_ready()
+    llw_must(b6b1b2_mesh_retry(core).approved == bound, "only the approved bound page gets a root-scoped retry")
+    llw_must(core.lock_read_part(DA_WS1).approved_root == (if bound { Some(root) } else { None }), "approval stores the current workspace root")
+    llw_must(cloud.asked.length() == 1, "approval reads the cloud chain")
+    cloud.reply(200, base_codec::json_obj([("entries", lw_codec(chain))]))
+    if bound {
+      llw_must(h.dial_count[0] == 2 && transport.ordinary_lock_retry_at().is_some(), "approval wakes the parked station and the first refusal schedules a retry")
+      llw_must(!core.safe_mode_view_for(DA_WS1).me.confirmed, "the approval reply alone does not confirm standing")
+      let approved = lw_entry(seed, "person:sub-alice", 1, Some(lw_hash(person)), 1.0, "web",
+        form::Json::Obj([("id", lw_s(page)), ("label", lw_s("Fixture browser")), ("exp", form::Json::Num(llw_now() + 86400.0))]))
+      h.reject_extra_json[0] = h.reject_extra_json[0] + ",\"person\":" +
+      base_codec::json_stringify(base_codec::json_arr([mv_log_json(lw_hash(person), [person, approved])]))
+      h.rt.advance(3000)
+      llw_must(h.dial_count[0] >= 3, "the pending retry dials: " + h.dial_count[0].to_string())
+      llw_must(core.safe_mode_view_for(DA_WS1).me.confirmed, "the verified person log confirms the page")
+    } else {
+      h.rt.advance(3000)
+      llw_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "ordinary unconfirmed pages remain parked")
+    }
+    h.rt.advance(LOCK_ASKED_MS)
+    llw_must(done == [true] && trying.state == "done", "the PAKE approval completes")
+    core.stop()
+  }
+}

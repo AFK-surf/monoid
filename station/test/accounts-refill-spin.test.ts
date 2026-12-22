@@ -45,6 +45,11 @@ test("refillsAt does not return now when the only other candidate is session-cap
     assert.equal(r.hub.accounts.spend(s1, "cc"), null, "spend must return null when cross-runtime candidate is session-capped");
     assert.ok(r.hub.accounts.refillsAt(s1) > now, "refillsAt must not return now when only cross-runtime candidate is session-capped");
 
+    const early = { quota: { ...full.quota, windows: [{ ...full.quota.windows[0], resetsAt: now + HOUR }] } };
+    r.hub.accounts.setHealth((id) => (id === "cx" ? early : full));
+    assert.equal(r.hub.accounts.refillsAt(s1), now + HOUR, "a spent and capped account still contributes its reset");
+    r.hub.accounts.setHealth((id) => (id === "cx" ? healthy : full));
+
     // End the holder turn so cx is uncapped, then disable codex runtime: both spend and refillsAt must skip disabled runtime.
     r.codex.last().end({ kind: "completed" });
     await settle();
@@ -67,7 +72,7 @@ test("refillsAt does not return now when the only other candidate is session-cap
   }
 });
 
-test("hub does not spin at 0ms when cross-runtime candidate is session-capped or refillsAt returns <= now", async () => {
+for (const release of [true, false]) test(release ? "a freed slot wakes a rate-limited chat before its quota deadline" : "hub does not spin at 0ms when cross-runtime candidate is session-capped or refillsAt returns <= now", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   try {
@@ -108,6 +113,15 @@ test("hub does not spin at 0ms when cross-runtime candidate is session-capped or
     await time.adjust(5_000);
     await settle();
     assert.equal(agent.prompts.length, 1, "capped cross-runtime candidate must not trigger 0ms refill spin");
+
+    if (release) {
+      await r.call(r.codex.last().options.route, "chat_state", { kind: "all_done", done: "finished the first task" });
+      r.codex.last().end({ kind: "completed" });
+      await settle();
+      assert.equal(r.codex.count(), 2, "the freed slot wakes a refill without advancing the clock");
+      assert.equal(r.codex.last().options.route, agent.options.route);
+      return;
+    }
 
     // Defense-in-depth: even if refillsAt is forced to return now (0ms), actor enforces 60s -> 120s backoff floor.
     const origRefillsAt = r.hub.accounts.refillsAt.bind(r.hub.accounts);

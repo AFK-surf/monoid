@@ -141,7 +141,7 @@ fn ClientCore::progress_held_read(self : ClientCore, ws : String, sub : String) 
 }
 
 /// `#write`: kept whole, the settings told; one that could not be written down an error, nothing told.
-fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held : (Option[ProgressPrefs], Array[String], Array[String])) -> Result[Unit, String] {
+fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held : (Option[ProgressPrefs], Array[String], Array[String]), staged : Bool = false) -> Result[Unit, String] {
   let (p, owed, met) = held
   let rec = base_codec::json_obj([
     ("sub", base_codec::json_str(sub)),
@@ -149,7 +149,8 @@ fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held
     ("owed", present::ch_str_arr(owed)),
     ("met", present::ch_str_arr(met)),
   ])
-  match store::put_workspace_pref(self.db, ws, "progressPrefs", base_codec::json_stringify(rec)) {
+  let raw = base_codec::json_stringify(rec)
+  match if staged { self.put_workspace_pref_soon_staged(ws, "progressPrefs", raw) } else { self.put_workspace_pref_soon(ws, "progressPrefs", raw) } {
     sql::SqlResult::Ok(_) => {
       self.progress_seen_moved()
       Ok(())
@@ -216,25 +217,15 @@ pub fn ClientCore::progress_shown(self : ClientCore, ws : String) -> (Int64, Str
 }
 
 /// `#mark`: station `id` put in or taken out of `owed` / `met` where it changed.
-fn ClientCore::progress_mark(self : ClientCore, ws : String, sub : String, owed_list : Bool, id : String, on : Bool) -> Unit {
-  let (p, owed, met) = match self.progress_held_read(ws, sub) {
+fn ClientCore::progress_mark(self : ClientCore, ws : String, sub : String, id : String, owed? : Bool, met? : Bool) -> Unit {
+  let (p, was_owed, was_met) = match self.progress_held_read(ws, sub) {
     Ok(h) => h
     Err(_) => return
   }
-  let list = if owed_list { owed } else { met }
-  if list.contains(id) == on {
-    return
-  }
-  let next : Array[String] = []
-  for x in list {
-    if x != id {
-      next.push(x)
-    }
-  }
-  if on {
-    next.push(id)
-  }
-  let _ = self.progress_write(ws, sub, if owed_list { (p, next, met) } else { (p, owed, next) })
+  let next_owed = match owed { Some(on) => carry_listed(was_owed, id, on); None => None }
+  let next_met = match met { Some(on) => carry_listed(was_met, id, on); None => None }
+  if next_owed is None && next_met is None { return }
+  let _ = self.progress_write(ws, sub, (p, next_owed.unwrap_or(was_owed), next_met.unwrap_or(was_met)), staged=true)
 }
 
 /// `#take`: `given` kept in every workspace of the person's where newer, and brought to their stations but `besides`
@@ -253,23 +244,13 @@ fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPr
     held.push((ws, owed, met))
   }
   self.progress_seq += 1L
+  let reached : Array[String] = []
   for h in held {
     let (ws, owed, met) = h
-    self.progress_write(ws, sub, (Some(given), owed, met))?
+    self.carry_stations(ws, besides, owed, reached)
+    self.progress_write(ws, sub, (Some(given), owed, met), staged=besides.is_some())?
   }
-  for ws in wss {
-    for s in self.stars_stations(ws) {
-      let (address, id) = s
-      if besides == Some(address) {
-        continue
-      }
-      if !self.stars_reached(address) {
-        self.progress_mark(ws, sub, true, id, true)
-      } else {
-        self.progress_carry(address)
-      }
-    }
-  }
+  for address in reached { self.progress_carry(address) }
   Ok(())
 }
 
@@ -299,17 +280,13 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
   let id = present::choose_station_id(address)
   let _ = self.station_get_k(address, "/progress", "progress", fn(got : StationGot) -> Unit {
     match got {
-      StationGot::NotAnswered(_) => self.progress_mark(ws, sub, true, id, true)
+      StationGot::NotAnswered(_) => self.progress_mark(ws, sub, id, owed=true)
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
         // (one from before keeps none, one that has none for this person: owed nothing)
         let none = stars_from_before(status, said) || status == 403
-        if none {
-          self.progress_mark(ws, sub, false, id, true)
-        }
-        self.progress_mark(ws, sub, true, id, !none)
+        self.progress_mark(ws, sub, id, owed=!none, met?=if none { Some(true) } else { None })
       } else {
-        self.progress_mark(ws, sub, false, id, true)
         let there = progress_said(base_codec::json_get(said, "progress"))
         match there {
           Some(t) => {
@@ -328,8 +305,9 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
           _ => None
         }
         match bring {
-          None => self.progress_mark(ws, sub, true, id, false)
+          None => self.progress_mark(ws, sub, id, owed=false, met=true)
           Some(now) => {
+            self.progress_mark(ws, sub, id, met=true)
             let sent = self.station_send_k(address, "PUT", "/progress", base_codec::json_obj([("progress", progress_json(now))]), "progress-put", fn(put : StationGot) -> Unit {
               match put {
                 StationGot::Answered(s2, back) =>
@@ -340,16 +318,16 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
                     }
                     None => ()
                   }
-                  self.progress_mark(ws, sub, true, id, false)
+                  self.progress_mark(ws, sub, id, owed=false)
                 } else {
                   // (a read-only member's is not taken: nothing to bring again)
-                  self.progress_mark(ws, sub, true, id, s2 != 403)
+                  self.progress_mark(ws, sub, id, owed=s2 != 403)
                 }
-                StationGot::NotAnswered(_) => self.progress_mark(ws, sub, true, id, true)
+                StationGot::NotAnswered(_) => self.progress_mark(ws, sub, id, owed=true)
               }
             })
             if !sent {
-              self.progress_mark(ws, sub, true, id, true)
+              self.progress_mark(ws, sub, id, owed=true)
             }
           }
         }

@@ -84,8 +84,7 @@ test "a failure is its starter's; a card of theirs is answered first; a colleagu
 
 /// A bell's row (`read_marked_row`) of a record as `chat_marks` reads it: its id, when, its JSON and its unread.
 fn ca_marked(raw : String, unread : Bool) -> MarkedRow {
-  let r = [base_codec::json_str("k"), base_codec::json_int(1), base_codec::json_str(raw), base_codec::json_int(if unread { 1 } else { 0 })]
-  match read_marked_row("ws/st", r, ca_lin(), "zh") {
+  match read_marked_row("ws/st", "k", 1L, raw, Some(if unread { 1L } else { 0L }), ca_lin(), "zh", true) {
     Some(m) => m
     None => panic("no marked row")
   }
@@ -104,4 +103,22 @@ test "the bell lists what the sidebar marks, by the same rule (marks.ts rowMade,
   // A card of theirs in a chat of theirs that went wrong: waits, its failure still named (`rowTone`).
   let both = ca_marked("{\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"card\":" + ca_card("lin@example.com") + ",\"agents\":" + ca_agents("failed") + "}", false)
   ca_must(both.tone == Some("wait") && both.waits && both.decision_seq == Some(5) && both.failure.is_some(), "wait and failed: waits, failure named")
+}
+
+test "chatWatch: only a pending request for this viewer has a kind, regardless of its wording" {
+  for pair in [
+    ("{\"type\":\"options\",\"move\":{}}", "approval"),
+    ("{\"type\":\"options\",\"mcpServer\":{}}", "approval"),
+    ("{\"type\":\"options\",\"retire\":{\"kind\":\"start\"}}", "approval"),
+    ("{\"type\":\"options\"}", "reply"),
+    ("{\"type\":\"text\"}", "reply"),
+    ("{\"type\":\"unknown\"}", "attention"),
+  ] {
+    let card = "\"decision\":{\"seq\":7,\"text\":\"Approve?\",\"card\":" + pair.0 + "}"
+    let ask = asked_of_row(ca_json("{" + card + "}"))
+    ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), ask) == pair.1, pair.0)
+    ca_must(watch_request(ca_json("{\"tone\":\"busy\"}"), ask) == "", "not mine")
+  }
+  ca_must(watch_request(ca_json("{\"tone\":\"wait\",\"stateLead\":\"need\"}"), None) == "reply", "asked")
+  ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), None) == "attention", "unidentified")
 }

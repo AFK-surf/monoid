@@ -35,7 +35,7 @@ test "runtime stream trace: a stream taken over says station.connect over its op
   let tr = sync::StationTransport::{
     request_k: fn(_, path, _, _, k) {
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0&page=" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
@@ -156,7 +156,7 @@ test "runtime stream trace: a stream taken up from where the device was says res
   let tr = sync::StationTransport::{
     request_k: fn(_, path, _, _, k) {
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0&page=" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
@@ -221,7 +221,7 @@ test "runtime stream trace: a stream taken over says no reason to read the marks
     request_k: fn(_, path, _, _, k) {
       // (its marks refused: no viewer they are known for)
       let (status, body) = if path.starts_with("/chats?marks") { (503, "{}") }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { (200, "[]") }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0&page=" || path == "/sessions" { (200, "[]") }
       else if path.starts_with("/lock?") { (200, "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}") }
       else { (200, "{}") }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [], body: body.to_bytes() }))

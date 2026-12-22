@@ -1,0 +1,341 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+test "HandIns::answer_from security negative cases reject and auto-drop" (w : World) {
+  host_shim::set_world(w)
+  let dst = hpt_tmpdir("sec-dst")
+  let db_b = hpt_init_station(dst)
+  db_b.close()
+  let ins = hpt_ins(dst, "st-b")
+  let key = "feishu:oc_test:om_sec"
+
+  let begin_req = fn(id : String, connects : base_codec::Json, described : base_codec::Json) -> Result[base_codec::Json, String] {
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("handover.begin")),
+      ("workspace", base_codec::json_str("w1")),
+      ("origin", base_codec::json_str("st-a")),
+      ("id", base_codec::json_str(id)),
+      ("keys", station_common::json_str_arr([key])),
+      ("ws", base_codec::json_str("w1")),
+      ("dataDir", base_codec::json_str("/src")),
+      ("accounts", base_codec::json_obj([("cc", base_codec::json_obj([("share", base_codec::json_str("S-DEMO")), ("name", base_codec::json_str("Demo"))]))])),
+      ("nowhere", base_codec::json_arr([])),
+      ("machines", base_codec::json_obj([])),
+      ("connects", connects),
+      ("described", described),
+      ("stoppedFor", base_codec::json_null()),
+      ("bindings", base_codec::json_obj([])),
+      ("runtimeSessions", base_codec::json_arr([])),
+    ])
+    ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None)
+  }
+
+  let rows_req = fn(id : String, surface : String, home : base_codec::Json) -> Result[base_codec::Json, String] {
+    let row = base_codec::json_obj([
+      ("id", base_codec::json_int(1)),
+      ("surface", base_codec::json_str(surface)),
+      ("channel", base_codec::json_str("oc_test")),
+      ("thread_ts", base_codec::json_str("om_sec")),
+      ("created_at", base_codec::json_int(1000)),
+      ("home", home),
+    ])
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("handover.rows")),
+      ("workspace", base_codec::json_str("w1")),
+      ("origin", base_codec::json_str("st-a")),
+      ("id", base_codec::json_str(id)),
+      ("page", base_codec::json_str("p-1")),
+      ("tables", base_codec::json_arr([base_codec::json_obj([("table", base_codec::json_str("threads")), ("rows", base_codec::json_arr([row]))])])),
+    ])
+    ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None)
+  }
+
+  let feishu_described = base_codec::json_arr([
+    base_codec::json_obj([
+      ("station", base_codec::json_str("hub")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("w1"))])),
+    ]),
+  ])
+  let feishu_connects = base_codec::json_obj([("bot", base_codec::json_str("bot@st-a"))])
+
+  // Negative 1: Feishu-only begin, inject slack:T_EVIL -> rejected and auto-dropped.
+  hpt_check(begin_req("h-neg-1", feishu_connects, feishu_described).is_ok(), "begin h-neg-1")
+  match rows_req("h-neg-1", "slack:T_EVIL", base_codec::json_null()) {
+    Err(e) => hpt_check(e.contains("a platform thread, whose connect does not move with it"), "unexpected err 1: " + e)
+    Ok(_) => panic("slack:T_EVIL must be rejected under feishu-only begin")
+  }
+  match read_meta(w, dst, "h-neg-1") {
+    Some(m) => hpt_check(jstr(m, "step") == "dropped", "h-neg-1 must be auto-dropped")
+    None => panic("h-neg-1 meta missing")
+  }
+
+  // Negative 2: Feishu begin, inject feishu:bot with foreign home -> rejected and auto-dropped.
+  hpt_check(begin_req("h-neg-2", feishu_connects, feishu_described).is_ok(), "begin h-neg-2")
+  match rows_req("h-neg-2", "feishu:bot", base_codec::json_str("chat:other")) {
+    Err(e) => hpt_check(e.contains("a thread that is not this hand-over's (feishu:bot)"), "unexpected err 2: " + e)
+    Ok(_) => panic("feishu:bot with foreign home must be rejected")
+  }
+  match read_meta(w, dst, "h-neg-2") {
+    Some(m) => hpt_check(jstr(m, "step") == "dropped", "h-neg-2 must be auto-dropped")
+    None => panic("h-neg-2 meta missing")
+  }
+
+  // Negative 3: Plain begin (no described, empty connects, no stoppedFor), inject feishu:bot (home: null) -> rejected and auto-dropped.
+  hpt_check(begin_req("h-neg-3", base_codec::json_obj([]), base_codec::json_arr([])).is_ok(), "begin h-neg-3")
+  match rows_req("h-neg-3", "feishu:bot", base_codec::json_null()) {
+    Err(e) => hpt_check(e.contains("a platform thread, whose connect does not move with it"), "unexpected err 3: " + e)
+    Ok(_) => panic("feishu:bot must be rejected without described/connects/stoppedFor")
+  }
+  match read_meta(w, dst, "h-neg-3") {
+    Some(m) => hpt_check(jstr(m, "step") == "dropped", "h-neg-3 must be auto-dropped")
+    None => panic("h-neg-3 meta missing")
+  }
+
+  // Verify no thread rows leaked into destination DB.
+  let dst_db = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match dst_db.first("SELECT COUNT(*) AS n FROM threads", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      Num(d, _) => hpt_check(d.to_int() == 0, "no threads leaked after negative cases")
+      _ => panic("count threads not a number")
+    }
+    _ => panic("count threads failed")
+  }
+  dst_db.close()
+
+  ins.release_all_update_holds()
+  hpt_cleanup(dst)
+}
+
+test "HandIns::begin idempotent repeat accepts identical/reordered params and rejects changed connects, described, or stoppedFor" (w : World) {
+  host_shim::set_world(w)
+  let dst = hpt_tmpdir("begin-repeat-dst")
+  let db_b = hpt_init_station(dst)
+  db_b.close()
+  let ins = hpt_ins(dst, "st-b")
+  let key = "feishu:oc_test:om_rep"
+
+  let send_begin = fn(connects : base_codec::Json, described : base_codec::Json, stopped_for : base_codec::Json) -> Result[base_codec::Json, String] {
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("handover.begin")),
+      ("workspace", base_codec::json_str("w1")),
+      ("origin", base_codec::json_str("st-a")),
+      ("id", base_codec::json_str("h-rep-1")),
+      ("keys", station_common::json_str_arr([key])),
+      ("ws", base_codec::json_str("w1")),
+      ("dataDir", base_codec::json_str("/src")),
+      ("accounts", base_codec::json_obj([("cc", base_codec::json_obj([("share", base_codec::json_str("S-DEMO")), ("name", base_codec::json_str("Demo"))]))])),
+      ("nowhere", base_codec::json_arr([])),
+      ("machines", base_codec::json_obj([])),
+      ("connects", connects),
+      ("described", described),
+      ("stoppedFor", stopped_for),
+      ("bindings", base_codec::json_obj([])),
+      ("runtimeSessions", base_codec::json_arr([])),
+    ])
+    ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None)
+  }
+
+  let c1 = base_codec::json_obj([("bot", base_codec::json_str("bot@st-a")), ("sl1", base_codec::json_str("sl1@st-a"))])
+  let c1_reordered = base_codec::json_obj([("sl1", base_codec::json_str("sl1@st-a")), ("bot", base_codec::json_str("bot@st-a"))])
+  let c2 = base_codec::json_obj([("bot", base_codec::json_str("other@st-a")), ("sl1", base_codec::json_str("sl1@st-a"))])
+  let d_feishu = base_codec::json_obj([
+    ("station", base_codec::json_str("hub")),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("w1"))])),
+  ])
+  let d_slack = base_codec::json_obj([
+    ("station", base_codec::json_str("hub")),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1"))])),
+  ])
+  let d1 = base_codec::json_arr([d_feishu, d_slack])
+  let d1_reordered = base_codec::json_arr([d_slack, d_feishu])
+  let d2 = base_codec::json_arr([d_slack])
+  let sf1 = base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str("bot"))])
+  let sf2 = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("cc"))])
+
+  // Initial begin + identical repeat + order-independent multi-connects/described repeat succeed.
+  hpt_check(send_begin(c1, d1, sf1).is_ok(), "initial begin ok")
+  hpt_check(send_begin(c1, d1, sf1).is_ok(), "identical repeat begin ok")
+  hpt_check(send_begin(c1_reordered, d1_reordered, sf1).is_ok(), "reordered equivalent repeat begin ok")
+
+  // Changed connects, described (platformKinds), or stoppedFor must be rejected.
+  match send_begin(c2, d1, sf1) {
+    Err(e) => hpt_check(e.contains("another hand-over of that id"), "changed connects err: " + e)
+    Ok(_) => panic("repeat begin with changed connects must fail")
+  }
+  match send_begin(c1, d2, sf1) {
+    Err(e) => hpt_check(e.contains("another hand-over of that id"), "changed described err: " + e)
+    Ok(_) => panic("repeat begin with changed described must fail")
+  }
+  match send_begin(c1, d1, sf2) {
+    Err(e) => hpt_check(e.contains("another hand-over of that id"), "changed stoppedFor err: " + e)
+    Ok(_) => panic("repeat begin with changed stoppedFor must fail")
+  }
+  match send_begin(c1, d1, base_codec::json_null()) {
+    Err(e) => hpt_check(e.contains("another hand-over of that id"), "cleared stoppedFor err: " + e)
+    Ok(_) => panic("repeat begin with cleared stoppedFor must fail")
+  }
+
+  ins.release_all_update_holds()
+  hpt_cleanup(dst)
+}
+
+test "settle_outs replays routes when show(done=true) succeeded on peer but routes failed" (w : World) {
+  host_shim::set_world(w)
+  let src = hpt_tmpdir("settle-routes-src")
+  let dst = hpt_tmpdir("settle-routes-dst")
+  let db_a = hpt_init_station(src)
+  let db_b = hpt_init_station(dst)
+  db_b.close()
+
+  let key = "feishu:oc_test:om_settle1"
+  let room = src + "/sessions/feishu/oc_test-om_settle1/workspace"
+  hpt_check(station_sys::mkdir_p(room), "mkdir settle room")
+  hpt_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'bot',?1,'claude','cc',?2,'tok-s',1000,1000,NULL)",
+      [base_codec::json_str(key), base_codec::json_str(room)],
+    ).is_ok(),
+    "insert session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'feishu:bot','oc_test','om_settle1',1000,NULL)",
+      [],
+    ).is_ok(),
+    "insert thread",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'bot',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'om_settle1','message','person','lin@example.com','hi','[]',1001)",
+      [],
+    ).is_ok(),
+    "insert entry",
+  )
+
+  let ins = hpt_ins(dst, "st-b")
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = HandOut::{
+    data: src,
+    here: "st-a",
+    home: "w1",
+    id: "h-settle-routes",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: hpt_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let described = base_codec::json_arr([
+    base_codec::json_obj([
+      ("station", base_codec::json_str("hub")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("w1"))])),
+    ]),
+  ])
+  let connects = base_codec::json_obj([("bot", base_codec::json_str("bot@st-a"))])
+
+  // Initial hand_over completes handover.show(done=true) on receiver, then fails inside routes.
+  let mut route_calls = 0
+  let res = hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let req2 = if jstr(req, "method") == "handover.begin" {
+        hpt_with_field(hpt_with_field(req, "described", described), "connects", connects)
+      } else {
+        req
+      }
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req2), bytes, flushing=Some(hpt_noop_flush))
+    },
+    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
+    },
+    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+      route_calls += 1
+      Err("hub route timeout")
+    }),
+  )
+  hpt_check(res.is_err(), "hand_over must fail when routes fails")
+  hpt_check(route_calls == 1, "initial routes called once")
+
+  let read_out_step = fn() -> String {
+    match fs_read(w, out_meta(src, "h-settle-routes")) {
+      Ok(t) => match base_codec::json_parse(t) { Ok(j) => jstr(j, "step"); Err(_) => "" }
+      Err(_) => ""
+    }
+  }
+  hpt_check(read_out_step() == "gone", "out meta stays gone after routes failure")
+
+  // Receiver already marked the handover done (handover.held -> done: true).
+  let ask_for = fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+    }
+  }
+
+  // 1. settle_outs while routes still fails: must NOT mark done and must NOT call settled().
+  let mut settled_count = 0
+  let told = OutsTold::{
+    unshown: fn(_id : String, _ws : String, _to : String, _name : String, _ks : Array[String]) -> Unit { () },
+    settled: fn(_id : String) -> Unit { settled_count += 1 },
+  }
+  settle_outs(
+    w,
+    src,
+    "st-a",
+    "",
+    hooks,
+    ask_for,
+    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+      route_calls += 1
+      Err("hub still unavailable")
+    }),
+    told=Some(told),
+  )
+  hpt_check(route_calls == 2, "settle_outs retried routes")
+  hpt_check(read_out_step() == "gone", "out meta remains gone when settle routes fails")
+  hpt_check(settled_count == 0, "settled() not called when routes fails")
+
+  // 2. settle_outs once routes recovers: replays routes, marks done, and calls settled().
+  settle_outs(
+    w,
+    src,
+    "st-a",
+    "",
+    hooks,
+    ask_for,
+    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+      route_calls += 1
+      Ok(())
+    }),
+    told=Some(told),
+  )
+  hpt_check(route_calls == 3, "settle_outs replayed routes on recovery")
+  hpt_check(read_out_step() == "done", "out meta marked done once routes succeeds")
+  hpt_check(settled_count == 1, "settled() called once routes succeeds")
+
+  ins.release_all_update_holds()
+  db_a.close()
+  hpt_cleanup(src)
+  hpt_cleanup(dst)
+}

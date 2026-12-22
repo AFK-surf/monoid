@@ -1,0 +1,38 @@
+// A listed chat names a model and a session key, but only the session
+// tells us which account supplied that model. Read just those fields for
+// the visible rows that need them, by the two tables' primary keys.
+import "base_codec"
+import "sql"
+
+let MODEL_FIELDS : String = "a.key, json_object('model', a.value->>'$.model', 'runtime', a.value->>'$.runtime', 'effort', a.value->>'$.effort', 'profile', s.summary->>'$.profile') "
+let MODEL_MATCH : String = " AND typeof(a.key)='integer' AND a.type='object' AND s.key=a.value->>'$.key' AND json_valid(s.summary) " +
+"AND s.summary->>'$.model'=a.value->>'$.model' AND s.summary->>'$.runtime'=a.value->>'$.runtime'"
+
+pub fn chat_model_profiles(db : sql::Sql, keys : Array[(String, String)]) -> Array[(Int, Int, base_codec::Json)] {
+  if keys.is_empty() { return [] }
+  let pairs : Array[base_codec::Json] = []
+  for pair in keys { pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
+  let stmt = "SELECT k.key, " + MODEL_FIELDS +
+  "FROM json_each(?1) k CROSS JOIN chat c CROSS JOIN json_each(c.json, '$.agents') a CROSS JOIN session s " +
+  "WHERE c.station=k.value->>0 AND c.archived=0 AND c.id=k.value->>1 AND s.station=c.station" + MODEL_MATCH
+  read_model_profiles(db, stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))])
+}
+
+// A peek from a station can differ from the saved row or have no saved row.
+pub fn chat_row_model_profiles(db : sql::Sql, station : String, agents : Array[base_codec::Json]) -> Array[(Int, Int, base_codec::Json)] {
+  if agents.is_empty() { return [] }
+  let stmt = "SELECT 0, " + MODEL_FIELDS +
+  "FROM json_each(?1) a CROSS JOIN session s WHERE s.station=?2" + MODEL_MATCH
+  read_model_profiles(db, stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(agents))), sql::SqlParam::Text(station)])
+}
+
+fn read_model_profiles(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> Array[(Int, Int, base_codec::Json)] {
+  let rows : Array[(Int, Int, base_codec::Json)] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    if parsed_opt(r.col_opt_text(2)) is Some(raw) { rows.push((r.col_int(0), r.col_int(1), raw)) }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => rows
+    _ => []
+  }
+}

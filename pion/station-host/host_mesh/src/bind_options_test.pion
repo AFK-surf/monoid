@@ -17,7 +17,7 @@ test "the station's bind is Node's: its protocols in Node's order, defaults left
   let bind = station_bind(Bytes::new(32), ["https://relay.example/"], env, "bbr", "")
   debug_assert(bind.op == "iroh.bind", bind.op)
   // (front.ts `FrontEndpoint.bind`: no `dht` but false, no `relayOnly`, no `bindAddr` unset, no `dscp` unset)
-  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\",\"backupKeepAliveMs\":5000,\"backupIdleMs\":15000}"
+  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\",\"backupKeepAliveMs\":15000,\"backupIdleMs\":45000}"
   let got = base_codec::json_stringify(bind.args)
   debug_assert(got == want, got)
 }
@@ -42,7 +42,7 @@ test "STILLFAIL_NO_BACKUP_SLOW_TIMING and network.backupSlowTiming disable slow 
 test "what the environment says is bound as Node binds it" {
   let env = BindEnv::of(Some("1"), Some("1"), Some("127.0.0.1:4100"), Some("46"))
   let got = base_codec::json_stringify(station_bind(Bytes::new(32), [], env, "cubic", "tok").args)
-  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\"", "\"backupKeepAliveMs\":5000", "\"backupIdleMs\":15000"] {
+  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\"", "\"backupKeepAliveMs\":15000", "\"backupIdleMs\":45000"] {
     debug_assert(got.contains(part), got + " lacks " + part)
   }
   debug_assert(!got.contains("relayOnly"), got)
@@ -50,7 +50,7 @@ test "what the environment says is bound as Node binds it" {
   // (an empty address is none, as Node takes it; no DSCP named is none)
   let plain = BindEnv::of(Some("0"), Some("0"), Some(""), None)
   let unset = base_codec::json_stringify(station_bind(Bytes::new(32), [], plain, "bbr", "").args)
-  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":5000"), unset)
+  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":15000"), unset)
 }
 
 test "a DSCP the environment names wrong refuses the bind, as Node's does" {
@@ -153,8 +153,11 @@ test "parity(mesh-dscp): live ws:// over DSCP=43 marked TCP fd echoes text and b
   host_shim::shell_call(listen_id, "tcp.listen", "{\"host\":\"127.0.0.1\",\"port\":0}", None)
   let mut lid = -1L
   let mut port = 0
-  for _ in 0..<200 {
-    match host_shim::wait(100L) {
+  let listen_deadline = host_shim::now_ms() + 20000L
+  while host_shim::now_ms() < listen_deadline {
+    let left = listen_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) if d.id == listen_id => {
         debug_assert(d.error == "", "tcp.listen failed: " + d.error)
         let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
@@ -193,9 +196,12 @@ test "parity(mesh-dscp): live ws:// over DSCP=43 marked TCP fd echoes text and b
   let mut last_ws_json = ""
   let mut srv_ops : Array[Int] = []
 
-  for _ in 0..<80 {
+  let handshake_deadline = host_shim::now_ms() + 4000L
+  while host_shim::now_ms() < handshake_deadline {
     if rx_count >= 2 { break }
-    match host_shim::wait(50L) {
+    let left = handshake_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(ShellDone(d)) => {
         if d.id == acc_id {
           debug_assert(d.error == "", "tcp.accept: " + d.error)
@@ -333,7 +339,8 @@ fn calls_listen(f : FrontLink) -> Bool {
   false
 }
 
-test "a link whose streams' socket stopped while its control socket opened is no link: listened on anew, then opened" {
+test "a link whose streams' socket stopped while its control socket opened is no link: listened on anew, then opened" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp/front-link-accept-then-open", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true)
   let f = match plane.front { Some(f) => f; None => { panic("front"); return } }
   // (as `unix.listen` answered: the accept and the control socket's open both under way)
@@ -352,7 +359,8 @@ test "a link whose streams' socket stopped while its control socket opened is no
   debug_assert(plane.said.join("\n").contains("stopped taking streams: accept failed"), plane.said.join("\n"))
 }
 
-test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TLS, echoes text+binary, rejects untrusted CA, and closes late mid-dial handle on cancel" {
+test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TLS, echoes text+binary, rejects untrusted CA, and closes late mid-dial handle on cancel" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-dscp.test.ts:103-186:
   // 1) Custom-CA wss:// over DSCP=43 marked TCP fd upgrades TLS, echoes text + binary frames.
   // 2) Without trusting the test CA, TLS verification rejects the connection.
@@ -386,9 +394,12 @@ test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TL
   let mut got_bin = Bytes::new(0)
   let mut rx_count = 0
 
-  for _ in 0..<120 {
+  let trusted_deadline = host_shim::now_ms() + 6000L
+  while host_shim::now_ms() < trusted_deadline {
     if rx_count >= 2 { break }
-    match host_shim::wait(50L) {
+    let left = trusted_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(ShellDone(d)) => {
         if d.id == acc_id {
           debug_assert(d.error == "", "tcp.accept: " + d.error)
@@ -497,9 +508,12 @@ test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TL
   ])), None)
   let mut untrusted_failed = false
   let mut tls_up2_id = -1L
-  for _ in 0..<80 {
+  let untrusted_deadline = host_shim::now_ms() + 4000L
+  while host_shim::now_ms() < untrusted_deadline {
     if untrusted_failed { break }
-    match host_shim::wait(50L) {
+    let left = untrusted_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(ShellDone(d)) => {
         if d.id == acc2_id && d.error == "" {
           let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }

@@ -1,0 +1,66 @@
+import "base_codec"
+
+fn phl_gib(n : Double) -> Double {
+  n * 1073741824.0
+}
+
+fn phl_meter_level(mem_used_gib : Double, mem_total_gib : Double, disk_free_gib : Double, disk_total_gib : Double, idx : Int) -> String {
+  let host = base_codec::json_obj([
+    ("cpus", base_codec::json_num(8.0)),
+    ("load", base_codec::json_num(0.2)),
+    ("uptimeSec", base_codec::json_num(3600.0)),
+    ("memory", base_codec::json_obj([("usedBytes", base_codec::json_num(phl_gib(mem_used_gib))), ("totalBytes", base_codec::json_num(phl_gib(mem_total_gib)))])),
+    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_num(phl_gib(disk_free_gib))), ("totalBytes", base_codec::json_num(phl_gib(disk_total_gib)))])),
+  ])
+  let shaped = present_host(host, "en", "still.fail")
+  let meters = cj_arr(shaped, "meters")
+  match cj_string(meters[idx], "level") {
+    Some(s) => s
+    None => ""
+  }
+}
+
+fn phl_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+test "present_host: disk meter level requires both high usage share and low absolute room" {
+  // Large disk (1.8 TiB): plenty of absolute room stays ok even past 75%/90% used.
+  phl_must(phl_meter_level(8.0, 32.0, 345.0, 1815.0, 2) == "ok", "345 GiB free (19%) of 1.8 TiB is ok")
+  phl_must(phl_meter_level(8.0, 32.0, 100.0, 1815.0, 2) == "ok", "100 GiB free (5.5%) of 1.8 TiB is ok")
+  phl_must(phl_meter_level(8.0, 32.0, 40.0, 1815.0, 2) == "amber", "40 GiB free of 1.8 TiB is amber")
+  phl_must(phl_meter_level(8.0, 32.0, 15.0, 1815.0, 2) == "red", "15 GiB free of 1.8 TiB is red")
+  // Smaller disks: percentage and absolute thresholds align naturally.
+  phl_must(phl_meter_level(8.0, 32.0, 30.0, 100.0, 2) == "ok", "30 GiB free (30%) of 100 GiB is ok")
+  phl_must(phl_meter_level(8.0, 32.0, 20.0, 100.0, 2) == "amber", "20 GiB free (20%) of 100 GiB is amber")
+  phl_must(phl_meter_level(8.0, 32.0, 8.0, 100.0, 2) == "red", "8 GiB free (8%) of 100 GiB is red")
+  phl_must(phl_meter_level(8.0, 32.0, 10.0, 20.0, 2) == "ok", "10 GiB free (50%) of 20 GiB is ok")
+  phl_must(phl_meter_level(8.0, 32.0, 3.0, 20.0, 2) == "amber", "3 GiB free (15%) of 20 GiB is amber")
+  phl_must(phl_meter_level(8.0, 32.0, 1.5, 20.0, 2) == "red", "1.5 GiB free (7.5%) of 20 GiB is red")
+}
+
+test "present_host: memory meter level requires both high usage share and low absolute room" {
+  // High-RAM machine (192 GiB): 42 GiB free (78% used) is ok; 12 GiB free (94% used) is amber; 5 GiB free is red.
+  phl_must(phl_meter_level(150.0, 192.0, 500.0, 1000.0, 1) == "ok", "42 GiB free of 192 GiB is ok")
+  phl_must(phl_meter_level(180.0, 192.0, 500.0, 1000.0, 1) == "amber", "12 GiB free of 192 GiB is amber")
+  phl_must(phl_meter_level(187.0, 192.0, 500.0, 1000.0, 1) == "red", "5 GiB free of 192 GiB is red")
+  // Standard machine (16 GiB): 3 GiB free is amber; 1 GiB free is red.
+  phl_must(phl_meter_level(13.0, 16.0, 500.0, 1000.0, 1) == "amber", "3 GiB free of 16 GiB is amber")
+  phl_must(phl_meter_level(15.0, 16.0, 500.0, 1000.0, 1) == "red", "1 GiB free of 16 GiB is red")
+}
+
+test "agent_attention: multi-terabyte disk with ample free space is not flagged" {
+  let session = base_codec::json_obj([("key", base_codec::json_str("k")), ("runtime", base_codec::json_str("claude"))])
+  let clock = PresentClock::{ now: 1700000000000L, offset_min: 0, lang: "en", origin: "" }
+  let count_for = fn(free_gib : Double, total_gib : Double) -> Int {
+    let overview = base_codec::json_obj([
+      ("disk", base_codec::json_obj([("freeBytes", base_codec::json_num(phl_gib(free_gib))), ("totalBytes", base_codec::json_num(phl_gib(total_gib)))])),
+    ])
+    agent_attention(overview, session, clock).length()
+  }
+  phl_must(count_for(350.0, 4096.0) == 0, "350 GiB free (8.5%) of 4 TiB is not low")
+  phl_must(count_for(40.0, 4096.0) == 1, "40 GiB free (<10% and <50 GiB) of 4 TiB is flagged")
+  phl_must(count_for(8.0, 4096.0) == 1, "8 GiB free (<=10 GiB) of 4 TiB is flagged")
+}

@@ -1,0 +1,346 @@
+import "codec"
+import "crypto"
+import "workbench"
+
+pub struct ExecOptions {
+  pub mode : String
+  pub dir : String
+  pub account : String
+  pub workspace : String
+  pub station : String
+  pub runtime : String
+  pub model : String
+  pub session : String
+  pub request : String
+  pub after : Int
+  pub timeout : Int
+}
+
+fn decimal_arg(text : String) -> Int {
+  let mut n = 0
+  if text == "" { return -1 }
+  for i in 0..<text.length() {
+    let d = text.code_unit_at(i) - 48
+    if d < 0 || d > 9 || n > 99999999 { return -1 }
+    n = n * 10 + d
+  }
+  n
+}
+
+pub fn exec_options(argv : Array[String]) -> Result[ExecOptions, String] {
+  let args : Map[String, String] = Map::new()
+  let mut mode = ""
+  let mut i = 2
+  while i < argv.length() {
+    let arg = argv[i]
+    i += 1
+    if args.get(arg).is_some() { return Err("Duplicate option " + arg) }
+    match arg {
+      "--new" | "--session" | "--attach" | "--stop" | "--status" | "--models" | "--capabilities" => {
+        if mode != "" { return Err("Select one exec operation.") }
+        mode = arg
+      }
+      "--jsonl" | "--data-dir" | "--account" | "--workspace" | "--station" | "--runtime" | "--model" | "--request" | "--timeout-ms" | "--after" => ()
+      _ => return Err("Unknown exec option.")
+    }
+    match arg {
+      "--new" | "--jsonl" | "--status" | "--models" | "--capabilities" => args.set(arg, "yes")
+      _ => {
+        if i == argv.length() || argv[i].starts_with("--") || argv[i].trim() == "" { return Err("Missing value for " + arg) }
+        args.set(arg, argv[i])
+        i += 1
+      }
+    }
+  }
+  let get = fn(key : String) { args.get(key).unwrap_or("") }
+  if mode == "" || get("--jsonl") == "" { return Err("Use exec --jsonl with one operation.") }
+  let dir = get("--data-dir")
+  let account = get("--account")
+  let workspace = get("--workspace")
+  let station = get("--station")
+  let runtime = get("--runtime")
+  let model = get("--model")
+  if (runtime != "" || model != "") && (mode != "--new" || runtime == "" || model == "") {
+    return Err("Use --runtime and --model together on --new only.")
+  }
+  let session = get("--session")
+  let after = decimal_arg(args.get("--after").unwrap_or("0"))
+  let timeout = decimal_arg(args.get("--timeout-ms").unwrap_or("120000"))
+  if timeout < 1 || after < 0 || (get("--after") != "" && mode != "--attach") { return Err("Check --timeout-ms and --after.") }
+  if mode != "--capabilities" && dir == "" { return Err("Specify a dedicated --data-dir.") }
+  let send = mode == "--new" || mode == "--session"
+  if !send && get("--request") != "" { return Err("Use --request only for a new message.") }
+  let request = if send { get("--request") } else if mode == "--attach" || mode == "--stop" { get(mode) } else { "" }
+  if mode != "--capabilities" && mode != "--status" {
+    if account == "" || workspace == "" || station.split("/").length() != 2 || !station.starts_with(workspace + "/") || station == workspace + "/" {
+      return Err("Specify --account, --workspace and --station WORKSPACE/STATION.")
+    }
+    if mode != "--models" && (request == "" || request.length() > 128 || (mode == "--session" && !session.starts_with("chat:"))) {
+      return Err("Specify a request ID. Use a canonical chat key for --session.")
+    }
+  }
+  Ok(ExecOptions::{mode, dir, account, workspace, station, runtime, model, session, request, after, timeout})
+}
+
+pub fn exec_hash(text : String) -> String { crypto::sha256_hex(text.to_bytes()) }
+
+fn exec_int(n : Int64) -> codec::Json { codec::Json::Number(n.to_double(), Some(n.to_string())) }
+fn seq_of(m : codec::Json, key : String) -> Int64 {
+  match field(m, key) { codec::Json::Number(n, _) => n.to_int64(); _ => 0L }
+}
+fn rows(m : codec::Json, key : String) -> Array[codec::Json] {
+  match field(m, key) { codec::Json::Array(xs) => xs; _ => [] }
+}
+fn yes(m : codec::Json, key : String) -> Bool { field(m, key) is codec::Json::True }
+
+/// Use the same list for discovery and validation. Do not export the picker's accounts or profiles.
+pub fn exec_models(pick : codec::Json) -> Array[codec::Json] {
+  let missing : Map[String, Bool] = Map::new()
+  for item in rows(pick, "runtimesMissing") {
+    if let codec::Json::String(id) = item { missing.set(id, true) }
+  }
+  let models = []
+  for option in rows(pick, "options") {
+    let model = words(option, "model")
+    if model == "" || yes(option, "unrunnable") || words(option, "availability") == "borrowable" { continue }
+    for item in rows(option, "runtimes") {
+      guard item is codec::Json::String(runtime) else { continue }
+      if runtime == "" || missing.contains(runtime) { continue }
+      models.push(obj([("runtime", str(runtime)), ("model", str(model)), ("name", str(words(option, "name")))]))
+    }
+  }
+  models
+}
+
+/// Only the default path can reuse the saved profile and effort.
+pub fn exec_create_params(o : ExecOptions, pick : codec::Json) -> Result[Array[(String, codec::Json)], String] {
+  let params = [("station", str(o.station))]
+  if o.model != "" {
+    for pair in exec_models(pick) {
+      if words(pair, "runtime") == o.runtime && words(pair, "model") == o.model {
+        params.push(("runtime", str(o.runtime)))
+        params.push(("model", str(o.model)))
+        return Ok(params)
+      }
+    }
+    return Err("model_unavailable")
+  }
+  let chosen = field(pick, "value")
+  for key in ["runtime", "model", "effort", "profile"] {
+    if words(chosen, key) != "" { params.push((key, field(chosen, key))) }
+  }
+  Ok(params)
+}
+
+/// Persist only identifiers and digests. Replay reads the current authorized chat.
+pub struct ExecRecord {
+  pub opts : ExecOptions
+  pub digest : String
+  pub target : String
+  pub mut creation : String
+  pub mut session : String
+  pub mut delivery : String
+  pub mut before : Int64
+  pub mut previous : String
+  pub mut seq : Int64
+  pub mut turn : String
+  pub mut state : String
+  pub mut posts : Array[codec::Json]
+}
+
+pub fn exec_record(opts : ExecOptions, prompt : String, saved : codec::Json) -> Result[ExecRecord, String] {
+  let digest = exec_hash(prompt)
+  // Preserve the target of existing receipts. An explicit choice is part of the new chat's identity.
+  let target = if opts.model == "" { opts.session } else { "new:" + exec_hash(obj([("runtime", str(opts.runtime)), ("model", str(opts.model))]).stringify()) }
+  if saved is codec::Json::Null {
+    if opts.mode == "--attach" || opts.mode == "--stop" { return Err("not_found") }
+    return Ok(ExecRecord::{opts, digest, target, creation: "", session: opts.session, delivery: "", before: 0L, previous: "", seq: 0L, turn: "", state: "", posts: []})
+  }
+  if seq_of(saved, "v") != 1L || words(saved, "request") != opts.request || words(saved, "account") != opts.account ||
+  words(saved, "station") != opts.station || words(saved, "workspace") != opts.workspace ||
+  ((opts.mode == "--new" || opts.mode == "--session") && (words(saved, "target") != target || words(saved, "digest") != digest)) {
+    return Err("conflict")
+  }
+  Ok(ExecRecord::{opts, digest: words(saved, "digest"), target: words(saved, "target"), creation: words(saved, "creation"),
+    session: words(saved, "session"), delivery: words(saved, "delivery"), before: seq_of(saved, "before"), previous: words(saved, "previous"),
+    seq: seq_of(saved, "seq"), turn: words(saved, "turn"), state: words(saved, "state"), posts: rows(saved, "posts")})
+}
+
+pub fn ExecRecord::snapshot(self : ExecRecord) -> codec::Json {
+  let o = self.opts
+  obj([("v", num(1)), ("request", str(o.request)), ("account", str(o.account)), ("workspace", str(o.workspace)),
+    ("station", str(o.station)), ("digest", str(self.digest)), ("target", str(self.target)), ("session", str(self.session)),
+    ("creation", str(self.creation)), ("delivery", str(self.delivery)), ("before", exec_int(self.before)), ("previous", str(self.previous)),
+    ("seq", exec_int(self.seq)), ("turn", str(self.turn)), ("state", str(self.state)), ("cursor", num(self.posts.length())), ("posts", codec::Json::Array(self.posts))])
+}
+
+fn ExecRecord::event(self : ExecRecord, kind : String) -> Array[(String, codec::Json)] {
+  [("v", num(1)), ("type", str(kind)), ("request", str(self.opts.request)), ("session", str(self.session))]
+}
+
+pub fn ExecRecord::receipt(self : ExecRecord) -> codec::Json {
+  let out = self.event("receipt")
+  let parts = self.opts.station.split("/")
+  out.push(("url", str("https://app.monoid.build/o/" + workbench::uri_segment(parts[0]) + "/" + workbench::uri_segment(parts[1]) + "/" + workbench::uri_segment(self.session))))
+  if self.seq > 0L { out.push(("seq", exec_int(self.seq))) }
+  if self.turn != "" { out.push(("turn", str(self.turn))) }
+  obj(out)
+}
+
+fn active_agent(chat : codec::Json, key : String) -> codec::Json {
+  let agents = rows(chat, "agents")
+  if agents.length() == 1 && words(field(agents[0], "session"), "key") == key { agents[0] } else { codec::Json::Null }
+}
+
+fn turn_of(agent : codec::Json) -> codec::Json { field(field(agent, "session"), "lastTurn") }
+
+/// The same check applies to live events and replay. A cached offline page cannot authorize a reply.
+fn usable(chat : codec::Json, account : String) -> Bool {
+  words(field(chat, "me"), "email") == account && words(field(chat, "link"), "state") == "online" &&
+  !yes(chat, "offline") && !yes(chat, "newer") && !yes(chat, "pending")
+}
+
+fn latest_seq(messages : Array[codec::Json]) -> Int64 {
+  let mut last = 0L
+  for m in messages {
+    let seq = seq_of(m, "seq")
+    if seq > last { last = seq }
+  }
+  last
+}
+
+pub fn ExecRecord::prepare(self : ExecRecord, chat : codec::Json) -> String {
+  if !usable(chat, self.opts.account) { return "wait" }
+  let agent = active_agent(chat, self.session)
+  if rows(chat, "agents").length() == 0 { return "wait" }
+  if agent is codec::Json::Null { return "conflict" }
+  let status = words(agent, "status")
+  if status == "queued" || rows(chat, "outbox").length() > 0 { return "busy" }
+  // Core also shows a settled, waiting turn as running.
+  if status == "running" && terminal(agent) != "waiting" { return "busy" }
+  // On reopen the session summary can arrive before the thread entries.
+  let last = latest_seq(rows(chat, "messages"))
+  if seq_of(field(turn_of(agent), "about"), "seq") > last { return "wait" }
+  self.previous = words(turn_of(agent), "id")
+  self.before = last
+  "send"
+}
+
+fn terminal(agent : codec::Json) -> String {
+  let ending = words(turn_of(agent), "ending")
+  let status = words(agent, "status")
+  if ending == "waiting" || !(field(agent, "wait") is codec::Json::Null) { return "waiting" }
+  match status {
+    "queued" | "running" => ""
+    "aborted" => "cancelled"
+    "block" | "decision" => "need_human"
+    "final" => "all_done"
+    _ => match ending {
+      "need_decision" | "need_help" | "need_human" => "need_human"
+      "all_done" => "all_done"
+      _ => if status == "failed" || status == "unexpected" { "failed" } else { "" }
+    }
+  }
+}
+
+fn visible_post(m : codec::Json, key : String) -> Bool {
+  words(m, "authorKind") == "agent" && words(m, "author") == key && words(m, "text") != "" &&
+  !yes(m, "system") && words(field(m, "by"), "from") == "" && field(m, "notice") is codec::Json::Null &&
+  field(m, "card") is codec::Json::Null && field(m, "decision") is codec::Json::Null && field(m, "proposal") is codec::Json::Null
+}
+
+/// Keep posts private until the turn settles. Once two inputs can share a turn,
+/// no later snapshot can disambiguate it. Persist the conflict like a result.
+pub fn ExecRecord::observe(self : ExecRecord, chat : codec::Json, stop : Bool) -> String {
+  if self.session == "" { self.session = words(chat, "key") }
+  if words(chat, "failed") != "" { return "core_error" }
+  for item in rows(chat, "outbox") {
+    if words(item, "id") == self.delivery && words(item, "state") == "failed" { return "core_error" }
+  }
+  if self.session == "" || !usable(chat, self.opts.account) { return "wait" }
+  // The pending page can reconcile the outbox before its session row arrives.
+  if self.seq == 0L && self.delivery != "" {
+    for m in rows(chat, "messages") {
+      if yes(m, "mine") && words(m, "authorKind") == "person" && words(m, "outgoing") == self.delivery {
+        self.seq = seq_of(m, "seq")
+      }
+    }
+  }
+  let agent = active_agent(chat, self.session)
+  if agent is codec::Json::Null {
+    if rows(chat, "agents").length() == 0 { return "wait" }
+    return "conflict"
+  }
+  let messages = rows(chat, "messages")
+  if self.state != "" {
+    if self.opts.after < self.posts.length() && latest_seq(self.posts) > latest_seq(messages) { return "wait" }
+    return self.state
+  }
+  let mut seen = false
+  let posts = []
+  let mut last = 0L
+  for m in messages {
+    let seq = seq_of(m, "seq")
+    if seq <= self.before { continue }
+    if seq > last { last = seq }
+    let kind = words(m, "authorKind")
+    if !seen && kind == "person" && yes(m, "mine") && self.seq > 0L && self.seq == seq {
+      seen = true
+      continue
+    }
+    if kind == "person" || (kind == "agent" && words(m, "author") != self.session) {
+      if self.seq == 0L && kind == "person" && yes(m, "mine") && words(m, "outgoing") == "" { return "unknown_delivery" }
+      return "conflict"
+    }
+    if kind == "agent" && !seen { return "conflict" }
+    if seen && visible_post(m, self.session) {
+      posts.push(obj([("seq", exec_int(seq)), ("digest", str(exec_hash(words(m, "text"))))]))
+    }
+  }
+  if !seen { return "wait" }
+  let summary = turn_of(agent)
+  let turn = words(summary, "id")
+  if turn == "" || turn == self.previous { return "wait" }
+  if self.turn != "" && self.turn != turn { return "conflict" }
+  self.turn = turn
+  let state = terminal(agent)
+  if state == "" {
+    if stop && words(agent, "status") == "running" { return "stop" }
+    return "wait"
+  }
+  // A turn summary can arrive before the post that ended it.
+  if seq_of(field(summary, "about"), "seq") > last { return "wait" }
+  self.posts = posts
+  self.state = state
+  "done"
+}
+
+pub fn ExecRecord::replay(self : ExecRecord, chat : codec::Json) -> Result[Array[codec::Json], String] {
+  if self.state == "conflict" { return Err("conflict") }
+  if self.opts.after > self.posts.length() { return Err("invalid_args") }
+  let out = []
+  let messages = rows(chat, "messages")
+  for i, ref in self.posts {
+    if i < self.opts.after { continue }
+    let seq = seq_of(ref, "seq")
+    let mut found = false
+    for m in messages {
+      if seq_of(m, "seq") == seq && visible_post(m, self.session) && exec_hash(words(m, "text")) == words(ref, "digest") {
+        let fields = self.event("message")
+        fields.push(("id", str(seq.to_string())))
+        fields.push(("revision", num(0)))
+        fields.push(("cursor", num(i + 1)))
+        fields.push(("text", str(words(m, "text"))))
+        out.push(obj(fields))
+        found = true
+        break
+      }
+    }
+    if !found { return Err("conflict") }
+  }
+  let fields = self.event("result")
+  fields.push(("state", str(self.state)))
+  fields.push(("cursor", num(self.posts.length())))
+  out.push(obj(fields))
+  Ok(out)
+}

@@ -1,7 +1,6 @@
 import "headless"
 import "hostapi"
 import "motion"
-import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -67,7 +66,7 @@ pub fn media_badge_percent_min_w(v : view::View) -> Double {
 ///|
 /// Crisp round-capped progress ring for compact dark media badges (`media_badge_ring` = 12pt full-bleed, `1.6pt`
 /// stroke): draws the translucent track as a smooth GPU SDF circle border (zero `@ui.line` segment-join beading)
-/// and the opaque white progress arc as a round-capped `@ui.line` starting at 12 o'clock clockwise, easing updates
+/// and the opaque white progress arc as one round-capped arc starting at 12 o'clock clockwise, easing updates
 /// smoothly over `@motion.progress_ms` while settling the initial share immediately.
 
 pub fn media_ring_node(parent : view::View, part : () -> Double, label? : () -> String, loc~ : String = "") -> view::View {
@@ -87,8 +86,7 @@ pub fn media_ring_node(parent : view::View, part : () -> Double, label? : () -> 
     .lines(.By(fn() {
       let shown = spin_part(at.shown(v))
       if shown > 0.0 {
-        let arc = paint::arc(ring.mid, ring.mid, ring.r, from=-0.5 * spin_pi, sweep=shown * 2.0 * spin_pi)
-        [paint::line(arc, width=stroke, color=white)]
+        [ring.progress(shown, white)]
       } else {
         []
       }

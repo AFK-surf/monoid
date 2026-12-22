@@ -1,0 +1,189 @@
+// Real-SQLite tests that the streaming reads `sql_db::Db::each_row` and `Db::each_ordered` report their timing as
+// `Db::all` / `all_rows` / `all_ordered` do (op "all", rows streamed, -1 with the error on a failure), on a
+// deterministic clock, so slow streamed queries reach the slow-SQL log.
+
+import "base_codec"
+import "sql_db"
+
+struct TimedEvent {
+  op : String
+  sql : String
+  ms : Int64
+  rows : Int
+  failed : Option[String]
+}
+
+struct TimedRig {
+  db : sql_db::Db
+  events : Array[TimedEvent]
+  /// How far the clock moves on each read.
+  mut step : Int64
+}
+
+let EACH_SLOW_MS : Int64 = 200L
+
+fn each_timing_rig() -> TimedRig {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("Db::create(:memory:) failed: " + e.message)
+  }
+  let rig = TimedRig::{ db: db, events: [], step: 0L }
+  let mut t : Int64 = 0L
+  db.set_timing_clock(Some(fn() -> Int64 {
+    let cur = t
+    t = t + rig.step
+    cur
+  }))
+  db.set_timing_hook(Some(fn(op : String, sql : String, ms : Int64, rows : Int, failed : Option[String]) -> Unit {
+    rig.events.push(TimedEvent::{ op: op, sql: sql, ms: ms, rows: rows, failed: failed })
+  }))
+  debug_assert(db.exec("CREATE TABLE n (v INTEGER)").is_ok(), "create n")
+  debug_assert(db.run("INSERT INTO n (v) VALUES (1), (2), (3)", []).is_ok(), "seed n")
+  // A row that makes `abs` overflow at step time, after a first row was streamed.
+  debug_assert(db.exec("CREATE TABLE bad (v INTEGER)").is_ok(), "create bad")
+  debug_assert(db.run("INSERT INTO bad (v) VALUES (1), (-9223372036854775808)", []).is_ok(), "seed bad")
+  rig.events.clear()
+  rig
+}
+
+/// No streaming cursor is still counted on the connection: a backup is refused while one steps.
+fn assert_no_cursor_left(rig : TimedRig, what : String) -> Unit {
+  let other = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("Db::create(:memory:) failed: " + e.message)
+  }
+  debug_assert(other.exec("CREATE TABLE z (v INTEGER)").is_ok(), "create z")
+  let saved = rig.step
+  rig.step = 0L
+  match rig.db.backup_from(other) {
+    Ok(_) => ()
+    Err(e) => panic(what + ": cursor left counted after it ended: " + e.message)
+  }
+  other.close()
+  rig.step = saved
+  rig.events.clear()
+}
+
+fn only_event(rig : TimedRig, what : String) -> TimedEvent {
+  debug_assert(rig.events.length() == 1, what + ": one timing event, got " + rig.events.length().to_string())
+  let ev = rig.events[0]
+  rig.events.clear()
+  ev
+}
+
+test "each_row and each_ordered time a slow streamed read with its row count, and a quick one under the threshold" {
+  let rig = each_timing_rig()
+
+  rig.step = EACH_SLOW_MS
+  let mut seen = 0
+  let res = rig.db.each_row("SELECT v FROM n ORDER BY v", [], fn(_c : sql_db::RowCursor) -> Unit { seen = seen + 1 })
+  debug_assert(res.is_ok() && seen == 3, "each_row streamed 3 rows")
+  let ev = only_event(rig, "slow each_row")
+  debug_assert(ev.op == "all" && ev.rows == 3 && ev.failed.is_none(), "slow each_row reported as all with 3 rows")
+  debug_assert(ev.ms >= EACH_SLOW_MS && ev.sql == "SELECT v FROM n ORDER BY v", "slow each_row took the threshold")
+
+  let got : Array[Int] = []
+  let counted = match rig.db.each_ordered("SELECT v FROM n ORDER BY v", [], fn(row : Array[(String, base_codec::Json)]) -> Unit {
+    got.push(row.length())
+  }) {
+    Ok(c) => c
+    Err(e) => panic("each_ordered failed: " + e.message)
+  }
+  debug_assert(counted == 3 && got.length() == 3, "each_ordered streamed 3 rows")
+  let ev2 = only_event(rig, "slow each_ordered")
+  debug_assert(ev2.op == "all" && ev2.rows == 3 && ev2.failed.is_none() && ev2.ms >= EACH_SLOW_MS, "slow each_ordered reported as all with 3 rows")
+
+  // Quick reads are timed under the threshold: never taken for slow ones.
+  rig.step = 1L
+  let _ = sql_db::take_query_window()
+  rig.db.enable_global_timing(true)
+  debug_assert(rig.db.each_row("SELECT v FROM n", [], fn(_c : sql_db::RowCursor) -> Unit { () }).is_ok(), "quick each_row")
+  debug_assert(rig.db.each_ordered("SELECT v FROM n", [], fn(_r : Array[(String, base_codec::Json)]) -> Unit { () }).is_ok(), "quick each_ordered")
+  rig.db.enable_global_timing(false)
+  debug_assert(rig.events.length() == 2, "both quick reads timed")
+  for e in rig.events {
+    debug_assert(e.op == "all" && e.rows == 3 && e.ms < EACH_SLOW_MS && e.failed.is_none(), "quick read under the threshold")
+  }
+  rig.events.clear()
+  let win = sql_db::take_query_window()
+  debug_assert(win.count == 2 && win.slow_count == 0 && win.slow_events.length() == 0, "quick streamed reads leave no slow event")
+
+  // A nested read inside the callback is timed on its own and leaves the outer read's start as it was.
+  rig.step = EACH_SLOW_MS
+  let mut inner = 0
+  let nested = rig.db.each_row("SELECT v FROM n ORDER BY v", [], fn(_c : sql_db::RowCursor) -> Unit {
+    let _ = rig.db.each_ordered("SELECT v FROM n WHERE v = 1", [], fn(_r : Array[(String, base_codec::Json)]) -> Unit { inner = inner + 1 })
+  })
+  debug_assert(nested.is_ok() && inner == 3, "nested each_ordered ran once a row")
+  debug_assert(rig.events.length() == 4, "three inner reads and the outer one timed")
+  for i in 0..<3 {
+    debug_assert(rig.events[i].rows == 1 && rig.events[i].ms == EACH_SLOW_MS, "inner read timed alone")
+  }
+  // The outer read's start was read before the inner ones' six clock reads: it spans them.
+  debug_assert(rig.events[3].rows == 3 && rig.events[3].ms == 7L * EACH_SLOW_MS, "outer read spans the inner ones")
+  rig.events.clear()
+  assert_no_cursor_left(rig, "nested")
+  rig.db.close()
+}
+
+test "each_row and each_ordered time a statement that fails to prepare as failed, and the next read is timed whole" {
+  let rig = each_timing_rig()
+  rig.step = EACH_SLOW_MS
+
+  let r1 = rig.db.each_row("SELECT * FROM no_such_table", [], fn(_c : sql_db::RowCursor) -> Unit { panic("no row") })
+  debug_assert(r1.is_err(), "each_row prepare error propagates")
+  let ev = only_event(rig, "each_row prepare failure")
+  debug_assert(ev.op == "all" && ev.rows == -1 && ev.ms >= EACH_SLOW_MS, "each_row prepare failure reported as all, -1")
+  match ev.failed {
+    Some(msg) => debug_assert(msg.contains("no such table"), "each_row prepare failure says why: " + msg)
+    None => panic("each_row prepare failure has no error")
+  }
+
+  let r2 = rig.db.each_ordered("SELECT * FROM no_such_table", [], fn(_r : Array[(String, base_codec::Json)]) -> Unit { panic("no row") })
+  debug_assert(r2.is_err(), "each_ordered prepare error propagates")
+  let ev2 = only_event(rig, "each_ordered prepare failure")
+  debug_assert(ev2.op == "all" && ev2.rows == -1 && ev2.failed.is_some(), "each_ordered prepare failure reported as all, -1")
+
+  // Nothing of the failed statement's timing is left: the next reads are timed from their own start.
+  rig.step = 1L
+  debug_assert(rig.db.each_row("SELECT v FROM n", [], fn(_c : sql_db::RowCursor) -> Unit { () }).is_ok(), "each_row after failure")
+  let after = only_event(rig, "each_row after a prepare failure")
+  debug_assert(after.rows == 3 && after.ms == 1L && after.failed.is_none(), "next each_row timed whole")
+  debug_assert(rig.db.all("SELECT v FROM n", []).is_ok(), "all after failure")
+  let after_all = only_event(rig, "all after a prepare failure")
+  debug_assert(after_all.rows == 3 && after_all.ms == 1L, "next all timed whole")
+  assert_no_cursor_left(rig, "prepare failure")
+  rig.db.close()
+}
+
+test "each_row and each_ordered time a statement failing while it steps as failed and leave no cursor counted" {
+  let rig = each_timing_rig()
+  rig.step = EACH_SLOW_MS
+
+  let mut rows1 = 0
+  let r1 = rig.db.each_row("SELECT abs(v) FROM bad ORDER BY rowid", [], fn(_c : sql_db::RowCursor) -> Unit { rows1 = rows1 + 1 })
+  debug_assert(r1.is_err() && rows1 == 1, "each_row step error propagates after the first row")
+  let ev = only_event(rig, "each_row step failure")
+  debug_assert(ev.op == "all" && ev.rows == -1 && ev.ms >= EACH_SLOW_MS, "each_row step failure reported as all, -1")
+  match ev.failed {
+    Some(msg) => debug_assert(msg.contains("overflow"), "each_row step failure says why: " + msg)
+    None => panic("each_row step failure has no error")
+  }
+  assert_no_cursor_left(rig, "each_row step failure")
+  // backup_from wrote the database whole: seed it again.
+  debug_assert(rig.db.exec("CREATE TABLE bad (v INTEGER)").is_ok(), "create bad again")
+  debug_assert(rig.db.run("INSERT INTO bad (v) VALUES (1), (-9223372036854775808)", []).is_ok(), "seed bad again")
+  rig.events.clear()
+
+  let mut rows2 = 0
+  let r2 = rig.db.each_ordered("SELECT abs(v) AS a FROM bad ORDER BY rowid", [], fn(_r : Array[(String, base_codec::Json)]) -> Unit { rows2 = rows2 + 1 })
+  debug_assert(r2.is_err() && rows2 == 1, "each_ordered step error propagates after the first row")
+  let ev2 = only_event(rig, "each_ordered step failure")
+  debug_assert(ev2.op == "all" && ev2.rows == -1 && ev2.ms >= EACH_SLOW_MS, "each_ordered step failure reported as all, -1")
+  match ev2.failed {
+    Some(msg) => debug_assert(msg.contains("overflow"), "each_ordered step failure says why: " + msg)
+    None => panic("each_ordered step failure has no error")
+  }
+  assert_no_cursor_left(rig, "each_ordered step failure")
+  rig.db.close()
+}

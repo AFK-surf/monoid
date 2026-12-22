@@ -41,17 +41,75 @@ pub fn HubClientPool::station_sleeping(self : HubClientPool, workspace : String,
   }
 }
 
+/// A person's ask to wake station `station` of `workspace` (`client.wake {asleep}`, `wake.pion`): once the
+/// workspace's roster is in, the Hub asked to wake it as a write to it asks (`hub_wire_station`). `true` once the Hub
+/// says it is up; `false` with nothing to wake: no Hub for the workspace, a Hub that wakes none (`client-wake`), or the
+/// station not asleep (a resident station down, one up). Failed as `wake_k` fails: `station_wake_timeout` and
+/// `station_wake_dropped` while the station may still be starting (asked again, the Hub waits on the same wake).
+/// Asked from outside a task (a call's handler): it waits in one of its own.
+pub fn HubClientPool::wake_asleep_k(self : HubClientPool, workspace : String, station : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  let _ = self.sh.rt.fork_quiet_named("hub-wake-asked", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.wake_asleep_in_k(workspace, station, fn(woke : effect::Exit[Bool]) -> Unit {
+      k(woke)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn HubClientPool::wake_asleep_in_k(self : HubClientPool, workspace : String, station : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  let link = match self.link(workspace) {
+    Some(l) => l
+    None => {
+      k(effect::Exit::Succeeded(false))
+      return
+    }
+  }
+  let ready = match link.rosters.get(workspace) {
+    Some(r) => r
+    None => {
+      k(effect::Exit::Succeeded(false))
+      return
+    }
+  }
+  ready.wait_k(fn(listed : effect::Exit[Unit]) -> Unit {
+    match listed {
+      effect::Exit::Succeeded(_) => {
+        if !link.client_wake || !link.is_sleeping(workspace + "/" + station) {
+          k(effect::Exit::Succeeded(false))
+          return
+        }
+        link.wake_k(workspace, station, fn() -> Bool { true }, fn(woke : effect::Exit[Unit]) -> Unit {
+          match woke {
+            effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
+      }
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
 fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) -> Unit {
   let id = j_str(frame, "id")
   for key in self.wakes.keys() {
     let call = self.wakes[key]
     if call.id != id || call.reply.is_done() { continue }
+    // (answered: let go of now, so a wake asked again goes to the Hub again rather than to this one's answer)
+    self.wakes.remove(key)
+    (self.stream_ended)()
     if j_str(frame, "type") == "client.wake.ok" && j_str(frame, "status") == "online" {
       if let Some(heard) = self.life.get(key) { self.life.set(key, HubLife::{ ..heard, status: HubStationLife::Online }) }
       (self.presence)()
       let _ = call.reply.succeed(())
     } else {
-      let code = if j_str(frame, "code") == "forbidden" { "station_wake_forbidden" } else { "station_wake_failed" }
+      let code = match j_str(frame, "code") {
+        "forbidden" => "station_wake_forbidden"
+        "timeout" => "station_wake_timeout"
+        _ => "station_wake_failed"
+      }
       let _ = call.reply.fail(hub_error(code))
     }
     return
@@ -61,8 +119,10 @@ fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) 
 fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : String, may_send : () -> Bool, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   let key = workspace + "/" + station
   if let Some(call) = self.wakes.get(key) {
-    call.reply.wait_k(k)
-    return
+    if !call.reply.is_done() {
+      call.reply.wait_k(k)
+      return
+    }
   }
   self.next_connector += 1L
   let id = "w:" + self.next_connector.to_string()
@@ -81,12 +141,15 @@ fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : Str
       self.send_text_k(fields, fn(sent : effect::Exit[Unit]) -> Unit {
         match sent {
           effect::Exit::Succeeded(_) => reply.wait_k(waited)
-          _ => waited(effect::Exit::Failed(hub_error("station_wake_failed")))
+          _ => waited(effect::Exit::Failed(hub_error("station_wake_dropped")))
         }
       }, may_send=may_send)
     }, fn(_ : effect::Exit[Option[Unit]]) -> Unit {
-      self.wakes.remove(key)
-      let _ = reply.fail(hub_error("station_wake_failed"))
+      if self.wakes.get(key) is Some(call) && call.id == id {
+        self.wakes.remove(key)
+        (self.stream_ended)()
+      }
+      let _ = reply.fail(hub_error("station_wake_timeout"))
       done(effect::Exit::Succeeded(()))
     })
   })

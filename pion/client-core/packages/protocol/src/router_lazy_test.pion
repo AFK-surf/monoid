@@ -1,5 +1,5 @@
 // `router_lazy.pion`: the heavy views (`lazy_when_idle`) kept apart as they are subscribed, asked again under their id
-// and let go of, in `sub_ids`' order; staging visits them alone, and a key made again reads its projection once and says
+// and let go of, in subscription order; staging visits them alone, and a key made again reads its projection once and says
 // what `refresh_topics_matching` says of it, the same bytes.
 
 import "base_codec"
@@ -46,31 +46,31 @@ fn rl_unsub(r : Slice1Router, id : Int64) -> Unit {
   let _ = r.handle(CoreRequest::Unsubscribe(id, true, false))
 }
 
-/// What the index holds is what the subscriptions say: the heavy views of `sub_ids` in its order, whole and by key.
+/// What the index holds is what the subscriptions say: heavy views in subscription order, and every key in that order.
 fn rl_check_index(r : Slice1Router, what : String) -> Unit {
   let want : Array[Int64] = []
   let by_key : Map[String, Array[Int64]] = Map::new()
-  for id in r.sub_ids {
-    match r.subs.get(id) {
-      Some(sub) => if evaluate_topic_policy(sub.topic).lazy_when_idle {
-        want.push(id)
-        match by_key.get(sub.topic_key) {
-          Some(ids) => ids.push(id)
-          None => by_key.set(sub.topic_key, [id])
-        }
-      }
-      None => ()
+  for sub in r.subs.all() {
+    if evaluate_topic_policy(sub.topic).lazy_when_idle { want.push(sub.id) }
+    match by_key.get(sub.topic_key) {
+      Some(ids) => ids.push(sub.id)
+      None => by_key.set(sub.topic_key, [sub.id])
     }
+  }
+  let ids_of = fn(order : SubOrder) -> Array[Int64] {
+    let ids : Array[Int64] = []
+    for sub in r.subs.snapshot(Some(order)) { ids.push(sub.id) }
+    ids
   }
   let ids_text = fn(ids : Array[Int64]) -> String {
     let parts : Array[String] = []
     for id in ids { parts.push(id.to_string()) }
     parts.join(",")
   }
-  rl_must(ids_text(r.lazy.ids) == ids_text(want), what + ": the heavy views in order " + ids_text(r.lazy.ids) + " / " + ids_text(want))
-  rl_must(r.lazy.by_key.length() == by_key.length(), what + ": as many keys")
+  rl_must(ids_text(ids_of(r.subs.heavy)) == ids_text(want), what + ": the heavy views in order " + ids_text(ids_of(r.subs.heavy)) + " / " + ids_text(want))
+  rl_must(r.subs.keys.length() == by_key.length(), what + ": as many keys")
   for key in by_key.keys() {
-    let have = match r.lazy.by_key.get(key) { Some(ids) => ids_text(ids); None => "none" }
+    let have = match r.subs.keys.get(key) { Some(ids) => ids_text(ids_of(ids)); None => "none" }
     rl_must(have == ids_text(by_key.get(key).unwrap_or([])), what + ": key " + key + " " + have)
   }
 }
@@ -105,7 +105,7 @@ test "router lazy: subscribing, asking again under an id and letting go keep the
   rl_unsub(r, 2L)
   rl_unsub(r, 4L)
   rl_check_index(r, "newChat ws2's pages let go of")
-  rl_must(r.lazy.by_key.get(topic_key(topics[3])).is_none(), "a key with no page left goes")
+  rl_must(r.subs.keys.get(topic_key(topics[3])).is_none(), "a key with no page left goes")
   // (a fixed walk of subscriptions, ids asked again and let go of, held after each step)
   let mut seed = 7
   for step in 0..<300 {

@@ -1,8 +1,9 @@
+import "station_sys"
 // agent_scope.pion's own reads: the config file the station chose says whether starts go in a scope, and a marker is
 // missing only where its directory is one and it is not in it.
 
 fn as_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-agent-scope-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-agent-scope-" + tag + "-" + station_sys::proc_ppid().to_string()
   let _ = station_sys::mkdir_p(dir)
   dir
 }
@@ -11,7 +12,8 @@ fn as_write(path : String, text : String) -> Unit {
   if !station_sys::write_file_atomic(path, text.to_bytes()) { panic("write " + path) }
 }
 
-test "agent scope: the config file the station chose says it, not <data>/config.json" {
+test "agent scope: the config file the station chose says it, not <data>/config.json" (w : World) {
+  station_sys::set_world(w)
   let dir = as_tmp("config")
   let chosen = dir + "/chosen.json"
   as_write(dir + "/config.json", "{\"agentCgroup\":false}")
@@ -26,7 +28,8 @@ test "agent scope: the config file the station chose says it, not <data>/config.
   if agent_cgroup_said(chosen) { panic("not JSON says no") }
 }
 
-test "agent scope: a marker is missing only in a directory that is one (ENOTDIR is not ENOENT)" {
+test "agent scope: a marker is missing only in a directory that is one (ENOTDIR is not ENOENT)" (w : World) {
+  station_sys::set_world(w)
   let dir = as_tmp("marker")
   if !agent_scope_marker_missing(dir + "/x.1.scope") { panic("not there, in a directory: missing") }
   as_write(dir + "/x.1.scope", "")

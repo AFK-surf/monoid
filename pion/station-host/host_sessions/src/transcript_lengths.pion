@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_core"
 import "host_mesh"
@@ -17,7 +18,8 @@ import "station_sys"
 // When another connection holds the SQLite write lock (`SQLITE_BUSY`), deferred entries not superseded by newer
 // updates are re-queued and retried on the next gather tick.
 
-let LENGTHS_GATHER_MS : Int64 = 5000L
+let LENGTHS_GATHER_MS : Int64 = 30000L
+let LENGTHS_BUSY_RETRY_MS : Int64 = 250L
 
 // Dedicated shell_call id for off-actor `TranscriptLengthsReader` (disjoint from `usage_shell_id`,
 // tar waiters `< -9000000000000000000L`, and `GROUP_SHELL_MIN = -8999999999999999999L`).
@@ -29,27 +31,49 @@ fn transcript_path_sep() -> String {
 
 struct TranscriptLengthsGatherer {
   pending : Map[String, Int64]
-  written_once : Map[String, Bool]
+  written_value : Map[String, Int64]
   counts : Map[String, Int64]
+  deferred_refreshes : Map[String, Bool]
+  flush_on_read : Map[String, Bool]
   versions : Map[String, Int64]
   reader : TranscriptLengthsReader
+  on_written : (Array[String]) -> Unit
   mut due_at : Option[Int64]
   mut last_error : Option[String]
 }
 
-fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep()) -> TranscriptLengthsGatherer {
+fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_written~ : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () }) -> TranscriptLengthsGatherer {
   TranscriptLengthsGatherer::{
     pending: Map::new(),
-    written_once: Map::new(),
+    written_value: Map::new(),
     counts: Map::new(),
+    deferred_refreshes: Map::new(),
+    flush_on_read: Map::new(),
     versions: Map::new(),
     reader: TranscriptLengthsReader::new(sep=sep),
+    on_written: on_written,
     due_at: None,
     last_error: None,
   }
 }
 
+fn TranscriptLengthsGatherer::request_live_step_refresh(self : TranscriptLengthsGatherer, session : String, now_mono : Int64) -> Unit {
+  if !self.written_value.contains(session) {
+    let _ = self.request_refresh(session)
+    return
+  }
+  // Keep the current read valid. A step that arrives during that read starts the next window.
+  self.deferred_refreshes.set(session, true)
+  self.schedule(now_mono)
+}
+
+fn TranscriptLengthsGatherer::cancel_deferred(self : TranscriptLengthsGatherer, key : String) -> Unit {
+  let _ = self.deferred_refreshes.remove(key)
+  let _ = self.flush_on_read.remove(key)
+}
+
 fn TranscriptLengthsGatherer::request_refresh(self : TranscriptLengthsGatherer, session : String) -> Int64 {
+  self.cancel_deferred(session)
   self.reader.request(self, session)
 }
 
@@ -59,28 +83,35 @@ fn TranscriptLengthsGatherer::bump_version(self : TranscriptLengthsGatherer, key
   next
 }
 
-fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Unit, sql_db::SqlError] {
-  if pairs.length() == 0 { return Ok(()) }
+fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Array[String], sql_db::SqlError] {
+  if pairs.length() == 0 { return Ok([]) }
   let arr : Array[base_codec::Json] = []
   for pair in pairs {
     arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
   }
   let payload = base_codec::json_stringify(base_codec::json_arr(arr))
-  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n"
+  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n WHERE transcript_lengths.n <> excluded.n RETURNING session"
+  let run_upsert = fn() -> Result[Array[String], sql_db::SqlError] {
+    let rows = db.all(sql, [base_codec::json_str(payload)])?
+    let changed : Array[String] = []
+    for r in rows {
+      let key = text_column(r, "session")
+      if key != "" { changed.push(key) }
+    }
+    Ok(changed)
+  }
   if try_write {
-    station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-      let _ = db.run(sql, [base_codec::json_str(payload)])?
-      Ok(())
-    })
+    station_store::try_now_db(db, run_upsert)
   } else {
-    let _ = db.run(sql, [base_codec::json_str(payload)])?
-    Ok(())
+    run_upsert()
   }
 }
 
-fn TranscriptLengthsGatherer::schedule(self : TranscriptLengthsGatherer, now_mono : Int64) -> Unit {
-  if self.due_at.is_none() {
-    self.due_at = Some(now_mono + LENGTHS_GATHER_MS)
+fn TranscriptLengthsGatherer::schedule(self : TranscriptLengthsGatherer, now_mono : Int64, delay~ : Int64 = LENGTHS_GATHER_MS) -> Unit {
+  let target = now_mono + delay
+  match self.due_at {
+    Some(due) if due <= target => ()
+    _ => self.due_at = Some(target)
   }
 }
 
@@ -90,27 +121,59 @@ fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGathere
   match w { Some(world) => io_eprintln(world, msg); None => () }
 }
 
-fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+fn TranscriptLengthsGatherer::write_one(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, count : Int64, now_mono : Int64, w : Option[World]) -> Bool {
+  match write_transcript_lengths(db, [(key, count)], true) {
+    Ok(changed) => {
+      self.written_value.set(key, count)
+      self.last_error = None
+      return changed.length() > 0
+    }
+    Err(e) if sql_db::is_busy(e) => {
+      if !self.pending.contains(key) { self.pending.set(key, count) }
+      self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
+    }
+    Err(e) => self.report_write_error(w, e)
+  }
+  false
+}
+
+// The next store notification will include this length. If the store fails,
+// the caller must tell readers about the committed length itself.
+fn TranscriptLengthsGatherer::flush_key_quiet(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, now_mono : Int64, w~ : Option[World] = None) -> Bool {
+  let n = match self.pending.get(key) { Some(n) => n; None => return false }
+  let _ = self.pending.remove(key)
+  if self.pending.length() == 0 && self.deferred_refreshes.length() == 0 { self.due_at = None }
+  self.written_value.get(key) != Some(n) && self.write_one(db,key,n,now_mono,w)
+}
+
+fn finish_with_length(lengths : Option[TranscriptLengthsGatherer], db : sql_db::Db, key : String, now : Int64, w : Option[World], commit : () -> Result[Unit,String]) -> Result[Unit,String] {
+  match lengths {
+    Some(g) if g.flush_key_quiet(db,key,now,w=w) => {
+      let result = commit()
+      if result is Err(_) { (g.on_written)([key]) }
+      result
+    }
+    _ => commit()
+  }
+}
+
+fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None, immediate~ : Bool = false) -> Unit {
   let count = if n < 0L { 0L } else { n }
   self.counts.set(key, count)
-  self.pending.set(key, count)
-  if !self.written_once.contains(key) {
-    self.written_once.set(key, true)
-    let _ = self.pending.remove(key)
-    match write_transcript_lengths(db, [(key, count)], true) {
-      Ok(_) => self.last_error = None
-      Err(e) if sql_db::is_busy(e) => {
-        if !self.pending.contains(key) { self.pending.set(key, count) }
-        self.schedule(now_mono)
-      }
-      Err(e) => self.report_write_error(w, e)
-    }
+  if self.written_value.get(key) == Some(count) && !self.pending.contains(key) {
     return
   }
+  if immediate || (!self.written_value.contains(key) && !self.pending.contains(key)) {
+    let _ = self.pending.remove(key)
+    if self.write_one(db,key,count,now_mono,w) { (self.on_written)([key]) }
+    return
+  }
+  self.pending.set(key, count)
   self.schedule(now_mono)
 }
 
 fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  self.cancel_deferred(key)
   let _ = self.bump_version(key)
   self.note_inner(db, key, n, now_mono, w=w)
 }
@@ -119,8 +182,10 @@ fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db
 /// (drops stale reads superseded by newer refreshes, `note()`, or `clear`).
 fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Bool {
   if self.versions.get(key) != Some(version) { return false }
-  if self.counts.get(key) != Some(n) || !self.written_once.contains(key) {
-    self.note_inner(db, key, n, now_mono, w=w)
+  let immediate = self.flush_on_read.contains(key)
+  if immediate { let _ = self.flush_on_read.remove(key) }
+  if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
+    self.note_inner(db, key, n, now_mono, w=w, immediate=immediate)
   }
   true
 }
@@ -134,12 +199,16 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
   }
   self.pending.clear()
   match write_transcript_lengths(db, pairs, !blocking) {
-    Ok(_) => self.last_error = None
+    Ok(changed) => {
+      for pair in pairs { self.written_value.set(pair.0, pair.1) }
+      self.last_error = None
+      if changed.length() > 0 { (self.on_written)(changed) }
+    }
     Err(e) if !blocking && sql_db::is_busy(e) => {
       for pair in pairs {
         if !self.pending.contains(pair.0) { self.pending.set(pair.0, pair.1) }
       }
-      self.schedule(now_mono)
+      self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
     }
     Err(e) => self.report_write_error(w, e)
   }
@@ -147,7 +216,15 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
 
 fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, w~ : Option[World] = None) -> Unit {
   match self.due_at {
-    Some(at) if now_mono >= at => self.flush(db, now_mono, blocking=false, w=w)
+    Some(at) if now_mono >= at => {
+      self.flush(db, now_mono, blocking=false, w=w)
+      let sessions = self.deferred_refreshes.keys()
+      self.deferred_refreshes.clear()
+      for session in sessions {
+        self.flush_on_read.set(session, true)
+        let _ = self.reader.request(self, session)
+      }
+    }
     _ => ()
   }
 }
@@ -214,24 +291,26 @@ fn TranscriptLengthsReader::new(sep~ : String = transcript_path_sep()) -> Transc
 
 fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, session : String) -> Int64 {
   let ver = lengths.bump_version(session)
-  let p = self.pending.lock()
-  let notify = !p.wake_pending
-  if notify { p.wake_pending = true }
-  p.items.set(session, ver)
-  self.pending.unlock()
+  let notify = self.pending.with_lock(fn(p) {
+    let notify = !p.wake_pending
+    if notify { p.wake_pending = true }
+    p.items.set(session, ver)
+    notify
+  })
   if notify { let _ = self.wake.send(true) }
   ver
 }
 
 fn TranscriptLengthsReader::drain_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> Array[(String, Int64)] {
-  let p = self.pending.lock()
-  let out : Array[(String, Int64)] = []
-  for k in p.items.keys() {
-    match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
-    let _ = p.items.remove(k)
-  }
-  if clear_wake { p.wake_pending = false }
-  self.pending.unlock()
+  let out = self.pending.with_lock(fn(p) {
+    let out : Array[(String, Int64)] = []
+    for k in p.items.keys() {
+      match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
+      let _ = p.items.remove(k)
+    }
+    if clear_wake { p.wake_pending = false }
+    out
+  })
   out
 }
 
@@ -265,66 +344,85 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
 }
 
 fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  match m.get(session) {
-    Some((prev_ver, _)) if prev_ver > ver => ()
-    _ => m.set(session, (ver, n))
-  }
-  self.undelivered.unlock()
+  self.undelivered.with_lock(fn(m) {
+    match m.get(session) {
+      Some((prev_ver, _)) if prev_ver > ver => ()
+      _ => m.set(session, (ver, n))
+    }
+  })
 }
 
 fn TranscriptLengthsReader::has_undelivered(self : TranscriptLengthsReader) -> Bool {
-  let m = self.undelivered.lock()
-  let has = m.length() > 0
-  self.undelivered.unlock()
+  let has = self.undelivered.with_lock(fn(m) {
+    let has = m.length() > 0
+    has
+  })
   has
 }
 
 fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, box : host_runtime::Mailbox[Request]) -> Unit {
-  let m = self.undelivered.lock()
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => {
-        if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
-          wake()
-          let _ = m.remove(session)
+  self.undelivered.with_lock(fn(m) {
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => {
+          if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
+            wake()
+            let _ = m.remove(session)
+          }
         }
+        None => ()
       }
-      None => ()
     }
-  }
-  self.undelivered.unlock()
+  })
 }
 
 /// Handover drain: apply any latest completed reads still waiting for mailbox space directly into `lengths` before flushing SQLite.
 fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  let items : Array[(String, Int64, Int64)] = []
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => items.push((session, ver, n))
-      None => ()
+  let items = self.undelivered.with_lock(fn(m) {
+    let items : Array[(String, Int64, Int64)] = []
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => items.push((session, ver, n))
+        None => ()
+      }
+      let _ = m.remove(session)
     }
-    let _ = m.remove(session)
-  }
-  self.undelivered.unlock()
+    items
+  })
   for it in items {
     let _ = lengths.apply_read(db, it.0, it.1, it.2, now_mono)
   }
 }
 
+fn attach_lengths_reader(data : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  let db = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000)?
+  let _ = db.set_read_pragmas()
+  Ok(db)
+}
+
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
   if data == "" { return }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => { io_eprintln(w, "transcript_lengths reader db attach: " + e.message); return }
-  }
-  let state = readops_core::ReaderState::new(self.routed_client(stop), self.sep)
+  // Attach SQLite lazily on the first transcript-length batch so cold startup
+  // avoids opening and parsing the schema on an idle background reader.
+  let mut db_opt : Option[sql_db::Db] = None
+  let mut attach_failed = false
+  // (the reader's caches, made as a batch comes and let go of once the thread idled past a memory sample, with the
+  // allocator caches its reads left: `host_runtime::recv_trim_idle`)
+  let held : Array[readops_core::ReaderState] = []
+  let mut trimmed_idle = true
   while !host_runtime::cancelled(stop) {
     let (awake, woke_from_chan) = if !self.has_undelivered() {
-      let ok = self.wake.recv().is_some()
+      let (got, idle) = host_runtime::recv_trim_idle(
+        trimmed_idle,
+        fn() -> Option[Bool] { self.wake.recv() },
+        fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+        on_idle=fn() -> Unit { held.clear() },
+      )
+      trimmed_idle = idle
+      let ok = got.is_some()
       (ok, ok)
     } else {
+      trimmed_idle = false
       match self.wake.recv_timeout(20L) {
         Ok(None) => (false, false)
         Ok(Some(_)) => (true, true)
@@ -333,18 +431,35 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
     }
     if !awake || host_runtime::cancelled(stop) { break }
     let batch = self.drain_pending(clear_wake=woke_from_chan)
-    for item in batch {
-      if host_runtime::cancelled(stop) { break }
-      let (session, ver) = item
-      match readops_local::session_transcript_length(db, state, data, session) {
-        Some(n) => self.record_undelivered(session, ver, n)
-        None => ()
+    if batch.length() > 0 {
+      if db_opt.is_none() && !attach_failed {
+        match attach_lengths_reader(data) {
+          Ok(d) => db_opt = Some(d)
+          Err(e) => {
+            io_eprintln(w, "transcript_lengths reader db attach: " + e.message)
+            attach_failed = true
+          }
+        }
+      }
+      if let Some(db) = db_opt {
+        if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
+        let state = held[0]
+        for item in batch {
+          if host_runtime::cancelled(stop) { break }
+          let (session, ver) = item
+          match readops_local::session_transcript_length(db, state, data, session) {
+            Some(n) => self.record_undelivered(session, ver, n)
+            None => ()
+          }
+        }
+        host_runtime::trim_thread_if_due()
       }
     }
     self.flush_undelivered(box)
   }
+  held.clear()
   self.flush_undelivered(box)
-  db.close()
+  match db_opt { Some(db) => db.close(); None => () }
 }
 
 fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, lengths : TranscriptLengthsGatherer, now_mono : Int64) -> Int64 {
@@ -359,7 +474,7 @@ fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, 
 }
 
 fn telemetry_traces_cfg(w : World, data : String) -> Option[base_codec::Json] {
-  match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+  match base_codec::json_parse(host_native::station_text(w, data + "/config.json").unwrap_or("")) {
     Ok(doc) => match base_codec::json_get(doc, "telemetry") {
       Some(t) => base_codec::json_get(t, "traces")
       None => None

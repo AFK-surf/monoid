@@ -13,7 +13,8 @@ import "pieces"
 import "station_drivers"
 import "station_sys"
 
-test "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rate_limit_event parsing, and claude_models_with/recheck" {
+test "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rate_limit_event parsing, and claude_models_with/recheck" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("claude-probe-live")
   let empty_cwd = dir + "/isolated-empty"
@@ -105,7 +106,8 @@ test "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rat
   rl_rm_tree(dir)
 }
 
-test "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false" {
+test "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("claude-b4-live")
   let home = dir + "/home"
@@ -145,7 +147,7 @@ test "parity(claude): live stream_turn_with real OAuth refresh success, two-step
   let (in1, _, _) = rdl_make_input(home, "k-cc", "t-1", "", "", "", "", false, stop1)
   debug_assert(in1.inbox.send(rdl_prompt_json("steer claude")), "queue claude steer")
   let cred1 = ActiveCredential::{ token: Some(old_tok), known: true }
-  let res1 = stream_turn_with(None, rdl_prompt_json("initial"), in1, cred1, "11111111-1111-4111-8111-111111111111", io1.write, io1.read, pieces::Pieces::new(), io1.consumed)
+  let res1 = stream_turn_with(None, rdl_prompt_json("initial"), in1, cred1, "11111111-1111-4111-8111-111111111111", io1.write, io1.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io1.consumed)
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "claude OAuth refresh + steer succeeded: " + match res1 { Ok(_) => "ok"; Err(e) => e })
   debug_assert(cred1.token == Some(new_tok), "ActiveCredential updated to refreshed token")
@@ -171,7 +173,7 @@ test "parity(claude): live stream_turn_with real OAuth refresh success, two-step
   let (cp2, io2) = rdl_spawn_script_io(990003L, dir, "fake-claude-abort.sh", script2, proc_stop2)
   let (in2, _, _) = rdl_make_input(home, "k-cc", "t-2", "", "", "", "", false, turn_stop2)
   host_runtime::cancel(turn_stop2)
-  let res2 = stream_turn_with(None, rdl_prompt_json("work"), in2, cred1, "11111111-1111-4111-8111-111111111111", io2.write, io2.read, pieces::Pieces::new(), io2.consumed)
+  let res2 = stream_turn_with(None, rdl_prompt_json("work"), in2, cred1, "11111111-1111-4111-8111-111111111111", io2.write, io2.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io2.consumed)
   let _ = cp2.close()
   debug_assert(res2.is_ok(), "two-step abort sent interrupt and completed cleanly")
   let slog2 = match station_sys::read_file_strict(log2) { Ok(b) => b.to_string(); Err(_) => panic("read log2") }
@@ -182,7 +184,7 @@ test "parity(claude): live stream_turn_with real OAuth refresh success, two-step
   let stop3 = host_runtime::CancelToken::new()
   let (cp3, io3) = rdl_spawn_script_io(990004L, dir, "fake-claude-follow.sh", script3, stop3)
   let (in3, _, _) = rdl_make_input(home, "k-cc", "t-3", "", "", "", "", false, stop3)
-  let res3 = stream_turn_with(None, "", in3, cred1, "11111111-1111-4111-8111-111111111111", io3.write, io3.read, pieces::Pieces::new(), io3.consumed)
+  let res3 = stream_turn_with(None, "", in3, cred1, "11111111-1111-4111-8111-111111111111", io3.write, io3.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io3.consumed)
   let _ = cp3.close()
   debug_assert(res3.is_ok(), "warm reattach follow succeeded")
 
@@ -192,14 +194,15 @@ test "parity(claude): live stream_turn_with real OAuth refresh success, two-step
   let o0 = station_drivers::OpenOptions::new("k-cc", p_no_art, dir, "http://127.0.0.1:4750/mcp", "tok", dir, fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
   let o1 = station_drivers::OpenOptions::{ ..o0, instructions: "chat rules" }
   let built = match station_drivers::build_claude_launch(o1) { Ok(s) => s; Err(e) => panic("build_claude_launch: " + e) }
-  debug_assert(station_drivers::env_get(built.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "claudeArtifacts:false sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(built.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "claudeArtifacts:false sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("runtime", base_codec::json_str("claude"))
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "warm_signature distinguishes claudeArtifacts")
   rl_rm_tree(dir)
 }
 
-test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle" {
+test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-b4-live")
   let home = dir + "/home"
@@ -209,8 +212,8 @@ test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-se
   let prof = station_drivers::Profile::default("p-cx", Some(station_drivers::RuntimeKind::Codex), home)
   let o0 = station_drivers::OpenOptions::new("k-cx", prof, dir, "http://127.0.0.1:4750/mcp", "tok-cx", dir, fn(_ : String) -> Bool { true }, fn() -> String { "33333333-3333-4333-8333-333333333333" })
   let built = match station_drivers::build_codex_launch(o0) { Ok(s) => s; Err(e) => panic("build_codex_launch: " + e) }
-  debug_assert(built.args.join(" ").contains("app-server"), "codex launches app-server")
-  debug_assert(station_drivers::env_get(built.env, "CODEX_HOME") == Some(home), "codex sets CODEX_HOME")
+  debug_assert(built.args.to_array().join(" ").contains("app-server"), "codex launches app-server")
+  debug_assert(built.env_var("CODEX_HOME") == Some(home), "codex sets CODEX_HOME")
 
   // 2. Live subprocess Codex app-server lifecycle: item/agentMessage/delta + item/completed + turn/completed (success).
   let script =
@@ -229,6 +232,13 @@ test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-se
     restarting: false,
     cancel_at: 0L,
     interrupt_sent: false,
+    started_ms: 0L,
+    first_output_ms: -1L,
+    last_event_ms: 0L,
+    retry_count: 0,
+    last_retry_error: "",
+    overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
+    live: codex_live_new(),
   }
   let turns : Map[String, ThreadTurn] = Map::new()
   turns.set("k-cx", turn)

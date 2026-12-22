@@ -1,4 +1,5 @@
 // Validation shared by the profile routes, config loader and the launch path.
+import { isQoder, QODER } from "./qoder.ts";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { cleanEnv, type OpenOptions, type Profile } from "./runtime.ts";
@@ -27,7 +28,17 @@ export function acpEnvValid(given: unknown, allowRemoval = false): boolean {
 }
 
 export function acpSpec(given: unknown): AcpSpec | null {
-  if (!isObject(given) || typeof given.command !== "string" || /[\0\r\n]/.test(given.command)) return null;
+  if (!isObject(given)) return null;
+  if (given.builtin !== undefined) {
+    const builtin = given.builtin;
+    if (typeof builtin !== "string" || !isQoder(builtin)) return null;
+    const command = QODER[builtin].command;
+    // On disk we also keep the fixed command for stations from before the built-in profile.
+    if (given.command !== undefined && given.command !== command) return null;
+    if (given.args !== undefined && (!Array.isArray(given.args) || given.args.length !== 1 || given.args[0] !== "--acp")) return null;
+    return { builtin, command, args: ["--acp"] };
+  }
+  if (typeof given.command !== "string" || /[\0\r\n]/.test(given.command)) return null;
   const command = given.command.trim();
   const commandBytes = Buffer.byteLength(command);
   if (commandBytes === 0 || commandBytes > 1024) return null;
@@ -47,9 +58,15 @@ export function acpSpec(given: unknown): AcpSpec | null {
 }
 
 export function acpLocal(profile: Record<string, unknown>): boolean {
-  return profile.runtime === "acp" && profile.machine !== true && profile.borrowed !== true && profile.origin !== "pool" &&
+  const spec = acpSpec(profile.acp);
+  return spec !== null && profile.runtime === "acp" && profile.machine !== true && profile.borrowed !== true && profile.origin !== "pool" &&
     profile.share === undefined && isObject(profile.access) && profile.access.kind === "env" &&
-    acpSpec(profile.acp) !== null && acpEnvValid(profile.env);
+    acpEnvValid(profile.env) && (!spec.builtin || profile.env === undefined || (isObject(profile.env) && !Object.keys(profile.env).length));
+}
+
+// Keep every untagged command local to the home workspace, even an exact match for a built-in.
+export function customAcp(profile: Record<string, unknown> | undefined): boolean {
+  return profile?.runtime === "acp" && !(isObject(profile.acp) && profile.acp.builtin !== undefined && acpLocal(profile));
 }
 
 export function acpProgram(spec: AcpSpec): string {

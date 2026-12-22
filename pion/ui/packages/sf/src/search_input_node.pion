@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "hostapi"
 import "motion"
@@ -15,6 +16,10 @@ enum SearchInputKind {
   ListTop(ListAt)
   Panel
 }
+
+///|
+/// How far a list-top field's clear key stands in from the field's top, bottom and end in Comma's look.
+let search_clear_inset : Double = 4.0
 
 ///|
 /// Shared body for list-top (`search_input_node`) and panel (`panel_search_input_node`) search fields.
@@ -79,27 +84,25 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       .ListTop(at) => {
         // (its end the clear key's while it holds words: a capsule as tall as the ground at the ground's very end, so
         // the two round ends are one (a circle moved in by less than its own corner stands off the end's curve), wide
-        // enough that its cross stands as far in from the end as the search mark from the start)
+        // enough that its cross stands as far in from the end as the search mark from the start; in Comma's look a square
+        // inside the field's rim instead)
         style_node(g, fn() {
           let l = theme().chat_list
           let pad = band_pad_in(at)
-          let end_room = if held() { room_of(0.0) } else { room_of(pad) }
+          // (made again as the look is told: search_field_ground)
+          let comma = comma_look()
+          // (in Comma's look the field is a rounded rect in its rim, not a capsule: its clear key a square inside it,
+          // as far in from its top, bottom and end alike (search_clear_inset))
+          let end_room = if held() { room_of(if comma { search_clear_inset } else { 0.0 }) } else { room_of(pad) }
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
-        if comma_look_set.untracked() {
-          g
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
-        }
+        search_field_rim(g)
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
           // them)
           let l = signals::untracked(fn() { theme().chat_list })
           let pad = signals::untracked(fn() { band_pad_in(at) })
-          let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
-          let up = (l.band_h - l.band_icon) / 2.0
-          icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, fn() {
+          let clear = fn() {
             field.set("")
             cleared()
             match edited {
@@ -107,41 +110,44 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
               Option::None => ()
             }
             typed.ask_focus() |> ignore
-          }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
-          .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
-          .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
+          }
+          if comma_look_set.untracked() {
+            // (Comma's look: a square key search_clear_inset in from the field's top, bottom and end, its corners the
+            // field's moved in as far (concentric), so its ground as it is pointed at stays inside the field's rim)
+            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h - 2.0 * search_clear_inset, icon_size=dmin(14.0, l.band_icon - 2.0), radius=fn() { comma_control_corner - search_clear_inset }, loc="src/controls/search_input_node.pion@ui")
+            |> ignore
+          } else {
+            let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
+            let up = (l.band_h - l.band_icon) / 2.0
+            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
+            .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
+            .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
+            |> ignore
+          }
         }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
         panel_search_at_hand_node(typed)
-        let hot = fn() { hovered_node(g) || typed.focused() }
+        let hot = fn() { hovered_in_node(g) || typed.focused() }
         let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
         g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
         style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
         if comma_look_set.untracked() {
-          g
-          .radius(.By(fn() {
-            if comma_look() {
-              if in_small_panel_node(g) { comma_menu_row_corner } else { comma_control_corner }
+          // Rest as a quiet borderless well inside sheets and popovers; elevate with hairline on hover/focus.
+          comma_ui::search_field_decorate(
+            g,
+            shadow=false,
+            radius=fn() { if in_small_panel_node(g) { comma_menu_row_corner } else { comma_control_corner } },
+            edge_color=fn() { if hot() { theme().p.line_strong } else { 0L } },
+          ).ground(.By(fn() {
+            if hot() {
+              theme().p.raised
             } else {
-              1.0e6
+              alpha(theme().p.text, if theme().dark { 0.08 } else { 0.045 })
             }
-          }), loc="src/controls/search_input_node.pion@ui")
-          .edge(.By(fn() {
-            if comma_look() {
-              let p = theme().p
-              (1.0, if hot() { p.line_strong } else { p.line })
-            } else {
-              (0.0, 0L)
-            }
-          }), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
-        }
-        g.ground(.By(fn() {
-          if comma_look() {
-            theme().p.raised
-          } else {
+          })) |> ignore
+        } else {
+          g.ground(.By(fn() {
             let t = ui::tree_theme()
             let p = hot_w.shown(g)
             if p <= 0.0 {
@@ -151,8 +157,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             } else {
               mix_seen(t.color(.TintStrong), p, t.color(.Tint))
             }
-          }
-        }), loc="src/controls/search_input_node.pion@ui") |> ignore
+          }), loc="src/controls/search_input_node.pion@ui") |> ignore
+        }
         g.show(along_row=true, held, fn(cl) {
           // (concentric with the pill's right end: same inset from the right edge as from top and bottom)
           cl.margin(view::Live::By(fn() { (0.0, 0.0, (menu_row_min - 20.0) / 2.0 - ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.pion@ui") |> ignore
@@ -225,6 +231,31 @@ pub fn panel_search_input_node(parent : view::View, field : ui::Field, placehold
       false
     }
   }), step, step_can, fn() { }, Option::None)
+}
+
+///|
+/// The ground of a field to search by, the one look every such field has, in the list and come up from it alike
+/// (search_input_node's, the list's own field): in still.fail's look a capsule on the search's grey; in Comma's its
+/// input (InputBase), on its primary ground (bg-primary: white, near black at night, so its rim reads on it) round by
+/// its controls' corner (rounded-md) with its rim and its xs shadow (search_field_rim).
+pub fn search_field_ground() -> ui::Style {
+  // (followed: the look is told when the prefs come, which may be after the field is made)
+  if comma_look() {
+    ui::style(bg=.Bg, radius=.Exact(comma_control_corner))
+  } else {
+    ui::style(bg=search_ground, radius=.Full)
+  }
+}
+
+///|
+/// The rim and shadow a field to search by has on its ground (search_field_ground) in Comma's look (InputBase's 1px
+/// ring and shadow-xs); none in still.fail's, whose capsule is flat. On no glass: under one the rim stands off its
+/// outline, a second one round it.
+pub fn search_field_rim(v : view::View) -> Unit {
+  // (bound only where the field is made in Comma's look, as the look's other rims are: still.fail's pays no binding)
+  if comma_look_set.untracked() {
+    comma_ui::search_field_decorate(v, radius=fn() { comma_control_corner }, edge_color=fn() { theme().p.line }, shadow_outside=false) |> ignore
+  }
 }
 
 ///|

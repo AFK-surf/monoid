@@ -10,6 +10,7 @@ import "readops_core"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 let UOB_SQL_THREADS_HOME : String = "SELECT id, surface, created_by FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1"
 let UOB_SQL_THREAD_SESSIONS : String = "SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? ORDER BY ts.rowid ASC LIMIT 1"
@@ -22,7 +23,8 @@ fn uob_eqp_has_scan_word(detail : String) -> Bool {
   detail.starts_with("SCAN ") || detail.contains(" SCAN ") || detail.contains("; SCAN ")
 }
 
-test "parity(usage-owners-bounded): automated usage owner fallback stays O(1) bounded and index-ordered as session history grows" {
+test "parity(usage-owners-bounded): automated usage owner fallback stays O(1) bounded and index-ordered as session history grows" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("uob-parity")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let db = match sql_db::Db::create(":memory:") {

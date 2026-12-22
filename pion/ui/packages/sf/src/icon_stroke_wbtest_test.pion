@@ -44,3 +44,32 @@ test "download-ring arrow stays inside coming_ring and ring_shapes matches the 2
   let r0 = ((pts[0] - size / 2.0) * (pts[0] - size / 2.0) + (pts[1] - size / 2.0) * (pts[1] - size / 2.0)).sqrt()
   if !((r0 - coming_ring / 2.0 * size / 24.0).abs() < 1.0e-6) { panic("assertion failed at icon_stroke_wbtest.mbt:42: ring_shapes radius \{dmath::format_double_shortest(r0)}") }
 }
+
+///|
+test "weighed folder icons centre both states without changing the source or folder-plus" {
+  for name in ["folder", "folder-open", "folder-plus"] {
+    let data = collections::opt_unwrap(icon_numbers(name))
+    let original = data.copy()
+    let shifted = icon_weighed(name, data)
+    let dy = if name == "folder-plus" { 0.0 } else { 0.5 }
+    let mut top = 24.0
+    let mut bottom = 0.0
+    let mut i = 0
+    while i + 2 < original.length() {
+      let n = original[i + 2].to_int()
+      for p in 0..<n {
+        let x = i + 3 + 2 * p
+        let y = shifted[x + 1]
+        if shifted[x] != original[x] || y != original[x + 1] + dy {
+          panic("unexpected folder translation: \{name}")
+        }
+        if y < top { top = y }
+        if y > bottom { bottom = y }
+      }
+      i += 3 + 2 * n
+    }
+    if top >= bottom || (top + bottom) * 0.5 != 12.0 || data != original {
+      panic("folder bounds or cached data changed: \{name}")
+    }
+  }
+}

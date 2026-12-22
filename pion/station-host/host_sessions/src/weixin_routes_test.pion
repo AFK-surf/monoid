@@ -106,7 +106,8 @@ test "weixin QR HTTP builders match Node iLink protocol (POST fetch, verify_code
   )
 }
 
-test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel" {
+test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-wxreg-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir reg test dir")
@@ -356,14 +357,15 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "weixin inbound durable ack, restart state persistence, delete cleanup, and connect_print" {
+test "weixin inbound durable ack, restart state persistence, delete cleanup, and connect_print" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
   let dir = station_sys::tmpdir() + "/host-sessions-wxack-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir ack test dir")
 
-  let cfg_json = "{\"connects\":[{\"id\":\"wx-1\",\"name\":\"Bot\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\",\"bindingId\":\"bind-xyz\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+  let cfg_json = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"wx-1\",\"name\":\"Bot\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\",\"bindingId\":\"bind-xyz\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
   let att_json = base_codec::json_stringify(base_codec::json_arr([
     base_codec::json_obj([
@@ -530,7 +532,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     weixin_user_id: "u1@im.wechat",
     weixin_base_url: station_connects::WEIXIN_DEFAULT_BASE_URL,
     weixin_cdn_base_url: station_connects::WEIXIN_DEFAULT_CDN_BASE_URL,
-    weixin_route_tag: "",
+    weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [],
     weixin_bot_name: "Bot",
     weixin_binding_id: "bind-xyz",
     owner_email: "alice@test",
@@ -542,6 +544,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     cursor: "buf-9",
     context_tokens: [("u1@im.wechat", "ctx-9")],
     seen_ids: ["msg-101"],
+    threads: [],
   }
   debug_assert(host_connects::save_weixin_state(dir, cfg, st), "save state")
   debug_assert(host_connects::load_weixin_state(dir, cfg).cursor == "buf-9", "state persisted across restart")

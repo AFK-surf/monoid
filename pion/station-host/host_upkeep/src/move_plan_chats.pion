@@ -144,7 +144,7 @@ fn fetch_missing_session_rows(
   for k in missing { keys_json.push(base_codec::json_str(k)) }
   let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = s.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
   let sql =
-  "SELECT s.key, s.title, s.ws, s.connect, s.profile, s.profiles, s.workspace, s.last_active_at, s.archived_at, s.conv, h.station, " +
+  "SELECT s.key, s.title, s.ws, s.connect, s.profile, s.profiles, s.runtime, s.workspace, s.last_active_at, s.archived_at, s.conv, h.station, " +
   ran +
   " AS h_ran FROM sessions s LEFT JOIN handed_over h ON h.session = s.key WHERE s.key IN (SELECT value FROM json_each(?1))"
   match db.all(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys_json)))]) {
@@ -176,14 +176,16 @@ fn chat_external_cannot(
   members : Array[Map[String, base_codec::Json]],
 ) -> Option[String] {
   if data == "" { return None }
-  let sessions_root = if data.ends_with("/") { data + "sessions" } else { data + "/sessions" }
+  let root = slashed(data)
+  let sessions_root = if root.ends_with("/") { root + "sessions/" } else { root + "/sessions/" }
   for m in members {
     match sql_db::row_val(m, "archived_at") {
       Null => ()
       _ => continue
     }
     let wd = match sql_db::row_val(m, "workspace") { Str(s) => s; _ => "" }
-    if wd == "" || wd.starts_with(sessions_root) || linked_room_match(data, wd) { continue }
+    let path = slashed(wd)
+    if wd == "" || path.starts_with(sessions_root) || linked_room_match(data, path) { continue }
     let mk = match sql_db::row_val(m, "key") { Str(s) => s; _ => "" }
     let mt = match sql_db::row_val(m, "title") { Str(s) if s != "" => s; _ => short_chat_key(mk) }
     return Some(why_in(lang, "filesOutside", [("chat", mt), ("dir", wd)]))
@@ -191,18 +193,20 @@ fn chat_external_cannot(
   None
 }
 
-// Node `handover.ts:938-957` `accountsOf` + `pastLeft` over a chat group's member rows:
-// merges `row.profile`, `row.profiles`, and `runtime_sessions` (`h_ran`); past-only profiles that have
-// `account_of == None` (this machine's own logins or removed profiles not currently active on any member) are
-// excluded from `needed` and reported in `left` (`leaves`).
+// Node `handover.ts` `accountsOf` + `pastLeft` over a chat group's member rows:
+// merges `row.profile`, `row.profiles`, and `runtime_sessions` (`h_ran`); profiles not active on any member's
+// `row.profile` that are either unmovable (`account_of == None`) or only came from historical `runtime_sessions`
+// (not in any member's `row.profiles`) are excluded from `needed` and reported in `left` (`leaves`).
 fn chat_group_accounts(
   profiles : Array[base_codec::Json],
   known : Map[String, base_codec::Json],
+  known_updates : Map[String, base_codec::Json],
   here : String,
   members : Array[Map[String, base_codec::Json]],
 ) -> (Array[String], Array[String], Array[String]) {
   let all : Array[String] = []
   let now : Array[String] = []
+  let listed : Array[String] = []
   for m in members {
     match sql_db::row_val(m, "profile") {
       Str(p) if p != "" => {
@@ -212,6 +216,7 @@ fn chat_group_accounts(
       _ => ()
     }
     for p in parse_json_str_list(sql_db::row_val(m, "profiles")) {
+      if !listed.contains(p) { listed.push(p) }
       if !all.contains(p) { all.push(p) }
     }
     for p in parse_json_str_list(sql_db::row_val(m, "h_ran")) {
@@ -221,8 +226,8 @@ fn chat_group_accounts(
   let needed : Array[String] = []
   let left : Array[String] = []
   for pid in all {
-    let is_unmovable = resolve_account_of(profiles, known, here, pid).is_none()
-    if is_unmovable && !now.contains(pid) {
+    let is_unmovable = resolve_account_of_remember(profiles, known, known_updates, here, pid).is_none()
+    if !now.contains(pid) && (is_unmovable || !listed.contains(pid)) {
       left.push(pid)
     } else {
       needed.push(pid)
@@ -252,12 +257,14 @@ fn chat_items(
   failed_err : (String) -> String,
   name : (String) -> String = fn(id : String) -> String { id },
   sizes : Option[MoveSizes] = None,
+  chat_runtimes : Option[Map[String, Array[String]]] = None,
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let (failed_key, _) = failed
   let seen : Map[String, Bool] = Map::new()
   let repo_ids_seen : Map[String, Bool] = Map::new()
   let known_accounts = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let non_routed_connects : Map[String, String] = Map::new()
   for c in connects {
     let cid = jstr(c, "id")
@@ -331,7 +338,19 @@ fn chat_items(
       for k in keys {
         primary_by_session.set(k, chat_id)
         match row_by_key.get(k) {
-          Some(mr) => members.push(mr)
+          Some(mr) => {
+            members.push(mr)
+            match chat_runtimes {
+              Some(rt_map) => match sql_db::row_val(mr, "runtime") {
+                Str(rt) if rt != "" => {
+                  let list = rt_map.get(chat_id).unwrap_or([])
+                  if !list.contains(rt) { list.push(rt); rt_map.set(chat_id, list) }
+                }
+                _ => ()
+              }
+              None => ()
+            }
+          }
           None => return Err("move plan: missing member session row " + k + " of chat " + chat_id)
         }
       }
@@ -378,7 +397,7 @@ fn chat_items(
         }
       }
       // 1. Accounts across all group members (`accountsOf` + `pastLeft`, including handed chats for parity).
-      let (all_pids, needed_pids, left_pids) = chat_group_accounts(profiles, known_accounts, here, members)
+      let (all_pids, needed_pids, left_pids) = chat_group_accounts(profiles, known_accounts, known_updates, here, members)
       for pid in all_pids {
         if !used.contains(pid) { used.push(pid) }
       }
@@ -437,6 +456,7 @@ fn chat_items(
     }
     if rows.length() < PLAN_PAGE { break }
   }
+  persist_accounts_known(data, known_updates)
   Ok(out)
 }
 

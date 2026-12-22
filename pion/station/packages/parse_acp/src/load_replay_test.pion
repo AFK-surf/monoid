@@ -401,3 +401,20 @@ test "parse_acp: slow ghost history replay past 5s still emits loadReplay, and r
   lr_assert(!lr_has_type(end2_types, "loadReplay"), "no second loadReplay")
   lr_assert(lr_has_type(end2_types, "turnEnded"), "second prompt ends turn")
 }
+
+test "parse_acp: agy closed account notice with its appeal link fails the turn on its account" {
+  let said = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n"
+  lr_assert_opt_eq(notice_failure(said), Some("auth"), "closed account notice")
+  lr_assert_opt_eq(notice_failure("Read the logs.\n" + said), Some("auth"), "closed account notice after text")
+  lr_assert(
+    notice_message(said) == "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal",
+    "closed account message is the notice and its link",
+  )
+  lr_assert(notice_message("partial\n⚠ Verification Required\n") == "⚠ Verification Required", "other notices keep their last line")
+  lr_assert_opt_eq(notice_failure(said + "\nThen I fixed the test."), None, "model text after the notice is the model's")
+  lr_assert_opt_eq(
+    notice_failure("⚠ This service has been disabled in this account for violation of Terms of Service.\nsomething else"),
+    None,
+    "only the appeal link may follow the notice",
+  )
+}

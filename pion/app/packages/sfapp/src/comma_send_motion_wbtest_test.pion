@@ -1,0 +1,1090 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// Words sent in Comma's look (STILLFAIL_LOOK=comma) fly from the composer to their bubble as the default look's do: what
+// they change on the way is drawn (where and how big the bubble's ground is drawn, its colour, its words' ink once),
+// never laid out frame by frame; once landed one bubble is drawn, and what is said beside it (its time, 正在发送) never
+// takes room from it, so it neither narrows nor moves as the station takes it (the user, 2026-12-14: 「comma 风格 ui
+// 发消息动效会卡顿」「到位置后会闪」「有时候是宽度闪有时候是位置闪」「有时候全屏闪」).
+
+///|
+/// What a send did from the press to `watch` ms after it: frames that laid out (`laid_f`), nodes laid out and words
+/// measured in all, frames with more than one bubble's ground drawn round its words (`dbl`), the bubbles there at the
+/// end, from `steady_from` ms on the most the bubble's width, left and height went from one frame to the next (`ldw`,
+/// `ldx`, `ldy`), frames where what is said beside it (正在发送, its time) showed over it or off the screen's left
+/// (`side_bad`), and when the agent's answer was first drawn (-1: not in the watch); of the words asked to be held
+/// (`steady_words`: a file's name on its pill), the most any went from one frame to the next from `steady_from` on
+/// (`ldp`) and where each was last drawn (`held_at`); of the words followed (`track`), each frame's time from the press,
+/// how many times they were drawn seen and where first (`tracked`).
+struct CommaSendProbe {
+  laid_f : Int
+  tot_laid : Int
+  meas : Int
+  dbl : Int
+  bubbles : Int
+  ldw : Double
+  ldx : Double
+  ldy : Double
+  side_bad : Int
+  answer_at : Double
+  side_said : String
+  early_primary : Int
+  ldp : Double
+  held_at : Array[Option[(Double, Double, Double, Double)]]
+  tracked : Array[(Double, Int, Option[(Double, Double, Double, Double)])]
+  part_before : Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]
+  part_frames : Array[(Double, Option[((Double, Double, Double, Double), (Double, Double, Double, Double))])]
+  capsules_foot : Double
+  bubble_frames : Array[(Double, Option[(Double, Double, Double, Double)])]
+  placeholder_frames : Array[(Double, Double)]
+  words_out : Int
+  words_out_said : String
+  checked_bubble_frames : Int
+}
+
+///|
+fn csm_fmt(p : CommaSendProbe) -> String {
+  "laid_f=\{p.laid_f} tot_laid=\{p.tot_laid} meas=\{p.meas} dbl=\{p.dbl} bubbles=\{p.bubbles} ldw=\{dmath::format_double_shortest(p.ldw)} ldx=\{dmath::format_double_shortest(p.ldx)} ldy=\{dmath::format_double_shortest(p.ldy)} side_bad=\{p.side_bad} answer_at=\{dmath::format_double_shortest(p.answer_at)} early_primary=\{p.early_primary} ldp=\{dmath::format_double_shortest(p.ldp)} words_out=\{p.words_out}/\{p.checked_bubble_frames} \{p.words_out_said} \{p.side_said}"
+}
+
+///|
+/// How long into a flight the bubble is still crossfading from the composer's material (of comma_send_material_ms):
+/// no ground of the bubble's own primary drawn round its words till then.
+let comma_crossfade_seen_ms : Double = 100.0
+
+///|
+/// The chat fixture, made once the Tester's env is in (STILLFAIL_LOOK is read as a fixture is made), its chat open.
+fn csm_source() -> () -> sfbase::Source {
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        let s = sffixture::fixture("chat")
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+}
+
+///|
+fn csm_look_is(comma : Bool) -> Unit {
+  if sf::comma_look_now() != comma {
+    sf::set_comma_look(false)
+    panic("expected Comma's look \{comma}, drawn in \{sf::comma_look_now()}")
+  }
+}
+
+///|
+/// Where `text` is drawn whole (a node of exactly those words, not the answer quoting them), seen.
+fn csm_words_at(t : ui::Tester, text : String) -> Option[(Double, Double, Double, Double)] {
+  for w in t.words() {
+    if w.0 == text && w.5 > 0.01 {
+      return Some((w.1, w.2, w.3, w.4))
+    }
+  }
+  Option::None
+}
+
+///|
+/// Where the words `words` are drawn seen (the first drawn holding them) and the least ground drawn round them (a
+/// shape's instance, seen at all, no thinner than a card, short of the window's height): its card's.
+fn csm_part_at(t : ui::Tester, words : String) -> Option[((Double, Double, Double, Double), (Double, Double, Double, Double))] {
+  guard collections::arr_iter(t.words()).find_first(fn(wd) { wd.0.contains(words) && wd.5 > 0.5 }) is Some(wd) else { return Option::None }
+  let (x, y) = (wd.1 + 2.0, wd.2 + wd.4 / 2.0)
+  let mut best : Option[(Double, Double, Double, Double)] = Option::None
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && i[11] > 0.03 && x >= i[0] && x <= i[0] + i[2] && y >= i[1] && y <= i[1] + i[3] && i[2] < 900.0 && i[3] < 800.0 && i[2] > 40.0 {
+      match best {
+        Some(b) if b.2 * b.3 <= i[2] * i[3] => ()
+        _ => best = Some((i[0], i[1], i[2], i[3]))
+      }
+    }
+  }
+  match best {
+    Some(b) => Some(((wd.1, wd.2, wd.3, wd.4), b))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The shell drawn round words sent at (`x`, `y`), `ww`×`wh` (a bubble's, whatever its colour, its crossfade's too): the
+/// last ground drawn round their right half, seen at all, no thinner than a bubble, short of the window's height (the
+/// bubble's, drawn over what its words may cross on their way: a quote's card they set out in).
+fn csm_bubble_shell_at(t : ui::Tester, x : Double, y : Double, ww : Double, wh : Double) -> Option[(Double, Double, Double, Double)] {
+  let (px, py) = (x + ww * 0.75, y + wh / 2.0)
+  let mut last : Option[(Double, Double, Double, Double)] = Option::None
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && i[11] > 0.03 && px >= i[0] && px <= i[0] + i[2] && py >= i[1] && py <= i[1] + i[3] && i[2] < 900.0 && i[3] < 300.0 && i[2] > 40.0 {
+      last = Some((i[0], i[1], i[2], i[3]))
+    }
+  }
+  last
+}
+
+///|
+/// The bubbles' grounds drawn round the point (`x`, `y`): boxes filled with the theme's primary, holding it.
+fn csm_bubbles_at(t : ui::Tester, x : Double, y : Double) -> Array[(Double, Double, Double, Double)] {
+  let primary = sf::theme().p.primary
+  let out : Array[(Double, Double, Double, Double)] = []
+  for b in t.boxes_held() {
+    if (b.bg & 0xFFL) != 0L && (b.bg >> 8) == (primary >> 8) && b.opacity > 0.01 && b.w > 20.0 && b.h > 20.0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h {
+      out.push((b.x, b.y, b.w, b.h))
+    }
+  }
+  out
+}
+
+///|
+/// Sends `text` in Comma's look (`comma`; else the default's) on a `w`×`h` phone at `fps`, the station taking it after
+/// `deliver` ms and the agent answering `answer` ms after that, and watches `watch` ms from the press.
+fn csm_send(text : String, w? : Double, h? : Double, fps? : Double, deliver? : Double, answer? : Double, keyboard? : Bool, watch? : Double, steady_from? : Double, comma? : Bool, prep? : (sfbase::Source, ui::Tester) -> Unit, said? : String, stable? : Bool, platform? : Int, check_looks? : Bool, after? : (ui::Tester) -> Unit, steady_words? : Array[String], track? : String, part_words? : String) -> CommaSendProbe {
+  let w = w.unwrap_or(390.0)
+  let h = h.unwrap_or(844.0)
+  // (at the run's own rate where it runs at one and none is asked: INVAR_TEST_FPS)
+  let at_own_rate = fps is Option::None && ui::test_at_a_rate()
+  let fps = fps.unwrap_or(60.0)
+  let deliver = deliver.unwrap_or(0.0)
+  let answer = answer.unwrap_or(5000.0)
+  let keyboard = keyboard.unwrap_or(false)
+  let watch = watch.unwrap_or(1200.0)
+  let steady_from = steady_from.unwrap_or(800.0)
+  let comma = comma.unwrap_or(true)
+  let stable = stable.unwrap_or(false)
+  let platform = platform.unwrap_or(2)
+  new_run()
+  sffixture::fix_pace.v = (deliver, answer, sffixture::fix_turn_end_ms)
+  let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let made = csm_source()
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, keyboard=keyboard, corners_held=!comma, stable=stable, words_over_held=check_looks.unwrap_or(true), env=env, loc="src/sfapp/comma_send_motion_wbtest.pion:105@stillfail")
+  csm_look_is(comma)
+  // (its looks unchecked where asked: the looks' rules (check_looks) and the steady ones a Tester holds with them,
+  // sizes_steady's, gaps_steady's and words_over's (words_over_held))
+  if !check_looks.unwrap_or(true) {
+    t.check_looks(false)
+  }
+  if !at_own_rate {
+    t.set_frame_period(1000.0 / fps)
+  }
+  t.run_for(ui::move_most_ms)
+  // (what the composer holds besides its words, put there first: its quotes, its files)
+  match prep {
+    Some(f) => {
+      f(made(), t)
+      t.run_for(ui::move_most_ms + ui::image_fade_ms)
+    }
+    Option::None => ()
+  }
+  t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+  if text != "" {
+    t.type_text(text)
+  }
+  t.run_for(ui::move_most_ms)
+  let text = said.unwrap_or(text)
+  t.tree_frames_from_now()
+  // (what of it is followed from the composer: where its words and the ground drawn round them stand as it is sent,
+  // and where the composer's capsules end)
+  let part_before = match part_words {
+    Some(pw) => csm_part_at(t, pw)
+    Option::None => Option::None
+  }
+  let capsules_foot = collections::arr_fold(collections::arr_filter(t.words(), fn(wd) { (wd.0 == "Willow" || wd.0 == "Claude") && wd.5 > 0.5 }), 0.0, fn(acc, wd) { sf::dmax(acc, wd.2 + wd.4) })
+  let part_frames : Array[(Double, Option[((Double, Double, Double, Double), (Double, Double, Double, Double))])] = []
+  // (with it, the bubble drawn round its words, and how seen the composer's empty line for what is said of a quote is)
+  let bubble_frames : Array[(Double, Option[(Double, Double, Double, Double)])] = []
+  let placeholder_frames : Array[(Double, Double)] = []
+  let placeholder = sf::t("web-main.quote.commentPlaceholder")
+  tap_send(t)
+  match after {
+    Some(f) => f(t)
+    Option::None => ()
+  }
+  let sent_at = t.time()
+  let beside = [sf::t("web-main.chat.sending"), "刚刚"]
+  let mut dbl = 0
+  let mut ldw = 0.0
+  let mut ldx = 0.0
+  let mut ldy = 0.0
+  let mut last : Option[(Double, Double, Double, Double)] = Option::None
+  let mut bubbles = 0
+  let mut laid_f = 0
+  let mut tot_laid = 0
+  let mut meas = 0
+  let mut seen = 0
+  let mut side_bad = 0
+  let mut answer_at = -1.0
+  let mut side_said = ""
+  let mut early_primary = 0
+  let mut words_out = 0
+  let mut checked_bubble_frames = 0
+  let mut words_out_said = ""
+  let steady_words = steady_words.unwrap_or([])
+  let held_at : Array[Option[(Double, Double, Double, Double)]] = collections::arr_map(steady_words, fn(_) { Option::None })
+  let mut ldp = 0.0
+  let tracked : Array[(Double, Int, Option[(Double, Double, Double, Double)])] = []
+  while t.time() < sent_at + watch {
+    t.frame()
+    let frames = t.tree_frames()
+    while seen < frames.length() {
+      let f = frames[seen]
+      if f.laid > 0 {
+        laid_f = laid_f + 1
+      }
+      tot_laid = tot_laid + f.laid
+      meas = meas + f.measured
+      seen = seen + 1
+    }
+    let at = t.time() - sent_at
+    match part_words {
+      Some(pw) if at <= 260.0 => {
+        part_frames.push((at, csm_part_at(t, pw)))
+        let bubble = match csm_words_at(t, text) {
+          Some((x, y, ww, wh)) => csm_bubble_shell_at(t, x, y, ww, wh)
+          Option::None => Option::None
+        }
+        bubble_frames.push((at, bubble))
+        placeholder_frames.push((at, collections::arr_fold(t.words(), 0.0, fn(acc, wd) { if wd.0 == placeholder { sf::dmax(acc, wd.5) } else { acc } })))
+      }
+      _ => ()
+    }
+    match track {
+      Some(tw) => {
+        let seen_now = collections::arr_filter(t.words(), fn(wd) { wd.0 == tw && wd.5 > 0.01 })
+        tracked.push((at, seen_now.length(), collections::opt_map(collections::arr_get(seen_now, 0), fn(wd) { (wd.1, wd.2, wd.3, wd.4) })))
+      }
+      Option::None => ()
+    }
+    for i, sw in steady_words {
+      let now = csm_words_at(t, sw)
+      if at >= steady_from {
+        match (held_at[i], now) {
+          (Some(a), Some(b)) => ldp = sf::dmax(ldp, sf::dmax(sf::dmax((a.0 - b.0).abs(), (a.1 - b.1).abs()), sf::dmax((a.2 - b.2).abs(), (a.3 - b.3).abs())))
+          (Some(_), Option::None) | (Option::None, Some(_)) => ldp = sf::dmax(ldp, 1.0e9)
+          _ => ()
+        }
+      }
+      held_at[i] = now
+    }
+    if answer_at < 0.0 {
+      for wd in t.words() {
+        if wd.0.contains("有结果再告诉你") && wd.5 > 0.01 {
+          answer_at = at
+          break
+        }
+      }
+    }
+    match csm_words_at(t, text) {
+      Some((x, y, ww, wh)) => {
+        // (its words inside the shell drawn round them, every frame of the way, its crossfade's too: the least ground
+        // drawn round their right half, whatever its colour)
+        match csm_bubble_shell_at(t, x, y, ww, wh) {
+          Some(r) => {
+            checked_bubble_frames = checked_bubble_frames + 1
+            // (across, 2 in from its walls; down, its line's box within it, what of its leading hangs below its ink
+            // allowed into the shell's foot)
+            if x < r.0 + 2.0 || x + ww > r.0 + r.2 - 2.0 || y < r.1 + 1.0 || y + wh > r.1 + r.3 + 2.5 {
+              words_out = words_out + 1
+              if words_out_said == "" {
+                words_out_said = "at \{dmath::format_double_shortest(at)}: words \{x},\{y} \{ww}x\{wh}, shell \{r.0},\{r.1} \{r.2}x\{r.3}"
+              }
+            }
+          }
+          Option::None => ()
+        }
+        let bs = csm_bubbles_at(t, x + ww / 2.0, y + wh / 2.0)
+        if bs.length() > 1 {
+          dbl = dbl + 1
+        }
+        bubbles = bs.length()
+        // (its first moments: the composer's material crossfading to the bubble's, never the bubble's own at once)
+        if at < comma_crossfade_seen_ms && bs.length() > 0 {
+          early_primary = early_primary + 1
+        }
+        if bs.length() >= 1 {
+          let r = bs[bs.length() - 1]
+          if at >= steady_from {
+            match last {
+              Some(p) => {
+                ldw = sf::dmax(ldw, (r.2 - p.2).abs())
+                ldx = sf::dmax(ldx, (r.0 - p.0).abs())
+                ldy = sf::dmax(ldy, (r.3 - p.3).abs())
+              }
+              Option::None => ()
+            }
+            last = Some(r)
+          }
+          // (said beside it: never over it, never off the screen's left)
+          for wd in t.words() {
+            if beside.contains(wd.0) && wd.5 > 0.5 && wd.2 + wd.4 > r.1 && wd.2 < r.1 + r.3 && (wd.1 < 0.0 || wd.1 + wd.3 > r.0 + 0.5) {
+              side_bad = side_bad + 1
+              if side_said == "" {
+                side_said = wd.0 + " at " + dmath::format_double_shortest(at) + ": " + dmath::format_double_shortest(wd.1) + "," + dmath::format_double_shortest(wd.2) + " " + dmath::format_double_shortest(wd.3) + "x" + dmath::format_double_shortest(wd.4) + " a=" + dmath::format_double_shortest(wd.5) + " bubble " + dmath::format_double_shortest(r.0) + "," + dmath::format_double_shortest(r.1) + " " + dmath::format_double_shortest(r.2) + "x" + dmath::format_double_shortest(r.3)
+              }
+            }
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  sf::set_comma_look(false)
+  CommaSendProbe::{ laid_f, tot_laid, meas, dbl, bubbles, ldw, ldx, ldy, side_bad, answer_at, side_said, early_primary, ldp, held_at, tracked, part_before, part_frames, capsules_foot, bubble_frames, placeholder_frames, words_out, words_out_said, checked_bubble_frames }
+}
+
+///|
+/// Two sends `after` ms apart in Comma's look on a `w` wide phone, watched to the end of both flights with the looks'
+/// checks on (gaps_steady, sizes_steady, words_over: a fault fails it).
+fn csm_consecutive(after : Double, w? : Double) -> Unit {
+  let w = w.unwrap_or(390.0)
+  new_run()
+  sffixture::fix_pace.v = (0.0, 5000.0, sffixture::fix_turn_end_ms)
+  let made = csm_source()
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=844.0, platform=2, stable=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/comma_send_motion_wbtest.pion:206@stillfail")
+  csm_look_is(true)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.type_text("再看一下")
+  tap_send(t)
+  t.run_for(after)
+  t.type_text("看一下列表")
+  tap_send(t)
+  t.run_for(1500.0)
+  sf::set_comma_look(false)
+}
+
+///|
+fn csm_fail(what : String, p : CommaSendProbe) -> Unit {
+  sf::set_comma_look(false)
+  panic(what + ": " + csm_fmt(p))
+}
+
+///|
+test "words sent in Comma's look fly drawn, laid out once: one bubble landed, at 60 and 120 frames a second" {
+  // (judged frame to frame on frame()'s, the display's own: the default run's alone, @ui.test_at_a_rate)
+  if ui::test_at_a_rate() {
+    return
+  }
+  let short = "看一下列表"
+  // (the default look's own, what Comma's is held to: two frames laid out, the send's and its landing's)
+  let own = csm_send(short, comma=false)
+  for fps in [60.0, 120.0] {
+    let p = csm_send(short, fps=fps)
+    let at = "\{dmath::format_double_shortest(fps)} fps"
+    // (laid out as it is sent, as its words' ink turns and as it lands: never at each frame of its way, 42 at 60 and
+    // 82 at 120 before)
+    if !(p.laid_f <= 4) {
+      csm_fail(at + ": laid out frame by frame on its way", p)
+    }
+    if !(p.tot_laid <= own.tot_laid * 2) {
+      csm_fail(at + ": laid out \{p.tot_laid} nodes, the default look \{own.tot_laid}", p)
+    }
+    // (one ground drawn round its words, on its way and landed: never a second one left over it)
+    if !(p.dbl == 0 && p.bubbles == 1) {
+      csm_fail(at + ": more than one bubble drawn round its words", p)
+    }
+    if !(p.ldw == 0.0 && p.ldx == 0.0 && p.ldy == 0.0) {
+      csm_fail(at + ": the bubble moved once landed", p)
+    }
+    if p.early_primary != 0 {
+      csm_fail(at + ": the bubble's own primary drawn as it set out, no crossfade from the composer's", p)
+    }
+    if p.words_out != 0 || p.checked_bubble_frames == 0 {
+      csm_fail(at + ": its words outside the bubble drawn round them on its way", p)
+    }
+  }
+}
+
+///|
+test "long words sent in Comma's look, the station slow to take them: the bubble neither narrows nor moves as 正在发送 shows" {
+  if ui::test_at_a_rate() {
+    return
+  }
+  let long = "这是一条比较长的消息，用来看看气泡在发送过程中宽度和位置会不会跳动一下好吗"
+  // (正在发送 shows at sending_shows_ms, 5 ms after the flight lands; taken at 1000 ms its time stands for it again:
+  // before, 刚刚 → 正在发送 took 24 more from the bubble beside it, 295×69 to 272×94 and back, the list moving 25)
+  for w in [320.0, 360.0, 390.0] {
+    let p = csm_send(long, w=w, deliver=1000.0, keyboard=true, watch=1500.0)
+    let at = "\{dmath::format_double_shortest(w)} wide"
+    if !(p.ldw == 0.0 && p.ldx == 0.0 && p.ldy == 0.0) {
+      csm_fail(at + ": the bubble narrowed, moved or took another line as the station took it", p)
+    }
+    if !(p.dbl == 0 && p.bubbles == 1 && p.side_bad == 0) {
+      csm_fail(at + ": what is said beside it showed over it or off the screen", p)
+    }
+  }
+}
+
+///|
+test "words sent in Comma's look, the agent answering on their way: the answer comes in once they have landed" {
+  if ui::test_at_a_rate() {
+    return
+  }
+  // (an answer at 500 ms into a 795 ms flight: held by the send's stage till it lands, never moving it on its way)
+  let p = csm_send("看一下列表", answer=500.0, watch=1500.0)
+  if !(p.answer_at >= 795.0 - 17.0) {
+    csm_fail("the answer came in before the words landed", p)
+  }
+  if !(p.dbl == 0 && p.bubbles == 1 && p.ldw == 0.0 && p.ldx == 0.0 && p.ldy == 0.0) {
+    csm_fail("the bubble moved as the answer came in", p)
+  }
+}
+
+///|
+test "words sent in Comma's look soon after words sent: what moves goes steady" {
+  for after in [100.0, 300.0, 600.0] {
+    for w in [360.0, 390.0] {
+      csm_consecutive(after, w=w)
+    }
+  }
+}
+
+///|
+test "comma look: the next words sent while the agent's answer to the last is held back: nothing said under the last in the gap joining them, the answer let in between them after" {
+  // (a phone's, the narrowest and the widest: under the bubble off the flow there)
+  for w in [320.0, 430.0] {
+    new_run()
+    // (taken at once, answered 150 ms after: while the first's words still fly, so its answer is held back)
+    sffixture::fix_pace.v = (0.0, 150.0, sffixture::fix_turn_end_ms)
+    let made = csm_source()
+    let platform = 2
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=844.0, platform=platform, stable=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/comma_send_motion_wbtest.pion:0@stillfail")
+    csm_look_is(true)
+    t.run_for(ui::move_most_ms)
+    // (the composer's field as it asks for words: a phone's, a desktop's)
+    t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+    t.type_text("再看一下")
+    tap_send(t)
+    t.run_for(300.0)
+    t.type_text("看一下列表")
+    tap_send(t)
+    let said = [sf::t("web-main.chat.sending"), sf::t("web-main.chat.waitingAgent"), "刚刚"]
+    let mut held_seen = 0
+    let mut answer_seen = false
+    for _ in 0..<150 {
+      t.run_for(1000.0 / 60.0)
+      let mut answered = false
+      for x in t.words() {
+        if x.0.starts_with("收到：「再看一下") && x.5 > 0.01 {
+          answered = true
+        }
+      }
+      if answered {
+        answer_seen = true
+        break
+      }
+      match csm_words_at(t, "再看一下") {
+        Some(first) => {
+          held_seen += 1
+          // (under the first, in the room joining the next to it: nothing said of the first while the next is joined)
+          for x in t.words() {
+            if x.5 > 0.01 && said.contains(x.0) && x.2 >= first.1 + first.3 && x.2 < first.1 + first.3 + 40.0 {
+              sf::set_comma_look(false)
+              panic("\{w} wide: 「\{x.0}」 said at \{x.2} under the first (its words' foot \{first.1 + first.3}) while the answer is held")
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+    if held_seen < 10 || !answer_seen {
+      sf::set_comma_look(false)
+      panic("\{w} wide: the answer not held back while the next flew (\{held_seen} frames held, answered \{answer_seen})")
+    }
+    t.run_for(1500.0)
+    match (csm_words_at(t, "再看一下"), csm_words_at(t, "看一下列表")) {
+      (Some(a), Some(b)) =>
+      if !(a.1 < b.1) {
+        sf::set_comma_look(false)
+        panic("\{w} wide: the two out of order once let in")
+      }
+      _ => {
+        sf::set_comma_look(false)
+        panic("\{w} wide: the two not drawn once let in")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+/// A quote of the fixture's chat in its composer's draft: `words`, what is said about it (`comment`), quoting picture
+/// `file` where one is given.
+fn csm_quote(src : sfbase::Source, words : String, comment? : String, file? : codec::Json) -> Unit {
+  let wr = sfbase::writing(src, "ws1/st1:s-c1")
+  let q : Array[(String, codec::Json)] = [("author", codec::Json::String("Ana")), ("text", codec::Json::String(words)), ("ts", codec::Json::String("1700.5"))]
+  match comment {
+    Some(c) => q.push(("comment", codec::Json::String(c)))
+    Option::None => ()
+  }
+  sfbase::writing_quote(src, wr, codec::Json::Object(collections::ordered_map_from_array(q)), file?=file)
+}
+
+///|
+/// A file of the fixture's chat in its composer's draft, `name`, still going up where `going` (its bytes half there).
+fn csm_file(src : sfbase::Source, name : String, bytes : Bytes, going? : Bool) -> Unit {
+  sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", name, bytes)
+  if going.unwrap_or(false) {
+    let key = "ws1/st1:s-c1"
+    // (told as the core tells it: the composer reads it again, its card going up)
+    sffixture::fix_now(fn() {
+      sffixture::fix_composers.set(key, collections::arr_map(sffixture::fix_composers.get(key).unwrap_or([]), fn(x) {
+        match x {
+          codec::Json::Object(m) if settings::text(Some(x), "name") == name => {
+            let n = m.copy()
+            n.remove("done")
+            n.set("sent", codec::Json::Number(settings::number(Some(x), "size") / 2.0, Option::None))
+            codec::Json::Object(n)
+          }
+          _ => x
+        }
+      }))
+    })
+  }
+}
+
+///|
+test "comma look, words sent with what they quote, a picture, a film, a file, a file going up, or what is said of one quote alone: flown drawn, laid out once, one bubble landed and still, at 60, 120, 24 and 7 frames a second" {
+  let rates = if ui::test_at_a_rate() { [0.0] } else { [60.0, 120.0, 24.0, 7.0] }
+  let cases : Array[(String, String, String, (sfbase::Source, ui::Tester) -> Unit)] = [
+    ("引用+文", "看一下列表", "", fn(src, _) { csm_quote(src, "先把签名核对一遍") }),
+    ("视频+文", "看一下列表", "", fn(src, _) { csm_file(src, "视频.mov", "video".to_bytes()) }),
+    ("图片+文", "看一下列表", "", fn(src, _) { csm_file(src, "新图片.png", png_head()) }),
+    ("文件+文", "看一下列表", "", fn(src, _) { csm_file(src, "发布说明.txt", "release notes".to_bytes()) }),
+    ("上传中文件+文", "看一下列表", "", fn(src, _) { csm_file(src, "构建日志.txt", "nightly build log".to_bytes(), going=true) }),
+    ("单引用附言", "", "这句再看看", fn(src, _) { csm_quote(src, "先把签名核对一遍", comment="这句再看看") }),
+  ]
+  for c in cases {
+    let (name, text, said, prep) = c
+    for fps in rates {
+      for screen in [(390.0, 2), (1280.0, 0)] {
+        let (w, platform) = screen
+        let at = "\{name} at \{dmath::format_double_shortest(fps)} fps, \{dmath::format_double_shortest(w)} wide"
+        // (a picture's looks unchecked alone: held at its thumbnail's size till 140 ms, then grown about its bottom's
+        // middle (sent_image_fly's about=(0.5, 1.0)), its left edge going right on its J turns back smoothly as it
+        // grows (+8.55, then -0.37 a frame), a turn sizes_steady reads as a stop; all else of it held as the rest's)
+        let check_looks = name != "图片+文"
+        let p = if fps == 0.0 {
+          csm_send(text, w=w, platform=platform, prep=prep, said?=if said == "" { Option::None } else { Some(said) }, stable=true, check_looks=check_looks)
+        } else {
+          csm_send(text, w=w, platform=platform, fps=fps, prep=prep, said?=if said == "" { Option::None } else { Some(said) }, stable=true, check_looks=check_looks)
+        }
+        // (a picture comes in as it is drawn the first time, laid out a frame at a time as it reveals in any look: its
+        // send in Comma's laid out no more often than the default look's own, but for the one frame its words' ink turns in)
+        let most_laid = if check_looks { 4 } else { csm_send(text, w=w, platform=platform, fps?=if fps == 0.0 { Option::None } else { Some(fps) }, prep=prep, comma=false, check_looks=false).laid_f + 1 }
+        if !(p.laid_f <= most_laid) {
+          csm_fail(at + ": laid out frame by frame on its way (\{most_laid} at most)", p)
+        }
+        if !(p.dbl == 0 && p.bubbles == 1) {
+          csm_fail(at + ": not one bubble drawn round its words", p)
+        }
+        if p.words_out != 0 || p.checked_bubble_frames == 0 {
+          csm_fail(at + ": its words outside the bubble drawn round them on its way", p)
+        }
+        if !(p.ldw == 0.0 && p.ldx == 0.0 && p.ldy == 0.0) {
+          csm_fail(at + ": the bubble moved once landed", p)
+        }
+        if p.side_bad != 0 {
+          csm_fail(at + ": what is said beside it over it or off the screen", p)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// What was just sent's file `name` going up landing among its files `ms` from now, as the core says it: out of its
+/// `uploads`, one of its `attachments`.
+fn csm_lands(name : String, ms : Double) -> Unit {
+  sffixture::fix_later(ms, fn() {
+    let fc = sffixture::fix_chat("s-c1")
+    for i, o in fc.outbox {
+      match o {
+        codec::Json::Object(m) if settings::items(Some(o), "uploads").length() > 0 => {
+          let n = m.copy()
+          let up = collections::arr_iter(settings::items(Some(o), "uploads")).find_first(fn(u) { settings::text(Some(u), "name") == name })
+          n.set("uploads", codec::Json::Array(collections::arr_filter(settings::items(Some(o), "uploads"), fn(u) { settings::text(Some(u), "name") != name })))
+          n.set("attachments", codec::Json::Array(collections::arr_concat(settings::items(Some(o), "attachments"), [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("uploads/up-landed/" + name)), ("size", codec::Json::Number(settings::number(up, "size"), Option::None))]))])))
+          fc.outbox[i] = codec::Json::Object(n)
+        }
+        _ => ()
+      }
+    }
+  })
+}
+
+///|
+test "comma look, a file going up that lands on its way, alone or with a file up and words: its pill keeps its flight frame by frame as if it had not landed, drawn once a frame, nothing moving after, laid out once, at 60, 120, 24 and 7 frames a second" {
+  let rates = if ui::test_at_a_rate() { [0.0] } else { [60.0, 120.0, 24.0, 7.0] }
+  // (alone, no words: it leads what was sent; with a file up and words: one of its parts)
+  let forms : Array[(String, String, (sfbase::Source, ui::Tester) -> Unit)] = [
+    ("上传中单文件", "", fn(src, _) { csm_file(src, "构建日志.txt", "nightly build log".to_bytes(), going=true) }),
+    ("已传+上传中文件+文", "看一下列表", fn(src, _) {
+      csm_file(src, "发布说明.txt", "release notes".to_bytes())
+      csm_file(src, "构建日志.txt", "nightly build log".to_bytes(), going=true)
+    }),
+  ]
+  for form in forms {
+    let (name, text, prep) = form
+    let names = if text == "" { ["构建日志.txt"] } else { ["发布说明.txt", "构建日志.txt"] }
+    for fps in rates {
+      for screen in [(390.0, 2), (1280.0, 0)] {
+        let (w, platform) = screen
+        let run = fn(lands_at : Double) {
+          let after = fn(_t : ui::Tester) {
+            csm_lands("构建日志.txt", lands_at)
+          }
+          let fps_at = if fps == 0.0 { Option::None } else { Some(fps) }
+          csm_send(text, w=w, platform=platform, fps?=fps_at, prep=prep, stable=true, after=after, steady_from=800.0, steady_words=names, track="构建日志.txt", deliver=3000.0)
+        }
+        // (landing once its flight is over: the flight it keeps)
+        let held = run(1500.0)
+        for lands_at in [100.0, 300.0, 1500.0] {
+          let at = "\{name} landing at \{dmath::format_double_shortest(lands_at)}, \{dmath::format_double_shortest(fps)} fps, \{dmath::format_double_shortest(w)} wide"
+          let p = if lands_at == 1500.0 { held } else { run(lands_at) }
+          if p.tracked.length() != held.tracked.length() {
+            csm_fail(at + ": \{p.tracked.length()} frames watched, \{held.tracked.length()} landing after", p)
+          }
+          let mut most = 0.0
+          let drawn = collections::arr_filter(held.tracked, fn(f) { f.1 == 1 }).length()
+          if drawn * 2 < held.tracked.length() {
+            csm_fail(at + ": its pill drawn in \{drawn} of \{held.tracked.length()} frames landing after", held)
+          }
+          for i, f in p.tracked {
+            let (ms, n, r) = f
+            // (drawn once a frame from the frame it is first drawn, as where it lands after its flight)
+            if n > 1 || n != held.tracked[i].1 {
+              csm_fail(at + ": its pill drawn \{n} times at \{dmath::format_double_shortest(ms)} ms, \{held.tracked[i].1} landing after", p)
+            }
+            match (r, held.tracked[i].2) {
+              (Some(a), Some(b)) => most = sf::dmax(most, sf::dmax(sf::dmax((a.0 - b.0).abs(), (a.1 - b.1).abs()), sf::dmax((a.2 - b.2).abs(), (a.3 - b.3).abs())))
+              _ => ()
+            }
+            if most > 0.05 {
+              csm_fail(at + ": its pill off its flight by \{dmath::format_double_shortest(most)} at \{dmath::format_double_shortest(ms)} ms", p)
+            }
+          }
+          if w >= 1280.0 && names.length() == 2 {
+            match (p.held_at[0], p.held_at[1]) {
+              (Some(a), Some(b)) =>
+              if (a.1 - b.1).abs() > 0.5 {
+                csm_fail(at + ": the two pills on two lines (\{a.1}, \{b.1})", p)
+              }
+              (a, b) => csm_fail(at + ": a pill not drawn (\{a is Some(_)}, \{b is Some(_)})", p)
+            }
+          }
+          if p.ldp != 0.0 {
+            csm_fail(at + ": a pill moved once landed", p)
+          }
+          if !(p.laid_f <= 4) {
+            csm_fail(at + ": laid out frame by frame on its way", p)
+          }
+          if p.dbl != 0 || text != "" && p.bubbles != 1 {
+            csm_fail(at + ": not one bubble drawn round its words", p)
+          }
+          if p.words_out != 0 || text != "" && p.checked_bubble_frames == 0 {
+            csm_fail(at + ": its words outside the bubble drawn round them on its way", p)
+          }
+          if !(p.ldw == 0.0 && p.ldx == 0.0 && p.ldy == 0.0) {
+            csm_fail(at + ": the bubble moved once landed", p)
+          }
+          if p.side_bad != 0 {
+            csm_fail(at + ": what is said beside it over it or off the screen", p)
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// The last instance drawn now covering (`x`, `y`) that `which` says, by its place in the order drawn (-1 none): what is
+/// drawn later is over it.
+fn csm_last_at(t : ui::Tester, x : Double, y : Double, which : (Array[Double]) -> Bool) -> Int {
+  let mut at = -1
+  for k, i in t.drawn_instances() {
+    let cut = i[18] <= i[16] || (x >= i[16] && x <= i[18] && y >= i[17] && y <= i[19])
+    if x >= i[0] && x <= i[0] + i[2] && y >= i[1] && y <= i[1] + i[3] && cut && i[11] > 0.5 && which(i) {
+      at = k
+    }
+  }
+  at
+}
+
+///|
+test "comma look: words sent on a phone fly over the composer's capsules (Willow, Claude) as they cross them, under nothing on their way" {
+  let words = "这条消息比较长，飞起来的时候要从输入框上面那排胶囊上面穿过去才对"
+  for fps in if ui::test_at_a_rate() { [0.0] } else { [60.0, 120.0, 24.0, 7.0] } {
+    new_run()
+    sffixture::fix_pace.v = (0.0, 5000.0, sffixture::fix_turn_end_ms)
+    let made = csm_source()
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, stable=true, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/comma_send_motion_wbtest.pion:0@stillfail")
+    csm_look_is(true)
+    if fps > 0.0 {
+      t.set_frame_period(1000.0 / fps)
+    }
+    t.run_for(ui::move_most_ms)
+    t.tap_text("发消息")
+    t.type_text(words)
+    t.run_for(ui::move_most_ms)
+    // (the capsules over the composer: the box drawn round the lowest Willow and Claude on the screen, theirs)
+    let capsule_of = fn(s : String) -> Option[(Double, Double, Double, Double)] {
+      let mut low : Option[(Double, Double)] = Option::None
+      for p in t.locate("=" + s) {
+        match low {
+          Some(l) if l.1 >= p.1 => ()
+          _ => low = Some(p)
+        }
+      }
+      guard low is Some((x, y)) else { return Option::None }
+      let mut at : Option[(Double, Double, Double, Double)] = Option::None
+      for i in t.drawn_instances() {
+        if i[5] == 0.0 && i[11] > 0.5 && x >= i[0] && x <= i[0] + i[2] && y >= i[1] && y <= i[1] + i[3] && i[2] < 260.0 && i[3] < 60.0 {
+          at = Some((i[0], i[1], i[2], i[3]))
+        }
+      }
+      at
+    }
+    let capsules = collections::arr_filter_map(["Willow", "Claude"], capsule_of)
+    if capsules.length() != 2 {
+      sf::set_comma_look(false)
+      panic("\{fps} fps: the composer's capsules not drawn")
+    }
+    let band = (capsules[0].1, capsules[0].1 + capsules[0].3)
+    let primary = sf::theme().p.primary
+    let rgb = fn(i : Array[Double]) -> Int64 {
+      let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+      (ch(i[8]) << 16) | (ch(i[9]) << 8) | ch(i[10])
+    }
+    let is_bubble = fn(i : Array[Double]) { rgb(i) == (primary >> 8) && i[2] > 40.0 && i[3] > 20.0 }
+    tap_send(t)
+    let sent_at = t.time()
+    let mut crossed = 0
+    while t.time() < sent_at + 1200.0 {
+      t.frame()
+      for b in collections::arr_filter(t.drawn_instances(), is_bubble) {
+        // (where it crosses a capsule: over each of them in the band they stand in)
+        for c in capsules {
+          let x0 = sf::dmax(b[0], c.0)
+          let x1 = sf::dmin(b[0] + b[2], c.0 + c.2)
+          let y0 = sf::dmax(b[1], band.0)
+          let y1 = sf::dmin(b[1] + b[3], band.1)
+          if x1 - x0 > 2.0 && y1 - y0 > 2.0 {
+            let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+            let bubble = csm_last_at(t, x, y, is_bubble)
+            // (the capsule's own box, as it was drawn before: not the bubble's words over its ground)
+            let over = csm_last_at(t, x, y, fn(i) { i[5] == 0.0 && (i[0] - c.0).abs() < 1.0 && (i[2] - c.2).abs() < 1.0 && (i[3] - c.3).abs() < 1.0 })
+            crossed = crossed + 1
+            if over > bubble {
+              sf::set_comma_look(false)
+              panic("\{fps} fps, \{t.time() - sent_at} ms after it was sent: a capsule drawn over the flying bubble at \{x},\{y} (bubble \{b[0]},\{b[1]} \{b[2]}x\{b[3]})")
+            }
+          }
+        }
+      }
+    }
+    // (landed in the list, clear of them: the capsules drawn as ever)
+    if collections::arr_filter_map(["Willow", "Claude"], capsule_of).length() != 2 {
+      sf::set_comma_look(false)
+      panic("\{fps} fps: the capsules gone once it landed")
+    }
+    // (at a known rate of 24 frames a second or more some frame of its way is drawn across them)
+    if crossed == 0 && fps >= 24.0 {
+      sf::set_comma_look(false)
+      panic("\{fps} fps: the bubble never crossed the capsules' band")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look, words sent with what they quote or a file: its card sets out where its card in the composer stood, as big, rising from there, never jumping up onto the capsules, across or to another size, at 60, 120 and 24 frames a second (one frame's step checked at 60 and 120)" {
+  let rates = if ui::test_at_a_rate() { [0.0] } else { [60.0, 120.0, 24.0] }
+  let cases : Array[(String, String, Bool, (sfbase::Source, ui::Tester) -> Unit)] = [
+    ("引用+文", "先把签名核对一遍", true, fn(src, _) { csm_quote(src, "先把签名核对一遍") }),
+    ("文件+文", "发布说明.txt", false, fn(src, _) { csm_file(src, "发布说明.txt", "release notes".to_bytes()) }),
+    // (what is said of it long: its card in the composer held to a few lines, its own far taller, so it sets out smaller
+    // than its own size)
+    ("长附言引用+文", "先把签名核对一遍", true, fn(src, _) {
+      let lines : Array[String] = []
+      for i in 0..<25 {
+        lines.push("第\{i + 1}行：这一项也再看一遍")
+      }
+      csm_quote(src, "先把签名核对一遍", comment=lines.join("\n"))
+    }),
+  ]
+  for c in cases {
+    let (name, part, quote, prep) = c
+    for fps in rates {
+      for screen in [(390.0, 2), (1280.0, 0)] {
+        let (w, platform) = screen
+        let at = "\{name} at \{dmath::format_double_shortest(fps)} fps, \{dmath::format_double_shortest(w)} wide"
+        let fps_at = if fps == 0.0 { Option::None } else { Some(fps) }
+        // (a long quote's looks unchecked alone, as a picture's: set out smaller than its own size and grown to it on the
+        // picture's expand spring, the room over it opening as it grows and back by its spring's last overshoot, a turn
+        // gaps_steady reads as a stop; its first frame held here as every case's)
+        let p = csm_send("看一下列表", w=w, platform=platform, fps?=fps_at, prep=prep, stable=true, part_words=part, check_looks=name != "长附言引用+文")
+        guard p.part_before is Some((words0, shell0)) else { panic(at + ": its card in the composer not found: " + csm_fmt(p)) }
+        // (its first frames on its way, within the first 50 ms: a frame's step of the springs it goes on, no more)
+        let first = collections::arr_filter(p.part_frames, fn(f) { f.0 <= 50.0 })
+        if first.is_empty() {
+          csm_fail(at + ": no frame within its first 50 ms", p)
+        }
+        guard first[0].1 is Some((words1, shell1)) else { panic(at + ": its card not drawn on its first frame: " + csm_fmt(p)) }
+        let r4 = fn(r : (Double, Double, Double, Double)) { "(\{dmath::format_double_shortest(r.0)},\{dmath::format_double_shortest(r.1)} \{dmath::format_double_shortest(r.2)}x\{dmath::format_double_shortest(r.3)})" }
+        let said = "words \{r4(words0)} -> \{r4(words1)}, ground \{r4(shell0)} -> \{r4(shell1)}"
+        if words1.1 - words0.1 < -6.0 {
+          csm_fail(at + ": its first frame jumped up: " + said, p)
+        }
+        if shell1.1 < shell0.1 - 6.0 || words1.1 < p.capsules_foot || shell1.1 < p.capsules_foot - 0.5 {
+          csm_fail(at + ": its first frame up onto the capsules (their foot \{p.capsules_foot}): " + said, p)
+        }
+        // (a frame's step at 60 and 120 frames a second: at 24, 42 ms on, it has come a way across and down to its size)
+        let one_step = first[0].0 <= 17.0
+        // (its words where its card sets out at its own size; one set out smaller has them drawn smaller toward its
+        // bottom left, its ground on the composer's card's all the same)
+        // (its ground's right edge on its card's in the composer, as the bubble under it keeps its own: drawn in from
+        // its left on the way)
+        if one_step && quote && (shell1.0 + shell1.2 - (shell0.0 + shell0.2)).abs() > 12.0 {
+          csm_fail(at + ": its first frame jumped across: " + said, p)
+        }
+        // (a quote's card and the bubble under it, both drawn in from their left: some 50 ms on its right edge on its way
+        // from where it stood in the composer's padding to the bubble's, never back; out of the composer, the bubble's)
+        if quote && one_step {
+          let pair = fn(lo : Double, hi : Double) -> Array[(Double, Double, Double)] {
+            let out : Array[(Double, Double, Double)] = []
+            for f in p.part_frames {
+              if f.0 >= lo && f.0 <= hi {
+                match (f.1, collections::arr_iter(p.bubble_frames).find_first(fn(b) { b.0 == f.0 })) {
+                  (Some((_, sh)), Some((_, Some(b)))) => out.push((f.0, sh.0 + sh.2, b.0 + b.2))
+                  _ => ()
+                }
+              }
+            }
+            out
+          }
+          let early = pair(45.0, 55.0)
+          if early.is_empty() {
+            csm_fail(at + ": no frame some 50 ms on with its card and the bubble both found", p)
+          }
+          for e in early {
+            let (ms, right, bubble) = e
+            if (right - bubble).abs() > 9.0 {
+              csm_fail(at + ": \{ms} ms on its card's right edge \{right} off the bubble's \{bubble}", p)
+            }
+          }
+          // (its right edge on its way one way only, from the composer's card's to its rest (left of it on a wide
+          // window, right of it within a phone's composer padding): never back)
+          let rights = collections::arr_filter_map(p.part_frames, fn(f) { collections::opt_map(f.1, fn(c) { (c.1).0 + (c.1).2 }) })
+          let mut way = 0.0
+          for k in 1..<rights.length() {
+            let step = rights[k] - rights[k - 1]
+            if step.abs() > 0.5 {
+              if way != 0.0 && step * way < 0.0 {
+                csm_fail(at + ": its card's right edge turned back at \{rights[k - 1]} -> \{rights[k]}", p)
+              }
+              way = step
+            }
+          }
+          let mid = pair(180.0, 250.0)
+          if mid.is_empty() {
+            csm_fail(at + ": no frame out of the composer with its card and the bubble both found", p)
+          }
+          for e in mid {
+            let (ms, right, bubble) = e
+            if (right - bubble).abs() > 2.0 {
+              csm_fail(at + ": \{ms} ms on, out of the composer, its card's right edge \{right} off the bubble's \{bubble}", p)
+            }
+          }
+        }
+        // (the composer's empty line for what is said about it fading out: seen as it sets out, gone by 120 ms)
+        if one_step && name != "文件+文" {
+          let ph_first = collections::arr_get(p.placeholder_frames, 0).unwrap_or((0.0, 0.0)).1
+          let ph_late = collections::arr_fold(collections::arr_filter(p.placeholder_frames, fn(f) { f.0 >= 120.0 }), 0.0, fn(acc, f) { sf::dmax(acc, f.1) })
+          if name == "引用+文" && !(ph_first > 0.3) {
+            csm_fail(at + ": the empty line for what is said about it not seen fading out (\{ph_first})", p)
+          }
+          if ph_late > 0.01 {
+            csm_fail(at + ": the empty line for what is said about it still seen past 120 ms (\{ph_late})", p)
+          }
+        }
+        if one_step && ((shell1.0 + shell1.2 - (shell0.0 + shell0.2)).abs() > 20.0 || (shell1.2 - shell0.2).abs() > 0.25 * shell0.2 || (shell1.3 - shell0.3).abs() > 0.25 * shell0.3) {
+          csm_fail(at + ": its first frame's ground not its card's in the composer: " + said, p)
+        }
+        // (a card taller than the screen comes in laid out as the list reveals it: its flight's frames held here alone)
+        if name != "长附言引用+文" && !(p.laid_f <= 4) {
+          csm_fail(at + ": laid out frame by frame on its way", p)
+        }
+        if !(p.dbl == 0 && p.bubbles == 1) {
+          csm_fail(at + ": not one bubble drawn round its words", p)
+        }
+        if p.words_out != 0 || p.checked_bubble_frames == 0 {
+          csm_fail(at + ": its words outside the bubble drawn round them on its way", p)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// The roundest corner of the ground drawn round `words` (csm_part_at's: its card's or its pill's), seen.
+fn csm_part_radius(t : ui::Tester, words : String) -> Option[Double] {
+  guard collections::arr_iter(t.words()).find_first(fn(wd) { wd.0.contains(words) && wd.5 > 0.5 }) is Some(wd) else { return Option::None }
+  let (x, y) = (wd.1 + 2.0, wd.2 + wd.4 / 2.0)
+  let mut best : Option[(Double, Double)] = Option::None
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && i[11] > 0.03 && x >= i[0] && x <= i[0] + i[2] && y >= i[1] && y <= i[1] + i[3] && i[2] < 900.0 && i[3] < 800.0 && i[2] > 40.0 {
+      match best {
+        Some(b) if b.0 <= i[2] * i[3] => ()
+        _ => best = Some((i[2] * i[3], i[4].abs()))
+      }
+    }
+  }
+  collections::opt_map(best, fn(b) { b.1 })
+}
+
+///|
+/// The roundest corners of the bubbles' shells drawn round words sent `text`: rounded rects filled with the theme's
+/// primary (each channel within 0.02), seen (over half), no thinner than a bubble, holding the right half of the words.
+fn csm_primary_shell_radii(t : ui::Tester, text : String) -> Array[Double] {
+  let out : Array[Double] = []
+  guard csm_words_at(t, text) is Some((x, y, ww, wh)) else { return out }
+  let (px, py) = (x + ww * 0.75, y + wh / 2.0)
+  let primary = sf::theme().p.primary
+  let ch = fn(shift : Int) { ((primary >> shift) & 0xFFL).to_double() / 255.0 }
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && i[11] > 0.5 && (i[8] - ch(24)).abs() <= 0.02 && (i[9] - ch(16)).abs() <= 0.02 && (i[10] - ch(8)).abs() <= 0.02 && px >= i[0] && px <= i[0] + i[2] && py >= i[1] && py <= i[1] + i[3] && i[2] > 40.0 && i[3] < 300.0 {
+      out.push(i[4].abs())
+    }
+  }
+  out
+}
+
+///|
+/// How long a send's flight takes in Comma's look (sfpages' comma_send_duration_ms): its end.
+let csm_flight_ms : Double = 795.0
+
+///|
+/// Sends `text` in Comma's look on a `w`×`h` screen whose display draws `fps` frames a second, and walks its frames as
+/// a host draws them, each sampled a frame ahead of the host's clock (Tester::frame_shown_at: the host at `now`, what
+/// is drawn at `now` + a frame), strictly on: by a frame each, or (`pinned`) by a frame each up to 790 ms from the
+/// press, then the frames at 790 / 806 and 806 / 822 ms, then by a frame each again. From 700 ms on (landed, its scale
+/// settling) what each frame drew wrong: not one bubble's shell in the primary round its words, its corners under 18,
+/// or the ground round `part` square; and whether no frame straddled the flight's end (the host short of 795 ms, what
+/// is drawn at it or past) or came past it.
+fn csm_landing_corner_faults(text : String, w : Double, platform : Int, fps : Double, prep? : (sfbase::Source, ui::Tester) -> Unit, part? : String, pinned? : Bool) -> Array[String] {
+  new_run()
+  sffixture::fix_pace.v = (0.0, 5000.0, sffixture::fix_turn_end_ms)
+  let made = csm_source()
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=if w >= 1000.0 { 800.0 } else { 844.0 }, platform=platform, stable=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/comma_send_motion_wbtest.pion:960@stillfail")
+  csm_look_is(true)
+  t.set_frame_period(1000.0 / fps)
+  t.run_for(ui::move_most_ms)
+  match prep {
+    Some(f) => {
+      f(made(), t)
+      t.run_for(ui::move_most_ms + ui::image_fade_ms)
+    }
+    Option::None => ()
+  }
+  t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+  t.type_text(text)
+  t.run_for(ui::move_most_ms)
+  // (the press's moment, where its flight's clock starts (the bubble's cause_at): taken before the tap, which draws on
+  // to the display's next frame)
+  let sent_at = t.time()
+  tap_send(t)
+  let p = t.frame_period()
+  let faults : Array[String] = []
+  let checked = signals::ref_new(0)
+  let straddled = signals::ref_new(0)
+  let landed = signals::ref_new(0)
+  let check = fn(now : Double, shown : Double) {
+    t.frame_shown_at(now, shown)
+    if now - sent_at < csm_flight_ms && shown - sent_at >= csm_flight_ms {
+      straddled.v = straddled.v + 1
+    }
+    if now - sent_at >= csm_flight_ms {
+      landed.v = landed.v + 1
+    }
+    if shown - sent_at < 700.0 {
+      return
+    }
+    checked.v = checked.v + 1
+    let at = "now +\{dmath::format_double_shortest(now - sent_at)}, shown +\{dmath::format_double_shortest(shown - sent_at)}"
+    let shells = csm_primary_shell_radii(t, text)
+    if shells.length() != 1 {
+      faults.push(at + ": \{shells.length()} bubbles' shells in the primary round its words")
+    } else if shells[0] < 18.0 {
+      faults.push(at + ": the bubble's corners r = \{dmath::format_double_shortest(shells[0])}")
+    }
+    match part {
+      Some(pw) =>
+      match csm_part_radius(t, pw) {
+        Some(r) if r > 0.0 => ()
+        Some(r) => faults.push(at + ": the ground round \{pw} square, r = \{dmath::format_double_shortest(r)}")
+        Option::None => faults.push(at + ": no ground drawn round \{pw}")
+      }
+      Option::None => ()
+    }
+  }
+  let mut now = t.time()
+  if pinned.unwrap_or(false) {
+    while now + p < sent_at + 790.0 {
+      now = now + p
+      check(now, now + p)
+    }
+    check(sent_at + 790.0, sent_at + 806.0)
+    check(sent_at + 806.0, sent_at + 822.0)
+    now = sent_at + 822.0
+  }
+  while now < sent_at + 1100.0 {
+    now = now + p
+    check(now, now + p)
+  }
+  sf::set_comma_look(false)
+  if checked.v == 0 {
+    faults.push("no frame checked")
+  }
+  if straddled.v == 0 {
+    faults.push("no frame straddled the flight's end")
+  }
+  if landed.v == 0 {
+    faults.push("no frame past the flight's end")
+  }
+  faults
+}
+
+///|
+test "comma look, words sent landing on a frame drawn a frame ahead of the host's clock (now < its end <= shown): the bubble keeps its round corners, as do a quote's card and a file's pill sent with it, on a phone and a desktop, at 60, 120, 24 and 7 frames a second" {
+  let quote : (sfbase::Source, ui::Tester) -> Unit = fn(src, _) { csm_quote(src, "先把签名核对一遍") }
+  let file : (sfbase::Source, ui::Tester) -> Unit = fn(src, _) { csm_file(src, "发布说明.txt", "release notes".to_bytes()) }
+  // (name, its part's words, what the composer holds first, the rates, the frames at 790 / 806 and 806 / 822 pinned)
+  let cases : Array[(String, Option[String], Option[(sfbase::Source, ui::Tester) -> Unit], Array[Double], Bool)] = [
+    ("文", Option::None, Option::None, [60.0, 120.0, 24.0, 7.0], false),
+    ("引用+文", Some("先把签名核对一遍"), Some(quote), [60.0, 120.0], false),
+    ("文件+文", Some("发布说明.txt"), Some(file), [60.0, 120.0], false),
+    ("文 790/806", Option::None, Option::None, [60.0], true),
+  ]
+  for c in cases {
+    let (name, part, prep, rates, pinned) = c
+    for fps in rates {
+      for screen in [(390.0, 2), (1280.0, 0)] {
+        let (w, platform) = screen
+        let faults = csm_landing_corner_faults("看一下列表", w, platform, fps, prep?=prep, part?=part, pinned=pinned)
+        if !faults.is_empty() {
+          sf::set_comma_look(false)
+          panic("\{name} at \{dmath::format_double_shortest(fps)} fps, \{dmath::format_double_shortest(w)} wide: " + faults.join("; "))
+        }
+      }
+    }
+  }
+}

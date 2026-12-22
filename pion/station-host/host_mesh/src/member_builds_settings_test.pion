@@ -60,7 +60,7 @@ test "parity(device-builds): a chain that did not move holding `settings` tells 
   let without = mbs_store("ws-plain", false)
   mbs_must(moved_workspace_floor(with, "ws-settings", None, now_s.to_double(), b) == SETTINGS_FROM_BUILD, "its floor: SETTINGS_FROM_BUILD")
   mbs_must(moved_workspace_floor(without, "ws-plain", None, now_s.to_double(), b) == 0L, "none without one")
-  let v = Viewer::{ sub: "alice", email: "alice@x", name: "Alice", role: "owner", workspace: "ws-settings", device: "dev-a", home: true, lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "Alice", role: "owner", workspace: "ws-settings", device: "dev-a", home: true, lock_base: None, lock_proof: None }
   let head = fn(ver : String) -> base_codec::Json {
     base_codec::json_obj([("headers", base_codec::json_obj([("stillfail-build", base_codec::json_str(ver))]))])
   }

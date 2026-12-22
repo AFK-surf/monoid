@@ -1,0 +1,66 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// Regression test: mounting and unmounting a second rail_workspaces_node (e.g. opening and closing a standalone
+// workspace window) must not overwrite or clear the main window's workspace switcher button anchor.
+
+///|
+fn rws_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+test "unmounting a second rail_workspaces_node does not break the first window's workspace switcher" {
+  sfbase::reset()
+  sf::close_all_presented()
+  let ws_payload = codec::Json::Array([
+    rws_obj([
+      ("loaded", codec::Json::True),
+      ("account", rws_obj([("email", codec::Json::String("a@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        rws_obj([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Main WS"))]),
+        rws_obj([("id", codec::Json::String("ws2")), ("name", codec::Json::String("Other WS"))]),
+      ])),
+    ]),
+  ])
+  let prefs_payload = rws_obj([("workspace", codec::Json::String("ws1"))])
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaces" => Some(ws_payload)
+      "prefs" => Some(prefs_payload)
+      _ => Option::None
+    }
+  })
+  let second = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=480.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion:39@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(first_rail) {
+      rail_workspaces_node(first_rail, src, tips, fn() { rail_at_tape(0L) })
+    }, loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion@stillfail")
+    |> ignore
+    root.show(fn() { second.get() }, fn(second_rail) {
+      rail_workspaces_node(second_rail, src, tips, fn() { rail_at_tape(0L) })
+    }, loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion@stillfail")
+    sf::presented_nodes(root, loc="src/sfdesk/rail_workspaces_switcher_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  // Close the second rail (simulating closing a standalone workspace window)
+  second.set(false)
+  t.draw()
+  // Clicking the remaining switcher button must still open the workspace list popover
+  t.click(.Button, label="Main WS")
+  t.run_for(ui::move_most_ms)
+  if t.find("Other WS") is Option::None {
+    panic("workspace switcher popover failed to open after second rail unmounted")
+  }
+  t.dispose(keep_glyph_atlas=true)
+  sf::close_all_presented()
+  sfbase::reset()
+}

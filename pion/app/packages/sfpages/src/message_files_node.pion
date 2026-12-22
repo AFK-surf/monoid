@@ -81,13 +81,16 @@ pub fn message_files_of_node(parent : view::View, src : sfbase::Source, tips : s
 /// room over them (message_files'). A picture's and a video's size follow the width given as bindings: the window or a
 /// pane resized makes none of them again (what is held on one, how it came in, stay). Sent from here a moment ago, each
 /// flies from where it stood (`flies_of`) with the rest of what was sent (`fly`: SentFly's, each its part by its key).
+/// `side_of`: what is said beside one of them (Comma's look, mine_said_node's), given each one's box and whether it is
+/// the one.
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, list : () -> Array[sfbase::Attachment], mine : () -> Bool, by : () -> Option[(String, String, String)], at : () -> String, over? : () -> Double, flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly) -> Unit {
+fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, list : () -> Array[sfbase::Attachment], mine : () -> Bool, by : () -> Option[(String, String, String)], at : () -> String, over? : () -> Double, flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly, comma_pill? : Bool, side_of? : (view::View, () -> Bool) -> Unit) -> Unit {
   let over = match over { Some(v2) => v2, None => fn() { 0.0 } }
   let flies_of = match flies_of { Some(v2) => v2, None => fn(_) { Option::None } }
   let fly = match fly { Some(v2) => v2, None => sent_fly_alone }
+  let comma_pill = match comma_pill { Some(v2) => v2, None => false }
 
   // (none, as most messages have: nothing worked out for them but whether there are some)
   parent.show(fn() { list().length() > 0 }, fn(s) {
@@ -134,6 +137,11 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           let from_now = fn(v : view::View) { if v.cause_at() == made_at { from } else { None } }
           slot.box(fn(item) {
             item.max_width(.By(fn() { Some(room.width()) }), loc="src/sfpages/message_files_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_files_node.pion@stillfail") |> ignore
+            // (what is said beside it, where it is the one it is said beside: over it, at its bottom left)
+            match side_of {
+              Some(f) => f(item, fn() { true })
+              Option::None => ()
+            }
             // (in a picture of the chat being shared, as it draws it: publish.mbt)
             let drawn = fn(item : view::View) {
               item.pick(fn() { file_kind(a().name) }, fn(p, kind) {
@@ -142,27 +150,63 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
                     // (its box as its data says it, at most the width given, bound to both; the same nodes whatever its
                     // data comes to say, a picture sent from here told its size as the core's row takes it over keeping
                     // its flight and how it came in: what shows of it bound inside, message_image_node)
-                    let size = fn() { media_size(a(), image_least, image_min_side, room.width()) }
-                    message_image_node(p, src, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flies=sent_flies(fly, part, from_now(p)))
+                    let size_in = fn(ra : sfbase::Attachment) { media_size(ra, image_least, image_min_side, room.width()) }
+                    match from_now(p) {
+                      // (Comma UI: a box goes the flight, the picture within it drawn as the tuned motion says: a
+                      // flying node's own scale and offset are not drawn, sent_image_fly)
+                      Some(r) if sf::comma_look_now() => {
+                        let size = fn() { size_in(a()) }
+                        p.box(fn(flyer) {
+                          flyer.box(fn(pic) {
+                            message_image_node(pic, src, place, a, by, at, size_in)
+                            sent_image_fly(fly, flyer, pic, part, r, size)
+                          }, loc="src/sfpages/message_files_node.pion@stillfail")
+                          |> ignore
+                        }, loc="src/sfpages/message_files_node.pion@stillfail")
+                        |> ignore
+                      }
+                      _ =>
+                      message_image_node(p, src, place, a, by, at, size_in, flies=sent_flies(fly, part, from_now(p)))
+                    }
                   }
                   "video" => {
                     // (made anew for another file, its still read for the file it is made for; its size bound)
                     let size = fn() { media_size(a(), video_least, 0.0, room.width()) }
                     p.pick(at_once=true, fn() { sfbase::file_key(a()) }, fn(q, _) {
-                      message_video_node(q, src, tips, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flies_from=from_now(q), fly=fly, part=part)
+                      match from_now(q) {
+                        // (Comma UI: as a picture's, a box goes the flight, the film within it drawn as the tuned motion
+                        // says, its capsule seen once it lands: sent_image_fly)
+                        Some(r) if sf::comma_look_now() =>
+                        q.box(fn(flyer) {
+                          flyer.box(fn(vid) {
+                            message_video_node(vid, src, tips, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flying_by=fn() { flyer.flying_now() })
+                            sent_image_fly(fly, flyer, vid, part, r, size)
+                          }, loc="src/sfpages/message_files_node.pion@stillfail")
+                          |> ignore
+                        }, loc="src/sfpages/message_files_node.pion@stillfail")
+                        |> ignore
+                        not_flown => message_video_node(q, src, tips, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flies_from=not_flown, fly=fly, part=part)
+                      }
                     }, loc="src/sfpages/message_files_node.pion@stillfail")
                     |> ignore
                   }
                   _ => {
-                    let card = message_file_card_node(p, src, tips, place, a, by, at)
-                    // (its card carried from its tile, from the tile's size to its own, as words sent go)
+                    // (its card carried from its tile, from the tile's size to its own, as words sent go: from where its
+                    // tile stood, at its own size, a card being no tile's square, never drawn stretched to one on its way)
                     match from_now(p) {
-                      // (from where its tile stood, at its own size: a card is no tile's square, never drawn
-                      // stretched to one on its way)
-                      // (from where its tile stood, at its own size: a card is no tile's square, never drawn
-                      // stretched to one on its way)
-                      Some(r) => fly.flies_in(card, part, fn(_) { Some(r) }, container=true, particle=true)
-                      Option::None => ()
+                      // (Comma UI: a box goes the flight, the card within it drawn as the tuned motion says: a flying
+                      // node's own scale and offset are not drawn, sent_file_fly)
+                      Some(r) if sf::comma_look_now() =>
+                      p.box(fn(flyer) {
+                        let card = message_file_card_node(flyer, src, tips, place, a, by, at, pill=comma_pill)
+                        sent_file_fly(fly, flyer, card, part, r)
+                      }, loc="src/sfpages/message_files_node.pion@stillfail")
+                      |> ignore
+                      Some(r) => {
+                        let card = message_file_card_node(p, src, tips, place, a, by, at, pill=comma_pill)
+                        sent_file_fly(fly, card, card, part, r)
+                      }
+                      Option::None => message_file_card_node(p, src, tips, place, a, by, at, pill=comma_pill) |> ignore
                     }
                   }
                 }
@@ -196,8 +240,13 @@ fn media_size(a : sfbase::Attachment, least : Double, side : Double, room : Doub
 /// Any other file of a message as its card (card_item's): pressed, the preview; while the core downloads it, or brings
 /// it after everything else once opened and let go, how far in its size's place, ✕ to call it off; failed, why, ↻ to
 /// ask it again. Held or right clicked, its menu (引用, 在侧边打开, 下载) where.
-fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, embedded? : Bool) -> view::View {
+fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, embedded? : Bool, pill? : Bool, uploading? : () -> Option[(Int, Int, Bool, String)]) -> view::View {
   let embedded = match embedded { Some(v) => v, None => false }
+  let pill = match pill { Some(v) => v, None => false }
+  // (still going up, where it is asked (Comma's pills: comma_file_pills_node): its size, how much of it is up, whether
+  // it did not go and why; its ring in its mark's place, nothing pressed or offered of it till it is up)
+  let going = match uploading { Some(f) => f, None => fn() { Option::None } }
+  let up_failed = fn() { going() is Some((_, _, true, _)) }
 
   // (what the core says of its download, and of its being brought once opened and let go: kept)
   let coming = fn() { card_coming(src, place.here(), a()) }
@@ -206,19 +255,26 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
     settings::flag(dl, "active") || kept is Some(_)
   }
   let failed = fn() { settings::text(coming().0, "state") == "failed" && !active() }
+  let going_up = fn() { going() is Some(_) }
   sf::file_card_node(parent, tips, fn() { a().name }, fn() {
-    if failed() || active() {
-      settings::text(coming().0, "statusText")
-    } else {
-      sf::file_size(a().size)
+    match going() {
+      Some((_, _, true, why)) => why
+      Some((size, _, _, _)) => if size > 0 { sf::file_size(size.to_double()) } else { "" }
+      Option::None =>
+      if failed() || active() {
+        settings::text(coming().0, "statusText")
+      } else {
+        sf::file_size(a().size)
+      }
     }
-  }, failed, failed, active, fn() { sf::t("web-main.file.retryDownload") }, fn() {
+  }, fn() { if going_up() { up_failed() } else { failed() } }, fn() { !going_up() && failed() }, fn() { !going_up() && active() }, fn() { sf::t("web-main.file.retryDownload") }, fn() {
     if coming().1 is Some(_) {
       sf::t("web-pages.files.stopKeeping")
     } else {
       sf::t("web-main.file.cancelDownload")
     }
   }, fn(on) {
+    guard !going_up() else { return }
     let here = place.here()
     let a = a()
     let (dl, kept) = card_coming(src, here, a)
@@ -230,6 +286,7 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
       .Restore => ()
     }
   }, menu=fn(x, y) {
+    guard !going_up() else { return }
     let here = place.here()
     let a = a()
     let owner = owner_of(here, a)
@@ -244,14 +301,141 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
         items.push(x)
       }
     }
+    let opener = match parent.tree.acted_on_now() {
+      Some(id) => parent.tree.view_of(id)
+      None => None
+    }
     with_reveal(src, here, a, owner, fn(reveal) {
       if reveal is Some(_) {
         items.push(reveal)
       }
       message_items_after(items, place.share)
-      sf::menu(items, from=sf::at_point(x, y))
+      sf::menu(items, from=sf::at_point(x, y), opener?=opener)
     })
-  }, embedded=embedded, loc="src/sfpages/message_files_node.pion@stillfail")
+  }, pending?=match uploading { Some(_) => Some(fn() { going_up() && !up_failed() }), None => Option::None }, progress?=match uploading {
+    Some(_) =>
+    Some(fn() {
+      match going() {
+        Some((size, sent, _, _)) if size > 0 => Some(sent.to_double() / size.to_double())
+        _ => Option::None
+      }
+    })
+    None => Option::None
+  }, open?=match uploading { Some(_) => Some(fn() { !going_up() }), None => Option::None }, embedded=embedded, pill=pill, loc="src/sfpages/message_files_node.pion@stillfail")
+}
+
+///|
+/// One of the viewer's files as a pill in Comma's look (comma_file_pills_node): up, as its message has it, or still
+/// going up: its place among what was sent's `uploads`, its name, its size and how much of it is up.
+#derive(Eq)
+enum CommaPill {
+  PillUp(sfbase::Attachment)
+  PillGoing(Int, String, Int, Int)
+}
+
+///|
+/// The pills of the viewer's files in Comma's look (message_files_node's `comma_pill`, with what still goes up): `list`
+/// as it is now, those up, then those of what was sent from here (`out()`) still going up, each by its name and how
+/// many of that name come before it. So one landing (out of `uploads`, among the message's files) is the same pill:
+/// in its place, of the same size, its ring turned to its mark, and, sent a moment ago, on its way from its card in the
+/// composer (`flies_of`: by its key as it was made, sent_file_fly) still, never made again where it lands while what
+/// was sent with it flies. `side_of`, `up_side_of`: what is said beside one of them, up or going up (mine_said_node's).
+fn comma_file_pills_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, list : () -> Array[sfbase::Attachment], out : () -> Option[sfbase::Outgoing], by : () -> Option[(String, String, String)], at : () -> String, flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly, side_of? : (view::View, () -> Bool) -> Unit, up_side_of? : (view::View, () -> Bool) -> Unit) -> Unit {
+  let flies_of = match flies_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let fly = match fly { Some(v2) => v2, None => sent_fly_alone }
+  let pills = fn() -> Array[(String, CommaPill)] {
+    let all : Array[CommaPill] = collections::arr_map(list(), fn(a) { CommaPill::PillUp(a) })
+    for i, u in collections::opt_map(out(), fn(o) { o.uploads }).unwrap_or([]) {
+      all.push(CommaPill::PillGoing(i, u.0, u.1, u.2))
+    }
+    let seen : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    collections::arr_map(all, fn(p) {
+      let name = match p {
+        PillUp(a) => a.name
+        PillGoing(_, n, _, _) => n
+      }
+      let before = seen.get(name).unwrap_or(0)
+      seen.set(name, before + 1)
+      (name + "\u{1}" + before.to_string(), p)
+    })
+  }
+  parent.show(fn() { pills().length() > 0 }, fn(s) {
+    let listed = signals::computed(fn(_) { pills() }, loc="src/sfpages/message_files_node.pion@stillfail")
+    s.width_share(.Is(1.0), loc="src/sfpages/message_files_node.pion@stillfail") |> ignore
+    s.by_room(fn(r, room) {
+      r.box(fn(files) {
+        // (in a picture of the chat being shared, the room each one's ✕ hangs in past its top: message_files_node's)
+        let hung = if place.picture is Some(_) { sf::corner_remove_reach(sf::message_file_corner) } else { 0.0 }
+        sf::style_node(files, fn() { if hung > 0.0 { files_wrap_end().then(ui::style(pt=sf::room_of(hung))) } else { files_wrap_end() } }, loc="src/sfpages/message_files_node.pion@stillfail")
+        files.wraps(.Is(Some(if hung > 0.0 { scale_up(files_gap + hung) } else { files_gap })), loc="src/sfpages/message_files_node.pion@stillfail") |> ignore
+        let wrap_at = files.cause_at()
+        files.each(fn() { collections::arr_map(listed.get(), fn(x) { x.0 }) }, fn(k) { k }, fn(slot, k) {
+          let key = signals::untracked(fn() { k.get() })
+          let now = signals::computed(fn(_) {
+            match collections::arr_iter(listed.get()).find_first(fn(x) { x.0 == key }) {
+              Some(x) => Some(x.1)
+              Option::None => Option::None
+            }
+          }, loc="src/sfpages/message_files_node.pion@stillfail")
+          let a = fn() {
+            match now.get() {
+              Some(PillUp(x)) => sfbase::sent_attachment_with_size((place.station)(), x)
+              Some(PillGoing(_, n, size, _)) => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(n)), ("size", codec::Json::Number(size.to_double(), Option::None))])))
+              Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(""))])))
+            }
+          }
+          let uploading = fn() -> Option[(Int, Int, Bool, String)] {
+            match now.get() {
+              Some(PillGoing(_, _, size, sent)) =>
+              match out() {
+                Some(o) => Some((size, sent, o.state == "failed", if o.state == "failed" { upload_meta(o, size, sent) } else { "" }))
+                Option::None => Some((size, sent, false, ""))
+              }
+              _ => Option::None
+            }
+          }
+          // (sent from here a moment ago, made in the change its pills were: where its card stood in the composer, by
+          // its key as it is made, up (its file's) or going up ("up:", its place and name): taken once)
+          let part = match signals::untracked(fn() { now.get() }) {
+            Some(PillUp(x)) => sfbase::file_key(x)
+            Some(PillGoing(i, n, _, _)) => "up:" + i.to_string() + "\u{1}" + n
+            Option::None => ""
+          }
+          let from = if slot.cause_at() == wrap_at && part != "" { signals::untracked(fn() { flies_of(part) }) } else { Option::None }
+          slot.box(fn(item) {
+            item.max_width(.By(fn() { Some(room.width()) }), loc="src/sfpages/message_files_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_files_node.pion@stillfail") |> ignore
+            // (what is said beside it, where it is the one: up or going up, at its bottom left)
+            for f in [side_of, up_side_of] {
+              match f {
+                Some(f) => f(item, fn() { true })
+                Option::None => ()
+              }
+            }
+            let drawn = fn(item : view::View) {
+              match from {
+                // (a box goes the flight, the pill within it drawn as the tuned motion says: sent_file_fly)
+                Some(r) =>
+                item.box(fn(flyer) {
+                  let card = message_file_card_node(flyer, src, tips, place, a, by, at, pill=true, uploading=uploading)
+                  sent_file_fly(fly, flyer, card, part, r, morph=true, ghost=true)
+                }, loc="src/sfpages/message_files_node.pion@stillfail")
+                |> ignore
+                Option::None => message_file_card_node(item, src, tips, place, a, by, at, pill=true, uploading=uploading) |> ignore
+              }
+            }
+            match place.picture {
+              Some(pic) => (pic.file)(item, collections::opt_map(signals::untracked(by), fn(b) { b.2 }).unwrap_or(""), a, drawn)
+              Option::None => drawn(item)
+            }
+          }, loc="src/sfpages/message_files_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_files_node.pion@stillfail")
+      }, loc="src/sfpages/message_files_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/message_files_node.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfpages/message_files_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/message_files_node.pion@stillfail")
 }
 
 ///|

@@ -63,7 +63,7 @@ test "scrolled up, the way to the newest shows; tapped, the list glides back to 
   t.run_for(ui::move_most_ms)
   // over the send button, the composer's room under it
   t.click(.Button, label=sf::t("web-main.chat.toLatest"))
-  // back at its end by the list's own rest (mbui's list_to_end: a glide solved in time, or at once from further than
+  // back at its end by the list's own rest (Invar's list_to_end: a glide solved in time, or at once from further than
   // its rows; and its scroll bar faded): what it says of itself
   let rest = t.rest_of("a list")
   if !(rest < dmath::inf()) { panic("assertion failed at chat_wbtest.mbt:55: expected true") }
@@ -215,7 +215,7 @@ test "a chat whose latest page is all letters to other chats: the page before co
 test "a reference to another chat is its chip, and opens that chat" {
   let t = chat_tester("chat")
   let scrolled = scroll_run_clear(t, "首页的列表改成按天分组")
-  if !(t.find("@首页的列表改成按天分组") is Some(_)) { panic("assertion failed at chat_wbtest.mbt:207: expected true") }
+  if !(t.find("首页的列表改成按天分组") is Some(_) && t.find("@首页的列表改成按天分组") is Option::None) { panic("assertion failed at chat_wbtest.mbt:207: its chip, led by its chat's marks") }
   t.tap_run("首页的列表改成按天分组")
   if !(sfbase::app.nav.depth() == 3) { panic("assert_eq failed at chat_wbtest.mbt:209") }
   match sfbase::app.nav.top() {
@@ -256,7 +256,7 @@ test "a person's words as the core gives them in runs: references to chats, one 
   // (refLinks.ts personWords of `看 [首页](page) 和 https://example.com/a 还有 old`, as the core gives them)
   let parts : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("看 "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("首页")), ("link", codec::Json::String(page)), ("ref", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" 和 "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("https://example.com/a")), ("link", codec::Json::String("https://example.com/a"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" 还有 "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(old)), ("link", codec::Json::String(old)), ("ref", codec::Json::True)]))]
   let runs = sfbase::words_runs(parts, accent, chat_title=title)
-  if !(collections::arr_map(runs, fn(r) { r.text }) == ["看 ", "@", "首页", " 和 ", "https://example.com/a", "", " 还有 ", "@", "旧的对话"]) { panic("assert_eq failed at chat_wbtest.mbt:255") }
+  if !(collections::arr_map(runs, fn(r) { r.text }) == ["看 ", "", "首页", " 和 ", "https://example.com/a", "", " 还有 ", "", "旧的对话"]) { panic("assert_eq failed at chat_wbtest.mbt:255") }
   if !(runs[2].link == page) { panic("assert_eq failed at chat_wbtest.mbt:256") }
   if !(runs[2].color == accent) { panic("assert_eq failed at chat_wbtest.mbt:257") }
   if !(runs[4].link == "https://example.com/a") { panic("assert_eq failed at chat_wbtest.mbt:258") }
@@ -301,18 +301,17 @@ test "chat reference on primary Comma bubble uses 20% white chip and medium weig
   ]
   let runs = sfbase::words_runs(parts, on_p, on_primary=true)
   let want_bg = sf::alpha(on_p, 0.20)
-  if !(runs.length() == 2) { panic("expected 2 single-run chips for two chat refs") }
-  if !(runs[0].text == "@首页" && runs[1].text == "@粗") { panic("expected merged @title text on primary chat ref") }
-  if !(runs[0].bg == want_bg && runs[1].bg == want_bg) { panic("expected 20% white chip bg on primary chat ref") }
-  if !(runs[0].color == on_p && runs[1].color == on_p) { panic("expected on_primary text ink on primary chat ref") }
-  if !(runs[0].weight == 500 && runs[1].weight == 700) { panic("expected medium 500 and bold 700 weights on primary chat ref") }
-  if !(runs[0].link == page && runs[1].link == page) { panic("expected link preserved on primary chat ref") }
+  // (each its mark, the still.fail mark for a chat whose agents are not known, then its title: one capsule by its link)
+  if !(runs.length() == 4) { panic("expected a mark and a title for each of two chat refs, got \{runs.length()}") }
+  if !(runs[0].drawing is Some(_) && runs[2].drawing is Some(_) && runs[1].text == "首页" && runs[3].text == "粗") { panic("expected mark then title on primary chat ref") }
+  if !(collections::arr_iter(runs).all(fn(r) { r.bg == want_bg && r.color == on_p && r.link == page && r.ground == runs[0].ground })) { panic("expected one 20% white chip of on_primary ink, linked, for each primary chat ref") }
+  if !(runs[1].weight == 500 && runs[3].weight == 700) { panic("expected medium 500 and bold 700 weights on primary chat ref") }
   let draft_runs = sfbase::words_runs([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("首页")), ("ref", codec::Json::True)]))], on_p, on_primary=true)
   if !(draft_runs.length() == 1 && draft_runs[0].text == "@首页" && draft_runs[0].bg == want_bg) {
     panic("expected single-run chip on primary chat ref even without link")
   }
   let plain = sfbase::words_runs(parts, sf::theme().p.accent, on_primary=false)
-  if !(plain[0].bg == 0L && plain[1].bg == 0L && plain[1].weight == 0) { panic("expected non-primary chat ref unchanged") }
+  if !(plain[0].bg == 0L && plain[1].bg == 0L && plain[1].weight == 0 && plain[0].drawing is Some(_) && plain[1].color == sf::theme().p.accent && plain[0].color == sf::theme().p.accent) { panic("expected non-primary chat ref a mark and title in the accent, off a chip") }
 }
 
 ///|
@@ -322,7 +321,7 @@ test "a person's words are set as the core read their marks: bold, slanted, stru
   // (refLinks.ts personWords of `**粗 [首页](page)** *斜* ~~删~~ `a_b`` and a fenced block after it, as the core gives them)
   let parts : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("粗 ")), ("b", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("首页")), ("link", codec::Json::String(page)), ("ref", codec::Json::True), ("b", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("斜")), ("i", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("删")), ("s", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("a_b")), ("code", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("\n"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("let a = 1")), ("pre", codec::Json::True)]))]
   let runs = sfbase::words_runs(parts, accent)
-  if !(collections::arr_map(runs, fn(r) { r.text }) == ["粗 ", "@", "首页", " ", "斜", " ", "删", " ", "a_b", "\n", "let a = 1"]) { panic("assert_eq failed at chat_wbtest.mbt:314") }
+  if !(collections::arr_map(runs, fn(r) { r.text }) == ["粗 ", "", "首页", " ", "斜", " ", "删", " ", "a_b", "\n", "let a = 1"]) { panic("assert_eq failed at chat_wbtest.mbt:314") }
   if !(collections::arr_map(runs, fn(r) { r.weight }) == [700, 700, 700, 0, 0, 0, 0, 0, 0, 0, 0]) { panic("assert_eq failed at chat_wbtest.mbt:315") }
   if !(collections::arr_search(collections::arr_map(runs, fn(r) { r.italic }), true) == Some(4)) { panic("assert_eq failed at chat_wbtest.mbt:316") }
   if !(collections::arr_search(collections::arr_map(runs, fn(r) { r.strike }), true) == Some(6)) { panic("assert_eq failed at chat_wbtest.mbt:317") }

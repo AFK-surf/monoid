@@ -11,10 +11,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads every thread as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads every thread as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-thread-list-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   for (const key of ["s1", "s2"]) store.insertSession({ key, connect: key === "s2" ? "team" : "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 1 } as Parameters<Store["insertSession"]>[0]);

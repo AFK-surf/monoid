@@ -40,8 +40,8 @@ fn ClientCore::connect_directory_read(self : ClientCore, ws : String, infos : Ar
   }
   let stations = present::directory_stations(listed, ws_stations)
   let hub_ids : Array[String] = []
-  match self.hub_connector_snapshot(ws) {
-    Some(snap) => {
+  match self.hub_connector_display_snapshot(ws) {
+    Some((snap, _)) => {
       for row in snap.rows {
         let id = j_str(row, "connectId")
         if id != "" { hub_ids.push(id) }

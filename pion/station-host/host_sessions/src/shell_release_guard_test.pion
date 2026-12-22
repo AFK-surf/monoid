@@ -1,0 +1,167 @@
+// The process shell (host_native/native/shell.c `host_acquire_shell`) is one per process, bound to the directory its
+// first owner gave: a test that takes it (`host_native::acquire_shell`, or an engine `attach` takes, `clear_engine`
+// too) and does not give it back leaves every later test of its batch that asks for another directory failing
+// (`acquire_shell`, `cannot start the installed search shell`). Each test gives back what it took: this reads the
+// station host's tests for any that does not, and runs the hand-over between directories once.
+
+import "host_native"
+import "station_sys"
+
+fn srg_must(cond : Bool, msg : String) -> Unit { if !cond { panic(msg) } }
+
+fn srg_is_word(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// A line without its `//` comment: one at the line's start or after a space, never a URL's `://` in a string.
+fn srg_code_of(line : String) -> String {
+  let mut i = 0
+  while i + 1 < line.length() {
+    if line.code_unit_at(i) == 47 && line.code_unit_at(i + 1) == 47 {
+      if i == 0 || line.code_unit_at(i - 1) == 32 || line.code_unit_at(i - 1) == 9 { return line.slice(0, i) }
+    }
+    i = i + 1
+  }
+  line
+}
+
+// How often `call` is in `text` as a call of its own name, never the tail of a longer one (`engine.close()` is not
+// `e.close()`).
+fn srg_calls(text : String, call : String) -> Int {
+  let parts = text.split(call)
+  let mut n = 0
+  for i in 1..<parts.length() {
+    let before = parts[i - 1]
+    if before.length() == 0 || !srg_is_word(before.code_unit_at(before.length() - 1)) { n = n + 1 }
+  }
+  n
+}
+
+// The engine a line takes: `let (<v>, ...) = clear_engine(` or `let <v> = match attach(` (never `Db::attach`).
+fn srg_engine_of(line : String) -> Option[String] {
+  let code = line.trim()
+  if code.starts_with("let (") && code.index_of(" = clear_engine(") >= 0 {
+    let rest = code.slice(5, code.length())
+    let comma = rest.index_of(",")
+    if comma > 0 { return Some(rest.slice(0, comma).trim()) }
+    return None
+  }
+  if code.starts_with("let ") && code.index_of(" = match attach(") >= 0 && code.index_of("Db::attach") < 0 {
+    let mut name = code.slice(4, code.index_of(" = match attach(")).trim()
+    if name.starts_with("mut ") { name = name.slice(4, name.length()).trim() }
+    return Some(name)
+  }
+  None
+}
+
+fn srg_block_leaks(file_name : String, title : String, lines : Array[String], out : Array[String]) -> Unit {
+  let text = lines.join("\n")
+  let took = srg_calls(text, "host_native::acquire_shell(")
+  let gave = srg_calls(text, "host_native::release_shell(")
+  if took > gave {
+    out.push(file_name + ": " + title + ": acquire_shell " + took.to_string() + " > release_shell " + gave.to_string())
+  }
+  let names : Array[String] = []
+  let counts : Map[String, Int] = Map::new()
+  for line in lines {
+    match srg_engine_of(line) {
+      Some(v) => {
+        if counts.get(v).is_none() { names.push(v) }
+        counts.set(v, counts.get(v).unwrap_or(0) + 1)
+      }
+      None => ()
+    }
+  }
+  for v in names {
+    let n = counts.get(v).unwrap_or(0)
+    let closed = srg_calls(text, v + ".close()")
+    if closed < n {
+      out.push(file_name + ": " + title + ": engine " + v + " taken " + n.to_string() + " > " + v + ".close() " + closed.to_string())
+    }
+  }
+}
+
+// Every top-level test of `text` taking the process shell (or an engine owning it) more often than it gives it back.
+fn find_shell_leaks_in_source(file_name : String, text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut title = ""
+  let mut block : Array[String] = []
+  let mut open = false
+  for raw in text.split("\n") {
+    let line = srg_code_of(raw)
+    let top = line.starts_with("test \"") || line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("test ")
+    if top {
+      if open { srg_block_leaks(file_name, title, block, out) }
+      open = line.starts_with("test \"")
+      block = []
+      title = if line.length() > 72 { line.slice(0, 72) } else { line }
+    }
+    if open { block.push(line) }
+  }
+  if open { srg_block_leaks(file_name, title, block, out) }
+  out
+}
+
+// Samples built here, not written in a test, so the guard's own file has none of what it looks for.
+fn srg_sample(body : Array[String]) -> String {
+  let lines = ["test \"sample\" (w : World) {"]
+  for b in body { lines.push("  " + b) }
+  lines.push("}")
+  lines.join("\n")
+}
+
+fn srg_acq() -> String { "host_native::" + "acquire_shell(dir)" }
+
+fn srg_rel() -> String { "host_native::" + "release_shell()" }
+
+fn srg_engine() -> String { "let (e, db) = " + "clear_engine(dir)" }
+
+test "shell guard: a test taking the shell or an engine and not giving it back is found, a comment giving it back is not" {
+  let paired = srg_sample([srg_acq(), "db.close()", srg_rel(), srg_engine(), "e.close()"])
+  srg_must(find_shell_leaks_in_source("a", paired).length() == 0, "paired: " + find_shell_leaks_in_source("a", paired).join("; "))
+  let no_release = srg_sample([srg_acq(), "db.close()"])
+  srg_must(find_shell_leaks_in_source("b", no_release).length() == 1, "acquire_shell without release_shell")
+  let db_only = srg_sample([srg_engine(), "db.close()"])
+  srg_must(find_shell_leaks_in_source("c", db_only).length() == 1, "clear_engine closed by db.close() alone")
+  let longer = srg_sample([srg_engine(), "engine.close()"])
+  srg_must(find_shell_leaks_in_source("d", longer).length() == 1, "engine.close() is not e.close()")
+  let commented = srg_sample([srg_acq(), "// " + srg_rel(), srg_engine(), "// e.close()", "db.close() // e.close()"])
+  srg_must(find_shell_leaks_in_source("e", commented).length() == 2, "commented give-backs: " + find_shell_leaks_in_source("e", commented).join("; "))
+  let attached = srg_sample(["let engine = match " + "attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }"])
+  srg_must(find_shell_leaks_in_source("f", attached).length() == 1, "attach without close")
+  let url = srg_sample([srg_acq() + " && \"http://x\".length() > 0 && " + srg_rel() + " == ()"])
+  srg_must(find_shell_leaks_in_source("g", url).length() == 0, "a URL's // is no comment")
+}
+
+test "shell guard: every station host test gives back the process shell and the engines it takes" (w : World) {
+  station_sys::set_world(w)
+  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
+  let leaks : Array[String] = []
+  let mut files = 0
+  for pkg in ["host_sessions", "host_upkeep", "host_mesh", "host_main", "host_connects"] {
+    let src = root + "/pion/station-host/" + pkg + "/src"
+    let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
+    for name in names {
+      if !name.ends_with("_test.pion") { continue }
+      let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+      files = files + 1
+      for l in find_shell_leaks_in_source(pkg + "/" + name, text) { leaks.push(l) }
+    }
+  }
+  srg_must(files > 0, "no tests read")
+  srg_must(leaks.length() == 0, "tests keeping the process shell:\n" + leaks.join("\n"))
+}
+
+test "shell guard: engines and the shell given back hand the process shell from one directory to the next" (w : World) {
+  station_sys::set_world(w)
+  let (e1, _db1) = clear_engine(scratch("shell-guard-run-1"))
+  e1.close()
+  let d2 = scratch("shell-guard-run-2")
+  srg_must(host_native::acquire_shell(d2), "acquire_shell after an engine closed")
+  host_native::release_shell()
+  let (e3, _db3) = clear_engine(scratch("shell-guard-run-3"))
+  e3.close()
+  let d4 = scratch("shell-guard-run-4")
+  srg_must(host_native::acquire_shell(d4), "acquire_shell after the second engine closed")
+  host_native::release_shell()
+}

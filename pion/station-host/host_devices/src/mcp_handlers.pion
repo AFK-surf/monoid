@@ -172,10 +172,11 @@ fn handle_clear_grant_adb_server(
   gid : String,
   cpid : Int,
 ) -> Unit {
-  let spm = grant_server_pids.lock()
-  let pid_in_map = spm.get(gid) == Some(cpid)
-  if pid_in_map { let _ = spm.remove(gid) }
-  grant_server_pids.unlock()
+  let pid_in_map = grant_server_pids.with_lock(fn(spm) {
+    let pid_in_map = spm.get(gid) == Some(cpid)
+    if pid_in_map { let _ = spm.remove(gid) }
+    pid_in_map
+  })
   let mut door_matched = false
   match doors.get(gid) {
     Some(d) if d.adb_server_pid == cpid => {
@@ -281,6 +282,7 @@ fn handle_finish_display_open(
 fn handle_ask_phone_grant_for_mcp(
   w : World,
   s : Scope,
+  cfg : DevicesConfig,
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   actor_token : host_runtime::CancelToken,
   store : DevicesStore,
@@ -532,7 +534,7 @@ fn handle_ask_phone_grant_for_mcp(
     link: None,
     told_link: None,
   }
-  match store.create_phone_request_with_card(pending_req, at_ms) {
+  match store.create_phone_request_with_card(pending_req, at_ms, words=Some(host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)))) {
     Ok(saved) => {
       let shown = phone_request_shown_json(store, saved)
       emit_device_event(event_subs, DeviceEvent::{
@@ -553,6 +555,19 @@ fn handle_ask_phone_grant_for_mcp(
 pub struct StationUseSaid {
   pub said : String
   pub notice : Option[(String, String)]
+}
+
+fn rig_card_is_closed(store : DevicesStore, tid : Int64, n : Int64) -> Bool {
+  match store.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1") {
+    Ok(stmt) => {
+      let _ = stmt.bind_int64(1, tid)
+      let _ = stmt.bind_int64(2, n)
+      let closed = stmt.step() == sqlite_ffi::SQLITE_ROW
+      let _ = stmt.finalize()
+      closed
+    }
+    Err(_) => false
+  }
 }
 
 fn handle_ask_station_use_for_mcp(
@@ -629,9 +644,21 @@ fn handle_ask_station_use_for_mcp(
       match asked {
         // (the asking agent is told of its request in words: tool.ts `said`, its child's `saidForParent`)
         Ok(r) => {
-          // (a request waiting with no card here, its post having failed: posted again, or who asked told why; never
-          // told a card waits in its chat that is not there)
-          if (r.status is station_rig::RequestStatus::Pending) && rig_reqs.unposted.contains(r.id) {
+          // Re-post the approval card if the pending request has no open card (initial post failed,
+          // card was closed in `closed_cards` after a user reply or migration, or no card was recorded).
+          let card_needs_post = if r.status is station_rig::RequestStatus::Pending {
+            if rig_reqs.unposted.contains(r.id) {
+              true
+            } else {
+              match rig_reqs.cards.get(r.id) {
+                None => true
+                Some((tid, n, _)) => rig_card_is_closed(store, tid, n)
+              }
+            }
+          } else {
+            false
+          }
+          if card_needs_post {
             match (rig_reqs.post_card)(r) {
               Ok(_) => ()
               Err(why) => {

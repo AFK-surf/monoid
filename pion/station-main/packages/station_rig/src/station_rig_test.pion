@@ -810,6 +810,8 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
   let cur_lock : Array[lock::LockState] = [lock0]
   let pat_person = make_person("pat", 52, lc)
 
+  let writes : Array[String] = []
+  let changes = [0]
   let adds = RigAdds::new(RigAddsDeps::{
     lock_for: fn(w : String) -> Option[(lock::LockState, Option[String])] {
       if w == ws { Some((cur_lock[0], Some(cur_lock[0].head))) } else { None }
@@ -818,10 +820,13 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
       if g == pat_person.genesis { Some(pat_person.chain) } else { None }
     },
     now_secs: fn() -> Int64 { 3000.to_int64() },
-    on_changed: fn() -> Unit {},
+    on_changed: fn() -> Unit { changes[0] = changes[0] + 1 },
     crypto: rc,
     get_persisted: None,
-    put_persisted: None,
+    put_persisted: Some(fn(_ws : String, _rig : String, body : form::Json) -> Result[Unit, String] {
+      writes.push(form::json_stringify(body))
+      Ok(())
+    }),
   })
 
   // Pat signs add with her workspace-lock device key -> accepted & holds
@@ -849,6 +854,36 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
   let add_by_personal = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, 2100.to_int64(), None), pat_person.first)
   assert_true(is_none(adds.take(ws, rig_id, "pat", add_by_personal)), "pat vouches via bound personal lock")
   assert_true(adds.holds(ws, rig_id, "pat"), "rig holds via bound personal lock")
+
+  let stored = fn() -> String {
+    match adds.get(ws, rig_id) {
+      Some(v) => form::json_stringify(v)
+      None => panic("missing rig add")
+    }
+  }
+  let newest = form::json_stringify(add_by_personal)
+  let before = writes.length()
+  let notified = changes[0]
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat).is_ok(), "accept delayed proof")
+  assert_str_eq(stored(), newest, "keep newer proof")
+  assert_int_eq(writes.length(), before, "no write for delayed proof")
+  assert_int_eq(changes[0], notified, "no notification for delayed proof")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat, has_pin=true).is_ok(), "merge delayed pin")
+  assert_int_eq(writes.length(), before + 1, "persist pin once")
+  assert_str_eq(writes[before], newest, "persist newer body with pin")
+  assert_str_eq(stored(), newest, "cache newer body with pin")
+
+  let same_second = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, 2100.to_int64(), None), pat_signer)
+  assert_true(adds.take_result(ws, rig_id, "pat", same_second).is_ok(), "same second re-vouch")
+  assert_str_eq(stored(), form::json_stringify(same_second), "same second replaces proof")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_personal).is_ok(), "restore personal proof")
+  cur_lock[0] = lock0
+  assert_true(!adds.holds(ws, rig_id, "pat"), "personal signer no longer bound")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat).is_ok(), "older valid proof replaces invalid proof")
+  assert_str_eq(stored(), form::json_stringify(add_by_pat), "replace unbound proof")
+  assert_true(adds.holds(ws, rig_id, "pat"), "replacement holds")
+  cur_lock[0] = lock1
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_personal).is_ok(), "rebind personal signer")
 
   // Remove pat from workspace lock -> holds becomes false immediately (cache invalidated by head)!
   let rm_no_sig = form::Json::Obj([
@@ -1185,6 +1220,7 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1311,6 +1347,7 @@ test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log sin
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1781,6 +1818,7 @@ test "r3_p1_4_release_write_failure_returns_io_error_and_retries_without_resurre
       on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
       on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("disabled") },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("disabled") },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },

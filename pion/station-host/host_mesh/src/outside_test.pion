@@ -1,3 +1,4 @@
+import "station_common"
 // Stations of other workspaces (outside.pion): what of theirs the plane hears and whom it asks.
 
 fn outside_store(root : String, current : Bool) -> station_cloud::CloudStore {
@@ -29,10 +30,11 @@ test "outside: a station of another workspace is heard for what is open to other
   }
   // (an account pool's consumer asks this pool station what its lease lends, the share part judging `as`; never what
   // moves or writes a share, nor a pool's notice, which this host does not borrow)
+  debug_assert(OUTSIDE_SHARE_METHODS.length() == 13, "all 3 host tells + 10 consumer asks")
   for m in OUTSIDE_SHARE_METHODS {
     debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " heard")
   }
-  for m in ["share.take", "share.borrow", "share.put", "share.autoChats", "share.changed", "share.slots", "share.copilotInvalidate", "share.takeSelector"] {
+  for m in ["share.take", "share.borrow", "share.put", "share.autoChats", "share.takeSelector"] {
     debug_assert(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " refused")
   }
   debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", "session.put", true, OUT_SECS), "a file staged for a chat")
@@ -162,7 +164,7 @@ test "outside: no station of another workspace is heard for plugin.*, in any wor
       outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, bytes, OUT_SECS), m + " refused to an outsider")
       outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-far", m, bytes, OUT_SECS), m + " refused to another workspace's mate")
     }
-    outside_ck(!OUTSIDE_METHODS.contains(m), m + " is not open to other workspaces")
+    outside_ck(!base_codec::string_in(OUTSIDE_METHODS, m), m + " is not open to other workspaces")
   }
 }
 
@@ -250,4 +252,117 @@ test "outside: reply-grant-only session.message rejects expired grant, rejects w
   outside_ck(inbox.input.try_recv() is Ok(Some(ReachShrunk)), "revoking s1 triggers ReachShrunk")
   outside_ck(!outside_still(store, inbox.reach, q_s1, now_secs), "in-flight session.message to revoked s1 cut immediately")
   outside_ck(outside_still(store, inbox.reach, q_s2, now_secs), "sibling session.message to live s2 unaffected")
+}
+
+test "presence: Plane::take_membership_token exposes membership_token in Plane::rosters" {
+  let store = outside_store("/membership-tok-a", true)
+  let seed = Bytes::new(32)
+  let key = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(e) => panic(e) }
+  let p = Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, key),
+    version: "0.0.0", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/membership-tok-a", OUT_ME, store, OUT_SECS, store.fs),
+    ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/membership-tok-a"), cloud_entry: CloudEntryWatch::new(""),
+    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+  }
+  match base_codec::json_get(p.rosters(OUT_SECS), "membership_token") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("initially null")
+  }
+  debug_assert(p.take_membership_token("mem-tok-1", 1800000000L), "first token changes")
+  debug_assert(!p.take_membership_token("mem-tok-1", 1800000060L), "same token is unchanged")
+  debug_assert(p.take_membership_token("mem-tok-2", 1800000120L), "new token changes")
+  match base_codec::json_get(p.rosters(OUT_SECS), "membership_token") {
+    Some(mt) => {
+      match base_codec::json_get(mt, "token") {
+        Some(base_codec::Json::Str(s)) => debug_assert(s == "mem-tok-2", "token in rosters")
+        _ => panic("expected token string")
+      }
+      match base_codec::json_get(mt, "expires_at") {
+        Some(base_codec::Json::Num(n, _)) => debug_assert(n.to_int64() == 1800000120L, "expires_at in rosters")
+        _ => panic("expected expires_at num")
+      }
+    }
+    _ => panic("expected membership_token object in Plane::rosters")
+  }
+}
+
+test "outside: outside_declared_as and Plane::request_head route same-ws peer with cross-ws as to outside for OUTSIDE_METHODS alone" {
+  let mk_env = fn(ws : String, req : base_codec::Json, bytes : Bool) -> station_mesh::PeerRequestEnvelope {
+    station_mesh::PeerRequestEnvelope::{ workspace: ws, request: req, has_bytes: bytes }
+  }
+  // 1. Unit checks for outside_declared_as.
+  for m in ["describe", "xshare.list", "xshare.roster", "session.read", "session.file", "session.put", "session.message"] {
+    let env = mk_env("w1", base_codec::json_obj([("method", base_codec::json_str(m)), ("as", base_codec::json_str("w2"))]), false)
+    outside_ck(outside_declared_as(env, m), m + " with as=w2 != w1 is declared outside")
+  }
+  outside_ck(!outside_declared_as(mk_env("w1", base_codec::json_obj([("method", base_codec::json_str("xshare.changed")), ("as", base_codec::json_str("w2"))]), false), "xshare.changed"), "xshare.changed never declared_as")
+  outside_ck(!outside_declared_as(mk_env("w1", base_codec::json_obj([("method", base_codec::json_str("session.read")), ("as", base_codec::json_str("w1"))]), false), "session.read"), "same workspace as == env.workspace is inside")
+  outside_ck(!outside_declared_as(mk_env("w1", base_codec::json_obj([("method", base_codec::json_str("session.read")), ("as", base_codec::json_str(""))]), false), "session.read"), "empty as is inside")
+  outside_ck(!outside_declared_as(mk_env("w1", base_codec::json_obj([("method", base_codec::json_str("session.read")), ("as", base_codec::json_int(123))]), false), "session.read"), "non-string as is inside")
+  for m in ["connect.call", "session.archive", "task.list"] {
+    let env = mk_env("w1", base_codec::json_obj([("method", base_codec::json_str(m)), ("as", base_codec::json_str("w2"))]), false)
+    outside_ck(!outside_declared_as(env, m), m + " is not an OUTSIDE_METHOD")
+  }
+
+  // 2. Plane::request_head with same-workspace peer `st-w1` in w1.
+  let store = outside_store("/outside-declared-as", true)
+  let seed = Bytes::new(32)
+  let key = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(e) => panic(e) }
+  let p = Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, key),
+    version: "0.0.0", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/outside-declared-as", OUT_ME, store, OUT_SECS, store.fs),
+    ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/outside-declared-as"), cloud_entry: CloudEntryWatch::new(""),
+    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+  }
+  let q_in = PeerQueue::new()
+  let q_out = PeerQueue::new()
+  p.serve(["session."], base_codec::json_obj([]), q_in, 0L, [], "", None)
+  p.net.outside = Some((q_out, 0L))
+
+  // Same-ws peer with OUTSIDE_METHOD + as="w2" -> routed to outside queue.
+  let q1 = exchange_for("st-w1", "w1", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h1 = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("request", base_codec::json_obj([("method", base_codec::json_str("session.read")), ("as", base_codec::json_str("w2"))]))])
+  p.request_head(q1, h1, 1000L, OUT_SECS)
+  match q_out.try_take() {
+    Some(r) => outside_ck(r.outside && r.peer == "st-w1" && r.workspace == "w1", "session.read with as=w2 routed to outside")
+    None => panic("expected session.read with as=w2 in outside queue")
+  }
+  outside_ck(q_in.try_take().is_none(), "not sent to inside queue")
+
+  // Same-ws peer with non-string as=123 -> stays on inside queue.
+  let q2 = exchange_for("st-w1", "w1", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h2 = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("request", base_codec::json_obj([("method", base_codec::json_str("session.read")), ("as", base_codec::json_int(123))]))])
+  p.request_head(q2, h2, 1000L, OUT_SECS)
+  match q_in.try_take() {
+    Some(r) => outside_ck(!r.outside && r.peer == "st-w1", "non-string as stays inside")
+    None => panic("expected non-string as on inside queue")
+  }
+  outside_ck(q_out.try_take().is_none(), "non-string as not routed to outside")
+
+  // Same-ws peer with non-OUTSIDE_METHOD (session.archive) + as="w2" -> stays on inside queue.
+  let q3 = exchange_for("st-w1", "w1", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h3 = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("request", base_codec::json_obj([("method", base_codec::json_str("session.archive")), ("as", base_codec::json_str("w2"))]))])
+  p.request_head(q3, h3, 1000L, OUT_SECS)
+  match q_in.try_take() {
+    Some(r) => outside_ck(!r.outside && r.peer == "st-w1", "session.archive stays inside")
+    None => panic("expected session.archive on inside queue")
+  }
+  outside_ck(q_out.try_take().is_none(), "session.archive not routed to outside")
+
+  // 3. spool_decide fail-closed: same-ws peer declaring as="w2" for session.put when no outside handler is registered.
+  p.net.outside = None
+  let q4 = exchange_for("st-w1", "w1", Bytes::new(), None, None, None, -1L, Read, 0L)
+  q4.frame.head = Some(base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")), ("bytes", base_codec::json_bool(true)),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("session.put")), ("as", base_codec::json_str("w2"))])),
+  ]))
+  outside_ck(p.spool_decide(q4, OUT_SECS) == Some("peer not admitted"), "declared outside session.put fails closed when outside handler absent")
 }

@@ -7,6 +7,7 @@ import "present"
 import "shell"
 
 let STATION_DECODE_MOST : Int = 33554432
+let WIRE_ENCODING_HEADER : String = "x-stillfail-wire-encoding"
 
 fn station_body_cut() -> effect::Exit[HttpReply] {
   effect::Exit::Failed(effect::EffectError::Custom("bad_station_response"))
@@ -25,12 +26,30 @@ fn decoded_station_reply(reply : HttpReply, bytes : Bytes) -> effect::Exit[HttpR
   effect::Exit::Succeeded(HttpReply::{ status: reply.status, headers, body: bytes })
 }
 
+fn decoded_preview_reply(reply : HttpReply, bytes : Bytes) -> effect::Exit[HttpReply] {
+  let headers : Array[(String, String)] = []
+  for header in reply.headers {
+    if ascii_lower(header.0) != WIRE_ENCODING_HEADER {
+      headers.push(header)
+    }
+  }
+  effect::Exit::Succeeded(HttpReply::{ status: reply.status, headers, body: bytes })
+}
+
 fn station_preview_path(path : String) -> Bool {
   path.starts_with("/preview/") || path.starts_with("/admin/api/preview/")
 }
 
 fn station_encoding_headers(path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
-  if station_preview_path(path) || header_said(headers, "accept-encoding").is_some() {
+  if station_preview_path(path) {
+    if header_said(headers, WIRE_ENCODING_HEADER).is_some() {
+      return headers
+    }
+    let negotiated = headers.copy()
+    negotiated.push((WIRE_ENCODING_HEADER, "zstd"))
+    return negotiated
+  }
+  if header_said(headers, "accept-encoding").is_some() {
     return headers
   }
   let negotiated = headers.copy()
@@ -45,13 +64,28 @@ fn response_header(headers : Array[(String, String)], name : String) -> String {
 fn StationTransport::with_decoded_replies(self : StationTransport, sh : shell::Shell) -> StationTransport {
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if station_preview_path(path) {
-        (self.request_k)(method, path, headers, body, k)
-        return
-      }
+      let preview = station_preview_path(path)
       (self.request_k)(method, path, station_encoding_headers(path, headers), body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
           effect::Exit::Succeeded(reply) => {
+            if preview {
+              if response_header(reply.headers, WIRE_ENCODING_HEADER) != "zstd" {
+                k(answer)
+                return
+              }
+              let args = base_codec::json_obj([("most", base_codec::json_int(STATION_DECODE_MOST))])
+              sh.call_k("zstd.unpack", args, fn(unpacked : effect::Exit[shell::Answer]) -> Unit {
+                match unpacked {
+                  effect::Exit::Succeeded(value) => match value.bytes {
+                    Some(bytes) => k(decoded_preview_reply(reply, bytes))
+                    None => k(station_body_cut())
+                  }
+                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                  effect::Exit::Failed(_) => k(station_body_cut())
+                }
+              }, bytes=Some(reply.body))
+              return
+            }
             match response_header(reply.headers, "content-encoding") {
               "gzip" =>
               match flate::gzip_decompress_with_limit(reply.body, STATION_DECODE_MOST) {
@@ -113,7 +147,10 @@ fn EncodedRead::take_k(self : EncodedRead, id : base_codec::Json, whole : Bool, 
           return
         }
         self.queued -= chunk.length()
-        let most = if self.unfinished_ok { STATION_DECODE_MOST } else { STATION_DECODE_MOST - self.decoded_size }
+        // Only buffered non-streaming responses cap total decoded size; streamed responses (SSE, batch-lines,
+        // `/preview/`) bound each decoded chunk while still checking `whole` at EOF when `!self.unfinished_ok`.
+        let cap_total = !self.unfinished_ok && !self.streaming
+        let most = if cap_total { STATION_DECODE_MOST - self.decoded_size } else { STATION_DECODE_MOST }
         let args = base_codec::json_obj([("id", id), ("most", base_codec::json_int(most))])
         self.sh.call_k("zstd.push", args, fn(reply : effect::Exit[shell::Answer]) -> Unit {
           match reply {
@@ -124,7 +161,7 @@ fn EncodedRead::take_k(self : EncodedRead, id : base_codec::Json, whole : Bool, 
                 return
               }
               if decoded.length() > 0 {
-                if !self.unfinished_ok {
+                if cap_total {
                   self.decoded_size += decoded.length()
                 }
                 if self.streaming {
@@ -192,6 +229,7 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
 
 fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell, on_wire_bytes : (Int) -> Unit, on_answered : (String, Bytes, Int64) -> Unit) -> StationStreams {
   StationStreams::{
+    note_answering: self.note_answering,
     bulk_lanes: self.bulk_lanes,
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       let report = path != "/events" && !path.starts_with("/events?") && path != "/admin/api/events" && !path.starts_with("/admin/api/events?")
@@ -212,17 +250,31 @@ fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell
         }
         k(ex)
       }
-      if station_preview_path(path) {
-        (self.read_k)(method, path, headers, body, note_head, fn(bytes : Bytes) -> Unit {
-          note_bytes(bytes)
-          piece(bytes)
-        }, finish)
-        return
-      }
+      let preview = station_preview_path(path)
       let run = EncodedRead::{ sh, inbox: effect::Queue::unbounded(), queued: 0, decoded_size: 0, encoding: "", streaming: false, unfinished_ok: false }
       let encoded : effect::Deferred[Bool] = effect::Deferred::new()
       effect::all_k([fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
         (self.read_k)(method, path, station_encoding_headers(path, headers), body, fn(status : Int, answer : Array[(String, String)]) -> Unit {
+          if preview {
+            if response_header(answer, WIRE_ENCODING_HEADER) != "zstd" {
+              note_head(status, answer)
+              let _ = encoded.succeed(false)
+              return
+            }
+            // Stream decoded chunks straight to the preview caller while requiring a complete zstd frame at EOF.
+            run.unfinished_ok = false
+            run.streaming = true
+            run.encoding = "zstd"
+            let kept : Array[(String, String)] = []
+            for h in answer {
+              if ascii_lower(h.0) != WIRE_ENCODING_HEADER {
+                kept.push(h)
+              }
+            }
+            note_head(status, kept)
+            let _ = encoded.succeed(true)
+            return
+          }
           let encoding = response_header(answer, "content-encoding")
           if encoding != "gzip" && encoding != "zstd" {
             note_head(status, answer)

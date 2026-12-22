@@ -1,0 +1,265 @@
+// The workspace's projects and tags read from its live sessions (`owned_live_project_and_tag_counts`), against the
+// statements it replaced: each a `GROUP BY ... ORDER BY name LIMIT n` over every thread `OWNED_PROJECT_THREAD`
+// names, kept here as they were to show `workspace_project_names_db`, `pm_list` and the `<workspace-projects>` header
+// answer the same bytes, while the new read seeks the live sessions alone and the old scanned all of `threads`.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let PLQ_OLD_PROJECTS : String = "SELECT t.project AS name, COUNT(*) AS n FROM threads t WHERE t.project IS NOT NULL AND t.project<>'' AND " + OWNED_PROJECT_THREAD + " GROUP BY t.project ORDER BY t.project LIMIT 200"
+
+fn plq_old_tags_sql(limit : Int) -> String {
+  "SELECT j.value AS name, COUNT(DISTINCT t.id) AS n FROM threads t JOIN json_each(CASE WHEN json_valid(t.tags) THEN t.tags ELSE '[]' END) j WHERE j.type='text' AND " + OWNED_PROJECT_THREAD + " GROUP BY j.value ORDER BY j.value LIMIT " + limit.to_string()
+}
+
+fn plq_db(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db,1) { Ok(_) => (); Err(e) => panic(e.message) }
+  db
+}
+
+fn plq_run(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match db.run(sql,args) { Ok(_) => (); Err(e) => panic(e.message + " :: " + sql) }
+}
+
+fn plq_session(db : sql_db::Db, key : String, ws : Option[String], archived : Bool = false) -> Unit {
+  plq_run(db,"INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES (?1, 'chat', ?1, 'claude', 'p', '.', ?2, 1000, 1000, ?3, ?4)",[
+    base_codec::json_str(key),base_codec::json_str("tok-" + key),
+    match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() },
+    if archived { base_codec::json_int(2000) } else { base_codec::json_null() },
+  ])
+}
+
+fn plq_thread(db : sql_db::Db, id : Int, project : Option[String], tags : Option[String], hidden : Bool = false, archived : Bool = false) -> Unit {
+  plq_run(db,"INSERT INTO threads (id, surface, channel, thread_ts, created_at, project, tags, hidden_at, archived_at) VALUES (?1, 'chat', 'CHAT', ?2, 1000, ?3, ?4, ?5, ?6)",[
+    base_codec::json_int(id),base_codec::json_str("ts-" + id.to_string()),
+    match project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() },
+    match tags { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },
+    if hidden { base_codec::json_int(2000) } else { base_codec::json_null() },
+    if archived { base_codec::json_int(2000) } else { base_codec::json_null() },
+  ])
+}
+
+fn plq_member(db : sql_db::Db, thread : Int, session : String, left : Bool = false) -> Unit {
+  plq_run(db,"INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (?1, ?2, 'chat', 1000, ?3)",[
+    base_codec::json_int(thread),base_codec::json_str(session),if left { base_codec::json_int(1500) } else { base_codec::json_null() },
+  ])
+}
+
+fn plq_rows(db : sql_db::Db, sql : String, ws : String) -> Array[(String,Int)] {
+  let rows = match db.all(sql,[base_codec::json_str(ws),base_codec::json_str(ws)]) { Ok(r) => r; Err(e) => panic(e.message) }
+  let out : Array[(String,Int)] = []
+  for r in rows {
+    out.push((text_column(r,"name"),match sql_db::row_val(r,"n") { Num(v,_) => v.to_int(); _ => -1 }))
+  }
+  out
+}
+
+fn plq_prefix(items : Array[(String,Int)], n : Int) -> Array[(String,Int)] {
+  let out : Array[(String,Int)] = []
+  for i in 0..<items.length() { if i < n { out.push(items[i]) } }
+  out
+}
+
+fn plq_same(what : String, got : Array[(String,Int)], want : Array[(String,Int)]) -> Unit {
+  debug_assert(got.length() == want.length(),what + ": " + got.length().to_string() + " rows, want " + want.length().to_string())
+  for i in 0..<want.length() {
+    debug_assert(got[i].0 == want[i].0 && got[i].1 == want[i].1,what + " row " + i.to_string() + ": " + got[i].0 + "=" + got[i].1.to_string() + ", want " + want[i].0 + "=" + want[i].1.to_string())
+  }
+}
+
+// `workspace_project_names_db` as it read before.
+fn plq_old_names_db(db : sql_db::Db, ws : String, known : Array[String]) -> String {
+  let projects : Map[String,Int] = Map::new()
+  for name in known { projects.set(name,0) }
+  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
+    let (name,n) = pair
+    projects.set(name,n) }
+  let tags : Map[String,Int] = Map::new()
+  for pair in plq_rows(db,plq_old_tags_sql(200),ws) {
+    let (name,n) = pair
+    tags.set(name,n) }
+  base_codec::json_stringify(base_codec::json_obj([("projects",project_counts(projects)),("tags",project_counts(tags))]))
+}
+
+// `pm_list` as it read before, with no PROJECTS.jsonl and no plane.
+fn plq_old_pm_list(db : sql_db::Db, ws : String) -> String {
+  let proj_counts : Map[String,Int] = Map::new()
+  let proj_capped : Array[String] = []
+  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
+    let (name,n) = pair
+    proj_counts.set(name,proj_counts.get(name).unwrap_or(0) + n)
+    if n > 10000 && !proj_capped.contains(name) { proj_capped.push(name) }
+  }
+  let tag_counts : Map[String,Int] = Map::new()
+  for pair in plq_rows(db,plq_old_tags_sql(200),ws) {
+    let (name,n) = pair
+    tag_counts.set(name,tag_counts.get(name).unwrap_or(0) + n) }
+  let projects_out : Array[base_codec::Json] = []
+  for name in sort_by_count_desc(proj_counts) {
+    projects_out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("count",base_codec::json_int(proj_counts[name]))]))
+  }
+  let tags_out : Array[base_codec::Json] = []
+  for name in sort_by_count_desc(tag_counts) {
+    tags_out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("count",base_codec::json_int(tag_counts[name]))]))
+  }
+  js_stringify(base_codec::json_obj([("projects",base_codec::json_arr(projects_out)),("tags",base_codec::json_arr(tags_out)),("peers",base_codec::json_arr([]))]))
+}
+
+fn plq_pad(i : Int) -> String {
+  if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+}
+
+fn plq_many_tags(n : Int) -> String {
+  let ts : Array[String] = []
+  for k in 0..<n { ts.push("\"t-" + plq_pad(k) + "\"") }
+  "[" + ts.join(",") + "]"
+}
+
+fn plq_steps(db : sql_db::Db, body : () -> Unit) -> Int {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { steps += vm }))
+  body()
+  db.set_query_observer(None)
+  steps
+}
+
+fn plq_check_all(db : sql_db::Db, what : String, ws : String) -> Unit {
+  let (projects,tags) = match owned_live_project_and_tag_counts(db,ws,ws) { Ok(v) => v; Err(e) => panic(e.message) }
+  plq_same(what + " projects LIMIT 200",plq_prefix(projects,200),plq_rows(db,PLQ_OLD_PROJECTS,ws))
+  plq_same(what + " tags LIMIT 200",plq_prefix(tags,200),plq_rows(db,plq_old_tags_sql(200),ws))
+  plq_same(what + " tags LIMIT 40",plq_prefix(tags,40),plq_rows(db,plq_old_tags_sql(40),ws))
+  let known = ["known-only","alpha"]
+  let got_names = match workspace_project_names_db(db,ws,ws,known) { Ok(v) => base_codec::json_stringify(v); Err(e) => panic(e.message) }
+  let want_names = plq_old_names_db(db,ws,known)
+  debug_assert(got_names == want_names,what + " workspace_project_names_db:\n" + got_names + "\nwant\n" + want_names)
+  let got_pm = match pm_list(db,"",ws,None,ws,"st1") { Ok(s) => s; Err(e) => panic(e) }
+  let want_pm = plq_old_pm_list(db,ws)
+  debug_assert(got_pm == want_pm,what + " pm_list:\n" + got_pm + "\nwant\n" + want_pm)
+}
+
+test "projects-live-query: one seek of the live sessions answers as the threads scan did" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
+  let _ = station_sys::mkdir_p(root)
+  let db = plq_db(root + "/stillfail.db")
+  let ws = "ws-a"
+  // 2,000 threads of archived sessions, with projects and tags the live threads also carry.
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<2000 {
+        let key = "old-" + i.to_string()
+        plq_session(t,key,Some(ws),archived=true)
+        plq_thread(t,10000 + i,Some(if i % 2 == 0 { "alpha" } else { "arch-" + (i % 50).to_string() }),Some("[\"bug\",\"arch-tag-" + (i % 30).to_string() + "\"]"))
+        plq_member(t,10000 + i,key)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 2000 archived threads",
+  )
+  // Live sessions: two in ws-a, one with no workspace (its home's), one handed over, one of another workspace.
+  plq_session(db,"s1",Some(ws))
+  plq_session(db,"s2",Some(ws))
+  plq_session(db,"s-null",None)
+  plq_session(db,"s-handed",Some(ws))
+  plq_run(db,"INSERT INTO handed_over (session, station, at) VALUES ('s-handed', 'st-next', 1000)",[])
+  plq_session(db,"s-other",Some("ws-b"))
+  // One thread, two live members: counted once.
+  plq_thread(db,1,Some("alpha"),Some("[\"bug\",\"bug\",\"ci\"]"))
+  plq_member(db,1,"s1")
+  plq_member(db,1,"s2")
+  // A member that left, a handed-over session, another workspace: none counted.
+  plq_thread(db,2,Some("left-only"),Some("[\"left-tag\"]"))
+  plq_member(db,2,"s1",left=true)
+  plq_thread(db,3,Some("handed"),Some("[\"handed-tag\"]"))
+  plq_member(db,3,"s-handed")
+  plq_thread(db,4,Some("other"),Some("[\"other-tag\"]"))
+  plq_member(db,4,"s-other")
+  // A session with no workspace is its home's.
+  plq_thread(db,5,Some("home-null"),Some("[\"bug\"]"))
+  plq_member(db,5,"s-null")
+  // Hidden and archived threads of a live session.
+  plq_thread(db,6,Some("hidden"),Some("[\"hidden-tag\"]"),hidden=true)
+  plq_member(db,6,"s1")
+  plq_thread(db,7,Some("archived"),Some("[\"archived-tag\"]"),archived=true)
+  plq_member(db,7,"s1")
+  // Tags of every shape: non-text values, invalid JSON, a trailing comma, an object, a lone string, an empty tag.
+  plq_thread(db,8,Some("中文项目"),Some("[1,true,null,[\"nested\"],{\"k\":\"deep\"},\"ok\",\"标签\"]"))
+  plq_member(db,8,"s1")
+  plq_thread(db,9,Some("Zeta"),Some("[bad"))
+  plq_member(db,9,"s2")
+  plq_thread(db,10,Some("zeta"),Some("[\"comma\",]"))
+  plq_member(db,10,"s2")
+  plq_thread(db,11,None,Some("{\"a\":\"obj-tag\",\"b\":2,\"c\":\"ok\"}"))
+  plq_member(db,11,"s1")
+  plq_thread(db,12,Some(""),Some("\"solo\""))
+  plq_member(db,12,"s1")
+  plq_thread(db,13,Some("émoji 😀"),Some("[\"\",\"😀\",\"\u{E000}\"]"))
+  plq_member(db,13,"s2")
+  plq_thread(db,14,Some("\u{E000}private"),Some("[\"Ａfull\",\"Bee\",\"bee\"]"))
+  plq_member(db,14,"s2")
+  plq_thread(db,15,Some("😀first"),Some("[]"))
+  plq_member(db,15,"s1")
+  plq_thread(db,16,Some("alpha"),None)
+  plq_member(db,16,"s2")
+  plq_thread(db,17,Some("Alpha"),Some("[\"ci\",\"CI\"]"))
+  plq_member(db,17,"s1")
+  plq_thread(db,18,None,None)
+  plq_member(db,18,"s1")
+  plq_thread(db,19,Some("中文"),Some("[\"中\",\"a\"]"))
+  plq_member(db,19,"s-null")
+  plq_thread(db,20,Some("beta"),Some("[\"ci\"]"))
+  plq_member(db,20,"s2")
+
+  // The plan: live sessions by their index, members and threads by key; never a scan of threads.
+  let plan_rows = match db.all("EXPLAIN QUERY PLAN " + OWNED_LIVE_PROJECT_THREADS_SQL,[base_codec::json_str(ws),base_codec::json_str(ws)]) { Ok(r) => r; Err(e) => panic(e.message) }
+  let parts : Array[String] = []
+  for r in plan_rows { parts.push(text_column(r,"detail")) }
+  let plan = parts.join(" | ")
+  debug_assert(plan.contains("SCAN s USING INDEX sessions_live"),"sessions by sessions_live: " + plan)
+  debug_assert(plan.contains("SEARCH m USING INDEX thread_sessions_session"),"members by thread_sessions_session: " + plan)
+  debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY"),"threads by key: " + plan)
+  debug_assert(plan.contains("SEARCH handed_over USING") && plan.contains("INDEX"),"handed_over by key: " + plan)
+  debug_assert(!plan.contains("SCAN t") && !plan.contains("SCAN threads") && !plan.contains("threads_project"),"no scan of threads: " + plan)
+  debug_assert(!plan.contains("TEMP B-TREE"),"no temporary B-tree: " + plan)
+
+  plq_check_all(db,"edge cases",ws)
+  let (projects,tags) = match owned_live_project_and_tag_counts(db,ws,ws) { Ok(v) => v; Err(e) => panic(e.message) }
+  plq_same("projects",projects,[("Alpha",1),("Zeta",1),("alpha",2),("beta",1),("home-null",1),("zeta",1),("émoji 😀",1),("中文",1),("中文项目",1),("\u{E000}private",1),("😀first",1)])
+  plq_same("tags",tags,[("",1),("Bee",1),("CI",1),("a",1),("bee",1),("bug",2),("ci",3),("obj-tag",1),("ok",2),("solo",1),("中",1),("标签",1),("\u{E000}",1),("Ａfull",1),("😀",1)])
+
+  let own = wt_test_owner(root)
+  let (header, sent) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(header.starts_with("<workspace-tags>\nTags: ") && header.to_bytes().length() <= 1024 && !header.contains("Projects:"), header)
+  mark_tags_told(own,"s1",sent)
+  let (again, _) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(again == "", again)
+  // VM steps over 2,000 archived and 20 live threads: both old statements against the one new.
+  let old_steps = plq_steps(db,fn() -> Unit {
+    let _ = plq_rows(db,PLQ_OLD_PROJECTS,ws)
+    let _ = plq_rows(db,plq_old_tags_sql(200),ws)
+  })
+  let new_steps = plq_steps(db,fn() -> Unit {
+    let _ = owned_live_project_and_tag_counts_uncached(db,ws,ws)
+  })
+  debug_assert(new_steps > 0 && new_steps * 20 < old_steps,"new read under a twentieth of the old: old " + old_steps.to_string() + ", new " + new_steps.to_string())
+
+  // Past the limits: 250 projects and a thread of 250 tags.
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<250 {
+        plq_thread(t,100 + i,Some("p-" + plq_pad(i)),if i == 0 { Some(plq_many_tags(250)) } else { None })
+        plq_member(t,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 250 projects",
+  )
+  plq_check_all(db,"past the limits",ws)
+  let (bounded, top) = workspace_tags_delta(db,own,"s2",ws,Ok(Some(ws)))
+  debug_assert(bounded.to_bytes().length() <= 1024 && top.length() <= 40 && top.length() > 0,"tag header bounds")
+  db.close()
+  clone_rm_rf(root)
+}

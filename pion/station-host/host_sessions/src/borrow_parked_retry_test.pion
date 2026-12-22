@@ -1,0 +1,209 @@
+// A retry, compaction or resume asked of a chat whose borrowed login is still being lent by its station is kept, its
+// place held (claude_handed.pion `park_for_loan`), and asked again as the loan's answer comes (share_status_host.pion
+// `drain_borrow_wake`): gone on with when lent, its failure told in its thread when not, and let go of when stopped
+// before the answer came.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+let BPR_WS : String = "W1"
+let BPR_PROFILE : String = "bp"
+
+fn bpr_station(name : String, sessions : Array[String]) -> (String, SessionEngine, sql_db::Db) {
+  let dir = scratch("borrow-parked-" + name)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"codex\",\"home\":\"" + dir + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config.json")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"station\":\"station-b\",\"workspace\":\"" + BPR_WS + "\"}").to_bytes(), 384), "cloud.json")
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  for i in 0..<sessions.length() {
+    let k = base_codec::json_str(sessions[i])
+    let workdir = dir + "/sessions/" + sessions[i]
+    debug_assert(station_sys::mkdir_p(workdir), "its workspace")
+    let tid = sql_db::int64_to_json((i + 1).to_int64())
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES(?1,'ember',?1,'codex',?2,?3,?5,1,1,?4,'rs-1')", [k, base_codec::json_str(BPR_PROFILE), base_codec::json_str(workdir), base_codec::json_str(BPR_WS), base_codec::json_str("tok-" + sessions[i])]).is_ok(), "session")
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?3,1)", [tid, base_codec::json_str(sessions[i] + ".1"), k]).is_ok(), "thread")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [tid, k]).is_ok(), "joined")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','1.1','person','lin@example.com','hi',1)", [tid]).is_ok(), "entry")
+    debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,about_thread,about_n,profile) VALUES(?1,?2,'input',10,20,'failed','rate_limit:quota',?3,?3,1,?4)", [base_codec::json_str("t-" + sessions[i]), k, tid, base_codec::json_str(BPR_PROFILE)]).is_ok(), "its failed turn")
+  }
+  (dir, engine, db)
+}
+
+// The sessions actor's owner, borrowing through `share` and launching runners in process (each launch told `launches`).
+fn bpr_owner(dir : String, share : host_upkeep::ShareHandle, launches : Channel[ActorRunnerRequest]) -> TurnOwner {
+  let base = wt_test_owner(dir)
+  TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+}
+
+// Each runner launch asked, answered as started: what it was (`key:runtime:compact:prompt`).
+fn bpr_launcher(s : Scope, launches : Channel[ActorRunnerRequest], told : Channel[String]) -> Unit {
+  spawn(s, fn() -> Unit {
+    while true {
+      match launches.recv() {
+        Some(r) => {
+          let _ = told.send(r.launch.key + ":" + r.launch.runtime + ":" + r.launch.compact.to_string() + ":" + r.launch.prompt)
+          let _ = r.reply.send(Ok(()))
+        }
+        None => break
+      }
+    }
+  })
+}
+
+fn bpr_launched(told : Channel[String]) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match told.try_recv() { Ok(Some(l)) => out.push(l); _ => break }
+  }
+  out
+}
+
+fn bpr_loan() -> String { lend_key(BPR_PROFILE, BPR_WS) }
+
+fn bpr_asks(owner : TurnOwner) -> Int {
+  let mut n = 0
+  for t in owner.borrow.asked.keys() { if owner.borrow.asked[t] == bpr_loan() { n += 1 } }
+  n
+}
+
+// The loan's answer heard as `Borrowing::drain` hears it (its ask let go of, what came kept), then what was kept for
+// it asked again as `drain_borrow_wake` does.
+fn bpr_answered(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, said : Result[String, String]) -> Unit {
+  let tokens : Array[Int64] = []
+  for t in owner.borrow.asked.keys() { if owner.borrow.asked[t] == bpr_loan() { tokens.push(t) } }
+  for t in tokens { let _ = owner.borrow.asked.remove(t) }
+  owner.borrow.lent.set(bpr_loan(), said)
+  owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+  for k in owner.borrow.ready_resumes() { replay_parked(w, s, e, db, owner, k) }
+}
+
+fn bpr_kept(owner : TurnOwner, key : String) -> Bool {
+  let held = match owner.active.get(key) { Some(r) => r.opening && !r.steerable && r.profile == BPR_PROFILE; None => false }
+  let mut parked = false
+  for p in owner.borrow.parked { if p.0 == bpr_loan() && parked_key(p.1) == key { parked = true } }
+  held && parked && owner.failover.login_holds.contains(key)
+}
+
+fn bpr_said(db : sql_db::Db, thread : Int64) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT text FROM entries WHERE thread=?1 AND author_kind='station' ORDER BY n", [sql_db::int64_to_json(thread)]) {
+    Ok(rows) => { for r in rows { out.push(text_column(r, "text")) } }
+    Err(e) => panic(e.message)
+  }
+  out
+}
+
+fn bpr_body(thread : Int64) -> String { "{\"thread\":" + thread.to_string() + ",\"seq\":1}" }
+
+fn bpr_run(w : World, name : String, sessions : Array[String], body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station(name, sessions)
+  scope(w, fn(s : Scope) -> Unit {
+    let share = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    let launches : Channel[ActorRunnerRequest] = Channel::new(1)
+    let told : Channel[String] = Channel::new(16)
+    bpr_launcher(s, launches, told)
+    body(s, engine, db, bpr_owner(dir, share, launches), told)
+    launches.close()
+    share.stop()
+  })
+  engine.close()
+}
+
+test "borrowed retry: kept with its place held while lent, gone on with once lent" (w : World) {
+  bpr_run(w, "retry-lent", ["s1"], fn(s, engine, db, owner, told) {
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
+    debug_assert(bpr_kept(owner, "s1") && bpr_asks(owner) == 1, "kept for the loan, its place held, the loan asked once")
+    debug_assert(bpr_launched(told).length() == 0 && bpr_said(db, 1L).length() == 0, "nothing started or said meanwhile")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Err((409, _)) => (); _ => panic("a second press finds it busy") }
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].starts_with("s1:codex:false:"), "retried on the loan: " + launched.join(",") + " said: " + bpr_said(db, 1L).join("|"))
+    debug_assert(launched[0].contains(station_drivers::GO_ON_AFTER_CONTINUE), "told to go on: " + launched[0])
+    debug_assert(!owner.borrow.lent.contains(bpr_loan()) && owner.borrow.parked.length() == 0 && !owner.failover.login_holds.contains("s1"), "the loan taken, nothing kept")
+    debug_assert(match owner.active.get("s1") { Some(r) => !r.opening || r.turn != ""; None => false }, "its run in its place")
+  })
+}
+
+test "borrowed retry: a loan refused is told in its thread once, and not asked again" (w : World) {
+  bpr_run(w, "retry-refused", ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)).is_ok() && bpr_kept(owner, "s1"), "kept")
+    bpr_answered(w, s, engine, db, owner, Err("the host did not lend it"))
+    debug_assert(bpr_launched(told).length() == 0, "nothing started")
+    let said = bpr_said(db, 1L)
+    debug_assert(said.length() == 1 && said[0] == "the host did not lend it", "its failure told in its thread: " + said.join("|"))
+    debug_assert(!owner.active.contains("s1") && owner.failover.login_holds.length() == 0 && owner.borrow.parked.length() == 0, "its place let go of")
+    debug_assert(bpr_asks(owner) == 0 && !owner.borrow.lent.contains(bpr_loan()), "not asked again: no loop")
+  })
+}
+
+test "borrowed retry: two chats on one loan, the second asks again after the first took it" (w : World) {
+  bpr_run(w, "retry-two", ["s1", "s2"], fn(s, engine, db, owner, told) {
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)).is_ok(), "s1 kept")
+    debug_assert(retry_failed(w, s, engine, db, owner, "s2", bpr_body(2L)).is_ok(), "s2 kept")
+    debug_assert(bpr_kept(owner, "s1") && bpr_kept(owner, "s2") && bpr_asks(owner) == 1, "both kept on the one ask")
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].starts_with("s1:"), "the first took the loan: " + launched.join(","))
+    debug_assert(bpr_kept(owner, "s2") && bpr_asks(owner) == 1, "the second kept again, the loan asked again")
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let second = bpr_launched(told)
+    debug_assert(second.length() == 1 && second[0].starts_with("s2:"), "the second on its own loan: " + second.join(","))
+    debug_assert(owner.borrow.parked.length() == 0 && owner.failover.login_holds.length() == 0 && bpr_asks(owner) == 0, "nothing kept")
+  })
+}
+
+test "borrowed retry: stopped before the loan came, let go of first and never asked again" (w : World) {
+  bpr_run(w, "retry-stopped", ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)).is_ok() && bpr_kept(owner, "s1"), "kept")
+    owner.stopping.set("s1", "")
+    host_runtime::cancel(owner.active["s1"].stop)
+    let settled : Array[String] = []
+    // (the actor's MESH_WAKE: what was stopped drained before the loan's answer is gone on with)
+    drain_waiting_login_starts(w, owner, fn(k : String, t : String, _e : Option[String], _f : TurnFailKind) -> Unit { settled.push(k + ":" + t) })
+    debug_assert(!owner.active.contains("s1") && owner.borrow.parked.length() == 0 && !owner.stopping.contains("s1"), "let go of, its stop cleared")
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    debug_assert(bpr_launched(told).length() == 0 && settled.length() == 0 && bpr_said(db, 1L).length() == 0, "never asked again, nothing ended or said")
+  })
+}
+
+test "borrowed compaction and resume: kept while lent, done as the loan comes" (w : World) {
+  bpr_run(w, "compact-resume", ["s1", "s2", "later"], fn(s, engine, db, owner, told) {
+    match compact_chat(w, s, engine, db, owner, "s1") { Ok(_) => (); Err(why) => panic("compaction refused: " + why.text()) }
+    debug_assert(bpr_kept(owner, "s1"), "the compaction kept")
+    let row = match db.first("SELECT * FROM sessions WHERE key='s2'", []) { Ok(Some(r)) => r; _ => panic("row") }
+    match resume_turn(w, s, engine, db, owner, row, "s2", 2L, station_drivers::GO_ON_AFTER_SWITCH) { Ok(_) => (); Err((_, why)) => panic("resume refused: " + why) }
+    debug_assert(owner.borrow.slot_asking.contains("s2") && owner.failover.cap_queue.is_queued("s2") && !owner.active.contains("s2"), "resume waits for a slot before the loan")
+    let (queued, _) = owner.failover.cap_queue.counts()
+    debug_assert(queued == 0, "pending grant is already counted as active")
+    keep_auto(owner, "later", BPR_PROFILE, ResumeWake(3L, "next", false, None, ""))
+    owner.borrow.slot_asking.set("later", (BPR_PROFILE, Channel::new(1)))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "still waiting")
+    debug_assert(owner.failover.cap_queue.state.with_lock(fn(st) { st.order[0] }) == "s2", "pending grant stays first")
+    let _ = owner.borrow.slot_asking.remove("later")
+    let _ = owner.failover.cap_queue.remove("later")
+    let _ = owner.borrow.slot_asking.remove("s2")
+    owner.borrow.slot_ready.set("s2", (BPR_PROFILE, Ok("{}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "slot granted")
+    debug_assert(bpr_kept(owner, "s2") && bpr_launched(told).length() == 0 && bpr_said(db, 2L).length() == 0, "the resume kept, nothing said")
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].starts_with("s1:codex:true:"), "compacted on the loan: " + launched.join(","))
+    debug_assert(bpr_kept(owner, "s2") && bpr_asks(owner) == 1, "the resume asks again for its own loan")
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let resumed = bpr_launched(told)
+    debug_assert(resumed.length() == 1 && resumed[0].starts_with("s2:codex:false:") && resumed[0].contains(station_drivers::GO_ON_AFTER_SWITCH), "resumed on the loan: " + resumed.join(","))
+    debug_assert(owner.borrow.parked.length() == 0 && owner.failover.login_holds.length() == 0, "nothing kept")
+  })
+}

@@ -1,0 +1,79 @@
+// An address of the station's own machine, tapped in a chat: which are such (their port, their path), the job that has
+// the port, a port no job has (its `job` topic said of its name, nothing asked of the station), and what is still
+// nobody's (another host, `https`, a user in it, no chat said).
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn lp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("cc_local_page_test failed: " + msg) }
+}
+
+test "an address of the machine itself: its port and its path" {
+  let at = fn(url : String) -> String { match local_page_of(url) { Some((p, path)) => p.to_string() + " " + path; None => "" } }
+  for c in [
+    ("http://localhost:5173", "5173 /"),
+    ("http://localhost:5173/a/b?x=1#top", "5173 /a/b?x=1#top"),
+    ("HTTP://LocalHost:3000/A", "3000 /A"),
+    ("http://127.0.0.1:8080?q", "8080 /?q"),
+    ("http://0.0.0.0:8000/", "8000 /"),
+    ("http://[::1]:9000/x", "9000 /x"),
+    ("http://localhost", "80 /"),
+    ("https://localhost:5173", ""),
+    ("http://localhost:0/", ""),
+    ("http://localhost:70000/", ""),
+    ("http://localhost:/", ""),
+    ("http://localhost.example.com:80/", ""),
+    ("http://lin@localhost:80/", ""),
+    ("http://example.com/localhost:80", ""),
+    ("localhost:5173", ""),
+  ] {
+    lp_must(at(c.0) == c.1, c.0 + " -> " + at(c.0))
+  }
+  lp_must(local_port_of("port:5173@chat:c-1") == Some((5173, "chat:c-1")) && local_port_of("port:80") == Some((80, "")), "port jobs")
+  lp_must(local_port_of("j-web") == None && local_port_of("port:x@s") == None, "jobs of the station")
+}
+
+test "tapped in a chat: the job that has the port, else the port itself, up by its name" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st = ChStation::new()
+  let core = ju_core(rt, sim, st, "acct-lp")
+  let addr = ch_st("st1")
+  let ask = fn(id : Int, url : String, station : String) -> String {
+    b6e1a_ct_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"link.parse\",\"params\":{\"url\":\"" + url + "\"" + (if station == "" { "" } else { ",\"station\":\"" + station + "\",\"session\":\"chat:c-1\"" }) + "}}")
+  }
+  let s = ask(1, "http://localhost:5173/a?b=1", addr)
+  lp_must(s.contains("\"opens\":\"item\"") && s.contains("\"service\":\"port:5173@chat:c-1\"") && s.contains("\"path\":\"/a?b=1\"") && s.contains("\"session\":\"chat:c-1\""), "a port no job has: " + s)
+  lp_must(!ask(3, "http://localhost:5173/", "").contains("\"opens\""), "in no chat: none")
+  lp_must(!ask(5, "https://example.com/", addr).contains("\"opens\""), "another site: none")
+  let asked = st.asked.length()
+  let s = b6e1a_ct_wire(core, "{\"id\":6,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + addr + "\",\"id\":\"port:8000@chat:c-1\"}}")
+  lp_must(s.contains("\"port\":8000") && s.contains("\"open\":true") && s.contains("\"name\":\"localhost:8000\"") && s.contains("\"session\":\"chat:c-1\""), "its card: " + s)
+  lp_must(st.asked.length() == asked, "nothing asked of the station for it")
+  core.stop()
+}
+
+test "the open job on the port, read by its index; one over, or on another port, is not it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let put = fn(id : String, open : Int, port : Int) -> Unit {
+    let _ = pcb_ok(core.db.run("INSERT INTO job (station, id, session, open, ord, json) VALUES (?, ?, 's', ?, 1, ?)", params=[base_codec::json_str(DL_ST), base_codec::json_str(id), base_codec::json_int(open), base_codec::json_str("{\"id\":\"" + id + "\",\"port\":" + port.to_string() + "}")]))
+  }
+  put("j-over", 0, 5173)
+  put("j-other", 1, 3000)
+  lp_must(core.job_on_port(DL_ST, 5173) == None, "none open on it")
+  put("j-web", 1, 5173)
+  sh.ran.clear()
+  lp_must(core.job_on_port(DL_ST, 5173) == Some("j-web"), "the open one")
+  let plan = pcb_ok(core.db.all("EXPLAIN QUERY PLAN " + sh.ran[0], params=[base_codec::json_str(DL_ST), base_codec::json_int(1)]))
+  lp_must(sql::col_text(plan[0], 3).contains("job_open"), "by its index")
+  core.stop()
+  sh.dispose()
+}

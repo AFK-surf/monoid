@@ -21,14 +21,14 @@ test "网络与同步: DSCP row visibility follows platform support" {
 
 ///|
 test "网络与同步: picking and clearing DSCP at 320x700 @ 1.3x stays steady and uses product brand" {
-  let t = setting_tester(.Network, 320.0, platform=2, h=700.0, env=[("MBUI_PRODUCT", "monoid")])
+  let t = setting_tester(.Network, 320.0, platform=2, h=700.0, env=[("STILLFAIL_PRODUCT", "monoid")])
   t.set_font_scale(1.3)
   t.draw()
   t.wheel(160.0, 350.0, 3000.0)
   if !(t.find("DSCP 流量标记") is Some(_)) {
     panic("DSCP row missing on Android")
   }
-  // open picker: 43 preset uses MBUI_PRODUCT rather than a hardcoded brand
+  // open picker: 43 preset uses STILLFAIL_PRODUCT rather than a hardcoded brand
   t.tap_text("DSCP 流量标记")
   if !(t.find("43 (monoid)") is Some(_)) {
     panic("43 preset should derive product brand")

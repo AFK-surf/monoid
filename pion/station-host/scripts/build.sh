@@ -60,7 +60,7 @@ install_zig() {
   local stage
   stage="$(mktemp -d "$zbase/.stage.XXXXXX")" || return 1
   echo "build.sh: downloading zig $zver..." >&2
-  curl -fsSL --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
+  curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 20 --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
     || { rm -rf "$stage"; echo "build.sh: zig download failed" >&2; return 1; }
   echo "$zsha  $stage/zig.tar.xz" | sha256sum -c --quiet \
     || { rm -rf "$stage"; echo "build.sh: zig archive does not match its pinned SHA-256" >&2; return 1; }
@@ -139,7 +139,24 @@ cat > "$work/cc.sh" <<EOF
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
 chmod +x "$work/cc.sh"
-CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
+# pionc keys C objects by the driver name. Keep the wrapper private to this
+# build, but give identical Linux and macOS compiler commands the same name across runs.
+driver="$work/cc.sh"
+driver_path=$PATH
+digest=
+if [[ ( "$target" == linux-* || "$target" == darwin-arm64 ) && "$work" != *:* ]]; then
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$driver")
+  elif command -v shasum >/dev/null; then
+    digest=$(shasum -a 256 < "$driver")
+  fi
+fi
+if [ -n "$digest" ]; then
+  driver="station-cc-${digest%% *}"
+  mv "$work/cc.sh" "$work/$driver"
+  driver_path="$work:$PATH"
+fi
+PATH="$driver_path" CC="$driver" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
 # pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
 # or lld takes MinGW's own main for the program's.
 if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libhost.a"; fi

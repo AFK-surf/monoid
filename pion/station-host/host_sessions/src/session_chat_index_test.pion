@@ -114,15 +114,35 @@ test "session-chat-index: old sessions prepared in bounded slices, a member adde
   db.close()
 }
 
+fn sci_index_schema(db : sql_db::Db) -> String {
+  match db.all("SELECT sql FROM sqlite_schema WHERE name GLOB 'cc_*' OR name GLOB 'session_chat_*' ORDER BY name", []) {
+    Ok(rows) => { let sb = StringBuilder(); for r in rows { sb.write_string(text_column(r, "sql")); sb.write_string(";") }; sb.to_string() }
+    Err(e) => panic(e.message)
+  }
+}
+
 test "session-chat-index: installing name ordering keeps an older station's copy rows" {
+  let fresh = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(station_store::install_cc_and_session_chat_indexes(fresh.db).is_ok(), "install both indexes")
+  let schema = sci_index_schema(fresh.db)
+  fresh.close()
+
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
+  // Fail after both markers exist. The old installers must still be able to start from scratch.
+  debug_assert(db.exec("CREATE TABLE session_chat_rows (blocker)").is_ok(), "block the second index")
+  debug_assert(station_store::install_cc_and_session_chat_indexes(db) is Err(_), "installation fails")
+  debug_assert(db.exec("DROP TABLE session_chat_rows").is_ok(), "remove the blocker")
+  debug_assert(sci_index_schema(db) == "", "both indexes rolled back")
   debug_assert(station_store::install_cc_index(db).is_ok(), "install_cc_index")
   let thread = sch_open_thread(db, "slack", "C", "before-upgrade", None, None)
   sch_join(db, thread, "s", "c")
   sci_copy_ready(db, "s")
   let before = sci_copy_rows(db)
-  debug_assert(station_store::install_session_chat_index(db).is_ok(), "install over the older rows")
+  debug_assert(before != "", "the old index has copy rows")
+  debug_assert(station_store::install_cc_and_session_chat_indexes(db).is_ok(), "install over the older rows")
+  debug_assert(station_store::install_session_chat_index(db).is_ok(), "the old installer can reopen the index")
+  debug_assert(sci_index_schema(db) == schema, "the fresh and upgraded schemas match")
   let after = sci_copy_rows(db)
   debug_assert(before == after, "copy rows kept: " + before + " vs " + after)
   debug_assert(builders_requested::cc_ready(db, base_codec::json_str("s")) is Ok(true), "copy tracking still ready")
@@ -131,7 +151,8 @@ test "session-chat-index: installing name ordering keeps an older station's copy
   db.close()
 }
 
-test "session-chat-index: another connection's writes between reads and preparation are never missed" {
+test "session-chat-index: another connection's writes between reads and preparation are never missed" (w : World) {
+  station_sys::set_world(w)
   let (st, writer, dir) = sci_file_store("sci-writers")
   let db = st.db
   let reqs : Array[String] = []
@@ -205,6 +226,7 @@ test "session-chat-index: another connection's writes between reads and preparat
   // An index of another version is neither read nor prepared.
   debug_assert(db.exec("UPDATE session_chat_meta SET version=2 WHERE id=1").is_ok(), "version 2")
   debug_assert(station_store::install_session_chat_index(db) is Err(_), "install refuses")
+  debug_assert(station_store::install_cc_and_session_chat_indexes(db) is Err(_), "joint install refuses")
   debug_assert(station_store::session_chat_ready(db, "snap") is Err(_), "readiness refuses")
   debug_assert(builders_requested::Cc::new().names_step(db, "fresh", existing=false) is Err(_), "preparation refuses")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_scopes WHERE session='fresh'", []) == 0, "nothing prepared")

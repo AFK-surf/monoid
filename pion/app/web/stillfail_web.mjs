@@ -1,16 +1,182 @@
 // Boots the pure-Pion still.fail app (`pion/app/packages/stillfail_web`) in a page that has Invar's browser host
-// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/mbui/core.ts`), the core
+// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/app/core.ts`), the core
 // (`globalThis.__mbcore`) and its carried files (`globalThis.__mbassets`).
 import { createPionRuntime } from "./pion_wasm_rt_web.mjs";
 import { attachHostBridge } from "./pion_host_bridge.mjs";
 import { attachMbcoreBridge, carryAssets } from "./pion_mbcore_bridge.mjs";
+import { attachGpuBridge } from "./pion_gpu_webgl2.mjs";
 import { createPdfProvider } from "./pdf_provider.mjs";
 
+const RETRY_DELAYS = [0, 1000, 2500, 5000];
+const STALL_MS = 20_000;
+const ONLINE_WAIT_MS = 15_000;
+
+function waitOnline(maxMs = ONLINE_WAIT_MS) {
+  if (typeof navigator === "undefined" || navigator.onLine !== false || typeof addEventListener !== "function") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      removeEventListener("online", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, maxMs);
+    addEventListener("online", finish, { once: true });
+  });
+}
+
+function isRetryableStatus(status) {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function retryUrl(url, attempt) {
+  const s = typeof url === "string" ? url : url.href;
+  if (attempt <= 0) return s;
+  return `${s}${s.includes("?") ? "&" : "?"}r=${attempt}`;
+}
+
+async function fetchAndInstantiateWasm(url, imports, { fetchImpl = globalThis.fetch, retryDelays = RETRY_DELAYS, stallMs = STALL_MS } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    if (attempt > 0) {
+      await waitOnline();
+      const delay = retryDelays[attempt] ?? 0;
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    }
+    const target = retryUrl(url, attempt);
+    const controller = new AbortController();
+    let stallTimer;
+    const disarm = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const arm = () => {
+      disarm();
+      if (stallMs > 0) {
+        stallTimer = setTimeout(() => {
+          controller.abort(new Error(`${target}: stalled after ${stallMs}ms`));
+        }, stallMs);
+      }
+    };
+    try {
+      arm();
+      let progressBc = null;
+      try {
+        const targetUrl = new URL(target, globalThis.location?.href ?? "https://local.invalid");
+        if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
+          let lastSwLoaded = 0;
+          progressBc = new BroadcastChannel("stillfail-boot-progress");
+          progressBc.onmessage = (event) => {
+            const data = event?.data;
+            if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
+              lastSwLoaded = data.loaded;
+              arm();
+            }
+          };
+        }
+      } catch {
+        progressBc = null;
+      }
+      let r;
+      try {
+        r = await fetchImpl(target, { signal: controller.signal });
+      } finally {
+        try { progressBc?.close(); } catch {}
+      }
+      if (!r.ok) {
+        disarm();
+        void r.body?.cancel();
+        const err = new Error(`${target}: ${r.status}`);
+        err.status = r.status;
+        if (!isRetryableStatus(r.status)) throw err;
+        lastError = err;
+        continue;
+      }
+      const rawLength = r.headers.has("content-encoding") ? null : r.headers.get("content-length");
+      const total = rawLength !== null && /^\d+$/.test(rawLength) ? Number(rawLength) : undefined;
+      const mime = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      const canStream = typeof WebAssembly.instantiateStreaming === "function" && r.body != null && mime === "application/wasm";
+
+      if (!r.body) {
+        disarm();
+        const buf = await r.arrayBuffer();
+        globalThis.__mbBootProgress?.(buf.byteLength, total, "app");
+        return (await WebAssembly.instantiate(buf, imports)).instance;
+      }
+
+      const reader = r.body.getReader();
+      let loaded = 0;
+      const stream = new ReadableStream({
+        async pull(ctrl) {
+          arm();
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              disarm();
+              ctrl.close();
+              return;
+            }
+            loaded += value.byteLength;
+            arm();
+            globalThis.__mbBootProgress?.(loaded, total, "app");
+            ctrl.enqueue(value);
+          } catch (err) {
+            disarm();
+            ctrl.error(err);
+          }
+        },
+        cancel(reason) {
+          disarm();
+          return reader.cancel(reason);
+        },
+      });
+      const streamResponse = new Response(stream, { status: r.status, statusText: r.statusText, headers: r.headers });
+
+      if (canStream) {
+        try {
+          return (await WebAssembly.instantiateStreaming(streamResponse, imports)).instance;
+        } catch (err) {
+          if (err instanceof WebAssembly.LinkError || err instanceof WebAssembly.RuntimeError) {
+            void reader.cancel().catch(() => undefined);
+            throw err;
+          }
+          // Only fall back to arrayBuffer on the same response when streaming failed before locking/consuming the body.
+          if (!streamResponse.bodyUsed && !streamResponse.body?.locked) {
+            const buf = await streamResponse.arrayBuffer();
+            return (await WebAssembly.instantiate(buf, imports)).instance;
+          }
+          void reader.cancel().catch(() => undefined);
+          throw err;
+        }
+      }
+
+      const buf = await streamResponse.arrayBuffer();
+      return (await WebAssembly.instantiate(buf, imports)).instance;
+    } catch (err) {
+      disarm();
+      if (err instanceof WebAssembly.LinkError || err instanceof WebAssembly.RuntimeError) throw err;
+      if (typeof err?.status === "number" && !isRetryableStatus(err.status)) throw err;
+      lastError = err;
+      if (attempt === retryDelays.length - 1) throw err;
+    }
+  }
+  throw lastError;
+}
+
 /// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`.
-export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error } = {}) {
+export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error, fetchImpl, retryDelays, stallMs } = {}) {
   const rt = createPionRuntime({ print, println: print, eprintln: eprint });
   const hostBridge = attachHostBridge(rt, perfHooks);
   attachMbcoreBridge(rt);
+  // (ThreeP's device for the Christmas recap: its `pion_gpu_*` imports there as the module is instantiated, one offscreen
+  // WebGL2 context of its own made only as a scene is first drawn, never the host canvas's)
+  const gpuBridge = attachGpuBridge(rt);
   if (typeof globalThis.Worker === "function" && globalThis.__mbhost && !globalThis.__mbhost.pdfProvider) {
     const search = wasmUrl ? new URL(wasmUrl, import.meta.url).search : "";
     globalThis.__mbhost.pdfProvider = createPdfProvider({
@@ -23,19 +189,21 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
     instance = (await WebAssembly.instantiate(wasmBytes, rt.imports)).instance;
   } else {
     const url = wasmUrl ?? new URL("./stillfail_web.wasm", import.meta.url);
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: ${r.status}`);
-    try {
-      instance = (await WebAssembly.instantiateStreaming(r.clone(), rt.imports)).instance;
-    } catch {
-      instance = (await WebAssembly.instantiate(await r.arrayBuffer(), rt.imports)).instance;
-    }
+    instance = await fetchAndInstantiateWasm(url, rt.imports, { fetchImpl, retryDelays, stallMs });
   }
   rt.bindExports(instance.exports);
+  globalThis.__mbBootChannelDone?.("app");
   if (typeof beforeRun === "function") await beforeRun();
-  // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   const run = instance.exports.main ?? instance.exports._start;
-  run(0, 0n);
+  // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
+  // once, stopping its frames and telling the page `invar:fatal`, and still fails this boot for the page to show)
+  hostBridge.enter(run, 0, 0n);
+  const failed = hostBridge.dead();
+  if (failed !== null) {
+    gpuBridge.dispose?.();
+    throw failed;
+  }
+  // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   carryAssets();
-  return { rt, instance, hostBridge };
+  return { rt, instance, hostBridge, gpuBridge };
 }

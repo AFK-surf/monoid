@@ -12,6 +12,7 @@ import { wall } from "../ops/fibers.ts";
 import { tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type Admitted, revoked, verifyMember } from "./credential.ts";
+import { eventEncoder } from "./compress.ts";
 import { compressHubBody, decompressHubBody } from "./hub-compress.ts";
 import type { HubClient } from "./hub-client.ts";
 import { answerGiven, type Members, movedTooOld, readsOf, sawBuild } from "./serve.ts";
@@ -34,6 +35,7 @@ type Stream = {
   consumed: number;
   sendCredit: number;
   wake: (() => void) | null;
+  encoder?: ReturnType<typeof eventEncoder>;
   output: AsyncIterator<Buffer> | null;
   stopExpiry: (() => void) | null;
 };
@@ -87,6 +89,7 @@ export class HubStreamBridge {
     this.#streams.delete(stream.open.id);
     stream.stopExpiry?.();
     stream.abort.abort();
+    stream.encoder?.close();
     stream.chunks.length = 0;
     stream.wake?.();
     const output = stream.output;
@@ -172,7 +175,7 @@ export class HubStreamBridge {
     }
     if (!this.#members.up()) return refused(HUB_RESET.STATION_OFFLINE, "station is starting");
     const path = hubAdminPath(meta.path);
-    if (!path.startsWith("/") || path.startsWith("//") || path.includes("..") || hubIrohOnlyPath(path)) {
+    if (!path.startsWith("/") || path.startsWith("//") || path.includes("..") || hubIrohOnlyPath(path, meta.method)) {
       return refused(HUB_RESET.UNSUPPORTED, "route requires direct iroh");
     }
     const events = meta.method.toUpperCase() === "GET" && path.split("?", 1)[0] === "/events";
@@ -283,6 +286,8 @@ export class HubStreamBridge {
     const method = meta.method.toUpperCase();
     const headers = Object.fromEntries(meta.headers.map(([name, value]) => [name.toLowerCase(), value]));
     const signal = readsOf(method, path) ? stream.abort.signal : undefined;
+    // Keep one delivery group. Split by compression history only after viewer filtering.
+    const streaming = meta.sse && headers["stillfail-hub-sse"] === "zstd";
     const answer = await answerGiven(this.#members, stream.member.viewer, { method, path, headers }, body, signal, meta.sse ? { id, send: this.#broadcast } : undefined);
     // A whole uncompressed body says its length, as direct mesh `wire.ts` `send` does: a chat's picture shows how far
     // it has come by it (`requests.ts` `file`), and without it thumbnails under 64 KB stay at `0 B` until done.
@@ -312,6 +317,10 @@ export class HubStreamBridge {
       return;
     }
     stream.output = output;
+    if (streaming && answer.status === 200 && answer.headers["content-type"] === "text/event-stream") {
+      stream.encoder = eventEncoder();
+      response.headers.push(["stillfail-hub-sse", "zstd"]);
+    }
     this.#send({ kind: "RES", id, flags: priority, meta: response, body: EMPTY_HUB_BODY });
     const relay = (answer.body as { relay?: (send: (text: string) => void, ended: () => void) => void }).relay;
     if (priority !== 0 && relay !== undefined) {
@@ -324,10 +333,12 @@ export class HubStreamBridge {
       if (!await this.#canWrite(stream)) break;
       const part = await output.next();
       if (part.done) {
+        if (stream.encoder) await this.#writeBody(stream, await stream.encoder.finish(), true);
         if (this.#active(stream)) this.#sendFin(stream);
         break;
       }
-      await this.#writeBody(stream, part.value);
+      if (stream.encoder) await this.#writeEvents(stream, part.value);
+      else await this.#writeBody(stream, part.value);
     }
     this.#close(stream);
   }
@@ -340,11 +351,21 @@ export class HubStreamBridge {
     return this.#active(stream);
   }
 
-  async #writeBody(stream: Stream, bytes: Uint8Array): Promise<void> {
+  // Limit the plaintext per flush too. A large, repetitive snapshot may fit
+  // into one DATA on the wire but exceed the decoder's per-push limit.
+  async #writeEvents(stream: Stream, bytes: Uint8Array): Promise<void> {
+    for (let at = 0; at < bytes.length && this.#active(stream); at += HUB_STREAM_CHUNK_MAX) {
+      const packed = await stream.encoder!.compress(bytes.subarray(at, at + HUB_STREAM_CHUNK_MAX));
+      await this.#writeBody(stream, packed, true);
+    }
+  }
+
+  async #writeBody(stream: Stream, bytes: Uint8Array, continuous = false): Promise<void> {
     for (let at = 0; at < bytes.length && await this.#canWrite(stream);) {
       const size = Math.min(bytes.length - at, HUB_STREAM_CHUNK_MAX, stream.priority ? Infinity : stream.sendCredit);
       if (!stream.priority) stream.sendCredit -= size;
-      const piece = await compressHubBody(bytes.subarray(at, at + size));
+      const chunk = bytes.subarray(at, at + size);
+      const piece = continuous ? { flags: 0, body: chunk } : await compressHubBody(chunk);
       if (!this.#active(stream)) return;
       this.#send({ kind: "DATA", id: stream.open.id, flags: stream.priority | piece.flags, body: piece.body });
       at += size;
@@ -372,12 +393,24 @@ export class HubStreamBridge {
     this.#events = this.#events.then(async () => {
       if (fin) {
         const stream = streams[0]!;
+        if (stream.encoder && this.#active(stream)) await this.#writeBody(stream, await stream.encoder.finish(), true);
         if (this.#active(stream)) {
           this.#sendFin(stream);
           this.#close(stream);
         }
         return;
       }
+      // A private zstd history must never be shared by recipients of a multicast.
+      for (const stream of streams) {
+        if (stream.encoder && this.#active(stream)) {
+          try {
+            await this.#writeEvents(stream, bytes);
+          } catch {
+            this.#reset(stream, HUB_RESET.INTERNAL_ERROR, "station event compression failed");
+          }
+        }
+      }
+      streams = streams.filter((stream) => !stream.encoder);
       for (let at = 0; at < bytes.length; at += HUB_STREAM_CHUNK_MAX) {
         if (!streams.some((stream) => this.#active(stream))) break;
         const piece = await compressHubBody(bytes.subarray(at, at + HUB_STREAM_CHUNK_MAX));

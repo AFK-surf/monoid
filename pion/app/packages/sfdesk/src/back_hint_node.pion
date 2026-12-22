@@ -51,7 +51,7 @@ fn hint_clamp(v : Double, lo : Double, hi : Double) -> Double {
 /// and applies bounded damped travel (up to corner_inset) past back_hint_far.
 fn back_hint_x(across : Double) -> Double {
   let side = sf::float_button_side
-  let margin = sf::card_pad
+  let margin = sf::card_pad_now()
   let a = sf::dmax(0.0, across)
   if a <= back_hint_far {
     let p = a / back_hint_far

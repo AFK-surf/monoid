@@ -114,3 +114,154 @@ test "chat_head_json_held ignores messages-only updates and retains head on (Non
   if !(runs.v == 2) { panic("assert_eq failed at asked_again_wbtest.mbt:118") }
   stop()
 }
+
+///|
+test "topic_value_held suppresses equal pick replays but publishes changes beside shared options" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:130@stillfail")
+  let options = codec::Json::Array([.String("model")])
+  let pick = fn(items : codec::Json, effort : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("options", items), ("effort", codec::Json::String(effort))]))
+  }
+  let value = signals::ref_new(Some(pick(options, "low")))
+  let version = signals::signal(1)
+  let src = held_test_source(value, signals::ref_new(None), version)
+  let held = topic_value_held(src, "pick", collections::ordered_map_new())
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() { held.get() |> ignore; runs.v += 1 })
+  value.v = Some(pick(.Array([.String("model")]), "low"))
+  version.set(2)
+  if runs.v != 1 { panic("equal replay notified") }
+  let next = pick(options, "high")
+  value.v = Some(next)
+  version.set(3)
+  if runs.v != 2 || !physical_equal(collections::opt_unwrap(held.get()), next) { panic("lost new topic identity") }
+  stop()
+}
+
+///|
+fn cross_ws_station_json(address : String, name : String, icon : String, via : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String(address)),
+    ("name", codec::Json::String(name)),
+    ("icon", codec::Json::String(icon)),
+    ("online", codec::Json::True),
+    ("way", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String(via))]))),
+  ]))
+}
+
+///|
+fn cross_ws_workspaces_json() -> codec::Json {
+  let ws = fn(id : String, name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name))]))
+  }
+  codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("loaded", codec::Json::True),
+      ("workspaces", codec::Json::Array([ws("ws1", "One"), ws("ws2", "Two")])),
+    ])),
+  ])
+}
+
+///|
+test "station_mark_held and chat_station_held resolve cross-workspace addresses, moves, fallbacks, and retention" {
+  held_reset()
+  kept_reset()
+  app_frame_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:171@stillfail")
+  let ws1_rows = codec::Json::Array([
+    cross_ws_station_json("ws1/st1", "Willow", "glyph:desktop", "direct"),
+    cross_ws_station_json("st1", "LocalWillow", "glyph:desktop", "direct"),
+    cross_ws_station_json("/st9", "RootSlash", "glyph:desktop", "direct"),
+  ])
+  let ws2_rows = codec::Json::Array([
+    cross_ws_station_json("ws2/st9", "Oak", "glyph:mini:green", "direct"),
+  ])
+  let ws2_state : signals::Signal[Topic] = signals::signal(Topic::{ value: Some(ws2_rows), error: Option::None, version: 1 })
+  let workspaces = cross_ws_workspaces_json()
+  let prefs = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))
+  let row_state : signals::Signal[Topic] = signals::signal(Topic::{ value: Option::None, error: Option::None, version: 1 })
+  let base = made_source()
+  let src = Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      match name {
+        "workspaces" => Topic::{ value: Some(workspaces), error: Option::None, version: 1 }
+        "prefs" => Topic::{ value: Some(prefs), error: Option::None, version: 1 }
+        "stations" =>
+        match params.get("scope") {
+          Some(codec::Json::String("ws2")) => ws2_state.get()
+          Some(codec::Json::String("ws1")) => Topic::{ value: Some(ws1_rows), error: Option::None, version: 1 }
+          _ => Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+        }
+        "chatRow" => row_state.get()
+        _ => Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  if match signals::untracked(fn() { workspace_in_view(src).0 }) { Some(w) => w.id, None => "" } != "ws1" {
+    panic("expected workspace_in_view to stay ws1")
+  }
+  let ws2_ref = ChatRef::{ station: "ws2/st9", session: "s-w1", title: "PR", station_name: "Oak" }
+  let held_chat = chat_station_held(src, ws2_ref)
+  let held_mark = station_mark_held(src, "ws2/st9")
+  let check_oak = fn(st : Option[Station], label : String) {
+    match st {
+      Some(s) if s.address == "ws2/st9" && s.name == "Oak" && s.icon == "glyph:mini:green" && s.via == "direct" => ()
+      _ => panic(label + ": expected ws2/st9 Oak")
+    }
+  }
+  check_oak(held_chat.get(), "chat_station_held initial")
+  check_oak(held_mark.get(), "station_mark_held initial")
+
+  // Unqualified and leading-slash addresses fall back to workspace_in_view (ws1).
+  match station_mark_held(src, "st1").get() {
+    Some(s) if s.name == "LocalWillow" => ()
+    _ => panic("unqualified address did not fall back to ws1")
+  }
+  match station_mark_held(src, "/st9").get() {
+    Some(s) if s.name == "RootSlash" => ()
+    _ => panic("leading-slash address did not fall back to ws1")
+  }
+
+  // Retention while stations {scope: "ws2"} is re-asked (None and kept).
+  ws2_state.set(Topic::{ value: Option::None, error: Option::None, version: 2 })
+  check_oak(held_chat.get(), "retained on None")
+  ws2_state.set(Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: -2 })
+  check_oak(held_chat.get(), "retained on kept")
+  ws2_state.set(Topic::{ value: Some(ws2_rows), error: Option::None, version: 3 })
+  check_oak(held_chat.get(), "restored on fresh answer")
+
+  // Same-workspace move inside non-active ws2 synthesizes destination absent from ws2's list.
+  let stop = signals::effect(fn() { held_chat.get() |> ignore })
+  let moved_row = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws2/st10")),
+    ("stationName", codec::Json::String("Pine")),
+    ("stationEmoji", codec::Json::String("")),
+    ("stationIcon", codec::Json::String("glyph:desktop")),
+  ]))
+  row_state.set(Topic::{ value: Some(moved_row), error: Option::None, version: 4 })
+  chat_whole_held(src, ws2_ref) |> ignore
+  match held_chat.get() {
+    Some(s) if s.address == "ws2/st10" && s.name == "Pine" && s.icon == "glyph:desktop" => ()
+    _ => panic("same-workspace move in ws2 did not synthesize Pine")
+  }
+  let_go(src, chat_scope(ws2_ref.station, ws2_ref.session))
+
+  // Cross-workspace jump in chatRow must NOT synthesize a station mark.
+  let ws1_ref = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Jump", station_name: "Willow" }
+  let jump_row = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws2/missing")),
+    ("stationName", codec::Json::String("Ghost")),
+  ]))
+  row_state.set(Topic::{ value: Some(jump_row), error: Option::None, version: 5 })
+  chat_whole_held(src, ws1_ref) |> ignore
+  if chat_station_held(src, ws1_ref).get() is Some(_) {
+    panic("cross-workspace jump must not synthesize Ghost")
+  }
+  let_go(src, chat_scope(ws1_ref.station, ws1_ref.session))
+  stop()
+  held_reset()
+  kept_reset()
+  app_frame_reset()
+}

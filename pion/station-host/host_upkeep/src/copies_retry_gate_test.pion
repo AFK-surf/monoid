@@ -1,0 +1,306 @@
+// station/test/replica-retry-gate.test.ts, 1:1: a failing place's backoff kept across restarts, bound to how an S3
+// target is set, never longer than RETRY_MOST_MS from now, nothing written while every place goes well, and the same
+// file and fingerprint as the Node station's; with the S3 worker's and the keepers' restarts on it.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+let RG_T0 : Int64 = 1797300000000L
+let RG_S3 : String = "ws1\ns3:r2"
+let RG_PEER : String = "ws1\nstation:peer"
+let RG_FP : String = "84a967539c6537918d14ade0efdb457150e032b80e6a66b53392d33b5f903315"
+let RG_KEY : String = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+
+// The target both engines' tests take.
+fn rg_target() -> station_replica::NormalizedS3Target {
+  station_replica::NormalizedS3Target::{
+    include_attachments: true,
+    id: "r2", name: "R2", kind: "s3", endpoint: "https://s3.example.com", region: "us-east-1", bucket: "bucket-a", broker_domain: "", broker_token: "", prefix: "pfx/one",
+    force_path_style: true, access_key_id: "AKIAEXAMPLE", secret_access_key: "secret-example", encryption_key: RG_KEY,
+    include_transcripts: true,
+  }
+}
+
+fn rg_text(data : String) -> String {
+  match station_sys::read_file_strict(data + "/replica/retry-gate.json") {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+}
+
+test "retry gate: the S3 fingerprint is the Node station's, byte for byte, and changes with every field" {
+  let t = rg_target()
+  debug_assert(s3_retry_fingerprint(t) == RG_FP, "fingerprint vector: " + s3_retry_fingerprint(t))
+  debug_assert(
+    s3_retry_fingerprint(station_replica::NormalizedS3Target::{ ..t, secret_access_key: "secret-changed" }) ==
+    "0b6ce0223f8ba28e95de2a767a7a727d0e69290661df086e1b1a628f653ec872",
+    "secret changed vector",
+  )
+  // (a length is the UTF-8 bytes')
+  debug_assert(
+    s3_retry_fingerprint(station_replica::NormalizedS3Target::{ ..t, prefix: "\u{524d}\u{7f00}", force_path_style: false, include_transcripts: false }) ==
+    "1a7ac78cd67a9cbac763227eae731099cc53b7c40744eba2f97c94a416aa9689",
+    "non-ASCII prefix vector",
+  )
+  let changed = [
+    station_replica::NormalizedS3Target::{ ..t, endpoint: "https://other.example.com" },
+    station_replica::NormalizedS3Target::{ ..t, region: "eu-west-1" },
+    station_replica::NormalizedS3Target::{ ..t, bucket: "bucket-b" },
+    station_replica::NormalizedS3Target::{ ..t, prefix: "pfx/two" },
+    station_replica::NormalizedS3Target::{ ..t, force_path_style: false },
+    station_replica::NormalizedS3Target::{ ..t, access_key_id: "AKIAOTHER" },
+    station_replica::NormalizedS3Target::{ ..t, secret_access_key: "other" },
+    station_replica::NormalizedS3Target::{ ..t, encryption_key: "ff" },
+    station_replica::NormalizedS3Target::{ ..t, include_transcripts: false },
+  ]
+  for c in changed { debug_assert(s3_retry_fingerprint(c) != RG_FP, "a changed field changes the fingerprint") }
+  debug_assert(s3_retry_fingerprint(station_replica::NormalizedS3Target::{ ..t, id: "other", name: "renamed" }) == RG_FP, "id and name are not bound")
+}
+
+test "retry gate: a backoff is kept across restarts, doubling to RETRY_MOST_MS, and forgotten as the place goes well" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate")
+  let mut gate = RetryGate::load(data, RG_T0)
+  let waits : Array[Int64] = []
+  let mut now = RG_T0
+  for i in 0..<9 {
+    let (tries, next) = gate.note_failure(RG_S3, RG_FP, now)
+    debug_assert(tries == i + 1, "tries counted")
+    waits.push(next - now)
+    gate = RetryGate::load(data, now)
+    debug_assert(gate.get(RG_S3, RG_FP, now) == Some((i + 1, next)), "read back after a restart")
+    now = next
+  }
+  let want = [5000L, 10000L, 20000L, 40000L, 80000L, 160000L, 320000L, 600000L, 600000L]
+  for i in 0..<want.length() { debug_assert(waits[i] == want[i], "wait " + i.to_string() + ": " + waits[i].to_string()) }
+  let _ = gate.note_failure(RG_PEER, "", now)
+  gate.note_success(RG_S3, now)
+  gate.clear(RG_PEER, now)
+  debug_assert(rg_text(data) == "{\"v\":1,\"entries\":{}}", "an empty table: " + rg_text(data))
+  debug_assert(RetryGate::load(data, now).get(RG_S3, RG_FP, now) is None, "forgotten")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: a target set anew is tried at once and no secret is written" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-fp")
+  let gate = RetryGate::load(data, RG_T0)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0 + 5000L)
+  let text = rg_text(data)
+  debug_assert(!text.contains("secret-example") && !text.contains(RG_KEY) && !text.contains("AKIAEXAMPLE"), "no secret kept")
+  let t = rg_target()
+  for c in [station_replica::NormalizedS3Target::{ ..t, secret_access_key: "secret-changed" }, station_replica::NormalizedS3Target::{ ..t, endpoint: "https://other.example.com" }] {
+    let fp = s3_retry_fingerprint(c)
+    debug_assert(RetryGate::load(data, RG_T0).get(RG_S3, fp, RG_T0 + 6000L) is None, "another fingerprint: none")
+    let (_, next) = RetryGate::load(data, RG_T0).note_failure(RG_S3, fp, RG_T0 + 6000L)
+    debug_assert(next == RG_T0 + 11000L, "begun again at 5 s")
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: a wait read back is never longer than RETRY_MOST_MS from now, the clock stepped forward or back" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-clock")
+  let gate = RetryGate::load(data, RG_T0)
+  for _ in 0..<8 { let _ = gate.note_failure(RG_S3, RG_FP, RG_T0) }
+  debug_assert(gate.get(RG_S3, RG_FP, RG_T0) == Some((8, RG_T0 + RETRY_MOST_MS)), "at most RETRY_MOST_MS")
+  let back = RG_T0 - 7200000L
+  debug_assert(gate.get(RG_S3, RG_FP, back) == Some((8, back + RETRY_MOST_MS)), "clock set back: still 10 min at most")
+  let fwd = RG_T0 + 7200000L
+  match gate.get(RG_S3, RG_FP, fwd) {
+    Some((tries, next)) => debug_assert(tries == 8 && next <= fwd, "clock set forward: due at once, tries kept")
+    None => debug_assert(false, "kept within a day")
+  }
+  debug_assert(gate.get(RG_S3, RG_FP, RG_T0 + RETRY_MOST_MS + RETRY_GATE_KEPT_MS + 1L) is None, "a day past: none")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: a missing, broken or foreign file is an empty table; while every place goes well nothing is written" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-bad")
+  let gate = RetryGate::load(data, RG_T0)
+  debug_assert(gate.get(RG_S3, RG_FP, RG_T0) is None, "none kept")
+  gate.note_success(RG_S3, RG_T0)
+  gate.clear(RG_PEER, RG_T0)
+  debug_assert(station_sys::read_file_strict(data + "/replica/retry-gate.json").is_err(), "nothing written while nothing failed")
+  debug_assert(station_sys::mkdir_p(data + "/replica"), "mkdir")
+  for bad in ["{not json", "[]", "{\"v\":2,\"entries\":{}}", "{\"v\":1,\"entries\":[]}"] {
+    debug_assert(station_sys::write_file_atomic(data + "/replica/retry-gate.json", bad.to_bytes()), "write")
+    debug_assert(RetryGate::load(data, RG_T0).get(RG_S3, RG_FP, RG_T0) is None, "broken: " + bad)
+  }
+  let mixed = "{\"v\":1,\"entries\":{\"ws1\\ns3:r2\":{\"tries\":2,\"nextAtMs\":" + (RG_T0 + 10000L).to_string() + ",\"fp\":\"" + RG_FP + "\"}," +
+  "\"a\":{\"tries\":0,\"nextAtMs\":1,\"fp\":\"\"},\"b\":{\"tries\":1.5,\"nextAtMs\":1,\"fp\":\"\"},\"c\":{\"tries\":1,\"nextAtMs\":\"x\",\"fp\":\"\"},\"d\":{\"tries\":1,\"nextAtMs\":1}}}"
+  debug_assert(station_sys::write_file_atomic(data + "/replica/retry-gate.json", mixed.to_bytes()), "write")
+  let kept = RetryGate::load(data, RG_T0)
+  for k in ["a", "b", "c", "d"] { debug_assert(kept.get(k, "", RG_T0) is None, "not whole: " + k) }
+  debug_assert(kept.get(RG_S3, RG_FP, RG_T0) == Some((2, RG_T0 + 10000L)), "the whole one kept")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: at most RETRY_GATE_MOST entries, the soonest due going first, and none a day past" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-cap")
+  let gate = RetryGate::load(data, RG_T0)
+  for i in 0..<(RETRY_GATE_MOST + 3) { let _ = gate.note_failure("ws\nstation:" + i.to_string(), "", RG_T0 + i.to_int64()) }
+  let reread = RetryGate::load(data, RG_T0)
+  for i in 0..<3 { debug_assert(reread.get("ws\nstation:" + i.to_string(), "", RG_T0) is None, "the soonest due went") }
+  debug_assert(reread.get("ws\nstation:3", "", RG_T0) is Some(_), "the rest kept")
+  let later = RG_T0 + RETRY_GATE_KEPT_MS + 60000L
+  let _ = gate.note_failure(RG_PEER, "", later)
+  debug_assert(RetryGate::load(data, later).entries.with_lock(fn(entries) { entries.length() }) == 1, "only the new one left")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: the file is the Node station's, byte for byte, read and written" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-node")
+  // (replica-retry-gate.test.ts reads this as Node writes it)
+  let node = "{\"v\":1,\"entries\":{\"ws1\\ns3:r2\":{\"tries\":3,\"nextAtMs\":" + (RG_T0 + 20000L).to_string() + ",\"fp\":\"" + RG_FP +
+  "\"},\"ws1\\nstation:peer\":{\"tries\":1,\"nextAtMs\":" + (RG_T0 + 5000L).to_string() + ",\"fp\":\"\"}}}"
+  let gate = RetryGate::load(data, RG_T0)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0 - 15000L)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0 - 10000L)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0)
+  let _ = gate.note_failure(RG_PEER, "", RG_T0)
+  debug_assert(rg_text(data) == node, "written as Node writes it: " + rg_text(data))
+  debug_assert(station_sys::write_file_atomic(data + "/replica/retry-gate.json", node.to_bytes()), "write")
+  let read = RetryGate::load(data, RG_T0)
+  debug_assert(read.get(RG_S3, s3_retry_fingerprint(rg_target()), RG_T0) == Some((3, RG_T0 + 20000L)), "S3 read")
+  debug_assert(read.get(RG_PEER, "", RG_T0) == Some((1, RG_T0 + 5000L)), "station read")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "retry gate: the S3 worker takes up a kept backoff on its monotonic clock, and a retirement does not cut it short" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-s3")
+  let gate = RetryGate::load(data, RG_T0)
+  let t = rg_target()
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0 - 15000L)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0 - 10000L)
+  let _ = gate.note_failure(RG_S3, RG_FP, RG_T0)
+  // (the next process: its monotonic clock anywhere, the wait left the same)
+  let restarted = RetryGate::load(data, RG_T0)
+  let mono = 42000L
+  let s = s3_keeping_new(restarted, "ws1", t, "id", RG_T0, mono)
+  debug_assert(s.tries == 3 && s.again == mono + 20000L, "kept: tries 3, 20 s left")
+  // (a retirement waiting does not cut it short; only an urgent ask does)
+  debug_assert(s3_level_at(s.tries, s.again, -1L, mono, false, false, true) == mono + 20000L, "retiring waits")
+  debug_assert(s3_level_at(s.tries, s.again, -1L, mono, false, true, true) == -1L, "forced goes at once")
+  debug_assert(s3_level_at(s.tries, s.again, -1L, mono + 20000L, false, false, true) == -1L, "due once it ends")
+  // (the clock stepped forward past it: due at once, its tries kept)
+  let late = s3_keeping_new(restarted, "ws1", t, "id", RG_T0 + 7200000L, mono)
+  debug_assert(late.tries == 3 && late.again == -1L, "due at once")
+  // (set anew: none kept for it)
+  let anew = s3_keeping_new(restarted, "ws1", station_replica::NormalizedS3Target::{ ..t, endpoint: "https://other.example.com" }, "id", RG_T0, mono)
+  debug_assert(anew.tries == 0 && anew.again == -1L, "set anew: tried at once")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+fn rg_copies(data : String, ws : String, peers : Array[String]) -> Copies {
+  let of_map : Map[String, Array[String]] = Map::new()
+  of_map.set(ws, peers)
+  let handle = rw3_make_handle(data)
+  Copies::{
+    data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
+    here: peers[0], home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+  }
+}
+
+fn rg_level(c : Copies, ws : String, peer : String, now : Bool, at : Int64) -> Unit {
+  c.level_on(
+    ws, peer, now, false,
+    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ refused: false, why: "station unreachable", unreached: true }) },
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { at },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, _p : String) -> String { "peer" },
+    fn() -> Option[Array[String]] { None },
+    fn(_p : String, _w : String, _f : Failed, _a : Bool) -> (String, Bool) { ("offline", false) },
+  )
+}
+
+test "retry gate: a keeper failing is waited for across restarts as it was, and tried at once once it says it is up" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("retry-gate-keep")
+  let ws = RW3_HOME
+  let peers = [RW3_ORIGIN, "1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222", "3333333333333333333333333333333333333333333333333333333333333333"]
+  let c = rg_copies(data, ws, peers)
+  let peer = c.targets(ws)[0]
+  let key = ws + "\nstation:" + peer
+  let fail = fn(cp : Copies, at : Int64) -> Unit {
+    cp.on_level_error(ws, peer, cp.keeping_of(ws + "\n" + peer), Failed::{ refused: false, why: "station unreachable", unreached: true }, fn() -> Int64 { at }, Some("was"), "offline", "peer",
+      fn(_a : Bool) -> (String, Bool) { ("offline", false) }, fn(_m : String) -> Unit { () }, fn() -> Unit { () })
+  }
+  fail(c, RG_T0 - 15000L)
+  fail(c, RG_T0 - 10000L)
+  fail(c, RG_T0)
+  debug_assert(c.keeping_of(ws + "\n" + peer).tries == 3 && c.keeping_of(ws + "\n" + peer).again_at == RG_T0 + 20000L, "20 s after the third failure")
+  // (started again: waits the 20 s kept, never 5 s again)
+  let again = rg_copies(data, ws, peers)
+  rg_level(again, ws, peer, false, RG_T0 + 1000L)
+  let k = again.keeping_of(ws + "\n" + peer)
+  debug_assert(k.tries == 3 && k.again_at == RG_T0 + 20000L, "the kept backoff taken up: " + k.tries.to_string() + " " + k.again_at.to_string())
+  fail(again, RG_T0 + 20000L)
+  debug_assert(again.handle.s3.retry_gate.get(key, "", RG_T0 + 20000L) == Some((4, RG_T0 + 60000L)), "doubled on from where it was")
+  // (asked at once: no wait, its tries kept)
+  let now = rg_copies(data, ws, peers)
+  rg_level(now, ws, peer, true, RG_T0 + 21000L)
+  debug_assert(now.keeping_of(ws + "\n" + peer).again_at == -1L && now.keeping_of(ws + "\n" + peer).tries == 4, "an urgent level goes at once")
+  // (it says it is up: its backoff forgotten)
+  let up = rg_copies(data, ws, peers)
+  up.heard_on(
+    peer, ws, true,
+    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ refused: false, why: "station unreachable", unreached: true }) },
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { RG_T0 + 22000L },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, _p : String) -> String { "peer" },
+    fn() -> Option[Array[String]] { None },
+    fn(_p : String, _w : String, _f : Failed, _a : Bool) -> (String, Bool) { ("offline", false) },
+  )
+  debug_assert(up.handle.s3.retry_gate.get(key, "", RG_T0 + 22000L) is None, "heard from: tried at once")
+  debug_assert(RetryGate::load(data, RG_T0 + 22000L).get(key, "", RG_T0 + 22000L) is None, "and so kept")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "one isolated relay yields to direct and LAN, and its rolling budget survives restart" (w : World) {
+  station_sys::set_world(w)
+  let (parent,data) = rw3_tmp("relay-budget")
+  let peers = [RW3_ORIGIN,rep("1",64),rep("2",64),rep("3",64)]
+  let c = rg_copies(data,RW3_HOME,peers)
+  for p in peers { c.paths.set(p,"relay") }
+  debug_assert(c.targets(RW3_HOME).length() == 1,"only one relay")
+  c.paths.set(peers[1],"direct")
+  debug_assert(c.targets(RW3_HOME) == [peers[1]],"no relay")
+  c.paths.set(peers[2],"lan")
+  debug_assert(c.targets(RW3_HOME) == [peers[2],peers[1]],"prefer LAN")
+  c.not_lan.set(peers[1],RG_T0)
+  c.not_lan.set(peers[3],RG_T0)
+  debug_assert(c.hand_eligible(peers) == [peers[0],peers[2]],"direct and relay cannot displace a LAN keeper")
+  debug_assert(relay_charge(data,[],RG_T0,11L),"charge actual bytes")
+  debug_assert(relay_window(data,RG_T0+RELAY_DAY-1L,10L) == Err(RELAY_QUOTA),"quota after reload")
+  debug_assert(relay_window(data,RG_T0+RELAY_DAY,10L) == Ok([]),"expired")
+  let _ = remove_tree_under_root(parent,data)
+}
+
+test "every handover stream requires LAN and relay retries charge both directions once" {
+  for path in ["direct","relay","unknown","lan"] {
+    debug_assert(backup_limit("handover",path) == "lan","handover requires LAN")
+  }
+  let m = host_mesh::AskMeter::new()
+  let _ = m.sent.fetch_add(10)
+  let before = relay_bytes(m)
+  let _ = m.sent.fetch_add(3)
+  let _ = m.recv.fetch_add(8)
+  debug_assert(relay_bytes(m) - before == 11L,"charge the new request and response")
+}

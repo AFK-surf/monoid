@@ -1,0 +1,59 @@
+import "station_sys"
+import "form"
+import "mesh_door"
+import "station_rules_bridge"
+
+test "POST /lock/person closes only the removed member before it writes the reply" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-member-removal"
+  let secs = 1700000200L
+  let (_, plane, _, bob_seed, carol_seed, _, genesis, admission, _, _, _) = lrp_setup_moved_world(ws, [], [])
+  let (bob, _) = mac_setup_door(plane, 101L)
+  let (carol, _) = mac_setup_door(plane, 102L)
+  bob.viewer = Some(llp_viewer(ws, "bob", "admin", bob_seed, 301))
+  bob.named = "admin"
+  carol.viewer = Some(llp_viewer(ws, "carol", "member", carol_seed, 302))
+  carol.named = "member"
+  debug_assert(plane.member_gone(bob, secs) is mesh_door::StreamGuardVerdict::Allow, "bob admitted")
+  debug_assert(plane.member_gone(carol, secs) is mesh_door::StreamGuardVerdict::Allow, "carol admitted")
+
+  let cancels = station_rules_bridge::body_hash(admission).unwrap_or("")
+  let removal = fn(seed : Bytes) -> (form::Json, form::Json) {
+    lp_person_say("bob", seed, genesis, genesis, 1L, ws, "member.remove", [
+      ("sub", form::Json::Str("carol")),
+      ("cancels", form::Json::Arr([form::Json::Str(cancels)])),
+    ], None, lrp_rep("24", 16))
+  }
+  let (entry, body) = removal(bob_seed)
+  let (forged, _) = removal(carol_seed)
+  let doors = plane.members.doors
+  let events : Array[String] = []
+  plane.gate.shell_tap = Some(fn(op : String, args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "conn.close" {
+      let j = decoded(args)
+      debug_assert(le_int_field(j, "id") == Some(102) && !doors.contains(102L), "carol detached before close")
+      debug_assert(le_int_field(j, "code") == Some(3) && le_str_field(j, "reason") == Some("lock_unconfirmed"), args)
+      events.push("close")
+    }
+    if op == "istream.write" {
+      let raw = match bytes { Some(b) => b.to_string(); None => panic("missing answer") }
+      let status = le_int_field(decoded(raw.split("\n")[0]), "status").unwrap_or(0)
+      events.push(status.to_string())
+    }
+  })
+  let post = fn(sid : Int64, chain : Array[form::Json], bodies : Array[form::Json], expected : String) -> Unit {
+    let payload = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr(chain)), ("bodies", form::Json::Arr(bodies))]))
+    events.clear()
+    plane.member_ask(bob, sid, mac_frame("POST", "/admin/api/lock/person", body=payload), secs * 1000L)
+    debug_assert(events.join(",") == expected, "expected " + expected + ", got " + events.join(","))
+    debug_assert(doors.contains(101L) && lpc_must_viewer(bob.viewer, "bob").sub == "bob", "bob stays connected")
+  }
+
+  post(201L, [genesis, forged], [body], "409")
+  post(202L, [genesis], [body], "200")
+  post(203L, [genesis], [], "200")
+  debug_assert(doors.contains(102L), "a bad signature, uncommitted body or unchanged log cannot remove carol")
+  post(204L, [genesis, entry], [body], "close,200")
+  debug_assert(!doors.contains(102L), "carol removed without a tick")
+  post(205L, [genesis, entry], [body], "200")
+}

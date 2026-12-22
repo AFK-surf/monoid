@@ -1,0 +1,239 @@
+import "base_codec"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+
+fn sp_parse_meter(json : String) -> (Int64, Array[base_codec::Json]) {
+  let root = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("sql_native: bad meter json: " + e)
+  }
+  let other_calls = match base_codec::json_get(root, "other") {
+    Some(o) => match base_codec::json_get(o, "calls") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => -1L
+    }
+    None => -1L
+  }
+  let entries = match base_codec::json_get(root, "entries") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("sql_native: missing meter entries: " + json)
+  }
+  (other_calls, entries)
+}
+
+fn sp_entry_calls(entries : Array[base_codec::Json], text : String) -> (Int, Int64) {
+  let mut count = 0
+  let mut calls = 0L
+  for e in entries {
+    match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str(t)) if t == text => {
+        count += 1
+        match base_codec::json_get(e, "calls") {
+          Some(base_codec::Json::Num(n, _)) => calls += n.to_int64()
+          _ => panic("sql_native: missing calls for " + text)
+        }
+      }
+      _ => ()
+    }
+  }
+  (count, calls)
+}
+
+test "600 sequential soon + Burst writes keep prints bounded and zero meter_spill" {
+  let r = rig("-sp-meter")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_int(0)]))
+  let _ = sqlite_ffi::take_meter_json()
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = ok(db.run_soon("INSERT OR REPLACE INTO t (k, n) VALUES (?, ?)", [base_codec::json_int(2), base_codec::json_int(1)], schedule))
+  let _ = ok(db.in_soon_tx(schedule, fn(_outer : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<600 {
+      let b = sql::Burst::new(db)
+      if i % 10 == 9 {
+        match b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+          let _ = ok(tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)]))
+          sql::SqlResult::Err(shell::ShellError::{ message: "intentional savepoint rollback" })
+        }) {
+          sql::SqlResult::Err(_) => ()
+          sql::SqlResult::Ok(_) => panic("sql_native: expected rollback error at " + i.to_string())
+        }
+      } else {
+        let _ = ok(b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+          tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
+        }))
+      }
+    }
+    sql::SqlResult::Ok(())
+  }))
+  let _ = ok(db.flush_soon())
+  let rows = ok(db.all("SELECT n FROM t WHERE k = 1"))
+  must(sql::col_int(rows[0], 0) == 540, "expected 540 committed updates, got " + sql::col_int(rows[0], 0).to_string())
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  must(c.prints.length() < 32, "expected prints < 32, got " + c.prints.length().to_string())
+  let meter_json = sqlite_ffi::take_meter_json()
+  let (other_calls, entries) = sp_parse_meter(meter_json)
+  must(other_calls == 0L, "expected zero meter spill (other.calls == 0), got " + other_calls.to_string() + " in " + meter_json)
+  let (sp_n, sp_calls) = sp_entry_calls(entries, "SAVEPOINT ?")
+  must(sp_n == 1 && sp_calls == 600L, "expected 1 SAVEPOINT ? entry with 600 calls, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
+  must(rel_n == 1 && rel_calls == 600L, "expected 1 RELEASE SAVEPOINT ? entry with 600 calls, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  let (rb_n, rb_calls) = sp_entry_calls(entries, "ROLLBACK TO SAVEPOINT ?")
+  must(rb_n == 1 && rb_calls == 60L, "expected 1 ROLLBACK TO SAVEPOINT ? entry with 60 calls, got " + rb_n.to_string() + "/" + rb_calls.to_string())
+  let (upd_n, upd_calls) = sp_entry_calls(entries, "UPDATE t SET n = n + ? WHERE k = ?")
+  must(upd_n == 1 && upd_calls == 600L, "expected 1 UPDATE entry with 600 calls, got " + upd_n.to_string() + "/" + upd_calls.to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "600 dynamic SAVEPOINT names via db.exec aggregate into one meter entry with zero spill" {
+  let r = rig("-sp-dyn-meter")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = sqlite_ffi::take_meter_json()
+  for i in 0..<600 {
+    let sp = "sp_" + i.to_string()
+    let _ = ok(db.exec("SAVEPOINT " + sp))
+    let _ = ok(db.exec("RELEASE SAVEPOINT " + sp))
+  }
+  let _ = ok(db.exec("COMMIT"))
+  let meter_json = sqlite_ffi::take_meter_json()
+  let (other_calls, entries) = sp_parse_meter(meter_json)
+  must(other_calls == 0L, "expected zero meter spill (other.calls == 0), got " + other_calls.to_string() + " in " + meter_json)
+  let (sp_n, sp_calls) = sp_entry_calls(entries, "SAVEPOINT ?")
+  must(sp_n == 1 && sp_calls == 600L, "expected 1 SAVEPOINT ? entry with 600 calls, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
+  must(rel_n == 1 && rel_calls == 600L, "expected 1 RELEASE SAVEPOINT ? entry with 600 calls, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+fn sp_has_row(db : sql::Sql, key : String) -> Bool {
+  let rows = ok(db.all("SELECT COUNT(*) FROM kvs WHERE k = ?", params=[base_codec::json_str(key)]))
+  sql::col_int(rows[0], 0) > 0
+}
+
+test "out-of-order Burst commit and rollback protect reused savepoints on real SQLite" {
+  let r = rig("-sp-ooo")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY)"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // Path 1: O, A, B open -> A & B write -> out-of-order A.commit() -> C (burst_2) & D (burst_3) write -> stale B.rollback() must not roll back C or D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed1")], schedule))
+  let o1 = sql::Burst::new(db)
+  let a1 = sql::Burst::new(db)
+  let b1 = sql::Burst::new(db)
+  let c1 = sql::Burst::new(db)
+  let d1 = sql::Burst::new(db)
+  let _ = ok(o1.begin())
+  let _ = ok(a1.begin())
+  let _ = ok(a1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("a_row")]))
+  let _ = ok(b1.begin())
+  let _ = ok(b1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("b_row")]))
+  let _ = ok(a1.commit())
+  let _ = ok(c1.begin())
+  let _ = ok(c1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row")]))
+  let _ = ok(d1.begin())
+  let _ = ok(d1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row")]))
+  b1.rollback()
+  let _ = ok(d1.commit())
+  let _ = ok(c1.commit())
+  let _ = ok(o1.commit())
+  must(!db.in_savepoint(), "Path 1 must leave savepoint_depth == 0")
+  must(sp_has_row(db, "a_row") && sp_has_row(db, "b_row") && sp_has_row(db, "c_row") && sp_has_row(db, "d_row"), "Path 1 must persist a_row, b_row, c_row, d_row")
+
+  // Path 2: O, A, B open -> out-of-order A.commit() -> C (burst_2) writes c_row_2 & D (burst_3) writes d_row_2 -> stale B.commit() errors and does not release C/D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed2")], schedule))
+  let o2 = sql::Burst::new(db)
+  let a2 = sql::Burst::new(db)
+  let b2 = sql::Burst::new(db)
+  let c2 = sql::Burst::new(db)
+  let d2 = sql::Burst::new(db)
+  let _ = ok(o2.begin())
+  let _ = ok(a2.begin())
+  let _ = ok(b2.begin())
+  let _ = ok(a2.commit())
+  let _ = ok(c2.begin())
+  let _ = ok(c2.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row_2")]))
+  let _ = ok(d2.begin())
+  let _ = ok(d2.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row_2")]))
+  match b2.commit() {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B.commit() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  d2.rollback()
+  c2.rollback()
+  let _ = ok(o2.commit())
+  must(!db.in_savepoint(), "Path 2 must leave savepoint_depth == 0")
+  must(!sp_has_row(db, "c_row_2") && !sp_has_row(db, "d_row_2"), "Path 2 must roll back c_row_2 and d_row_2")
+
+  // Path 3: O, A, B open -> A & B write -> out-of-order A.rollback() -> C (burst_2) writes c_row_3 & D (burst_3) writes d_row_3 -> stale B.rollback() preserves C & D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed3")], schedule))
+  let o3 = sql::Burst::new(db)
+  let a3 = sql::Burst::new(db)
+  let b3 = sql::Burst::new(db)
+  let c3 = sql::Burst::new(db)
+  let d3 = sql::Burst::new(db)
+  let _ = ok(o3.begin())
+  let _ = ok(a3.begin())
+  let _ = ok(a3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("a_row_3")]))
+  let _ = ok(b3.begin())
+  let _ = ok(b3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("b_row_3")]))
+  a3.rollback()
+  let _ = ok(c3.begin())
+  let _ = ok(c3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row_3")]))
+  let _ = ok(d3.begin())
+  let _ = ok(d3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row_3")]))
+  b3.rollback()
+  let _ = ok(d3.commit())
+  let _ = ok(c3.commit())
+  let _ = ok(o3.commit())
+  must(!db.in_savepoint(), "Path 3 must leave savepoint_depth == 0")
+  must(!sp_has_row(db, "a_row_3") && !sp_has_row(db, "b_row_3") && sp_has_row(db, "c_row_3") && sp_has_row(db, "d_row_3"), "Path 3 must undo A/B and persist C/D")
+
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "stale Burst handles reject run and exec before writing into reused savepoints on real SQLite" {
+  let r = rig("-sp-stale-write")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY)"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed")], schedule))
+  let o = sql::Burst::new(db)
+  let a = sql::Burst::new(db)
+  let b = sql::Burst::new(db)
+  let b2 = sql::Burst::new(db)
+  let c = sql::Burst::new(db)
+  let d = sql::Burst::new(db)
+  let _ = ok(o.begin())
+  let _ = ok(a.begin())
+  let _ = ok(b.begin())
+  let _ = ok(b2.begin())
+  let _ = ok(a.commit())
+  let _ = ok(c.begin())
+  let _ = ok(d.begin())
+  match b.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("stale_b_run")]) {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B.run() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  match b2.exec("INSERT INTO kvs (k) VALUES ('stale_b_exec')") {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B2.exec() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  let _ = ok(c.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_ok")]))
+  let _ = ok(d.commit())
+  let _ = ok(c.commit())
+  let _ = ok(o.commit())
+  must(!db.in_savepoint(), "stale write test must leave savepoint_depth == 0")
+  must(sp_has_row(db, "c_ok") && !sp_has_row(db, "stale_b_run") && !sp_has_row(db, "stale_b_exec"), "DB must contain c_ok and reject stale_b_run and stale_b_exec")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

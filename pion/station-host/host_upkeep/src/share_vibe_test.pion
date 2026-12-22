@@ -1,0 +1,107 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+test "share_vibe: host lends vibe OIDC without refresh_token, borrower writes files and disable evicts" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  mesh.rosters.set("w", [a_id, b_id])
+  let vibe_prof = "[{\"id\":\"vibe-sub\",\"name\":\"Mistral\",\"runtime\":\"vibe\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/vibe-sub\",\"env\":{}}]"
+  let a = mesh.add_station(a_id, "w", vibe_prof, false, "vibe")
+  let b = mesh.add_station(b_id, "w", "[]", false, "vibe")
+  let host_home = a.data + "/homes/vibe-sub"
+  debug_assert(sh_mkdir_p(None, host_home + "/vibe/home"), "mkdir host vibe home")
+  let exp_sec = (sh_now(None) / 1000L + 3600L).to_double()
+  let inner = base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("issuer", base_codec::json_str("https://auth.mistral.ai")),
+    ("client_id", base_codec::json_str("cid-1")),
+    ("audience", base_codec::json_str("https://api.mistral.ai")),
+    ("subject", base_codec::json_str("sub-1")),
+    ("access_token", base_codec::json_str("acc-secret-1")),
+    ("refresh_token", base_codec::json_str("ref-secret-host-only")),
+    ("id_token", base_codec::json_str("id-secret-1")),
+    ("expires_at", base_codec::json_num(exp_sec)),
+  ])
+  let outer = base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("entries", base_codec::json_obj([(VIBE_OIDC_ENTRY, base_codec::json_str(base_codec::json_stringify(inner)))])),
+  ])
+  debug_assert(write_private(vibe_tokens_file(host_home), base_codec::json_stringify(outer) + "\n").is_ok(), "seed host tokens")
+
+  debug_assert(a.sharing.share_profile(None, "vibe-sub", "{\"on\":true,\"allow\":null}", "lin@example.com").status == 200, "share vibe")
+  mesh.settle([a_id, b_id])
+  let sid = jstr(jget(sa_prof(a.data, "vibe-sub"), "share"), "id")
+  let copy = sd_copy(b, sid).unwrap_or(base_codec::json_null())
+  let copy_id = jstr(copy, "id")
+  debug_assert(copy_id != "", "borrower received vibe copy")
+  let bor_home = home_of(b.data, copy)
+
+  let rq1 = host_mesh::ReplyQueue::new(4)
+  b.sharing.borrow_lend(None, copy_id, "w", "", host_mesh::Reply::{ queue: rq1, token: 1L, wake: 0L })
+  mesh.pump()
+
+  let (btok, bexp) = vibe_auth(None, bor_home)
+  debug_assert(bexp > sh_now(None), "borrower expiry fresh")
+  debug_assert(jstr(btok, "access_token") == "acc-secret-1", "borrower received access_token")
+  debug_assert(jget(btok, "refresh_token") is Null, "borrower refresh_token MUST be null")
+  let mech = match sh_read_json(None, vibe_auth_mechanism_file(bor_home)) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(jstr(mech, "mechanism") == "oidc", "borrower auth_mechanism.json written")
+
+  // Host disables profile -> borrow_lend refuses and evicts borrower's lent vibe files.
+  let _ = update_profiles(None, a.data, fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+    for p in list { match p { Obj(f) => base_codec::json_obj_set(f, "enabled", base_codec::json_bool(false)); _ => () } }
+    Ok(list)
+  })
+  let rq2 = host_mesh::ReplyQueue::new(4)
+  b.sharing.borrow_lend(None, copy_id, "w", "", host_mesh::Reply::{ queue: rq2, token: 2L, wake: 0L })
+  mesh.pump()
+  debug_assert(station_sys::lstat_raw(vibe_tokens_file(bor_home)).is_none(), "HOST_DISABLED evicted oidc_tokens.json")
+  debug_assert(station_sys::lstat_raw(vibe_auth_mechanism_file(bor_home)).is_none(), "HOST_DISABLED evicted auth_mechanism.json")
+}
+
+test "share_vibe: vibe_lease_until picks min(expires_at, id_token_expires_at), allowlists fields, and pool login supports vibe" {
+  let both = base_codec::json_obj([
+    ("expires_at", base_codec::json_num(4600.0)),
+    ("id_token_expires_at", base_codec::json_num(1900.0)),
+    ("access_token", base_codec::json_str("acc")),
+    ("refresh_token", base_codec::json_str("secret-refresh")),
+    ("future_secret_field", base_codec::json_str("must-not-leave")),
+  ])
+  debug_assert(vibe_lease_until(both) == 1900000L, "id_token_expires_at earlier than expires_at wins")
+  let only_access = base_codec::json_obj([("expires_at", base_codec::json_num(4600.0))])
+  debug_assert(vibe_lease_until(only_access) == 4600000L, "missing id_token_expires_at falls back to expires_at")
+  let only_id = base_codec::json_obj([("id_token_expires_at", base_codec::json_num(1900.0))])
+  debug_assert(vibe_lease_until(only_id) == 1900000L, "missing expires_at falls back to id_token_expires_at")
+
+  let lent = vibe_lent_tokens(both)
+  debug_assert(jstr(lent, "access_token") == "acc", "allowlisted access_token kept")
+  debug_assert(jget(lent, "refresh_token") is Null, "refresh_token forced null")
+  debug_assert(jget(lent, "future_secret_field") is Null, "unknown field stripped by allowlist")
+
+  debug_assert(pool_login_runtime("vibe"), "pool_login_runtime includes vibe")
+  let url = "https://auth.mistral.ai/oauth2/device/verify?user_code=ABCD-1234"
+  debug_assert(pool_said_url(Some(url), "vibe") == Some(url), "pool_said_url accepts Mistral device verify URL")
+  debug_assert(pool_said_url(Some("https://evil.example/oauth2/device/verify?user_code=ABCD-1234"), "vibe") is None, "pool_said_url rejects non-Mistral host")
+
+  // Dynamic thresholds scale proportionally from id_token JWT exp - iat.
+  let mk_jwt = fn(iat : Int, exp : Int) -> String {
+    let p = base_codec::base64url_encode(("{\"iat\":" + iat.to_string() + ",\"exp\":" + exp.to_string() + "}").to_bytes())
+    "eyJhbGciOiJSUzI1NiJ9." + p + ".sig"
+  }
+  let th15 = vibe_thresholds(base_codec::json_obj([("id_token", base_codec::json_str(mk_jwt(1000, 1900)))]))
+  debug_assert(th15.ttl_ms == 900000L && th15.lend_ms == 720000L && th15.min_ms == 600000L && th15.live_lead_ms == 180000L && th15.keep_ms == 120000L, "15m jwt thresholds")
+  let th5 = vibe_thresholds(base_codec::json_obj([("id_token", base_codec::json_str(mk_jwt(1000, 1300)))]))
+  debug_assert(th5.ttl_ms == 300000L && th5.lend_ms == 240000L && th5.min_ms == 200000L && th5.live_lead_ms == 60000L && th5.keep_ms == 45000L, "5m jwt thresholds")
+  let th_def = vibe_thresholds(base_codec::json_obj([]))
+  debug_assert(th_def.ttl_ms == 900000L && th_def.lend_ms == 720000L, "missing id_token defaults to 15m")
+
+  // lend_failed respects dynamic vibe_keep_ms (e.g. 45s for a 5m JWT vs 120s default).
+  let is_use = fn(r : LendFailed) -> Bool { match r { UseKept => true; _ => false } }
+  debug_assert(is_use(lend_failed("offline", true, "vibe", false, false, 45000L, vibe_keep_ms=th5.keep_ms)), "dynamic 45s keep_ms allows UseKept")
+  debug_assert(!is_use(lend_failed("offline", true, "vibe", false, false, 44999L, vibe_keep_ms=th5.keep_ms)), "below dynamic keep_ms refuses UseKept")
+  debug_assert(!is_use(lend_failed("offline", true, "vibe", false, false, 60000L)), "default 120s keep_ms refuses 60s")
+  debug_assert(is_use(lend_failed("offline", true, "vibe", false, false, 120000L)), "default 120s keep_ms allows 120s")
+}

@@ -1,0 +1,317 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+
+// Other stations' `outflowUsage` of this station (comma_indexes.pion `Read`), kept on the index keeper's thread alone.
+// After this station spends, every other station of the workspace reads its usage from the same day's start within a
+// second or two, each until its own now: one answer serves them all while nothing it was made of changed. What it is
+// made of is the store (`PRAGMA data_version` of the keeper's own connection: another connection's commit), the people
+// files `outflow_person` reads (readops_usage outflow.pion `teams_with`, `book_cached_with`), and the span; prices are
+// the reader's own table (a fresh `ReaderState` learns no catalog). Two ends past the latest call counted
+// (`usage_max_at`) give the same rows, so the answer is kept by its start and day offset, and said again with the end
+// asked.
+// A busy station commits to its other tables (entries, jobs, turns, sessions) every second, moving `data_version` past
+// every answer before the next peer asks. So an answer also keeps what the usage it was read from was
+// (`usage_db_sig`): with that the same, a store moved on only elsewhere still says it, and the version is taken as its
+// own again.
+// The local build's own reads (`comma_build`, on the builder's connection) are kept and answered here too, as
+// `CommaReadCache` (comma_chats_cache.pion) shares one cache between the two threads: a version is that of the
+// connection it was read on alone (`conn_id`), so on another the usage it was read from (`usage_db_sig`) says it.
+
+// Answers kept at most (the latest used last), and their tails at most in all (`tail.length()`): a tail past it alone
+// is answered, never kept.
+let OUTFLOW_USAGE_CACHE_CAP : Int = 16
+let OUTFLOW_USAGE_CACHE_MAX_BYTES : Int = 8388608
+let USAGE_QUARTER_MS : Int64 = 900000L
+// The files `outflow_person` reads beside `config.json` (readops_usage outflow.pion `teams_with`, `outflow_person_with`).
+let USAGE_PEOPLE_FILES : ImmArray[String] = [
+  "remote-connects.json", "slack-names.json", "feishu-names.json", "comma-names.json", "group-names.json",
+  "weixin-names.json", "telegram-names.json",
+]
+
+// What a cache tells `stillfail heap` it keeps (a struct, never a tuple: a cache shared under a lock must be `Send`).
+struct CacheTold {
+  entries : host_runtime::Told
+  bytes : host_runtime::Told
+}
+
+struct UsageKept {
+  key : String
+  // The store's file and the connection `version` was read on (`sql_db::Db::handle_id`): another's counts on its own.
+  path : String
+  conn_id : Int64
+  version : Int64
+  aux : String
+  to : Int64
+  // The latest call counted when it was made (ms); None, no quarter kept at all.
+  max_at : Option[Int64]
+  // The answer after its `tz`: `,"since":...}`.
+  tail : String
+  // What the usage it was read from was (`usage_db_sig`); None, the version alone says it still stands.
+  sig : Option[String]
+}
+
+struct UsageCache {
+  mut kept : Array[UsageKept]
+  mut bytes : Int
+  // (the index keeper's: what it keeps, told to `stillfail heap`; None in a test, which leaves the counts alone)
+  told : Option[CacheTold]
+}
+
+fn UsageCache::new() -> UsageCache { UsageCache::{ kept: [], bytes: 0, told: None } }
+
+fn UsageCache::new_live() -> UsageCache {
+  UsageCache::{
+    kept: [],
+    bytes: 0,
+    told: Some(CacheTold::{ entries: host_runtime::Told::new(host_runtime::Live::UsageCacheEntries), bytes: host_runtime::Told::new(host_runtime::Live::UsageCacheBytes) }),
+  }
+}
+
+fn UsageCache::tell(self : UsageCache) -> Unit {
+  match self.told {
+    Some(t) => { t.entries.set(self.kept.length()); t.bytes.set(self.bytes) }
+    None => ()
+  }
+}
+
+fn UsageCache::clear(self : UsageCache) -> Unit {
+  self.kept.clear()
+  self.bytes = 0
+  self.tell()
+}
+
+// Lets go of what was read with other people files or config (`aux`): no ask is answered by it again.
+fn UsageCache::drop_aux(self : UsageCache, aux : String) -> Unit {
+  let next : Array[UsageKept] = []
+  let mut bytes = 0
+  for k in self.kept { if k.aux == aux { next.push(k); bytes += k.tail.length() } }
+  if next.length() != self.kept.length() {
+    self.kept = next
+    self.bytes = bytes
+    self.tell()
+  }
+}
+
+// Kept again without the one under `key` and, past the cap or the bytes, the least used; `last` (when set and not
+// past the bytes alone) put last.
+fn UsageCache::keep(self : UsageCache, key : String, last : Option[UsageKept]) -> Unit {
+  let last = match last { Some(k) if k.tail.length() <= OUTFLOW_USAGE_CACHE_MAX_BYTES => Some(k); _ => None }
+  let rest : Array[UsageKept] = []
+  let mut bytes = 0
+  for k in self.kept { if k.key != key { rest.push(k); bytes += k.tail.length() } }
+  let (room, adding) = match last { Some(k) => (OUTFLOW_USAGE_CACHE_CAP - 1, k.tail.length()); None => (OUTFLOW_USAGE_CACHE_CAP, 0) }
+  let mut skip = if rest.length() > room { rest.length() - room } else { 0 }
+  for i in 0..<skip { bytes -= rest[i].tail.length() }
+  while skip < rest.length() && bytes + adding > OUTFLOW_USAGE_CACHE_MAX_BYTES {
+    bytes -= rest[skip].tail.length()
+    skip += 1
+  }
+  let next : Array[UsageKept] = []
+  for i in skip..<rest.length() { next.push(rest[i]) }
+  match last { Some(k) => next.push(k); None => () }
+  self.kept = next
+  self.bytes = bytes + adding
+  self.tell()
+}
+
+fn usage_cache_i64(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(d, repr) => if repr != "" { sql_db::parse_int64_strict(repr) } else { Some(d.to_int64()) }
+    _ => None
+  }
+}
+
+// Whether the args say this whole number (as `readops_usage::whole` takes it, not its 0 for anything else).
+fn usage_cache_whole(v : Option[base_codec::Json]) -> Bool {
+  match v { Some(base_codec::Json::Num(n, _)) => readops_usage::whole(v) == n; _ => false }
+}
+
+fn usage_data_version(db : sql_db::Db) -> Option[Int64] {
+  match db.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => usage_cache_i64(sql_db::row_val(r, "data_version"))
+    _ => None
+  }
+}
+
+// What the people files and the config are now; None where one cannot be looked at (then nothing is kept).
+fn usage_aux_sig(data : String) -> Option[String] {
+  let sb = StringBuilder::new()
+  for f in USAGE_PEOPLE_FILES {
+    match host_native::file_fingerprint(data + "/" + f) {
+      Ok(Some(fp)) => sb.write_string(fp)
+      Ok(None) => sb.write_string("-")
+      Err(_) => return None
+    }
+    sb.write_byte(0 as Byte)
+  }
+  match host_native::config_snapshot(data) {
+    Ok(s) => if s.stamp == "" { return None } else { sb.write_string(s.stamp) }
+    Err(NotFound) => sb.write_string("-")
+    Err(_) => return None
+  }
+  Some(sb.to_string())
+}
+
+// What an answer of `ws` (`home`: and of no workspace) is read from, as five rows' keys say it: its scopes' totals
+// (every call counted, moved or grown changes them: usage-15m.ts' triggers), the usage span's start and the rollup's
+// `since` (the answer's `since`), the last call's rowid (any call written: a new rowid) and the latest quarter. Each a
+// key or an index's end: a few dozen steps however much usage there is. None: a store from before the totals or the
+// span (then the version alone says it), or not read.
+let USAGE_DB_SIG_SQL : String = "SELECT (SELECT group_concat(s.scope || ':' || s.calls || ':' || s.tokens, ',') FROM usage_scope_totals s WHERE s.scope IN (?1, ?2)) AS t, (SELECT first_at FROM usage_span WHERE id = 1) AS f, (SELECT since FROM usage_15m_meta WHERE id = 1) AS m, (SELECT MAX(rowid) FROM usage) AS r, (SELECT MAX(quarter) FROM usage_15m) AS q"
+
+fn usage_db_sig(db : sql_db::Db, ws : String, home : Bool) -> Option[String] {
+  for t in ["usage_scope_totals", "usage_span", "usage_15m_meta"] {
+    match db.has_schema("table", t) { Ok(true) => (); _ => return None }
+  }
+  match db.first(
+    USAGE_DB_SIG_SQL,
+    [base_codec::json_str(ws), base_codec::json_str(if home { "" } else { ws })],
+  ) {
+    Ok(Some(r)) => {
+      let sb = StringBuilder::new()
+      for c in ["t", "f", "m", "r", "q"] {
+        sb.write_string(sql_db::stringify_json(sql_db::row_val(r, c)))
+        sb.write_byte(0 as Byte)
+      }
+      Some(sb.to_string())
+    }
+    _ => None
+  }
+}
+
+fn usage_sig_same(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) { (Some(x), Some(y)) => x == y; _ => false }
+}
+
+/// The latest call counted (ms): of the latest quarter kept (`usage_15m_quarter`'s last), its sessions' calls from its
+/// start (`usage_session`); none counted there, the quarter's end. None: no quarter kept. Err: not read.
+fn usage_max_at(db : sql_db::Db) -> Result[Option[Int64], String] {
+  let q = match db.first("SELECT MAX(quarter) AS q FROM usage_15m", []) {
+    Ok(Some(r)) => usage_cache_i64(sql_db::row_val(r, "q"))
+    Ok(None) => None
+    Err(e) => return Err(e.message)
+  }
+  match q {
+    None => Ok(None)
+    Some(q) => {
+      let m = match db.first(
+        "SELECT MAX(u.at) AS m FROM (SELECT DISTINCT c.session FROM usage_15m c INDEXED BY usage_15m_quarter WHERE c.quarter = ?1) e CROSS JOIN usage u INDEXED BY usage_session ON u.session = e.session AND u.at >= ?2 WHERE u.rollup_counted = 1",
+        [sql_db::int64_to_json(q), sql_db::int64_to_json(q * USAGE_QUARTER_MS)],
+      ) {
+        Ok(Some(r)) => usage_cache_i64(sql_db::row_val(r, "m"))
+        Ok(None) => None
+        Err(e) => return Err(e.message)
+      }
+      Ok(Some(match m { Some(at) => at; None => (q + 1L) * USAGE_QUARTER_MS }))
+    }
+  }
+}
+
+// `{"from":...,"to":...,"tz":...` as `outflow_usage_json` writes it.
+fn usage_head(from : Double, to : Double, tz : Double) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"from\":")
+  sql_db::write_json_num(sb, from)
+  sb.write_string(",\"to\":")
+  sql_db::write_json_num(sb, to)
+  sb.write_string(",\"tz\":")
+  sql_db::write_json_num(sb, tz)
+  sb.to_string()
+}
+
+/// The `outflowUsage` of `args` for the workspace `ws` (`home`: this station's home one), kept as it is answered.
+/// `fill` reads it (the answer, and whether it changed the store on `db` itself as it read: then not kept).
+fn UsageCache::answer(
+  self : UsageCache,
+  db : sql_db::Db,
+  data : String,
+  ws : String,
+  home : Bool,
+  args : base_codec::Json,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  usage_answer_in(fn(f : (UsageCache) -> Unit) -> Unit { f(self) }, db, data, ws, home, args, fill)
+}
+
+/// `UsageCache::answer` on the cache `with_cache` hands its body (under a lock, where it is shared): what is read of
+/// the store or the files is read outside it, the cache only looked at and kept in it.
+fn usage_answer_in(
+  with_cache : ((UsageCache) -> Unit) -> Unit,
+  db : sql_db::Db,
+  data : String,
+  ws : String,
+  home : Bool,
+  args : base_codec::Json,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  let fill_only = fn() -> Result[String, String] { match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  if !usage_cache_whole(readops_core::json_val(args, "from")) || !usage_cache_whole(readops_core::json_val(args, "to")) {
+    return fill_only()
+  }
+  // (nothing read inside a transaction is kept or answered: what it wrote may yet roll back)
+  if db.is_closed() || !db.autocommit() { return fill_only() }
+  let (from, to, tz) = readops_usage::outflow_usage_span(args)
+  let to_i64 = to.to_int64()
+  let key = ws + "\u{0}" + (if home { "1" } else { "0" }) + "\u{0}" + from.to_int64().to_string() + "\u{0}" + tz.to_int64().to_string()
+  let path = db.path()
+  let conn_id = db.handle_id()
+  let version = match usage_data_version(db) { Some(v) => v; None => return fill_only() }
+  let aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }
+  let head = usage_head(from, to, tz)
+  let mut hit : Option[String] = None
+  // (one kept of another connection or version, whose usage it was read from is to be looked at again)
+  let mut maybe : Option[UsageKept] = None
+  with_cache(fn(c : UsageCache) -> Unit {
+    c.drop_aux(aux)
+    for i in 0..<c.kept.length() {
+      let k = c.kept[i]
+      if k.key != key { continue }
+      let same_rows = k.to == to_i64 || (match k.max_at { None => true; Some(m) => to_i64 > m && k.to > m })
+      if k.path == path && k.aux == aux && same_rows {
+        if k.conn_id == conn_id && k.version == version {
+          if i != c.kept.length() - 1 { c.keep(key, Some(k)) }
+          hit = Some(own_str(k.tail))
+        } else if k.sig is Some(_) {
+          maybe = Some(k)
+        }
+      }
+      break
+    }
+  })
+  match hit { Some(tail) => return Ok(head + tail); None => () }
+  // (the store moved on, or it was read on another connection: where the usage is as it was, it stands, the version
+  // now this connection's)
+  match maybe {
+    Some(k) if usage_sig_same(usage_db_sig(db, ws, home), k.sig) => {
+      let again = UsageKept::{ ..k, key: own_str(k.key), path: own_str(path), conn_id: conn_id, version: version }
+      let tail = own_str(k.tail)
+      with_cache(fn(c : UsageCache) -> Unit { c.keep(key, Some(again)) })
+      return Ok(head + tail)
+    }
+    _ => ()
+  }
+  let sig = usage_db_sig(db, ws, home)
+  let max_at = match usage_max_at(db) { Ok(m) => Some(m); Err(_) => None }
+  let (answer, made) = fill()?
+  // (kept only if what it was read from stands as it was read: the store not moved at all, or its usage not. One
+  // written as it was read could be half in the answer.)
+  let stands = usage_data_version(db) == Some(version) || (sig is Some(_) && usage_sig_same(usage_db_sig(db, ws, home), sig))
+  // (what was kept under it stands no more: this answer in its place, where it may be kept)
+  let last = match max_at {
+    Some(m) if !made && stands && answer.starts_with(head) => {
+      let tail = host_shim::str_slice_bytes(answer, head.to_bytes().length(), answer.to_bytes().length())
+      Some(UsageKept::{
+        key: own_str(key), path: own_str(path), conn_id: conn_id, version: version, aux: own_str(aux), to: to_i64, max_at: m,
+        tail: own_str(tail), sig: match sig { Some(x) => Some(own_str(x)); None => None },
+      })
+    }
+    _ => None
+  }
+  with_cache(fn(c : UsageCache) -> Unit { c.keep(key, last) })
+  Ok(answer)
+}

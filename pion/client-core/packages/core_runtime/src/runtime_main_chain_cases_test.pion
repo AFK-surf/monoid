@@ -74,7 +74,12 @@ test "main chain case: a write the Hub resets before its head goes on to the sta
   }
   x.settle_all(2)
   x.step(Mc::Write(0))
-  for _ in 0..<6 {
+  // (the Hub socket's frames handed on one at a time till the new chat's POST is among them: the stations' first
+  // reads still under way go before it, as many as their dials let through)
+  for _ in 0..<12 {
+    if mc_posted_sessions(x) {
+      break
+    }
     x.step(Mc::Send(0))
   }
   // (the station's Hub stream of the new chat's POST reset as the station went offline, before any head)
@@ -116,6 +121,16 @@ test "main chain case: a write the Hub resets before its head goes on to the sta
   }
 }
 
+/// Whether the new chat's `POST /sessions` is on a Hub stream open now.
+fn mc_posted_sessions(x : Mcx) -> Bool {
+  for st in x.open_streams() {
+    if st.write && st.path.contains("/sessions") {
+      return true
+    }
+  }
+  false
+}
+
 /// How many calls of `op` the shell was asked.
 fn mc_ops(x : Mcx, op : String) -> Int {
   let mut n = 0
@@ -155,6 +170,7 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
     },
   }
   let mesh_streams = sync::StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _on_head, _on_piece, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no read on the mesh here"))) },
     duplex_k: None,
@@ -164,10 +180,10 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
     open_live_k: None,
     open_k: fn(_p, _h, _on_headers, _on_chunk, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no events on the mesh here"))) },
   }
-  let wrapped = sync::HubWrappedStation::new(hub_client_pool(dev), ws, st, fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+  let endpoint = sync::Transport::new(hub_client_pool(dev), ws, st, fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
     k(effect::Exit::Succeeded("cred-u-a-mesh"))
   }, mesh_tr, mesh_streams, mesh_events)
-  dev.core.attach_station_transport(addr, wrapped.transport(), workspace=ws, streams=Some(wrapped.streams()), event_stream=Some(wrapped.event_stream()), hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }))
+  dev.core.attach_station_transport(addr, endpoint.transport(), workspace=ws, streams=Some(endpoint.streams()), event_stream=Some(endpoint.event_stream()), hub_alive=Some(fn() -> Bool { endpoint.hub_alive() }))
   x.run_ready()
   x.settle_all(2)
   // (the new chat's own page open before it is asked for, as the page that starts one shows it: its pending key the

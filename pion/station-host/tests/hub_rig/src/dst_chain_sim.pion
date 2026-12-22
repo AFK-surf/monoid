@@ -151,7 +151,7 @@ fn DSim::give(self : DSim, ci : Int, text : String, what : String, again~ : Bool
 /// `one_turn_at_a_time`); a turn of a chat this simulation did not open is ended at once.
 fn DSim::pump(self : DSim, first_wait_ms : Int64) -> Int {
   // (what the actor was told before is taken in first: its mailbox is one queue)
-  let _ = self.rig.http(host_sessions::Command::ListChats)
+  self.rig.list_barrier()
   let mut got = 0
   let mut wait = first_wait_ms
   while true {
@@ -239,7 +239,7 @@ fn DSim::deliveries_shown(self : DSim) -> String {
 /// The clock moved on once what the actor was told before was taken in at the time it was told (its mailbox is one
 /// queue: a round trip through it is a barrier).
 fn DSim::advance(self : DSim, ms : Int64) -> Unit {
-  let _ = self.rig.http(host_sessions::Command::ListChats)
+  self.rig.list_barrier()
   self.rig.advance_ms(ms)
 }
 
@@ -377,7 +377,7 @@ fn DSim::end_turn(self : DSim, ci : Int, how : Int, secs : Int) -> Unit {
     ch.failed_end = d
     t.fail("dst boom <<D" + d.to_string() + ">>")
     // (one the station runs again at once, on another account, has not ended: its leader is told nothing of it)
-    let _ = self.rig.http(host_sessions::Command::ListChats)
+    self.rig.list_barrier()
     if self.rig.is_running(ch.key) { self.ending_untold(d) }
   } else if how == 5 {
     // An account's limit: the turn goes on another account, or waits for this one.
@@ -431,7 +431,7 @@ fn DSim::restart(self : DSim) -> Unit {
   self.rig = HubTestRig::start_in_dir(self.w, self.s, data, initial_wall_ms=wall, initial_mono_ms=mono)
 }
 
-let DST_PROFILES : Array[String] = ["cc", "cc2"]
+let DST_PROFILES : ImmArray[String] = ["cc", "cc2"]
 
 fn DSim::quota(self : DSim, profile : String, used : Int) -> Unit {
   self.rig.set_profile_status(profile, fo_check_json("ok"), fo_quota_json("ok", used))
@@ -446,7 +446,7 @@ fn DSim::answer_checks(self : DSim, profile : String, state : String) -> Unit {
     let done = host_sessions::ProfileDone::Checked(0L, profile, fo_check_json(state, checked_at=now), false, t.to_int64(), "gen:1", "")
     if self.rig.box.send(host_sessions::Request::Profiled(done)) { host_sessions::wake() }
   }
-  let _ = self.rig.http(host_sessions::Command::ListChats)
+  self.rig.list_barrier()
 }
 
 fn DSim::apply(self : DSim, c : Dc) -> Unit {

@@ -1,0 +1,29 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "network overview can edit requires station management" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "overview-network")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  if !station_store::init_schema(db).is_ok() { panic("schema") }
+  if !(session_counts_worker_step(db) is Ok(true)) { panic("empty session index") }
+  let owner = wt_test_owner(data)
+  let permission = fn(v : host_mesh::Viewer) -> base_codec::Json {
+    match build_overview_fields(w, db, data, Some(v.workspace), None, owner, viewer=Some(v)) {
+      Ready(j) => prop(prop(j, "network"), "canEdit")
+      NotReady => panic("session counts")
+      Err(e) => panic(e)
+    }
+  }
+  let admin = ur_viewer("admin")
+  let agent = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  if !agent.manages() || agent.manages_station() { panic("expected a workspace-only admin") }
+  if !(permission(admin) is Bool(true)) { panic("station admin must be able to edit") }
+  if !(permission(agent) is Bool(false)) { panic("organization controls the network") }
+  if !(permission(ur_viewer("viewer")) is Bool(false)) { panic("viewer cannot edit") }
+  db.close()
+  lw_rm(data)
+}

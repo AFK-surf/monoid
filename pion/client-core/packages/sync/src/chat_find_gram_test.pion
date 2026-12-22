@@ -71,26 +71,39 @@ test "chat_find gram: 0-hit short-circuit performs zero chat_find row walks, and
     store::ChatFindWhich::Titled, key, [CF_WS + "/maple", CF_WS + "/cedar"], ["deploy"], "",
     store::CHAT_FIND_PENDING, 8, drive=store::ChatFindDrive::Gram(0, "de"),
   )
-  let plan_rows = match core.db.all("EXPLAIN QUERY PLAN " + walk_sql, params=walk_params) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+  let explain = fn(stmt : String, params : Array[sql::SqlParam]) -> String {
+    let parts : Array[String] = []
+    match core.db.query_each("EXPLAIN QUERY PLAN " + stmt, params, fn(r : sql::SqlRow) -> Bool {
+      parts.push(r.col_text(3))
+      true
+    }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+    }
+    parts.join(" | ")
   }
-  let plan_parts : Array[String] = []
-  for r in plan_rows { plan_parts.push(sql::col_text(r, 3)) }
-  let plan = plan_parts.join(" | ")
+  let (recent, params) = store::sql_chat_find_walk(store::ChatFindWhich::Titled, key, [CF_WS + "/maple", CF_WS + "/cedar"], [], "", store::CHAT_FIND_PENDING, 512)
+  let recent_plan = explain(recent, params)
+  cf_must(recent_plan.contains("SEARCH f USING INDEX chat_find_recent") && !recent_plan.contains("TEMP B-TREE") && !recent_plan.contains("SCAN "), recent_plan)
+  let (scoped, args) = store::sql_chat_find_walk(store::ChatFindWhich::Titled, key, [CF_WS + "/maple"], [], "", store::CHAT_FIND_PENDING, 512, project=Some("First"))
+  let scoped_plan = explain(scoped, args)
+  cf_must(scoped_plan.contains("chat_find_recent") && scoped_plan.contains("SEARCH c") && !scoped_plan.contains("TEMP B-TREE") && !scoped_plan.contains("SCAN "), scoped_plan)
+  let plan = explain(walk_sql, walk_params)
   cf_must(plan.contains("SEARCH g USING PRIMARY KEY"), "drives from chat_find_gram PK: " + plan)
   cf_must(plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "joins chat_find integer rowid: " + plan)
+  // (a `Rest` walk reads `title` ∪ `rest` as `kind IN (0, 1)`, still on the primary key)
+  let (rest_sql, rest_params) = store::sql_chat_find_walk(
+    store::ChatFindWhich::Rest, key, [CF_WS + "/maple", CF_WS + "/cedar"], ["deploy"], "",
+    store::CHAT_FIND_PENDING, 8, drive=store::ChatFindDrive::Gram(1, "de"),
+  )
+  let rest_plan = explain(rest_sql, rest_params)
+  cf_must(rest_plan.contains("SEARCH g USING PRIMARY KEY (kind=? AND gram=?)"), "rest drives from chat_find_gram PK: " + rest_plan)
+  cf_must(rest_plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "rest joins chat_find integer rowid: " + rest_plan)
 
-  let del_rows = match core.db.all(
-    "EXPLAIN QUERY PLAN DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",
-    params=[base_codec::json_int(0), base_codec::json_int(1), base_codec::json_str("[\"de\"]")],
-  ) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic("explain del failed: " + e.message)
-  }
-  let del_parts : Array[String] = []
-  for r in del_rows { del_parts.push(sql::col_text(r, 3)) }
-  let del_plan = del_parts.join(" | ")
+  let del_plan = explain(
+    "DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",
+    [sql::SqlParam::Int(0), sql::SqlParam::Int(1), sql::SqlParam::Text("[\"de\"]")],
+  )
   cf_must(del_plan.contains("SEARCH chat_find_gram USING PRIMARY KEY"), "point-delete uses PK: " + del_plan)
   core.stop()
 }
@@ -193,7 +206,7 @@ test "chat_find gram: P1 #1 regression - 1,000 vs 3,000 tied last_active high-fr
     while i >= 0 {
       let id = "c-" + (10000 + i).to_string()
       let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"Deploy tied " + id + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":1000}"
-      let _ = core.db.run(sql_chat_upsert(), params=[
+      let _ = core.db.run(SIM_CHAT_UPSERT, params=[
         base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
         base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000),
         base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -236,7 +249,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   for i in 0..<120 {
     let id = "fb-" + (1000 + i).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"fizzbuzz item " + i.to_string() + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (2000 + i).to_string() + "}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_cur), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
       base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(2000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -248,7 +261,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   for i in 0..<120 {
     let id = "ot-" + (1000 + i).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (400 + i).to_string() + ",\"title\":\"迁 任务 " + i.to_string() + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (3000 + i).to_string() + "}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_other), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(400 + i),
       base_codec::json_int(400 + i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(3000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -261,7 +274,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   while k >= 0 {
     let id = "sc-" + (100 + k).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (900 + k).to_string() + ",\"title\":\"scarcehit " + id + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":5000}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_cur), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(900 + k),
       base_codec::json_int(900 + k), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(5000),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

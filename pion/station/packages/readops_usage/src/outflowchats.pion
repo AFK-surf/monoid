@@ -768,6 +768,13 @@ fn session_cached(
   }
 }
 
+fn member_rowid(row : Map[String, base_codec::Json]) -> Int64 {
+  match readops_core::field(row, "_rowid") {
+    base_codec::Json::Num(n, repr) => if repr == "" { n.to_int64() } else { sql_db::parse_int64_strict(repr).unwrap_or(0L) }
+    _ => 0L
+  }
+}
+
 /// outflow.ts `outflowChats`.
 pub fn outflow_chats(
   db : sql_db::Db,
@@ -956,7 +963,7 @@ pub fn outflow_chats(
     }
     let tid_param = readops_core::ids_json(tid_arr)
     let t_rows = match db.all(
-      "SELECT * FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      "SELECT t.* FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)",
       [tid_param],
     ) {
       Ok(rs) => rs
@@ -966,8 +973,9 @@ pub fn outflow_chats(
       let row = t_rows[i]
       threads_by_id.set(readops_core::id_key(readops_core::field(row, "id")), row)
     }
+    // cand_keys has one entry per thread across scopes. The join needs no DISTINCT.
     let ts_rows = match db.all(
-      "SELECT * FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
+      "SELECT ts.*, ts.rowid AS _rowid FROM json_each(?) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)",
       [tid_param],
     ) {
       Ok(rs) => rs
@@ -989,7 +997,7 @@ pub fn outflow_chats(
     }
     if s_keys.length() > 0 {
       let s_rows = match db.all(
-        "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?))",
+        "SELECT s.* FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value",
         [readops_core::ids_json(s_keys)],
       ) {
         Ok(rs) => rs
@@ -1018,7 +1026,17 @@ pub fn outflow_chats(
       }
     }
     let mrows = if use_batch {
-      members_by_thread.get(tid_k).unwrap_or([])
+      let rows = members_by_thread.get(tid_k).unwrap_or([])
+      if rows.length() > 1 {
+        readops_core::stable_sort(rows, fn(a, b) -> Int {
+          readops_core::time_row_cmp(
+            readops_core::field(a, "joined_at"),
+            member_rowid(a),
+            readops_core::field(b, "joined_at"),
+            member_rowid(b),
+          )
+        })
+      } else { rows }
     } else {
       match db.all(
         "SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
@@ -1732,6 +1750,170 @@ let OUTFLOW_SYS_CARD_BATCH_SQL : String = "WITH w AS (\n" +
 "LEFT JOIN entries e ON e.thread = w.thread AND e.n = w.n AND e.kind = 'message'\n" +
 "WHERE w.n IS NOT NULL"
 
+// Whether `sql` (`SELECT 1 ... LIMIT 1` of a table) finds a row: an empty table answers in a dozen steps.
+fn table_has_any_row(db : sql_db::Db, sql : String) -> Result[Bool, readops_core::ReadError] {
+  match db.first(sql, []) {
+    Ok(r) => Ok(r is Some(_))
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+// The page's top-N rows per thread of `thread_people`, `comma_router_connects` and `comma_task_participants`, whose
+// primary keys are their order. Nearly every chat has 0-3 rows there, so one walk of the page's threads along the key
+// (`?2` rows at most: 4 a thread and 65 more, at least 257) reads them all and stops early however wide a thread is;
+// only a page whose walk reaches that limit is read again, capped per thread. Threads come from `json_each(?1)`
+// (each once: `listed` holds a thread once) and each thread's rows in key order, as the per-thread reads of
+// `outflow_chats` give them.
+let PEOPLE_TOP_FAST_SQL : String = "SELECT p.thread, p.author FROM json_each(?1) j CROSS JOIN thread_people p ON p.thread = CAST(j.value AS INTEGER) AND p.author IS NOT NULL LIMIT ?2"
+
+// A thread's 64th author (none under 64) bounds its range: no recursion, every thread read once along the key.
+let PEOPLE_TOP_CAPPED_SQL : String = "WITH tids(thread, cap) AS MATERIALIZED (\n" +
+"  SELECT CAST(j.value AS INTEGER), (SELECT p2.author FROM thread_people p2 WHERE p2.thread = CAST(j.value AS INTEGER) AND p2.author IS NOT NULL ORDER BY p2.author LIMIT 1 OFFSET 63) FROM json_each(?1) j\n" +
+")\n" +
+"SELECT p.thread, p.author FROM tids t CROSS JOIN thread_people p ON p.thread = t.thread AND p.author IS NOT NULL WHERE t.cap IS NULL\n" +
+"UNION ALL\n" +
+"SELECT p.thread, p.author FROM tids t CROSS JOIN thread_people p ON p.thread = t.thread AND p.author IS NOT NULL AND p.author <= t.cap WHERE t.cap IS NOT NULL"
+
+let ROUTER_TOP_FAST_SQL : String = "SELECT p.thread, p.connect FROM json_each(?1) j CROSS JOIN comma_router_connects p ON p.thread = CAST(j.value AS INTEGER) AND p.connect IS NOT NULL LIMIT ?2"
+
+let ROUTER_TOP_CAPPED_SQL : String = "WITH tids(thread, cap) AS MATERIALIZED (\n" +
+"  SELECT CAST(j.value AS INTEGER), (SELECT p2.connect FROM comma_router_connects p2 WHERE p2.thread = CAST(j.value AS INTEGER) AND p2.connect IS NOT NULL ORDER BY p2.connect LIMIT 1 OFFSET 63) FROM json_each(?1) j\n" +
+")\n" +
+"SELECT p.thread, p.connect FROM tids t CROSS JOIN comma_router_connects p ON p.thread = t.thread AND p.connect IS NOT NULL WHERE t.cap IS NULL\n" +
+"UNION ALL\n" +
+"SELECT p.thread, p.connect FROM tids t CROSS JOIN comma_router_connects p ON p.thread = t.thread AND p.connect IS NOT NULL AND p.connect <= t.cap WHERE t.cap IS NOT NULL"
+
+let TASK_PARTS_TOP_FAST_SQL : String = "SELECT p.thread, p.connect, p.email FROM json_each(?1) j CROSS JOIN comma_task_participants p ON p.thread = CAST(j.value AS INTEGER) AND p.connect IS NOT NULL AND p.email IS NOT NULL LIMIT ?2"
+
+// A thread's 128th row (none under 128) bounds it on both key columns: the rows of connects before its connect, then
+// its connect's emails up to its email, each one range of the key.
+let TASK_PARTS_TOP_CAPPED_SQL : String = "WITH caps(thread, cc, ce) AS MATERIALIZED (\n" +
+"  SELECT t.thread, c.connect, c.email FROM (SELECT CAST(j.value AS INTEGER) AS thread, (SELECT p2.rowid FROM comma_task_participants p2 WHERE p2.thread = CAST(j.value AS INTEGER) AND p2.connect IS NOT NULL AND p2.email IS NOT NULL ORDER BY p2.connect, p2.email LIMIT 1 OFFSET 127) AS rid FROM json_each(?1) j) t LEFT JOIN comma_task_participants c ON c.rowid = t.rid\n" +
+")\n" +
+"SELECT p.thread, p.connect, p.email FROM caps t CROSS JOIN comma_task_participants p ON p.thread = t.thread AND p.connect IS NOT NULL AND p.email IS NOT NULL WHERE t.cc IS NULL\n" +
+"UNION ALL\n" +
+"SELECT p.thread, p.connect, p.email FROM caps t CROSS JOIN comma_task_participants p ON p.thread = t.thread AND p.connect < t.cc AND p.email IS NOT NULL WHERE t.cc IS NOT NULL\n" +
+"UNION ALL\n" +
+"SELECT p.thread, p.connect, p.email FROM caps t CROSS JOIN comma_task_participants p ON p.thread = t.thread AND p.connect = t.cc AND p.email <= t.ce WHERE t.cc IS NOT NULL"
+
+fn outflow_fast_limit(threads : Int) -> Int {
+  let n = threads * 4 + 65
+  if n > 257 { n } else { 257 }
+}
+
+/// The first `cap` values per thread of a fast walk, or of the capped read when the walk reached its limit.
+fn outflow_top_by_thread(
+  db : sql_db::Db,
+  fast_sql : String,
+  capped_sql : String,
+  tid_param : base_codec::Json,
+  threads : Int,
+  cap : Int,
+) -> Result[Map[String, Array[String]], readops_core::ReadError] {
+  let limit = outflow_fast_limit(threads)
+  let fast = outflow_collect_top(db, fast_sql, [tid_param, base_codec::json_int(limit)], cap)?
+  let (by_thread, seen) = fast
+  if seen < limit {
+    return Ok(by_thread)
+  }
+  let capped = outflow_collect_top(db, capped_sql, [tid_param], cap)?
+  let (capped_by_thread, _) = capped
+  Ok(capped_by_thread)
+}
+
+fn outflow_collect_top(
+  db : sql_db::Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  cap : Int,
+) -> Result[(Map[String, Array[String]], Int), readops_core::ReadError] {
+  let by_thread : Map[String, Array[String]] = Map::new()
+  let mut seen = 0
+  match db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    seen = seen + 1
+    match cur.opt_str(1) {
+      Some(v) => {
+        let tk = readops_core::id_key(cur.json(0))
+        match by_thread.get(tk) {
+          Some(arr) => if arr.length() < cap { arr.push(v) }
+          None => by_thread.set(tk, [v])
+        }
+      }
+      None => ()
+    }
+  }) {
+    Ok(_) => Ok((by_thread, seen))
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+/// The first 128 `(connect, email)` per chat of `comma_task_participants`, as `outflow_top_by_thread` reads them.
+fn outflow_task_parts_by_thread(
+  db : sql_db::Db,
+  tid_param : base_codec::Json,
+  threads : Int,
+) -> Result[Map[String, Array[(String, String)]], readops_core::ReadError] {
+  let limit = outflow_fast_limit(threads)
+  let fast = outflow_collect_task_parts(db, TASK_PARTS_TOP_FAST_SQL, [tid_param, base_codec::json_int(limit)])?
+  let (by_thread, seen) = fast
+  if seen < limit {
+    return Ok(by_thread)
+  }
+  let capped = outflow_collect_task_parts(db, TASK_PARTS_TOP_CAPPED_SQL, [tid_param])?
+  let (capped_by_thread, _) = capped
+  Ok(capped_by_thread)
+}
+
+fn outflow_collect_task_parts(
+  db : sql_db::Db,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[(Map[String, Array[(String, String)]], Int), readops_core::ReadError] {
+  let by_thread : Map[String, Array[(String, String)]] = Map::new()
+  let mut seen = 0
+  match db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    seen = seen + 1
+    match (cur.opt_str(1), cur.opt_str(2)) {
+      (Some(c), Some(em)) => {
+        let tk = readops_core::id_key(cur.json(0))
+        match by_thread.get(tk) {
+          Some(arr) => if arr.length() < 128 { arr.push((c, em)) }
+          None => by_thread.set(tk, [(c, em)])
+        }
+      }
+      _ => ()
+    }
+  }) {
+    Ok(_) => Ok((by_thread, seen))
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+/// What an `outflowChats` ask reads before any chat of it is: its arguments and the chats it gives, in order.
+struct OutflowPlan {
+  since_num : Double
+  of : (base_codec::Json, Bool)
+  page : Option[(Int, Option[String])]
+  pages : Option[(String, String, String)]
+  untitled_word : String
+  dm_word : String
+  keyed : Bool
+  requested : Array[base_codec::Json]
+  more : Bool
+  threads : Array[(base_codec::Json, Double)]
+}
+
+/// One chat of an answer as `outflow_chats_render` wrote it: its thread, `lastActiveAt`, its object, the sessions it
+/// shows, and whether what it read is of its own thread and sessions alone (`outflow_chats_cache.pion` keeps those).
+struct OutflowChatOut {
+  id : base_codec::Json
+  id_k : String
+  at : Double
+  json : String
+  members : Array[String]
+  own_only : Bool
+}
+
 /// Batched + streaming pre-serialized `outflowChats`: eliminates all per-thread N+1 SQL queries
 /// (`thread_people`, `comma_router_connects`, `comma_task_participants`, `thread_state`/`entries`/`reads`,
 /// and `need_human` card resolution), avoids per-row `Map[String, Json]` allocations via `db.each_row`,
@@ -1743,6 +1925,14 @@ pub fn outflow_chats_json(
   sep : String,
   ask : base_codec::Json,
 ) -> Result[String, readops_core::ReadError] {
+  let plan = outflow_chats_plan(db, ask)?
+  let chats = outflow_chats_render(db, client, data, sep, plan, plan.threads)?
+  Ok(outflow_chats_answer(plan, chats))
+}
+
+/// The arguments of an `outflowChats` ask and the chats it gives in order (the scope's order read, or the chats asked
+/// by key): `OUTFLOW_CHATS_PENDING` while that order is not ready.
+pub fn outflow_chats_plan(db : sql_db::Db, ask : base_codec::Json) -> Result[OutflowPlan, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   let since_num = whole(readops_core::json_val(args, "since"))
   let since = base_codec::json_num(since_num)
@@ -1864,10 +2054,13 @@ pub fn outflow_chats_json(
         Ok(_) => ()
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
-      for i in 0..<scopes.length() {
+      // The asked chats are already the exact set: each is looked up by its key in each scope's order, never by a
+      // scan of the scope's whole window.
+      let asked_json = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(requested)))
+      for i in 0..<(if requested.length() == 0 { 0 } else { scopes.length() }) {
         match db.each_row(
           OUTFLOW_CHAT_KEYED_SQL,
-          [tkeys, skeys, scopes_json, scopes[i], since],
+          [asked_json, scopes[i], since],
           fn(cur : sql_db::RowCursor) -> Unit {
             let tv = cur.json(0)
             let k = readops_core::id_key(tv)
@@ -1957,20 +2150,39 @@ pub fn outflow_chats_json(
     }
     None => ordered
   }
+  Ok(
+    OutflowPlan::{
+      since_num,
+      of,
+      page,
+      pages,
+      untitled_word,
+      dm_word,
+      keyed: keyed is Some(_),
+      requested,
+      more,
+      threads,
+    },
+  )
+}
+
+/// The chats of `threads` (of `plan.threads`, in its order) an answer shows, each written as the answer writes it;
+/// one with no session the asker sees is left out.
+fn outflow_chats_render(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data : String,
+  sep : String,
+  plan : OutflowPlan,
+  threads : Array[(base_codec::Json, Double)],
+) -> Result[Array[OutflowChatOut], readops_core::ReadError] {
+  let of = plan.of
+  let pages = plan.pages
+  let untitled_word = plan.untitled_word
+  let dm_word = plan.dm_word
+  let out : Array[OutflowChatOut] = []
   if threads.length() == 0 {
-    let sb = StringBuilder::new()
-    sb.write_string("{\"since\":")
-    sql_db::write_json_num(sb, since_num)
-    sb.write_string(",\"chats\":[]")
-    if keyed is Some(_) {
-      outflow_write_gone(sb, requested, Map::new())
-      return Ok(sb.to_string())
-    }
-    match page {
-      Some(_) => sb.write_string(if more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
-      None => sb.write_byte(125 as Byte)
-    }
-    return Ok(sb.to_string())
+    return Ok(out)
   }
   let tid_arr : Array[base_codec::Json] = []
   for i in 0..<threads.length() {
@@ -1983,9 +2195,9 @@ pub fn outflow_chats_json(
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let threads_sql = if has_auto_title {
-    "SELECT id, surface, channel, title, auto_title, created_by, created_at, hidden_at FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    "SELECT t.id, t.surface, t.channel, t.title, t.auto_title, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
   } else {
-    "SELECT id, surface, channel, title, NULL, created_by, created_at, hidden_at FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    "SELECT t.id, t.surface, t.channel, t.title, NULL, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
   }
   let threads_by_id : Map[String, OutflowThread] = Map::new()
   match db.each_row(threads_sql, [tid_param], fn(cur : sql_db::RowCursor) -> Unit {
@@ -2022,19 +2234,21 @@ pub fn outflow_chats_json(
     Ok(_) => ()
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let members_by_thread : Map[String, Array[(String, Option[String])]] = Map::new()
+  // cand_keys already removed duplicate threads. Only members within a thread need
+  // an order. The sessions query uses s_keys as a set and we look up each result by key.
+  let members_by_thread : Map[String, Array[(String, Option[String], base_codec::Json, Int64)]] = Map::new()
   let sessions : Map[String, Option[OutflowSession]] = Map::new()
   let s_keys : Array[base_codec::Json] = []
   match db.each_row(
-    "SELECT thread, session, connect FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
+    "SELECT ts.thread, ts.session, ts.connect, ts.joined_at, ts.rowid FROM json_each(?) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)",
     [tid_param],
     fn(cur : sql_db::RowCursor) -> Unit {
       let tk = readops_core::id_key(cur.json(0))
       let sk = readops_core::js_text(cur.json(1))
-      let conn = cur.opt_str(2)
+      let member = (sk, cur.opt_str(2), cur.json(3), cur.raw_i64(4))
       match members_by_thread.get(tk) {
-        Some(arr) => arr.push((sk, conn))
-        None => members_by_thread.set(tk, [(sk, conn)])
+        Some(arr) => arr.push(member)
+        None => members_by_thread.set(tk, [member])
       }
       if !sessions.contains(sk) {
         sessions.set(sk, None)
@@ -2047,7 +2261,7 @@ pub fn outflow_chats_json(
   }
   if s_keys.length() > 0 {
     match db.each_row(
-      "SELECT key, ws, created_by, runtime, model FROM sessions WHERE key IN (SELECT value FROM json_each(?))",
+      "SELECT s.key, s.ws, s.created_by, s.runtime, s.model FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value",
       [readops_core::ids_json(s_keys)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let sk = readops_core::js_text(cur.json(0))
@@ -2076,11 +2290,14 @@ pub fn outflow_chats_json(
       Some(row) => row
       None => continue
     }
-    let mrows = members_by_thread.get(tid_k).unwrap_or([])
+    let rows = members_by_thread.get(tid_k).unwrap_or([])
+    let mrows = if rows.length() > 1 {
+      readops_core::stable_sort(rows, fn(a, b) -> Int { readops_core::time_row_cmp(a.2, a.3, b.2, b.3) })
+    } else { rows }
     let members : Array[String] = []
     let mut connect : Option[String] = None
     for j in 0..<mrows.length() {
-      let (sk, conn) = mrows[j]
+      let (sk, conn, _, _) = mrows[j]
       match conn {
         Some(c) => {
           match connect {
@@ -2104,19 +2321,7 @@ pub fn outflow_chats_json(
     }
   }
   if listed.length() == 0 {
-    let sb = StringBuilder::new()
-    sb.write_string("{\"since\":")
-    sql_db::write_json_num(sb, since_num)
-    sb.write_string(",\"chats\":[]")
-    if keyed is Some(_) {
-      outflow_write_gone(sb, requested, Map::new())
-      return Ok(sb.to_string())
-    }
-    match page {
-      Some(_) => sb.write_string(if more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
-      None => sb.write_byte(125 as Byte)
-    }
-    return Ok(sb.to_string())
+    return Ok(out)
   }
   // Batch latest turn for all visible session members via `db.each_row`.
   let member_jkeys : Array[base_codec::Json] = []
@@ -2189,35 +2394,8 @@ pub fn outflow_chats_json(
   }
   let listed_tid_param = readops_core::ids_json(listed_tid_arr)
   let chat_tid_param = readops_core::ids_json(chat_tid_arr)
-  // Batch `thread_people` (top 64 per thread in PK `(thread, author)` order) with recursive keyset
-  // seek so SQLite stops at 64 rows per thread without scanning wide partitions.
-  let people_by_thread : Map[String, Array[String]] = Map::new()
-  match db.each_row(
-    "WITH RECURSIVE tids(thread) AS (SELECT CAST(value AS INTEGER) FROM json_each(?1)),\n" +
-    "top_p(thread, author, rn) AS (\n" +
-    "  SELECT t.thread, (SELECT p.author FROM thread_people p WHERE p.thread = t.thread AND p.author IS NOT NULL ORDER BY p.author LIMIT 1), 1 FROM tids t\n" +
-    "  UNION ALL\n" +
-    "  SELECT tp.thread, (SELECT p.author FROM thread_people p WHERE p.thread = tp.thread AND p.author > tp.author ORDER BY p.author LIMIT 1), tp.rn + 1\n" +
-    "  FROM top_p tp WHERE tp.author IS NOT NULL AND tp.rn < 64\n" +
-    ")\n" +
-    "SELECT thread, author FROM top_p WHERE author IS NOT NULL",
-    [listed_tid_param],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      match cur.opt_str(1) {
-        Some(author) => {
-          let tk = readops_core::id_key(cur.json(0))
-          match people_by_thread.get(tk) {
-            Some(arr) => arr.push(author)
-            None => people_by_thread.set(tk, [author])
-          }
-        }
-        None => ()
-      }
-    },
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
+  // Batch `thread_people`: the first 64 per thread in PK `(thread, author)` order (`outflow_top_by_thread`).
+  let people_by_thread = outflow_top_by_thread(db, PEOPLE_TOP_FAST_SQL, PEOPLE_TOP_CAPPED_SQL, listed_tid_param, listed_tid_arr.length(), 64)?
   // Only `"chat"` threads that hit the 64-row cap in `thread_people` could have `slack:*` authors beyond row 64.
   let overflow_chat_tids : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
@@ -2238,7 +2416,7 @@ pub fn outflow_chats_json(
     match db.each_row(
       "WITH RECURSIVE tids(thread) AS (SELECT CAST(value AS INTEGER) FROM json_each(?1)),\n" +
       "top_s(thread, author, rn) AS (\n" +
-      "  SELECT t.thread, (SELECT p.author FROM thread_people p WHERE p.thread = t.thread AND p.author >= 'slack:' AND p.author < 'slack;' ORDER BY p.author LIMIT 1), 1 FROM tids t\n" +
+      "  SELECT thread, author, 1 FROM (SELECT t.thread, (SELECT p.author FROM thread_people p WHERE p.thread = t.thread AND p.author >= 'slack:' AND p.author < 'slack;' ORDER BY p.author LIMIT 1) AS author FROM tids t) WHERE author IS NOT NULL\n" +
       "  UNION ALL\n" +
       "  SELECT ts.thread, (SELECT p.author FROM thread_people p WHERE p.thread = ts.thread AND p.author > ts.author AND p.author < 'slack;' ORDER BY p.author LIMIT 1), ts.rn + 1\n" +
       "  FROM top_s ts WHERE ts.author IS NOT NULL AND ts.rn < 64\n" +
@@ -2264,66 +2442,24 @@ pub fn outflow_chats_json(
   }
   // Optional tables (`comma_router_connects`, `comma_task_participants`) and the covering index `entries_said`, as the
   // connection's kept schema says (sql_db schema.pion).
-  let has_router_connects = match db.has_schema("table", "comma_router_connects") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
-  let has_task_participants = match db.has_schema("table", "comma_task_participants") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
-  let has_entries_said = match db.has_schema("index", "entries_said") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
-  let router_by_thread : Map[String, Array[String]] = Map::new()
-  if has_router_connects && chat_tid_arr.length() > 0 {
-    match db.each_row(
-      "WITH RECURSIVE tids(thread) AS (SELECT CAST(value AS INTEGER) FROM json_each(?1)),\n" +
-      "top_r(thread, connect, rn) AS (\n" +
-      "  SELECT t.thread, (SELECT p.connect FROM comma_router_connects p WHERE p.thread = t.thread AND p.connect IS NOT NULL ORDER BY p.connect LIMIT 1), 1 FROM tids t\n" +
-      "  UNION ALL\n" +
-      "  SELECT tr.thread, (SELECT p.connect FROM comma_router_connects p WHERE p.thread = tr.thread AND p.connect > tr.connect ORDER BY p.connect LIMIT 1), tr.rn + 1\n" +
-      "  FROM top_r tr WHERE tr.connect IS NOT NULL AND tr.rn < 64\n" +
-      ")\n" +
-      "SELECT thread, connect FROM top_r WHERE connect IS NOT NULL",
-      [chat_tid_param],
-      fn(cur : sql_db::RowCursor) -> Unit {
-        match cur.opt_str(1) {
-          Some(c) => {
-            let tk = readops_core::id_key(cur.json(0))
-            match router_by_thread.get(tk) {
-              Some(arr) => arr.push(c)
-              None => router_by_thread.set(tk, [c])
-            }
-          }
-          None => ()
-        }
-      },
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
+  let optional = match db.has_schemas([("table", "comma_router_connects"), ("table", "comma_task_participants"), ("index", "entries_said")]) {
+    Ok(got) => got
+    Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let task_parts_by_thread : Map[String, Array[(String, String)]] = Map::new()
-  if has_task_participants && chat_tid_arr.length() > 0 {
-    match db.each_row(
-      "WITH RECURSIVE tids(thread) AS (SELECT CAST(value AS INTEGER) FROM json_each(?1)),\n" +
-      "top_c(thread, rid, rn) AS (\n" +
-      "  SELECT t.thread, (SELECT p.rowid FROM comma_task_participants p WHERE p.thread = t.thread AND p.connect IS NOT NULL AND p.email IS NOT NULL ORDER BY p.connect, p.email LIMIT 1), 1 FROM tids t\n" +
-      "  UNION ALL\n" +
-      "  SELECT tc.thread, (SELECT p.rowid FROM comma_task_participants p, comma_task_participants cur WHERE cur.rowid = tc.rid AND p.thread = tc.thread AND (p.connect, p.email) > (cur.connect, cur.email) ORDER BY p.connect, p.email LIMIT 1), tc.rn + 1\n" +
-      "  FROM top_c tc WHERE tc.rid IS NOT NULL AND tc.rn < 128\n" +
-      ")\n" +
-      "SELECT tc.thread, p.connect, p.email FROM top_c tc JOIN comma_task_participants p ON p.rowid = tc.rid",
-      [chat_tid_param],
-      fn(cur : sql_db::RowCursor) -> Unit {
-        match (cur.opt_str(1), cur.opt_str(2)) {
-          (Some(c), Some(em)) => {
-            let tk = readops_core::id_key(cur.json(0))
-            match task_parts_by_thread.get(tk) {
-              Some(arr) => arr.push((c, em))
-              None => task_parts_by_thread.set(tk, [(c, em)])
-            }
-          }
-          _ => ()
-        }
-      },
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
+  let has_router_connects = optional[0]
+  let has_task_participants = optional[1]
+  let has_entries_said = optional[2]
+  // (most stations have no router connect nor task participant at all: a table with no row is not walked for the chats
+  // of the page)
+  let router_by_thread : Map[String, Array[String]] = if has_router_connects && chat_tid_arr.length() > 0 && table_has_any_row(db, "SELECT 1 AS x FROM comma_router_connects LIMIT 1")? {
+    outflow_top_by_thread(db, ROUTER_TOP_FAST_SQL, ROUTER_TOP_CAPPED_SQL, chat_tid_param, chat_tid_arr.length(), 64)?
+  } else {
+    Map::new()
+  }
+  let task_parts_by_thread : Map[String, Array[(String, String)]] = if has_task_participants && chat_tid_arr.length() > 0 && table_has_any_row(db, "SELECT 1 AS x FROM comma_task_participants LIMIT 1")? {
+    outflow_task_parts_by_thread(db, chat_tid_param, chat_tid_arr.length())?
+  } else {
+    Map::new()
   }
   // Pass 1 over `listed`: select latest turn + lead session, resolve creator/email, collect `need_human` batch inputs.
   let cache = TeamsCache::new()
@@ -2633,15 +2769,8 @@ pub fn outflow_chats_json(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
-  // Stream the full response JSON directly into `StringBuilder`.
-  let sb = StringBuilder::new()
-  sb.write_string("{\"since\":")
-  sql_db::write_json_num(sb, since_num)
-  sb.write_string(",\"chats\":[")
   for i in 0..<listed.length() {
-    if i > 0 {
-      sb.write_byte(44 as Byte)
-    }
+    let sb = StringBuilder::new()
     let (thread, members, last_active_at, connect) = listed[i]
     let lead = lead_keys[i]
     let email = emails[i]
@@ -2864,36 +2993,82 @@ pub fn outflow_chats_json(
       write_str_arr(sb, participants)
     }
     sb.write_byte(125 as Byte)
+    let own_only = match latest_turns[i] {
+      Some(lt) if lt.has_about => {
+        match (json_int_key(lt.about_thread), json_int_key(lt.about_n)) {
+          (Some(tk), Some(_)) => tk == thread.id_k
+          _ => false
+        }
+      }
+      _ => true
+    }
+    // A session made later can make a dangling membership visible.
+    // The primary key makes sessions unique per thread. Reuse the visible list when complete.
+    let rows = members_by_thread.get(thread.id_k).unwrap_or([])
+    let dependencies = if rows.length() == members.length() {
+      members
+    } else {
+      let all : Array[String] = []
+      for m in rows { all.push(m.0) }
+      all
+    }
+    out.push(OutflowChatOut::{ id: thread.id, id_k: thread.id_k, at: last_active_at, json: sb.to_string(), members: dependencies, own_only })
+  }
+  Ok(out)
+}
+
+/// The answer of `plan` showing `chats` (each as `outflow_chats_render` wrote it), in their order.
+fn outflow_chats_answer(plan : OutflowPlan, chats : Array[OutflowChatOut]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"since\":")
+  sql_db::write_json_num(sb, plan.since_num)
+  if chats.length() == 0 {
+    sb.write_string(",\"chats\":[]")
+    if plan.keyed {
+      outflow_write_gone(sb, plan.requested, Map::new())
+      return sb.to_string()
+    }
+    match plan.page {
+      Some(_) => sb.write_string(if plan.more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
+      None => sb.write_byte(125 as Byte)
+    }
+    return sb.to_string()
+  }
+  sb.write_string(",\"chats\":[")
+  for i in 0..<chats.length() {
+    if i > 0 {
+      sb.write_byte(44 as Byte)
+    }
+    sb.write_string(chats[i].json)
   }
   sb.write_byte(93 as Byte)
-  if keyed is Some(_) {
+  if plan.keyed {
     let shown : Map[String, Bool] = Map::new()
-    for i in 0..<listed.length() {
-      let (thread, _, _, _) = listed[i]
-      shown.set(thread.id_k, true)
+    for c in chats {
+      shown.set(c.id_k, true)
     }
-    outflow_write_gone(sb, requested, shown)
-    return Ok(sb.to_string())
+    outflow_write_gone(sb, plan.requested, shown)
+    return sb.to_string()
   }
-  match page {
+  match plan.page {
     None => {
       sb.write_byte(125 as Byte)
-      return Ok(sb.to_string())
+      return sb.to_string()
     }
     Some(_) => ()
   }
-  sb.write_string(if more { ",\"more\":true,\"next\":" } else { ",\"more\":false,\"next\":" })
-  if more && listed.length() > 0 {
-    let (last_t, _, last_at, _) = listed[listed.length() - 1]
+  sb.write_string(if plan.more { ",\"more\":true,\"next\":" } else { ",\"more\":false,\"next\":" })
+  if plan.more {
+    let last = chats[chats.length() - 1]
     sql_db::write_json_str(
       sb,
-      readops_core::js_text(base_codec::json_num(last_at)) + "." + readops_core::js_text(last_t.id),
+      readops_core::js_text(base_codec::json_num(last.at)) + "." + readops_core::js_text(last.id),
     )
   } else {
     sb.write_string("null")
   }
   sb.write_byte(125 as Byte)
-  Ok(sb.to_string())
+  sb.to_string()
 }
 
 // A keyed `outflowChats` (`threads`, `sessions`) asks at most this many of each.
@@ -2906,8 +3081,10 @@ let OUTFLOW_SESSION_CHATS_SQL : String = "SELECT m.thread FROM thread_sessions m
 // The chats asked by key: those named, and those of the sessions named of the scopes read, the lowest first.
 let OUTFLOW_ASKED_SQL : String = "SELECT CAST(value AS INTEGER) AS thread FROM json_each(?1) UNION " + OUTFLOW_SESSION_CHATS_SQL + " ORDER BY 1"
 
-// Of a scope's order (`?4`), the chats asked by key that a whole read from `since` (`?5`) would take.
-let OUTFLOW_CHAT_KEYED_SQL : String = "SELECT thread, at FROM outflow_chat_order WHERE scope = ?4 AND dirty = 0 AND at >= ?5 AND thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1) UNION " + OUTFLOW_SESSION_CHATS_SQL + ")"
+// Of a scope's order (`?2`), the chats asked (`?1`, what `OUTFLOW_ASKED_SQL` gave) that a whole read from `since`
+// (`?3`) would take: one primary key lookup a chat, the window and `dirty` kept off any index (`+`) so the planner never
+// walks the scope's whole window instead.
+pub let OUTFLOW_CHAT_KEYED_SQL : String = "SELECT o.thread, o.at FROM json_each(?1) k CROSS JOIN outflow_chat_order o ON o.thread = CAST(k.value AS INTEGER) AND o.scope = ?2 WHERE +o.dirty = 0 AND +o.at >= ?3"
 
 /// The keys an `outflowChats` asks by (`threads`: chat ids, `sessions`: session keys), as two JSON array parameters;
 /// None when it names neither (a whole read).

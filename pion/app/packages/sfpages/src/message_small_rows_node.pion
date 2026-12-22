@@ -24,8 +24,8 @@ fn unread_line_node(parent : view::View) -> view::View {
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn pages_coming_node(parent : view::View, older : () -> Bool) -> view::View {
-  sf::list_coming_node(parent, older, loc="src/sfpages/message_small_rows_node.pion@stillfail")
+fn pages_coming_node(parent : view::View, older : () -> Bool, active : () -> Bool = fn() { true }) -> view::View {
+  sf::list_coming_node(parent, older, active=active, loc="src/sfpages/message_small_rows_node.pion@stillfail")
 }
 
 ///|

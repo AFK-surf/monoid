@@ -1,0 +1,67 @@
+[
+  {
+    "name": "basic mixed-case and plain mailto ignored",
+    "text": "请 [@Alice](mailto:ALICE@Example.com) 看，跳过 [plain](mailto:plain@example.com) 和 [@Bob](mailto:bob@example.com)",
+    "exclude": null,
+    "expected": ["alice@example.com", "bob@example.com"]
+  },
+  {
+    "name": "inline code, backslash escape, double backslash, image syntax",
+    "text": "`[@Code](mailto:code@example.com)` \\[@Esc](mailto:esc@example.com) \\\\[@Ok](mailto:ok@example.com) ![@Img](mailto:img@example.com)",
+    "exclude": null,
+    "expected": ["ok@example.com"]
+  },
+  {
+    "name": "fenced backtick and tilde code blocks",
+    "text": "hi [@A](mailto:a@example.com)\n```ts\n[@F1](mailto:f1@example.com)\n```\n~~~\n[@F2](mailto:f2@example.com)\n~~~\nbye [@B](mailto:b@example.com)",
+    "exclude": null,
+    "expected": ["a@example.com", "b@example.com"]
+  },
+  {
+    "name": "unclosed fenced code block",
+    "text": "[@Before](mailto:before@example.com)\n```\n[@Inside](mailto:inside@example.com)",
+    "exclude": null,
+    "expected": ["before@example.com"]
+  },
+  {
+    "name": "dedup and case folding preserving first-seen order",
+    "text": "[@Lin](mailto:LIN@example.com) [@Ana](mailto:ana@example.com) [@Lin2](mailto:lin@example.com)",
+    "exclude": null,
+    "expected": ["lin@example.com", "ana@example.com"]
+  },
+  {
+    "name": "exclude person author case-insensitively",
+    "text": "[@Bob](mailto:BOB@example.com) [@Alice](mailto:alice@example.com)",
+    "exclude": "bob@example.com",
+    "expected": ["alice@example.com"]
+  },
+  {
+    "name": "agent message with exclude null keeps owner",
+    "text": "[@Lin](mailto:lin@example.com) [@Zhou](mailto:zhou@example.com)",
+    "exclude": null,
+    "expected": ["lin@example.com", "zhou@example.com"]
+  },
+  {
+    "name": "invalid emails skipped",
+    "text": "[@X](mailto:a@b) [@Y](mailto:noat.example.com) [@Z](mailto:a@.example.com) [@W](mailto:a@example..com) [@Good](mailto:good@example.com)",
+    "exclude": null,
+    "expected": ["good@example.com"]
+  },
+  {
+    "name": "blockquote fenced code",
+    "text": "> ```\n> [@Q](mailto:q@example.com)\n> ```",
+    "exclude": null,
+    "expected": ["q@example.com"]
+  },
+  {
+    "name": "cap 20 after excluding author",
+    "text": "[@Self](mailto:self@example.com) [@U0](mailto:u0@example.com) [@U1](mailto:u1@example.com) [@U2](mailto:u2@example.com) [@U3](mailto:u3@example.com) [@U4](mailto:u4@example.com) [@U5](mailto:u5@example.com) [@U6](mailto:u6@example.com) [@U7](mailto:u7@example.com) [@U8](mailto:u8@example.com) [@U9](mailto:u9@example.com) [@U10](mailto:u10@example.com) [@U11](mailto:u11@example.com) [@U12](mailto:u12@example.com) [@U13](mailto:u13@example.com) [@U14](mailto:u14@example.com) [@U15](mailto:u15@example.com) [@U16](mailto:u16@example.com) [@U17](mailto:u17@example.com) [@U18](mailto:u18@example.com) [@U19](mailto:u19@example.com) [@U20](mailto:u20@example.com)",
+    "exclude": "SELF@example.com",
+    "expected": [
+      "u0@example.com", "u1@example.com", "u2@example.com", "u3@example.com", "u4@example.com",
+      "u5@example.com", "u6@example.com", "u7@example.com", "u8@example.com", "u9@example.com",
+      "u10@example.com", "u11@example.com", "u12@example.com", "u13@example.com", "u14@example.com",
+      "u15@example.com", "u16@example.com", "u17@example.com", "u18@example.com", "u19@example.com"
+    ]
+  }
+]

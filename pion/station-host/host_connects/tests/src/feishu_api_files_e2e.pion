@@ -155,17 +155,20 @@ fn test_feishu_api_files_e2e(w : World, base_dir : String) -> Result[Unit, Strin
     let auths_ch : Channel[String] = Channel::new(8)
     let srv_stop = AtomicInt::new(0)
     let res_ch : Channel[Result[Unit, String]] = Channel::new(1)
-    let file_resp = FeishuMockResp::{
-      status: 200,
-      headers: [
-        ("Content-Type", mime),
-        ("Content-Disposition", "attachment; filename=\"report" + ext + "\""),
-      ],
-      body: payload,
-    }
-    let script = [feishu_token_resp("tok-bin"), file_resp, file_resp]
+    let reply_bytes = payload.to_imm()
     scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit { feishu_serve_script(w, listener, move script, targets_ch, auths_ch, srv_stop) })
+      spawn(s, fn() -> Unit {
+        let file_resp = FeishuMockResp::{
+          status: 200,
+          headers: [
+            ("Content-Type", mime),
+            ("Content-Disposition", "attachment; filename=\"report" + ext + "\""),
+          ],
+          body: reply_bytes.to_bytes(),
+        }
+        let script = [feishu_token_resp("tok-bin"), file_resp, file_resp]
+        feishu_serve_script(w, listener, script, targets_ch, auths_ch, srv_stop)
+      })
       let out : Result[Unit, String] = {
         let params = base_codec::json_obj([("type", base_codec::json_str(rtype))])
         match host_connects::feishu_api_call_or_save(w, stop, data, "fs", "ws", "ws", ws, "GET " + resource, params, base_override=base_url) {

@@ -30,12 +30,13 @@ fn feishu_token_cache_key(base : String, app_id : String, app_secret : String) -
 
 fn feishu_cached_token(base : String, app_id : String, app_secret : String, now_ms : Int64) -> Result[String, String] {
   let k = feishu_token_cache_key(base, app_id, app_secret)
-  let m = FEISHU_API_TOKENS.lock()
-  let hit = match m.get(k) {
-    Some(e) if now_ms < e.until_ms => Some(e.token)
-    _ => None
-  }
-  FEISHU_API_TOKENS.unlock()
+  let hit = FEISHU_API_TOKENS.with_lock(fn(m) {
+    let hit = match m.get(k) {
+      Some(e) if now_ms < e.until_ms => Some(e.token)
+      _ => None
+    }
+    hit
+  })
   match hit {
     Some(tok) => return Ok(tok)
     None => ()
@@ -76,24 +77,24 @@ fn feishu_cached_token(base : String, app_id : String, app_secret : String, now_
   }
   let ttl_sec = if expire - 600 > 60 { expire - 600 } else { 60 }
   let until_ms = now_ms + ttl_sec.to_int64() * 1000L
-  let m2 = FEISHU_API_TOKENS.lock()
-  m2.set(k, FeishuTokenEntry::{ token: tok, until_ms: until_ms })
-  FEISHU_API_TOKENS.unlock()
+  FEISHU_API_TOKENS.with_lock(fn(m2) {
+    m2.set(k, FeishuTokenEntry::{ token: tok, until_ms: until_ms })
+  })
   Ok(tok)
 }
 
 fn feishu_clear_cached_token(base : String, app_id : String, app_secret : String) -> Unit {
   let k = feishu_token_cache_key(base, app_id, app_secret)
-  let m = FEISHU_API_TOKENS.lock()
-  let _ = m.remove(k)
-  FEISHU_API_TOKENS.unlock()
+  FEISHU_API_TOKENS.with_lock(fn(m) {
+    let _ = m.remove(k)
+  })
 }
 
-fn http_request_raw_bytes_head(
+fn http_request_raw_bytes_body_head(
   method : String,
   url : String,
   headers : Array[(String, String)],
-  body : String,
+  body : Bytes,
   timeout_ms : Int,
 ) -> Result[(Int, Bytes, String), String] {
   let sb = StringBuilder()
@@ -110,13 +111,20 @@ fn http_request_raw_bytes_head(
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_u8(head_ptr, 0L, 0)
   let hdrs_str = sb.to_string()
-  let body_len = body.to_bytes().length()
+  let blen = body.length()
+  let body_ptr = if blen > 0 {
+    let p = ptr_alloc(blen.to_int64())
+    for i in 0..<blen { ptr_write_u8(p, i.to_int64(), body[i].to_int()) }
+    p
+  } else {
+    ptr_null()
+  }
   let raw = hc_http_request_head(
     method.as_cstr(),
     url.as_cstr(),
     hdrs_str.as_cstr(),
-    body.as_cstr(),
-    body_len,
+    body_ptr,
+    blen,
     timeout_ms,
     -1,
     st_ptr,
@@ -124,6 +132,7 @@ fn http_request_raw_bytes_head(
     head_ptr,
     16384,
   )
+  if !ptr_is_null(body_ptr) { ptr_free(body_ptr) }
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
   let head = cstr_to_string(head_ptr)
@@ -272,7 +281,7 @@ fn feishu_ext_for_mime(ct_raw : String) -> String {
   }
 }
 
-fn feishu_sanitize_download_name(disposition : String, content_type : String) -> String {
+pub fn feishu_sanitize_download_name(disposition : String, content_type : String) -> String {
   let raw = feishu_extract_disposition_filename(disposition)
   let sb = StringBuilder()
   let pts = js_json::points(raw)
@@ -367,31 +376,36 @@ enum FeishuRawOutcome {
   Failed(String)
 }
 
-fn feishu_api_raw_attempt(
-  base : String,
+fn feishu_append_query(base_url : String, query : Option[base_codec::Json]) -> String {
+  match query {
+    Some(q) => {
+      let qs = form_encode_json(q)
+      if qs != "" {
+        base_url + (if base_url.contains("?") { "&" } else { "?" }) + qs
+      } else {
+        base_url
+      }
+    }
+    None => base_url
+  }
+}
+
+fn feishu_api_raw_http_attempt(
   http_method : String,
   raw_path : String,
-  params : base_codec::Json,
+  url : String,
+  body_bytes : Bytes,
+  content_type : String,
   token : String,
+  timeout_ms : Int,
   sleep_fn : (Int64) -> Unit,
 ) -> FeishuRawOutcome {
-  let body = if http_method == "GET" || http_method == "DELETE" { "" } else { base_codec::json_stringify(params) }
-  let url = if http_method == "GET" {
-    let qs = form_encode_json(params)
-    if qs != "" {
-      base + raw_path + (if raw_path.contains("?") { "&" } else { "?" }) + qs
-    } else {
-      base + raw_path
-    }
-  } else {
-    base + raw_path
-  }
   let hdrs : Array[(String, String)] = [("Authorization", "Bearer " + token)]
-  if body != "" { hdrs.push(("Content-Type", "application/json; charset=utf-8")) }
+  if content_type != "" { hdrs.push(("Content-Type", content_type)) }
   let what = http_method + " " + raw_path
   let mut attempt = 0
   while true {
-    let (status, raw_bytes, head) = match http_request_raw_bytes_head(http_method, url, hdrs, body, 30000) {
+    let (status, raw_bytes, head) = match http_request_raw_bytes_body_head(http_method, url, hdrs, body_bytes, timeout_ms) {
       Ok(r) => r
       Err(e) => return FeishuRawOutcome::Failed("feishu " + what + ": " + e)
     }
@@ -440,55 +454,67 @@ fn feishu_api_raw_attempt(
       }
       return FeishuRawOutcome::Failed(err_s)
     }
-    return FeishuRawOutcome::JsonBody(feishu_cut_json_chars(text))
+    return FeishuRawOutcome::JsonBody(text)
   }
   FeishuRawOutcome::Failed("feishu " + what + ": retry loop exhausted")
 }
 
-fn feishu_api_execute(
+fn feishu_api_raw_attempt(
+  base : String,
+  http_method : String,
+  raw_path : String,
+  params : base_codec::Json,
+  token : String,
+  sleep_fn : (Int64) -> Unit,
+) -> FeishuRawOutcome {
+  if http_method == "GET" {
+    let url = feishu_append_query(base + raw_path, Some(params))
+    return feishu_api_raw_http_attempt(http_method, raw_path, url, Bytes::new(0), "", token, 30000, sleep_fn)
+  }
+  let (query_opt, body_obj) = feishu_extract_non_get_query_and_body(params)
+  let url = feishu_append_query(base + raw_path, query_opt)
+  let body_str = match body_obj {
+    Obj(pairs) if pairs.length() == 0 && http_method == "DELETE" => ""
+    _ => if http_method == "DELETE" { "" } else { base_codec::json_stringify(body_obj) }
+  }
+  let ct = if body_str != "" { "application/json; charset=utf-8" } else { "" }
+  feishu_api_raw_http_attempt(http_method, raw_path, url, body_str.to_bytes(), ct, token, 30000, sleep_fn)
+}
+
+fn feishu_api_execute_multipart_raw(
   base : String,
   app_id : String,
   app_secret : String,
-  workspace_dir : String,
   method_and_path : String,
-  params : base_codec::Json,
+  spec : FeishuMultipartSpec,
+  file_bytes : Bytes,
   sleep_fn : (Int64) -> Unit,
-) -> Result[String, String] {
-  let trimmed = method_and_path.trim()
-  let sp = trimmed.index_of(" ")
-  let (http_method, raw_path) = if sp > 0 {
-    (trimmed.slice(0, sp).trim(), trimmed.slice(sp + 1, trimmed.length()).trim())
-  } else {
-    ("GET", trimmed)
+) -> Result[FeishuRawOutcome, String] {
+  let (http_method, raw_path) = feishu_parse_method_and_path(method_and_path)?
+  if http_method != "POST" {
+    return Err("feishu_api multipart upload only supports POST")
   }
-  if http_method != "GET" && http_method != "POST" && http_method != "PUT" && http_method != "PATCH" && http_method != "DELETE" {
-    return Err("unsupported HTTP method for feishu_api")
-  }
-  if !raw_path.starts_with("/open-apis/") || raw_path.contains("..") || raw_path.contains("://") {
-    return Err("feishu_api path must start with /open-apis/")
-  }
-  let path_no_q = match raw_path.index_of("?") {
-    i if i >= 0 => raw_path.slice(0, i)
-    _ => raw_path
-  }
-  if path_no_q.starts_with("/open-apis/auth/") || path_no_q.starts_with("/open-apis/application/") || path_no_q.starts_with("/open-apis/app_engine/") {
-    return Err(path_no_q + " is not for agents: it manages the Feishu app itself")
-  }
-  if http_method != "GET" && path_no_q.starts_with("/open-apis/im/v1/messages") && !path_no_q.contains("/reactions") {
-    return Err("use chat_post to send messages to Feishu")
-  }
+  let url = feishu_append_query(base + raw_path, spec.query)
+  let seq = FEISHU_UPLOAD_SEQ.fetch_add(1)
+  let boundary = "----MonoidFeishuBoundary" + clock_now_ms_raw().to_string() + "-" + seq.to_string()
+  let body_bytes = feishu_build_multipart_body(spec, file_bytes, boundary)
+  let ct = "multipart/form-data; boundary=" + boundary
   let now = clock_now_ms_raw()
   let tok = feishu_cached_token(base, app_id, app_secret, now)?
-  let outcome = match feishu_api_raw_attempt(base, http_method, raw_path, params, tok, sleep_fn) {
+  let outcome = match feishu_api_raw_http_attempt(http_method, raw_path, url, body_bytes, ct, tok, 120000, sleep_fn) {
     FeishuRawOutcome::TokenExpired(_) => {
       feishu_clear_cached_token(base, app_id, app_secret)
       let tok2 = feishu_cached_token(base, app_id, app_secret, clock_now_ms_raw())?
-      feishu_api_raw_attempt(base, http_method, raw_path, params, tok2, sleep_fn)
+      feishu_api_raw_http_attempt(http_method, raw_path, url, body_bytes, ct, tok2, 120000, sleep_fn)
     }
     other => other
   }
+  Ok(outcome)
+}
+
+fn feishu_api_finish_outcome(workspace_dir : String, outcome : FeishuRawOutcome) -> Result[String, String] {
   match outcome {
-    FeishuRawOutcome::JsonBody(s) => Ok(s)
+    FeishuRawOutcome::JsonBody(s) => feishu_format_json_response(workspace_dir, s)
     FeishuRawOutcome::FileBody(bytes, ct_raw, disp) => {
       let safe_name = feishu_sanitize_download_name(disp, ct_raw)
       let saved_path = feishu_save_upload_bytes(workspace_dir, safe_name, bytes)?
@@ -501,6 +527,29 @@ fn feishu_api_execute(
     FeishuRawOutcome::TokenExpired(e) => Err(e)
     FeishuRawOutcome::Failed(e) => Err(e)
   }
+}
+
+fn feishu_api_execute(
+  base : String,
+  app_id : String,
+  app_secret : String,
+  workspace_dir : String,
+  method_and_path : String,
+  params : base_codec::Json,
+  sleep_fn : (Int64) -> Unit,
+) -> Result[String, String] {
+  let (http_method, raw_path) = feishu_parse_method_and_path(method_and_path)?
+  let now = clock_now_ms_raw()
+  let tok = feishu_cached_token(base, app_id, app_secret, now)?
+  let outcome = match feishu_api_raw_attempt(base, http_method, raw_path, params, tok, sleep_fn) {
+    FeishuRawOutcome::TokenExpired(_) => {
+      feishu_clear_cached_token(base, app_id, app_secret)
+      let tok2 = feishu_cached_token(base, app_id, app_secret, clock_now_ms_raw())?
+      feishu_api_raw_attempt(base, http_method, raw_path, params, tok2, sleep_fn)
+    }
+    other => other
+  }
+  feishu_api_finish_outcome(workspace_dir, outcome)
 }
 
 /// Calls a Feishu OpenAPI endpoint for the `feishu_api` agent tool: retries expired tokens
@@ -526,4 +575,65 @@ pub fn feishu_api_call_or_save(
   feishu_api_execute(base, cfg.feishu_app_id, cfg.feishu_app_secret, workspace_dir, method_and_path, params, fn(ms : Int64) -> Unit {
     sleep_cancellable(w, stop, ms)
   })
+}
+
+/// Local direct multipart/form-data upload for `feishu_api` (reads workspace-confined file safely).
+pub fn feishu_api_call_or_save_multipart(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  workspace_dir : String,
+  method_and_path : String,
+  params : base_codec::Json,
+  file_path : String,
+  file_field : String,
+  file_name : String,
+  mime : String,
+  base_override : String = "",
+) -> Result[String, String] {
+  let (http_method, _) = feishu_parse_method_and_path(method_and_path)?
+  let spec = feishu_validate_multipart_args(http_method, file_path, file_field, file_name, mime, params)?
+  let file_bytes = feishu_read_workspace_file(workspace_dir, file_path, FEISHU_API_MAX_UPLOAD_BYTES)?
+  let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
+  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
+    return Err("Feishu connect missing app credentials")
+  }
+  let base = if base_override != "" { base_override } else { feishu_base_url(w, cfg.feishu_domain) }
+  let outcome = feishu_api_execute_multipart_raw(base, cfg.feishu_app_id, cfg.feishu_app_secret, method_and_path, spec, file_bytes, fn(ms : Int64) -> Unit {
+    sleep_cancellable(w, stop, ms)
+  })?
+  feishu_api_finish_outcome(workspace_dir, outcome)
+}
+
+/// Raw multipart/form-data upload for cross-station Peer `connect.call` `api` forwarding.
+/// Returns `(is_json, body_bytes, content_type, content_disposition)`.
+pub fn feishu_api_call_multipart_raw(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  method_and_path : String,
+  spec : FeishuMultipartSpec,
+  file_bytes : Bytes,
+  base_override : String = "",
+) -> Result[(Bool, Bytes, String, String), String] {
+  let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
+  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
+    return Err("Feishu connect missing app credentials")
+  }
+  let base = if base_override != "" { base_override } else { feishu_base_url(w, cfg.feishu_domain) }
+  let outcome = feishu_api_execute_multipart_raw(base, cfg.feishu_app_id, cfg.feishu_app_secret, method_and_path, spec, file_bytes, fn(ms : Int64) -> Unit {
+    sleep_cancellable(w, stop, ms)
+  })?
+  match outcome {
+    FeishuRawOutcome::JsonBody(s) => Ok((true, s.to_bytes(), "application/json", ""))
+    FeishuRawOutcome::FileBody(bytes, ct_raw, disp) => Ok((false, bytes, ct_raw, disp))
+    FeishuRawOutcome::TokenExpired(e) => Err(e)
+    FeishuRawOutcome::Failed(e) => Err(e)
+  }
 }

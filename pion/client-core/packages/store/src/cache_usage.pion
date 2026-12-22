@@ -53,6 +53,11 @@ fn cu_thread_of(s : String) -> Option[Int64] {
 /// The most rows one step of `CacheUsageRead` reads, and the most chats one step of `cache_titles` reads the titles of:
 /// each a statement seeking by its table's primary key, so a step's work stays bounded however many chats a database
 /// keeps (kept-cache.ts `CACHE_ROWS_STEP`, `CACHE_TITLES_STEP`).
+/// A thread's sessions in order (`?1` its station, `?2` it): found by `thread_member_thread`, then sought by the primary
+/// key in the order it keeps them, never the station's every member walked nor a sort apart (`sessions-threads.ts`
+/// `THREAD_MEMBERS`, the same rows in the same order).
+pub let THREAD_MEMBERS : String = "SELECT session FROM thread_member WHERE station = ?1 AND thread = ?2 AND session IN (SELECT session FROM thread_member INDEXED BY thread_member_thread WHERE station = ?1 AND thread = ?2) ORDER BY session"
+
 pub let CACHE_ROWS_STEP : Int = 1024
 
 pub let CACHE_TITLES_STEP : Int = 32
@@ -136,7 +141,7 @@ pub fn CacheUsageRead::step(self : CacheUsageRead) -> Bool {
     let rows = self.page("tbl, station, id, bytes", "log_bytes", ["tbl", "station", "id"])
     for r in rows {
       let tbl = sql::col_text(r, 0)
-      if tbl == "entry" {
+      if tbl == "entry" || tbl == "entry_preview" {
         match cu_thread_of(sql::col_text(r, 2)) {
           Some(th) => {
             let c = self.of(sql::col_text(r, 1), th)
@@ -327,7 +332,7 @@ pub fn forget_chat_kept(db : sql::Sql, station : String, thread : Int64) -> Resu
   let st = base_codec::json_str(station)
   let th = base_codec::json_int64(thread)
   let sessions : Array[String] = []
-  for r in cu_rows(db, "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", [st, th]) {
+  for r in cu_rows(db, THREAD_MEMBERS, [st, th]) {
     sessions.push(sql::col_text(r, 0))
   }
   let stmts : Array[(String, Array[base_codec::Json])] = [

@@ -93,7 +93,7 @@ fn pb_preference(p : Option[codec::Json], key : String, value : codec::Json) -> 
     "backgroundOnMessage" => profile_background(p)
     "claudeArtifacts" => profile_claude_artifacts(p)
     "contextDefault" => profile_context_default_shown(p)
-    "agyFastReset" | "directQuota" => settings::has(p, key)
+    "directQuota" => settings::has(p, key)
     _ => false
   }
   if !supported || profile_copy(p) { return .Unsupported }
@@ -260,7 +260,7 @@ fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, read
         batch_said(edit.core, calls.length(), failed, sf::t("web-pages.profiles.bulk.saved", args=[("n", calls.length().to_string()), ("skip", skipped.to_string())]))
         (edit.done)(collections::arr_map(failed, fn(f) { f.0 }))
       })
-    }, tone=.Primary, disabled=fn() { edit.batch.busy.get() || edit.batch.sharing.get() || changed().is_empty() }) |> ignore
+    }, tone=.Primary, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
   })
 }
 
@@ -329,7 +329,7 @@ fn pb_toggle(edit : ProfileEdit, title : String, key : String, note : String) ->
 }
 
 fn pb_has_prefs(p : Option[codec::Json]) -> Bool {
-  profile_fast(p) || profile_context_default_shown(p) || profile_background(p) || profile_claude_artifacts(p) || settings::has(p, "directQuota") || settings::has(p, "agyFastReset")
+  profile_fast(p) || profile_context_default_shown(p) || profile_background(p) || profile_claude_artifacts(p) || settings::has(p, "directQuota")
 }
 
 fn pb_preferences(edit : ProfileEdit) -> Unit {
@@ -364,7 +364,6 @@ fn pb_preferences(edit : ProfileEdit) -> Unit {
         item("backgroundOnMessage", sf::t("web-pages.profiles.background"), sf::t("android-settings.profile.backgroundOn"))
         item("claudeArtifacts", sf::t("web-pages.profiles.claudeArtifacts"), sf::t("web-pages.profiles.claudeArtifactsNote"))
         item("directQuota", sf::t("web-pages.profiles.directQuota"), sf::t("web-pages.profiles.directQuotaOn"))
-        item("agyFastReset", sf::t("web-pages.profiles.agyFastReset"), sf::t("web-pages.profiles.agyFastResetOn"))
       })
     })
   }, description=sf::t("web-pages.profiles.bulk.sharedScope"))
@@ -442,7 +441,7 @@ fn pb_models(edit : ProfileEdit) -> Unit {
 fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
   let hosts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for r in edit.rows { hosts.set(pb_station(r), true) }
-  let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.keys().length().to_string())])
+  let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.length().to_string())])
   sf::panel_nodes(sf::t("web-pages.profiles.bulk.settings"), from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, fn(v, _) {
     let info = signals::computed(fn(_) { collections::arr_map(edit.rows, fn(r) { pb_detail(edit, r) }) })
     pb_section(v, fn(g) {

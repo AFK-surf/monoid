@@ -18,6 +18,7 @@ fn workspace_windows_said(root : view::View, src : sfbase::Source, wid : Int) ->
   guard ui::windows_here() else { return }
   // (kept for the next start, by the process's host alone)
   host_reacts(root, wid, sfbase::workspace_windows_now, fn(now) { sfbase::workspace_windows_said(src, now) })
+  host_reacts(root, wid, sfbase::lone_windows_now, fn(now) { sfbase::lone_windows_said(src, now) })
   guard wid == 0 else { return }
   root.reacts(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }).unwrap_or("") }, sfbase::main_workspace_note)
   // (the workspace in view gone to a window of its own: the first window goes on with the next one no window shows of
@@ -41,7 +42,7 @@ fn workspace_windows_said(root : view::View, src : sfbase::Source, wid : Int) ->
   // (those kept opened again once the prefs and the workspaces are read, signed in)
   root.reacts(fn() {
     match app_is(src) {
-      .SignedIn => sfbase::workspace_windows_restore(src)
+      .SignedIn => sfbase::workspace_windows_restore(src) && sfbase::lone_windows_restore(src)
       _ => false
     }
   }, fn(_) { () })

@@ -1,0 +1,275 @@
+// What `longJobs` makes again as its chats commit, on real SQLite through the burst's own write (`upsert_chat_change_in_burst`):
+// a write that moves none of what a job's chat is found as (its title, `mine`, `creator`, session, archive, row) keeps
+// the answer and reads nothing; one that moves any of them, or the chat at work, makes the view as a cold read makes it.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "views"
+
+fn ljm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("long jobs chat memo: " + msg)
+  }
+}
+
+/// Chat `id` of session `session` on the core's station, of agent `ag<id>` (`process` as given), titled `Chat <id>`.
+fn ljm_doc(id : String, session : String, thread : Int, process : String = "idle") -> base_codec::Json {
+  let agent = base_codec::json_obj([("key", base_codec::json_str("ag" + id)), ("process", base_codec::json_str(process))])
+  let doc = ctu_base_payload(agents=[agent], tags=[], title="Chat " + id, session=session, thread=thread, mine=false, project=None, client_key="ck-" + id)
+  j_set_field(doc, "id", base_codec::json_str(id))
+}
+
+/// `doc` written as a station's burst writes it, then told as its commit tells it (`on_opened_rows_committed`).
+fn ljm_put(core : ClientCore, doc : base_codec::Json) -> Unit {
+  let before = core.db.table_generation("chat")
+  let put = ctu_upsert(core, core.station, doc)
+  let after = core.db.table_generation("chat")
+  let rows = if put.changed && !put.archived {
+    [RowTold::{ opened: None, id: put.id, before: put.before, after: Some(put.after), counts: put.counts }]
+  } else {
+    []
+  }
+  let archived = ArchivedTold::{ touched: put.archived, all: false, keys: if put.archived { [put.id] } else { [] } }
+  core.opened_chats_committed(core.station, rows, before, after, archived, (before, after))
+}
+
+fn ljm_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+}
+
+fn ljm_read(core : ClientCore) -> base_codec::Json {
+  match core.evaluate_long_jobs_topic(1L, ljm_topic()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("expected long jobs")
+  }
+}
+
+/// The view as a core holding nothing of it makes it: its chats read again, its making let go of.
+fn ljm_cold(core : ClientCore) -> base_codec::Json {
+  core.job_chats_memo.clear()
+  core.made.topic_gone(protocol::topic_key(ljm_topic()))
+  ljm_read(core)
+}
+
+fn ljm_chat_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("FROM json_each(?1) AS k CROSS JOIN chat") || q.contains("CROSS JOIN chat_agent") { n += 1 }
+  }
+  n
+}
+
+/// A core with one station up whose two long jobs ran in chat `c1` (found by its id) and in chat `c2`'s session `s2`.
+fn ljm_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = ljf_core(rt, sh, name, 1)
+  let start = rt.now()
+  ljm_put(core, ljm_doc("c1", "sess-c1", 41))
+  ljm_put(core, ljm_doc("c2", "s2", 42))
+  ljf_jobs(core, core.station, [ljf_job("j1", "c1", start - 2L * LJF_HR), ljf_job("j2", "s2", start - 3L * LJF_HR)])
+  core
+}
+
+test "longJobs chat memo: activity of a job's chat keeps its answer, reads nothing and makes nothing again" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljm_core(rt, sh, "ljm-activity")
+  let base = ljm_doc("c1", "sess-c1", 41)
+  let first = ljm_cold(core)
+  ljm_must(base_codec::json_stringify(first).contains("Chat c1"), "the job names its chat")
+  let kept = core.job_chats_memo.found.length()
+  let agent_seen = base_codec::json_obj([("key", base_codec::json_str("agc1")), ("process", base_codec::json_str("idle")), ("at", base_codec::json_int(7))])
+  let steps : Array[(String, base_codec::Json)] = [
+    ("lastActive", j_set_field(base, "lastActiveAt", base_codec::json_int(2345))),
+    ("unread", j_set_field(j_set_field(base, "lastActiveAt", base_codec::json_int(2346)), "unread", base_codec::json_bool(true))),
+    ("tone", j_set_field(base, "tone", base_codec::json_str("done"))),
+    ("said", j_set_field(base, "last", base_codec::json_obj([("text", base_codec::json_str("a new message"))]))),
+    ("waiting", j_set_field(base, "need", base_codec::json_str("an answer"))),
+    ("agent's own fields", j_set_field(base, "agents", base_codec::json_arr([agent_seen]))),
+  ]
+  for s in steps {
+    let _ = jcm_refreshed(core)
+    let prev = ljm_read(core)
+    ljm_put(core, s.1)
+    ljm_must(core.job_chats_memo.found.length() == kept, s.0 + ": every answer kept")
+    let dirty = jcm_refreshed(core)
+    ljm_must(!dirty.contains("longJobs"), s.0 + ": longJobs not made again, " + dirty.join(","))
+    let at = sh.ran.length()
+    let warm = ljm_read(core)
+    ljm_must(ljm_chat_reads(sh, at) == 0, s.0 + ": no chat read")
+    ljm_must(physical_equal(warm, prev), s.0 + ": the very value kept")
+    ljm_must(base_codec::json_stringify(ljm_cold(core)) == base_codec::json_stringify(first), s.0 + ": as a cold read makes it")
+  }
+  sh.dispose()
+}
+
+test "longJobs chat memo: what a job's chat is found as, its work, its archive and its row gone make the view as a cold read does" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljm_core(rt, sh, "ljm-moved")
+  let base = ljm_doc("c1", "sess-c1", 41)
+  let lin = ljf_parse("{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}")
+  let steps : Array[(String, base_codec::Json, String)] = [
+    ("title", j_set_field(base, "title", base_codec::json_str("Renamed")), "Renamed"),
+    ("title gone", present::cj_without(base, "title"), ""),
+    ("mine", j_set_field(base, "mine", base_codec::json_bool(true)), ""),
+    ("creator", j_set_field(base, "creator", lin), ""),
+    ("session", j_set_field(base, "session", base_codec::json_str("sess-moved")), ""),
+    ("at work", ljm_doc("c1", "sess-c1", 41, process="running"), "\"working\":true"),
+    ("idle again", base, ""),
+  ]
+  let _ = ljm_cold(core)
+  for s in steps {
+    let _ = jcm_refreshed(core)
+    let was = base_codec::json_stringify(ljm_read(core))
+    ljm_put(core, s.1)
+    let dirty = jcm_refreshed(core)
+    ljm_must(dirty.contains("longJobs"), s.0 + ": longJobs made again")
+    let warm = base_codec::json_stringify(ljm_read(core))
+    let cold = base_codec::json_stringify(ljm_cold(core))
+    ljm_must(warm == cold, s.0 + ": as a cold read makes it\n" + warm + "\n" + cold)
+    ljm_must(s.2 == "" || warm.contains(s.2), s.0 + ": shows " + s.2)
+    ljm_must(s.2 == "" || warm != was, s.0 + ": moved")
+  }
+  // (archived: the burst says so, every answer it may touch let go of)
+  let _ = jcm_refreshed(core)
+  let _ = ljm_read(core)
+  ljm_put(core, j_set_field(base, "archived", ljf_parse("{\"at\":2400}")))
+  ljm_must(jcm_refreshed(core).contains("longJobs"), "archived: made again")
+  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "archived: as a cold read")
+  // (the row gone: told with nothing after)
+  ljm_put(core, ljm_doc("c3", "s3", 43))
+  ljf_jobs(core, core.station, [ljf_job("j3", "c3", rt.now() - 2L * LJF_HR)])
+  let _ = ljm_cold(core)
+  let _ = jcm_refreshed(core)
+  let prior = match core.db.all("SELECT json FROM chat WHERE id = 'c3' AND archived = 0") {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => ljf_parse(sql::col_text(rows[0], 0))
+    _ => panic("c3 held")
+  }
+  let gen = core.db.table_generation("chat")
+  jcm_run(core.db, "DELETE FROM chat WHERE id = 'c3'")
+  let after = core.db.table_generation("chat")
+  core.opened_chats_committed(core.station, [RowTold::{ opened: None, id: "c3", before: Some(prior), after: None, counts: None }], gen, after, ArchivedTold::{ touched: false, all: false, keys: [] }, (gen, after))
+  ljm_must(jcm_refreshed(core).contains("longJobs"), "deleted: made again")
+  let gone = base_codec::json_stringify(ljm_read(core))
+  ljm_must(!gone.contains("Chat c3") && gone == base_codec::json_stringify(ljm_cold(core)), "deleted: as a cold read")
+  sh.dispose()
+}
+
+test "longJobs chat memo: an answer found as the one listed chat of its session holds over its own activity, and is let go of as another row takes the session" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljm_core(rt, sh, "ljm-session")
+  let _ = ljm_cold(core)
+  let _ = jcm_refreshed(core)
+  let _ = ljm_read(core)
+  ljm_put(core, j_set_field(ljm_doc("c2", "s2", 42), "lastActiveAt", base_codec::json_int(2345)))
+  // (the one listed chat of its session: its activity moves nothing its job's chat is found as)
+  let from = sh.ran.length()
+  ljm_must(!jcm_refreshed(core).contains("longJobs"), "the one listed chat of its session holds over its own activity")
+  let warm = base_codec::json_stringify(ljm_read(core))
+  ljm_must(ljm_chat_reads(sh, from) == 0, "held: no chat read")
+  ljm_must(warm == base_codec::json_stringify(ljm_cold(core)), "as a cold read")
+  // (another chat taking that session wins it where it comes first)
+  let _ = jcm_refreshed(core)
+  let _ = ljm_read(core)
+  ljm_put(core, j_set_field(ljm_doc("c9", "s2", 49), "title", base_codec::json_str("Other of s2")))
+  ljm_must(jcm_refreshed(core).contains("longJobs"), "a new row of the session")
+  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "new row: as a cold read")
+  sh.dispose()
+}
+
+/// `docs` written in one burst as a station's burst writes them, told as `tell_row` keeps a row written more than once:
+/// its first `before`, its last `after`, its counts where both writes kept them (`with_counts`), else none.
+fn ljm_burst(core : ClientCore, docs : Array[base_codec::Json], with_counts : Bool) -> Unit {
+  let before = core.db.table_generation("chat")
+  let puts : Array[ChatPut] = []
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for d in docs {
+      match upsert_chat_change_in_burst(b, core.station, d, core.station_searches, need_counts=views::CountRead::Window(false)) {
+        sql::SqlResult::Ok(p) => puts.push(p)
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ljm burst: " + e.to_string())
+  }
+  let after = core.db.table_generation("chat")
+  let first = puts[0]
+  let last = puts[puts.length() - 1]
+  let counts = if !with_counts { None } else {
+    match (first.counts, last.counts) {
+      (Some(a), Some(b)) => Some(views::ListCountDelta::{ old: a.old, next: b.next })
+      _ => None
+    }
+  }
+  let row = RowTold::{ opened: None, id: first.id, before: first.before, after: Some(last.after), counts }
+  core.opened_chats_committed(core.station, [row], before, after, ArchivedTold::{ touched: false, all: false, keys: [] }, (before, after))
+}
+
+test "longJobs chat memo: a chat's `mine` written twice in a burst, its record left saying none, is proven by its counts or its record alone" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljm_core(rt, sh, "ljm-mine")
+  let base = ljm_doc("c1", "sess-c1", 41)
+  let unsaid = present::cj_without(base, "mine")
+  // (the viewer's own, its record then saying nothing of it: the column kept as it was)
+  ljm_put(core, j_set_field(base, "mine", base_codec::json_bool(true)))
+  ljm_put(core, unsaid)
+  let column = fn() -> Int {
+    match core.db.all("SELECT mine FROM chat WHERE id = 'c1' AND archived = 0") {
+      sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int(rows[0], 0)
+      _ => panic("c1 held")
+    }
+  }
+  ljm_must(column() == 1, "mine kept of the record before")
+  // (one burst: `mine` false, then a record saying none again; first before and last after both say none)
+  let _ = ljm_cold(core)
+  let _ = jcm_refreshed(core)
+  ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(false)), j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2400))], false)
+  ljm_must(column() == 0, "the column moved")
+  ljm_must(jcm_refreshed(core).contains("longJobs"), "neither record says it: let go of")
+  let warm = base_codec::json_stringify(ljm_read(core))
+  ljm_must(warm == base_codec::json_stringify(ljm_cold(core)), "as a cold read:\n" + warm)
+  // (the same column, kept: told by the counts the burst kept of the row)
+  let _ = jcm_refreshed(core)
+  let kept = core.job_chats_memo.found.length()
+  ljm_burst(core, [j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2500)), j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2600))], true)
+  ljm_must(core.job_chats_memo.found.length() == kept && !jcm_refreshed(core).contains("longJobs"), "the counts say it held")
+  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "counts: as a cold read")
+  // (no counts, the record saying it as it was found: held; saying it moved: let go of)
+  let _ = jcm_refreshed(core)
+  ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(false))], false)
+  ljm_must(!jcm_refreshed(core).contains("longJobs"), "the record says the same mine")
+  ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(true))], false)
+  ljm_must(jcm_refreshed(core).contains("longJobs"), "the record says another mine")
+  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "moved: as a cold read")
+  sh.dispose()
+}
+
+test "longJobs chat memo: chats of the station moving that no job reads leave the view made as it was" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljm_core(rt, sh, "ljm-said")
+  let first = ljm_read(core)
+  // (what each station's chats were told changed, as `refresh_chat_rows_and_fleet_for_station` counts them)
+  core.chat_rows_moved.set(core.station, core.chat_rows_moved.get(core.station).unwrap_or(0L) + 1L)
+  ljm_put(core, ljm_doc("other", "s-other", 50))
+  let at = sh.ran.length()
+  let again = ljm_read(core)
+  ljm_must(physical_equal(again, first), "the very value kept, its presenter not run")
+  ljm_must(ljm_chat_reads(sh, at) == 0, "no chat read")
+  ljm_must(base_codec::json_stringify(ljm_cold(core)) == base_codec::json_stringify(first), "as a cold read makes it")
+  sh.dispose()
+}

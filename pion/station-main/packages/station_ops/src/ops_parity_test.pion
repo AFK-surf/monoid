@@ -104,12 +104,12 @@ test "parity(loopback): browser language prefers stillfail-lang else first accep
 test "parity(ops-health): LoopLagHistogram empty, idle, and excess lag percentiles" {
   let h = LoopLagHistogram::new()
   let empty = h.snapshot(10000L)
-  debug_assert(empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.samples == 0 && empty.window_ms == 10000L, "empty snapshot")
+  debug_assert(empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.samples == 0 && empty.window_ms == 10000L && empty.over_50ms_count == 0, "empty snapshot")
   for _ in 0..<200 {
     h.record(0L)
   }
   let idle = h.snapshot(10000L)
-  debug_assert(idle.p50_ms == 0L && idle.p99_ms == 0L && idle.max_ms == 0L && idle.samples == 200, "idle snapshot")
+  debug_assert(idle.p50_ms == 0L && idle.p99_ms == 0L && idle.max_ms == 0L && idle.samples == 200 && idle.over_50ms_count == 0, "idle snapshot")
   h.reset()
   for i in 0..<200 {
     if i < 100 {
@@ -121,15 +121,34 @@ test "parity(ops-health): LoopLagHistogram empty, idle, and excess lag percentil
     }
   }
   let pop = h.snapshot(10012L)
-  debug_assert(pop.p50_ms == 4L && pop.p99_ms == 18L && pop.max_ms == 42L && pop.samples == 200 && pop.window_ms == 10012L, "populated snapshot")
+  debug_assert(pop.p50_ms == 4L && pop.p99_ms == 18L && pop.max_ms == 42L && pop.samples == 200 && pop.window_ms == 10012L && pop.over_50ms_count == 0, "populated snapshot")
+  // Boundary & overflow counts for over_50ms_count: 49ms excluded; 50ms, 99ms, 100ms, 1500ms, 120000ms all counted.
+  h.reset()
+  h.record(49L)
+  h.record(50L)
+  h.record(99L)
+  h.record(100L)
+  h.record(1500L)
+  h.record(120000L)
+  let bnd = h.snapshot(10000L)
+  debug_assert(bnd.samples == 6 && bnd.over_50ms_count == 5 && bnd.max_ms == 120000L, "over_50ms_count boundary and overflow buckets")
+  // 10 samples with 1 >= 50ms -> over_50ms_count == 1.
+  h.reset()
+  for i in 0..<10 {
+    h.record(if i == 7 { 50L } else { 49L })
+  }
+  let ten = h.snapshot(10000L)
+  debug_assert(ten.samples == 10 && ten.over_50ms_count == 1, "10 samples with 1 >= 50ms")
   // 50ms resolution baseline subtraction (station/test/ops-health.test.ts:15-52)
   debug_assert(LOOP_LAG_RESOLUTION_MS == 50L, "LOOP_LAG_RESOLUTION_MS stays 50ms")
-  let empty_ns = loop_lag_from_delay_ns(0, 0L, 0L, -1L, 10000L)
-  debug_assert(empty_ns.p50_ms == 0L && empty_ns.p99_ms == 0L && empty_ns.max_ms == 0L && empty_ns.samples == 0 && empty_ns.window_ms == 10000L, "empty ns")
+  let empty_ns = loop_lag_from_delay_ns(0, 0L, 0L, -1L, 10000L, over_50ms_count=5)
+  debug_assert(empty_ns.p50_ms == 0L && empty_ns.p99_ms == 0L && empty_ns.max_ms == 0L && empty_ns.samples == 0 && empty_ns.window_ms == 10000L && empty_ns.over_50ms_count == 0, "empty ns")
   let idle_ns = loop_lag_from_delay_ns(200, 50100000L, 50300000L, 50400000L, 10000L)
-  debug_assert(idle_ns.p50_ms == 0L && idle_ns.p99_ms == 0L && idle_ns.max_ms == 0L && idle_ns.samples == 200, "idle 50ms baseline -> 0ms excess")
-  let pop_ns = loop_lag_from_delay_ns(200, 54200000L, 68200000L, 92400000L, 10012L)
-  debug_assert(pop_ns.p50_ms == 4L && pop_ns.p99_ms == 18L && pop_ns.max_ms == 42L && pop_ns.samples == 200 && pop_ns.window_ms == 10012L, "sub-50ms excess lag observable")
+  debug_assert(idle_ns.p50_ms == 0L && idle_ns.p99_ms == 0L && idle_ns.max_ms == 0L && idle_ns.samples == 200 && idle_ns.over_50ms_count == 0, "idle 50ms baseline -> 0ms excess")
+  let pop_ns = loop_lag_from_delay_ns(200, 54200000L, 68200000L, 92400000L, 10012L, over_50ms_count=4)
+  debug_assert(pop_ns.p50_ms == 4L && pop_ns.p99_ms == 18L && pop_ns.max_ms == 42L && pop_ns.samples == 200 && pop_ns.window_ms == 10012L && pop_ns.over_50ms_count == 4, "sub-50ms excess lag observable")
+  let neg_ns = loop_lag_from_delay_ns(10, 51000000L, 51000000L, 51000000L, 10000L, over_50ms_count=-3)
+  debug_assert(neg_ns.over_50ms_count == 0, "negative over_50ms_count clamped to 0")
 }
 
 test "parity(ops-health): compute_mesh_reachable distinguishes front detachment, relay conflict, and peer probe" {
@@ -205,7 +224,7 @@ test "parity(ops-health): health_of round-trips loopLag and peerProbe while stay
     presence_online: true,
     front_attached: Some(true),
     mesh_reachable: Some(true),
-    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L }),
+    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L, over_50ms_count: 2 }),
     peer_probe: Some(PeerProbe::{ ok: true, checked_at: 49500L, peer: Some("station-b"), rtt_ms: Some(23L), error: None }),
     relay_conflict: false,
     open_fds: Some(80),
@@ -218,7 +237,7 @@ test "parity(ops-health): health_of round-trips loopLag and peerProbe while stay
   debug_assert(rt.pid == 1234 && rt.updated_at == 50000L && rt.held_max_ms == 19L, "core fields")
   debug_assert(rt.front_attached == Some(true) && rt.mesh_reachable == Some(true), "reachability fields")
   match rt.loop_lag {
-    Some(l) => debug_assert(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L, "loopLag")
+    Some(l) => debug_assert(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L && l.over_50ms_count == 2, "loopLag")
     None => panic("missing loopLag")
   }
   match rt.peer_probe {
@@ -239,6 +258,48 @@ test "parity(ops-health): health_of round-trips loopLag and peerProbe while stay
     None => panic("legacy health_of failed")
   }
   debug_assert(leg.pid == 1234 && leg.loop_lag is None && leg.peer_probe is None && leg.front_attached is None, "legacy compat")
+
+  // Legacy loopLag object without over50msCount defaults to 0; negative/invalid over50msCount drops loopLag.
+  let legacy_lag_json = base_codec::json_obj([
+    ("pid", base_codec::json_num(1234.0)),
+    ("updatedAt", base_codec::json_num(50000.0)),
+    ("heldMaxMs", base_codec::json_num(5.0)),
+    ("front", base_codec::json_str("ok")),
+    ("presenceOnline", base_codec::json_bool(true)),
+    ("loopLag", base_codec::json_obj([
+      ("p50Ms", base_codec::json_num(1.0)),
+      ("p99Ms", base_codec::json_num(8.0)),
+      ("maxMs", base_codec::json_num(12.0)),
+      ("samples", base_codec::json_num(20.0)),
+      ("windowMs", base_codec::json_num(10000.0)),
+    ])),
+  ])
+  match health_of(legacy_lag_json) {
+    Some(h) => match h.loop_lag {
+      Some(l) => debug_assert(l.samples == 20 && l.over_50ms_count == 0, "missing over50msCount defaults to 0")
+      None => panic("legacy loopLag missing")
+    }
+    None => panic("legacy loopLag health_of failed")
+  }
+  let bad_lag_json = base_codec::json_obj([
+    ("pid", base_codec::json_num(1234.0)),
+    ("updatedAt", base_codec::json_num(50000.0)),
+    ("heldMaxMs", base_codec::json_num(5.0)),
+    ("front", base_codec::json_str("ok")),
+    ("presenceOnline", base_codec::json_bool(true)),
+    ("loopLag", base_codec::json_obj([
+      ("p50Ms", base_codec::json_num(1.0)),
+      ("p99Ms", base_codec::json_num(8.0)),
+      ("maxMs", base_codec::json_num(12.0)),
+      ("samples", base_codec::json_num(20.0)),
+      ("windowMs", base_codec::json_num(10000.0)),
+      ("over50msCount", base_codec::json_num(-1.0)),
+    ])),
+  ])
+  match health_of(bad_lag_json) {
+    Some(h) => debug_assert(h.loop_lag is None, "negative over50msCount rejected")
+    None => panic("bad_lag_json health_of failed")
+  }
 }
 
 test "parity(ops-health): working_of marks local front detachment as front without false-red on remote peer failure" {

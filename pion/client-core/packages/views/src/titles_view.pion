@@ -10,8 +10,11 @@ fn tv_white(c : Int) -> Bool {
   (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
 }
 
-/// Rust's `trim`.
+/// Rust's `trim`; a text with no white space at either end is the same text, nothing made.
 fn tv_trim(s : String) -> String {
+  if !tv_edge_white(s) {
+    return s
+  }
   let u = words_units(s)
   let mut a = 0
   let mut b = u.length()
@@ -22,6 +25,37 @@ fn tv_trim(s : String) -> String {
     b -= 1
   }
   words_str(u, a, b)
+}
+
+/// Whether the first or last character of `s` is white space (its UTF-8 read in place, nothing made).
+fn tv_edge_white(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 {
+    return false
+  }
+  if tv_white(tv_char_at(s, 0)) {
+    return true
+  }
+  let mut e = n - 1
+  while e > 0 && (s.code_unit_at(e).to_int() & 0xC0) == 0x80 {
+    e -= 1
+  }
+  tv_white(tv_char_at(s, e))
+}
+
+/// The code point whose UTF-8 bytes begin at `i` (a stray continuation byte as itself).
+fn tv_char_at(s : String, i : Int) -> Int {
+  let n = s.length()
+  let b0 = s.code_unit_at(i).to_int()
+  if b0 < 0x80 {
+    b0
+  } else if b0 >= 0xE0 && b0 < 0xF0 && i + 2 < n {
+    ((b0 & 0x0F) << 12) | ((s.code_unit_at(i + 1).to_int() & 0x3F) << 6) | (s.code_unit_at(i + 2).to_int() & 0x3F)
+  } else if b0 >= 0xC0 && b0 < 0xE0 && i + 1 < n {
+    ((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1).to_int() & 0x3F)
+  } else {
+    b0
+  }
 }
 
 /// A line's words with their white space made one space (`splitWhitespace(l).join(" ")`).
@@ -103,22 +137,33 @@ fn tv_text(t : base_codec::Json, k : String) -> String {
 /// What a chat is called (`format.ts` `chatTitle` of a thread's record): the name given it, a still.fail chat's new
 /// chat, the first line a person wrote, its channel, a direct message.
 pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
-  chat_title_with(t, tv_field(t, "firstText").unwrap_or(""), tv_field(t, "channelName").unwrap_or(""), lang)
+  chat_title_of_opt(t, lang).unwrap_or(chat_untitled(lang))
 }
 
 pub fn chat_title_of_named(named : base_codec::Json, lang : String) -> String {
+  chat_title_of_named_opt(named, lang).unwrap_or(chat_untitled(lang))
+}
+
+/// `chat_title_of`, none where it would be a new chat.
+pub fn chat_title_of_opt(t : base_codec::Json, lang : String) -> Option[String] {
+  chat_title_with(t, tv_field(t, "firstText").unwrap_or(""), tv_field(t, "channelName").unwrap_or(""), lang)
+}
+
+/// `chat_title_of_named`, none where it would be a new chat: what a station's shared row is kept titled by
+/// (`normalize_station_chat_row`, `""` for none), never the new chat's words.
+pub fn chat_title_of_named_opt(named : base_codec::Json, lang : String) -> Option[String] {
   let thread = base_codec::json_get(named, "thread").unwrap_or(base_codec::json_null())
   chat_title_with(thread, tv_field(named, "firstText").unwrap_or(""), tv_field(named, "channelName").unwrap_or(""), lang)
 }
 
-fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : String, lang : String) -> String {
+fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : String, lang : String) -> Option[String] {
   let title = tv_text(t, "title")
   if title.length() > 0 {
-    return title
+    return Some(title)
   }
   let auto = tv_text(t, "autoTitle")
   if auto.length() > 0 {
-    return auto
+    return Some(auto)
   }
   let surface = match tv_field(t, "surface") {
     Some(s) => s
@@ -126,7 +171,7 @@ fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : Str
   }
   let own = surface == "chat" || surface == "ember" || surface == "stillfail"
   if own {
-    return i18n::tr(lang, "core-views.new_chat")
+    return None
   }
   let first = title_without_mentions(first_text)
   let u = words_units(first)
@@ -139,16 +184,153 @@ fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : Str
     }
     let line = tv_collapse(u, s, e)
     if line.length() > 0 {
-      return line
+      return Some(line)
     }
     s = e + 1
   }
   let name = tv_trim(channel_name)
   if name.length() > 0 {
-    return if surface.starts_with("feishu:") || surface.starts_with("weixin:") || surface.starts_with("group:") { name } else { "#" + name }
+    return Some(if surface.starts_with("feishu:") || surface.starts_with("weixin:") || surface.starts_with("telegram:") || surface.starts_with("group:") { name } else { "#" + name })
   }
   if tv_text(t, "channel").starts_with("D") {
-    return i18n::tr(lang, "core-views.direct_message")
+    return Some(i18n::tr(lang, "core-views.direct_message"))
   }
+  None
+}
+
+// What every page calls a chat: the one place a chat with no name is called 新对话 (`check-structure.mjs` rule 16).
+
+/// What a chat no one named is called.
+pub fn chat_untitled(lang : String) -> String {
   i18n::tr(lang, "core-views.new_chat")
+}
+
+/// `title` trimmed, or a new chat where it says nothing.
+pub fn chat_title_or_new(title : Option[String], lang : String) -> String {
+  match title {
+    Some(t) => {
+      let s = tv_trim(t)
+      if s.length() > 0 { s } else { chat_untitled(lang) }
+    }
+    None => chat_untitled(lang)
+  }
+}
+
+/// What a station's search hit calls its chat, and whether it is called a new chat (`untitled`): the station sends ""
+/// where its rule says a word (no name; an unnamed Slack DM, said by its `channel`), worded here in the viewer's
+/// language. A title given, even one reading 新对话, is shown as it is.
+pub fn search_hit_chat_title(title : String, surface : String, channel : String, lang : String) -> (String, Bool) {
+  let t = tv_trim(title)
+  if t.length() > 0 {
+    return (t, false)
+  }
+  let own = surface == "stillfail" || surface == "chat" || surface == "ember"
+  if !own && tv_trim(channel).starts_with("D") {
+    return (i18n::tr(lang, "core-views.direct_message"), false)
+  }
+  (chat_untitled(lang), true)
+}
+
+/// The first of `candidates` that says something, trimmed, or a new chat.
+pub fn chat_title_first(candidates : Array[Option[String]], lang : String) -> String {
+  chat_title_first_opt(candidates).unwrap_or(chat_untitled(lang))
+}
+
+/// The first of `candidates` that says something, trimmed; none where none does (a new chat, worded by the caller).
+pub fn chat_title_first_opt(candidates : Array[Option[String]]) -> Option[String] {
+  for c in candidates {
+    if chat_title_candidate(c) is Some(title) { return Some(title) }
+  }
+  None
+}
+
+pub fn chat_title_candidate(candidate : Option[String]) -> Option[String] {
+  match candidate {
+    Some(t) => {
+      let s = tv_trim(t)
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    None => None
+  }
+}
+
+/// A record's text field `k` trimmed, none where it says nothing.
+pub fn title_text(t : base_codec::Json, k : String) -> Option[String] {
+  let s = tv_text(t, k)
+  if s.length() > 0 { Some(s) } else { None }
+}
+
+/// The name a record was given (`titles.ts` `givenTitle`): its title, else the one made of it, trimmed.
+pub fn given_title_of(t : base_codec::Json) -> Option[String] {
+  match title_text(t, "title") {
+    Some(s) => Some(s)
+    None => title_text(t, "autoTitle")
+  }
+}
+
+/// A chat's own name, or a new chat.
+pub fn chat_own_title(t : base_codec::Json, lang : String) -> String {
+  match given_title_of(t) {
+    Some(s) => s
+    None => chat_untitled(lang)
+  }
+}
+
+/// What a chat row says it is called, none where it says nothing (a new chat): its title, what a station's shared
+/// row names (one not yet put in words), the title made of it.
+pub fn chat_row_title_opt(raw : base_codec::Json, lang : String) -> Option[String] {
+  match title_text(raw, "title") {
+    Some(t) => return Some(t)
+    None => ()
+  }
+  match base_codec::json_get(raw, "named") {
+    Some(base_codec::Json::Obj(fs)) => match chat_title_of_named_opt(base_codec::Json::Obj(fs), lang) {
+      Some(t) => return Some(t)
+      None => ()
+    }
+    _ => ()
+  }
+  title_text(raw, "autoTitle")
+}
+
+/// A chat row's title: a rename asked here first (cleared, a new chat), what the row says (`chat_row_title_opt`),
+/// else a new chat.
+pub fn chat_row_title(raw : base_codec::Json, lang : String, rename : Option[String] = None) -> String {
+  match rename {
+    Some(r) => chat_title_or_new(Some(r), lang)
+    None => chat_row_title_opt(raw, lang).unwrap_or(chat_untitled(lang))
+  }
+}
+
+/// `chat_row_title` and whether the chat is untitled (shown as a new chat because neither a rename asked here nor its
+/// row names it). A chat named 新对话 by hand is titled, not untitled. A titled row makes nothing more than its title.
+pub fn chat_row_title_with_flag(raw : base_codec::Json, lang : String, rename : Option[String] = None) -> (String, Bool) {
+  let named = match rename {
+    Some(r) => {
+      let s = tv_trim(r)
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    None => chat_row_title_opt(raw, lang)
+  }
+  match named {
+    Some(t) => (t, false)
+    None => (chat_untitled(lang), true)
+  }
+}
+
+/// An open chat's title: a rename asked here, what its row says, else what its thread's record says
+/// (`views.ts` `format.chatTitle(thread)`), else a new chat.
+pub fn chat_view_title(chat_doc : base_codec::Json, thread_json : Option[base_codec::Json], rename : Option[String], lang : String) -> String {
+  match rename {
+    Some(r) => return chat_title_or_new(Some(r), lang)
+    None => ()
+  }
+  match chat_row_title_opt(chat_doc, lang) {
+    Some(t) => return t
+    None => ()
+  }
+  match thread_json {
+    Some(tj) => chat_title_of_opt(tj, lang).unwrap_or(chat_untitled(lang))
+    None => chat_untitled(lang)
+  }
 }

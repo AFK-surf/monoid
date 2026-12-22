@@ -131,6 +131,70 @@ function validArg(v: unknown, depth: number): boolean {
   return validCode(v, depth);
 }
 
+/// What a push keeps of a code and takes of one (the Pion station's `notice_for_push`, readops_chats `notices.pion`, has the
+/// same numbers): at most 280 UTF-16 units of a string value (one taken may be 4,000), the first 20 items of a list (100),
+/// the code and 3 nested in it, and 2,048 UTF-8 bytes of JSON.
+const PUSH_TEXT = 280;
+const PUSH_TAKE_TEXT = 4000;
+const PUSH_LIST = 20;
+const PUSH_TAKE_LIST = 100;
+const PUSH_BYTES = 2048;
+
+/// A code as a push carries it (`noticeCode` of a notice sent to the control plane, which checks its shape and size alone and
+/// forwards it with the device's language, for the device to say it in its own words from its catalog): only `key` and non-empty `args` (no `failed`; one with a `restAt` has none), each string over 280 units cut to 279 (a surrogate
+/// pair never cut) and "…", each list to its first 20, each nested code the same; none (never `null`) for what is not a code
+/// of that shape (`validCode` less the catalog: a bad member, a string over 4,000 units, a list over 100,
+/// more than 4 codes deep) or whose JSON is over 2,048 bytes. Byte for byte what the Pion station's `notice_for_push` gives.
+export function forPush(v: unknown): NoticeCode | undefined {
+  const out = pushCode(v, 1);
+  return out === undefined || Buffer.byteLength(JSON.stringify(out), "utf8") > PUSH_BYTES ? undefined : out;
+}
+
+/// A name a code's values may have (every `{name}` of the catalog is one): never `__proto__`, never an integer-like key a
+/// JavaScript object would put first, so a code's members keep the order they were written in.
+const PUSH_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/// A string value of a push: its lone surrogates made U+FFFD (as the Pion station reads them, one for one in UTF-16 units),
+/// cut at 279 units and "…" when over 280.
+const pushed = (raw: string): string => {
+  const s = raw.toWellFormed();
+  return s.length > PUSH_TEXT ? `${unitsCut(s, PUSH_TEXT - 1)}…` : s;
+};
+
+function pushCode(v: unknown, depth: number): NoticeCode | undefined {
+  if (depth > MAX_DEPTH || v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const c = v as Record<string, unknown>;
+  if (typeof c.key !== "string" || !KEY.test(c.key)) return undefined;
+  if (Object.keys(c).some((m) => !(depth === 1 ? TOP : NESTED).has(m))) return undefined;
+  if (c.failed !== undefined && c.failed !== true) return undefined;
+  // (a quoted tail a push cannot carry: said without it the words would lose what was quoted, so the code is void whole)
+  if (c.restAt !== undefined) return undefined;
+  if (c.args === undefined) return { key: c.key };
+  if (c.args === null || typeof c.args !== "object" || Array.isArray(c.args)) return undefined;
+  const given = Object.entries(c.args);
+  if (given.length === 0) return undefined;
+  const args: Record<string, NoticeArg> = {};
+  for (const [name, a] of given) {
+    if (!PUSH_NAME.test(name)) return undefined;
+    const kept = pushArg(a, depth + 1);
+    if (kept === undefined) return undefined;
+    args[name] = kept;
+  }
+  return { key: c.key, args };
+}
+
+function pushArg(v: unknown, depth: number): NoticeArg | undefined {
+  if (typeof v === "string") return v.length <= PUSH_TAKE_TEXT ? pushed(v) : undefined;
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+  if (Object.prototype.hasOwnProperty.call(v, "list")) {
+    const list = (v as { list: unknown }).list;
+    if (Object.keys(v).length !== 1 || !Array.isArray(list) || list.length > PUSH_TAKE_LIST || !list.every((s) => typeof s === "string" && s.length <= PUSH_TAKE_TEXT)) return undefined;
+    return { list: (list as string[]).slice(0, PUSH_LIST).map(pushed) }; // cap: a push says at most 20 items
+  }
+  return pushCode(v, depth);
+}
+
 /// A refusal that may carry a code (`errorCode`, sent beside its text): every refusal class that can reach a device
 /// extends it (api/request.ts `Refused`, a part's own), so one answer builder (api/request.ts `thrownAnswer`) finds its
 /// code. Its message is always text (what the refusal said before codes); `errorCode` is what a new client says instead.

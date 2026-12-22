@@ -1,0 +1,405 @@
+import "base_codec"
+import "builders_core"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fb210_setup_autoarchive_indexes(db : sql_db::Db) -> Unit {
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "install archive marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "install session bindings")
+  debug_assert(builders_core::archive_marks_step(db, limit=256).is_ok(), "step archive marks")
+  debug_assert(builders_core::session_bindings_step(db, limit=256).is_ok(), "step session bindings")
+}
+
+fn fb210_is_archived(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT archived_at FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => !sql_db::is_json_null(sql_db::row_val(r, "archived_at"))
+    _ => false
+  }
+}
+
+test "FB-210: active move (shown.begin) and handoff_in_flight block autoarchive_mem_held and autoarchive_pass_core" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-fb210-autoarchive-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let db = wt_setup_db(dir)
+  let room = dir + "/sessions/chat/c-test-1/workspace"
+  debug_assert(station_sys::mkdir_p(room), "mkdir room")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,ws,running,created_at,last_active_at) VALUES('chat:c-test-1','ember','chat:c-test-1','claude','cc','m',?1,'tok-1','ws-test',0,1000,1000)",
+      [base_codec::json_str(room)],
+    ).is_ok(),
+    "insert chat:c-test-1",
+  )
+  fb210_setup_autoarchive_indexes(db)
+
+  let mv = MoveHandle::new_inert(dir)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(mv) }
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let now = 5L * 86400000L
+
+  // 1. Active move via shown.begin holds session out of auto-archive even with no watch job or active turn.
+  mv.shown.begin("h-move-1", "ws-test", "st-b", "Station B", ["chat:c-test-1"])
+  debug_assert(autoarchive_mem_held(owner, "chat:c-test-1"), "shown.begin must hold autoarchive_mem_held")
+  let blocked_move : Array[String] = []
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {}, on_mem_blocked=fn(k : String) -> Unit { blocked_move.push(k) })
+  debug_assert(blocked_move.contains("chat:c-test-1"), "autoarchive_pass_core records mem-blocked during shown.begin")
+  debug_assert(!fb210_is_archived(db, "chat:c-test-1"), "chat:c-test-1 must NOT be archived while shown.begin is active")
+
+  // 2. End shown.begin and test handoff_in_flight.
+  mv.shown.end("h-move-1", keep_show=false)
+  debug_assert(!autoarchive_mem_held(owner, "chat:c-test-1"), "released after shown.end")
+  owner.failover.handoff_in_flight.set("chat:c-test-1", 1L)
+  debug_assert(autoarchive_mem_held(owner, "chat:c-test-1"), "handoff_in_flight must hold autoarchive_mem_held")
+  let blocked_handoff : Array[String] = []
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {}, on_mem_blocked=fn(k : String) -> Unit { blocked_handoff.push(k) })
+  debug_assert(blocked_handoff.contains("chat:c-test-1"), "autoarchive_pass_core records mem-blocked during handoff_in_flight")
+  debug_assert(!fb210_is_archived(db, "chat:c-test-1"), "chat:c-test-1 must NOT be archived while handoff_in_flight is active")
+
+  // 3. Once move/handoff ends and session is idle past cutoff with no up job/turn, autoarchive archives it normally.
+  let _ = owner.failover.handoff_in_flight.remove("chat:c-test-1")
+  debug_assert(!autoarchive_mem_held(owner, "chat:c-test-1"), "unheld after handoff_in_flight ends")
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {})
+  debug_assert(fb210_is_archived(db, "chat:c-test-1"), "chat:c-test-1 archives normally once move/handoff ends")
+
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
+}
+
+test "FB-210: hand_with failure rollback calls restore_jobs before shown.end so autoarchive cannot race" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-fb210-rollback-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let db = wt_setup_db(dir)
+  let room = dir + "/sessions/chat/c-test-2/workspace"
+  debug_assert(station_sys::mkdir_p(room), "mkdir room")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,ws,running,created_at,last_active_at) VALUES('chat:c-test-2','ember','chat:c-test-2','claude','cc','m',?1,'tok-2','ws-test',0,1000,1000)",
+      [base_codec::json_str(room)],
+    ).is_ok(),
+    "insert chat:c-test-2",
+  )
+  fb210_setup_autoarchive_indexes(db)
+
+  let mv = MoveHandle::new_inert(dir)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(mv) }
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let now = 5L * 86400000L
+
+  // Case A: keep_jobs fails partway -> restore_jobs runs BEFORE shown.end.
+  let mut restored_a = false
+  let res_a = mv.hand_with(
+    dir,
+    "st-a",
+    "ws-test",
+    w18s_en_words(),
+    "st-b",
+    "Station B",
+    "ws-test",
+    "chat:c-test-2",
+    fn(_k : String) -> Result[Array[String], (String, Array[String])] {
+      Err(("stop job failed", ["chat:c-test-2#j1"]))
+    },
+    fn(kept : Array[String]) -> Unit {
+      debug_assert(kept == ["chat:c-test-2#j1"], "keep_jobs rollback passes partial kept jobs")
+      debug_assert(mv.shown.includes_session("chat:c-test-2"), "shown MUST still include session during restore_jobs (keep_jobs err)")
+      debug_assert(autoarchive_mem_held(owner, "chat:c-test-2"), "autoarchive_mem_held MUST stay true during restore_jobs (keep_jobs err)")
+      let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {})
+      debug_assert(!fb210_is_archived(db, "chat:c-test-2"), "autoarchive must not archive session during restore_jobs (keep_jobs err)")
+      debug_assert(
+        db.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j1','chat:c-test-2','watch-a','true',?1,'jt1','running',100,'log',1)",
+          [base_codec::json_str(room)],
+        ).is_ok(),
+        "restore watch job j1",
+      )
+      restored_a = true
+    },
+    fn(_o : host_upkeep::HandOut, _c : Array[base_codec::Json]) -> Result[Unit, String] {
+      panic("run_hand_over must not be called when keep_jobs fails")
+    },
+  )
+  debug_assert(res_a.is_err(), "hand_with returns Err when keep_jobs fails")
+  debug_assert(restored_a, "restore_jobs was called on keep_jobs failure")
+  debug_assert(!mv.shown.includes_session("chat:c-test-2"), "shown.end cleared session after restore_jobs (keep_jobs err)")
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {})
+  debug_assert(!fb210_is_archived(db, "chat:c-test-2"), "session remains unarchived after rollback with restored watch job j1")
+
+  // Case B: run_hand_over fails -> restore_jobs runs BEFORE shown.end.
+  debug_assert(db.run("DELETE FROM jobs WHERE id = 'j1'", []).is_ok(), "clear j1 before Case B")
+  let mut restored_b = false
+  let res_b = mv.hand_with(
+    dir,
+    "st-a",
+    "ws-test",
+    w18s_en_words(),
+    "st-b",
+    "Station B",
+    "ws-test",
+    "chat:c-test-2",
+    fn(_k : String) -> Result[Array[String], (String, Array[String])] {
+      Ok(["chat:c-test-2#j2"])
+    },
+    fn(kept : Array[String]) -> Unit {
+      debug_assert(kept == ["chat:c-test-2#j2"], "handover rollback passes kept jobs")
+      debug_assert(mv.shown.includes_session("chat:c-test-2"), "shown MUST still include session during restore_jobs (handover err)")
+      debug_assert(autoarchive_mem_held(owner, "chat:c-test-2"), "autoarchive_mem_held MUST stay true during restore_jobs (handover err)")
+      let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {})
+      debug_assert(!fb210_is_archived(db, "chat:c-test-2"), "autoarchive must not archive session during restore_jobs (handover err)")
+      debug_assert(
+        db.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j2','chat:c-test-2','watch-b','true',?1,'jt2','running',100,'log',1)",
+          [base_codec::json_str(room)],
+        ).is_ok(),
+        "restore watch job j2",
+      )
+      restored_b = true
+    },
+    fn(_o : host_upkeep::HandOut, _c : Array[base_codec::Json]) -> Result[Unit, String] {
+      Err("peer dropped")
+    },
+  )
+  debug_assert(res_b.is_err(), "hand_with returns Err when run_hand_over fails")
+  debug_assert(restored_b, "restore_jobs was called on run_hand_over failure")
+  debug_assert(!mv.shown.includes_session("chat:c-test-2"), "shown.end cleared session after restore_jobs (handover err)")
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, now, fn() -> Unit {})
+  debug_assert(!fb210_is_archived(db, "chat:c-test-2"), "session remains unarchived after rollback with restored watch job j2")
+
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
+}
+
+test "archived sessions can be held for move, stopped hold, and startup restore while active missing workspace stays fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-fb210-hold-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let db = wt_setup_db(dir)
+  let room_live = dir + "/sessions/chat/c-live/workspace"
+  let room_live_missing = dir + "/sessions/chat/c-live-miss/workspace"
+  let room_arch_warm = dir + "/sessions/chat/c-arch-warm/workspace"
+  let room_arch_cold_dir = dir + "/sessions/chat/c-arch-cold"
+  let room_arch_cold = room_arch_cold_dir + "/workspace"
+  let room_arch_evicted = dir + "/sessions/chat/c-arch-evicted/workspace"
+  debug_assert(station_sys::mkdir_p(room_live) && station_sys::mkdir_p(room_arch_warm) && station_sys::mkdir_p(room_arch_cold_dir), "mkdir rooms")
+  debug_assert(station_sys::write_file_atomic(room_arch_cold_dir + "/workspace.tar.zst", "cold".to_bytes()), "write cold archive marker")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,ws,running,created_at,last_active_at,archived_at) VALUES" +
+      "('chat:c-live','ember','chat:c-live','claude','cc','m',?1,'tok-l','ws-test',0,1000,1000,NULL)," +
+      "('chat:c-live-miss','ember','chat:c-live-miss','claude','cc','m',?2,'tok-lm','ws-test',0,1000,1000,NULL)," +
+      "('chat:c-arch-warm','ember','chat:c-arch-warm','claude','cc','m',?3,'tok-aw','ws-test',0,1000,1000,5000)," +
+      "('chat:c-arch-cold','ember','chat:c-arch-cold','claude','cc','m',?4,'tok-ac','ws-test',0,1000,1000,5000)," +
+      "('chat:c-arch-evicted','ember','chat:c-arch-evicted','claude','cc','m',?5,'tok-ae','ws-test',0,1000,1000,5000)",
+      [base_codec::json_str(room_live), base_codec::json_str(room_live_missing), base_codec::json_str(room_arch_warm), base_codec::json_str(room_arch_cold), base_codec::json_str(room_arch_evicted)],
+    ).is_ok(),
+    "insert live and archived sessions",
+  )
+
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let mv = MoveHandle::new_inert(dir)
+  let lang = w18s_en_words()
+
+  // 1. Warm archived session -> Held.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-warm") is MoveHoldResult::Held, "warm archived session -> Held")
+  owner.rooms.end("chat:c-arch-warm")
+
+  // 2. Cold-packed archived session (room dir exists with workspace.tar.zst, no workspace/ subdir) -> Held;
+  //    job with cwd in room dir OR job matching session key -> Busy.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Held, "cold-packed archived session -> Held")
+  owner.rooms.end("chat:c-arch-cold")
+  let j_cold_cwd = station_jobs::JobRecord::{
+    ..d8p_job_record("j-cold-cwd", None, false),
+    session: "chat:other",
+    cwd: room_arch_cold_dir,
+  }
+  debug_assert(jobs.load_from_store(j_cold_cwd), "register j-cold-cwd")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Busy, "cold-packed archived session with cwd job -> Busy")
+  jobs.forget(["j-cold-cwd"])
+  let j_cold_key = station_jobs::JobRecord::{
+    ..d8p_job_record("j-cold-key", None, false),
+    session: "chat:c-arch-cold",
+    cwd: dir,
+  }
+  debug_assert(jobs.load_from_store(j_cold_key), "register j-cold-key")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Busy, "cold-packed archived session with session job -> Busy")
+  jobs.forget(["j-cold-key"])
+
+  // 3. Evicted / empty archived room (no room dir on disk) -> Held when no job, Busy when job matches key.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-evicted") is MoveHoldResult::Held, "evicted archived session -> Held")
+  owner.rooms.end("chat:c-arch-evicted")
+  let j_evicted = station_jobs::JobRecord::{
+    ..d8p_job_record("j-evicted", None, false),
+    session: "chat:c-arch-evicted",
+    cwd: dir,
+  }
+  debug_assert(jobs.load_from_store(j_evicted), "register j-evicted")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-evicted") is MoveHoldResult::Busy, "evicted archived session with session job -> Busy")
+  jobs.forget(["j-evicted"])
+
+  // 4. Active (non-archived) session missing workspace/ stays fail-closed.
+  match hold_for_move(db, jobs, owner, "chat:c-live-miss") {
+    MoveHoldResult::Failed(e) => debug_assert(e == "workspace missing", "active missing workspace must fail with workspace missing, got: " + e)
+    _ => panic("active missing workspace must return Failed(workspace missing)")
+  }
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-missing") is MoveHoldResult::Missing, "missing session -> Missing")
+
+  // 5. Archived session works through handle_hold_all_or_wait (both solo and multi-key [live, archived]).
+  let ch_arch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(db, jobs, owner, ["chat:c-arch-warm"], ch_arch)
+  debug_assert(ch_arch.recv() is Some(HoldOutcome::Held), "archived single-key hold succeeds")
+  owner.rooms.end("chat:c-arch-warm")
+  let ch_multi : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(db, jobs, owner, ["chat:c-live", "chat:c-arch-cold"], ch_multi)
+  debug_assert(ch_multi.recv() is Some(HoldOutcome::Held), "multi-key [live, archived] succeeds")
+  debug_assert(owner.rooms.held("chat:c-live") && owner.rooms.held("chat:c-arch-cold"), "both live and archived held")
+  owner.rooms.end("chat:c-live")
+  owner.rooms.end("chat:c-arch-cold")
+
+  // 6. hold_for_stopped and restore_arrived_holds succeed on archived sessions.
+  debug_assert(hold_for_stopped(db, jobs, owner, "chat:c-arch-warm"), "hold_for_stopped warm archived")
+  debug_assert(owner.rooms.held("chat:c-arch-warm"), "warm archived stopped held")
+  owner.rooms.end_stopped("chat:c-arch-warm")
+  let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("own:cc@s1")), ("label", base_codec::json_str("CC")), ("at", base_codec::json_str("s1"))])
+  debug_assert(host_upkeep::note_arrived_stopped(dir, ["chat:c-arch-evicted"], "ws-test", waits).is_ok(), "note arrived stopped archived")
+  restore_arrived_holds(db, jobs, owner, dir, fn(_ : String) -> Unit { () })
+  debug_assert(owner.rooms.held("chat:c-arch-evicted"), "restore_arrived_holds holds archived session")
+  owner.rooms.end_stopped("chat:c-arch-evicted")
+
+  // 7. Missing session still fails immediately without waiting or claiming inTurn.
+  let mut calls_miss = 0
+  let err_miss = mv.hold_all_for_move_with(
+    lang,
+    ["chat:c-missing"],
+    fn(ks : Array[String]) -> Option[HoldOutcome] {
+      calls_miss += 1
+      let ch : Channel[HoldOutcome] = Channel::new(1)
+      handle_hold_all_or_wait(db, jobs, owner, ks, ch)
+      ch.recv()
+    },
+    fn(k : String, id : Int64) -> Unit { prune_turn_waiter(owner, k, id) },
+    fn() -> Int64 { 1000L },
+    TURN_WAIT_MS,
+    wait_turn=true,
+  )
+  debug_assert(calls_miss == 1, "missing session must fail on first attempt without waiting")
+  match err_miss {
+    Err(msg) => {
+      debug_assert(msg.contains("not of a workspace"), "missing error uses notInWorkspaceNow: " + msg)
+      debug_assert(!msg.contains("in a turn"), "missing error must NOT claim inTurn: " + msg)
+    }
+    Ok(_) => panic("missing session must not succeed")
+  }
+
+  // 8. Real active turn still returns Busy / WaitTurn and reports inTurn when wait_turn=false.
+  owner.active.set("chat:c-live", ssl_mk_running("t-live", 1L, "1"))
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-live") is MoveHoldResult::Busy, "active turn -> Busy")
+  let err_turn = mv.hold_all_for_move_with(
+    lang,
+    ["chat:c-live"],
+    fn(ks : Array[String]) -> Option[HoldOutcome] {
+      let ch : Channel[HoldOutcome] = Channel::new(1)
+      handle_hold_all_or_wait(db, jobs, owner, ks, ch)
+      ch.recv()
+    },
+    fn(k : String, id : Int64) -> Unit { prune_turn_waiter(owner, k, id) },
+    fn() -> Int64 { 1000L },
+    TURN_WAIT_MS,
+    wait_turn=false,
+  )
+  match err_turn {
+    Err(msg) => debug_assert(msg.contains("in a turn"), "real active turn still reports inTurn: " + msg)
+    Ok(_) => panic("active turn must not hold when wait_turn=false")
+  }
+  debug_assert(w18s_waiter_count(owner, "chat:c-live") == 0, "pruned waiter on wait_turn=false")
+  let _ = owner.active.remove("chat:c-live")
+
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
+}
+
+test "room_job_path_for_hold_with distinguishes NotFound from access, loop, and fs errors" {
+  // 1. Cold-packed archived room: workspace NotFound (-2), parent resolves.
+  let cold = room_job_path_for_hold_with("/data/sessions/chat/c-cold/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-cold/workspace" { Err(-2) } else { Ok("/real/room") }
+  })
+  debug_assert(cold is Ok(Some("/real/room")), "cold archived room must resolve parent")
+
+  // 2. Evicted archived room: both workspace and parent NotFound (-2).
+  let evicted = room_job_path_for_hold_with("/data/sessions/chat/c-evicted/workspace", true, fn(_ : String) -> Result[String, Int] {
+    Err(-2)
+  })
+  debug_assert(evicted is Ok(None), "evicted archived room must return Ok(None)")
+
+  // 3. Active session missing workspace -> Err("workspace missing").
+  match room_job_path_for_hold_with("/data/sessions/chat/c-live/workspace", false, fn(_ : String) -> Result[String, Int] { Err(-2) }) {
+    Err(e) => debug_assert(e == "workspace missing", "active missing must say workspace missing, got: " + e)
+    _ => panic("active missing must fail")
+  }
+
+  // 4. Permission denied on workspace -> fail-closed for both archived and active.
+  match room_job_path_for_hold_with("/data/sessions/chat/c-perm/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-3) }) {
+    Err(e) => debug_assert(e.contains("permission denied"), "archived workspace EACCES must fail-closed, got: " + e)
+    _ => panic("archived workspace EACCES must not degrade")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-perm/workspace", false, fn(_ : String) -> Result[String, Int] { Err(-3) }) {
+    Err(e) => debug_assert(e.contains("permission denied"), "active workspace EACCES must fail-closed, got: " + e)
+    _ => panic("active workspace EACCES must fail")
+  }
+
+  // 5. Archived parent directory permission denied -> fail-closed, never Ok(None).
+  match room_job_path_for_hold_with("/data/sessions/chat/c-pperm/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-pperm/workspace" { Err(-2) } else { Err(-3) }
+  }) {
+    Err(e) => debug_assert(e.contains("permission denied") && e.contains("room"), "archived parent EACCES must fail-closed, got: " + e)
+    _ => panic("archived parent EACCES must not degrade to Ok(None)")
+  }
+
+  // 6. I/O or NotADirectory (-1) and symlink loop (-5) -> fail-closed.
+  match room_job_path_for_hold_with("/data/sessions/chat/c-io/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-1) }) {
+    Err(e) => debug_assert(e.contains("fs error -1"), "archived fs error -1 must fail-closed, got: " + e)
+    _ => panic("archived fs error -1 must fail")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-loop/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-5) }) {
+    Err(e) => debug_assert(e.contains("symlink loop"), "archived symlink loop must fail-closed, got: " + e)
+    _ => panic("archived symlink loop must fail")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-ploop/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-ploop/workspace" { Err(-2) } else { Err(-5) }
+  }) {
+    Err(e) => debug_assert(e.contains("symlink loop") && e.contains("room"), "archived parent symlink loop must fail-closed, got: " + e)
+    _ => panic("archived parent symlink loop must fail")
+  }
+
+  // 7. Empty workspace string.
+  match room_job_path_for_hold_with("", false, fn(_ : String) -> Result[String, Int] { Ok("/unexpected") }) {
+    Err(e) => debug_assert(e == "workspace missing", "active empty workspace must fail, got: " + e)
+    _ => panic("active empty workspace must fail")
+  }
+  debug_assert(room_job_path_for_hold_with("", true, fn(_ : String) -> Result[String, Int] { Err(-3) }) is Ok(None), "archived empty workspace returns Ok(None)")
+}

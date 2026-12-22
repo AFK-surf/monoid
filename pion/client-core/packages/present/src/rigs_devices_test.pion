@@ -183,3 +183,608 @@ test "devices: a rig's devices with the grants of the rig (whole) and of the dev
   let qs = rdt_list(d, "requests")
   rdt_must(qs.length() == 2 && rdt_f(qs[0], "station") == "\"w/st1\"" && rdt_f(qs[1], "id") == "\"q4\"", "every station's: " + rdt_s(d))
 }
+
+// (1:1 with client/core-ts/test/rigs.test.ts "the topic: each rig's machine as it last said it ...")
+test "rigs: each rig's machine as it last said it to the station that heard it last, none where it said none" {
+  let gib = "17179869184"
+  let load = "{\"os\":\"Linux 6.12\",\"arch\":\"x64\",\"cpus\":8,\"cpuModel\":\"Example CPU\",\"cpuBusy\":{\"share\":0.8,\"seconds\":60},\"loadAvg\":[4,2,1],\"memory\":{\"totalBytes\":" + gib + ",\"availableBytes\":1073741824},\"disk\":{\"path\":\"/data\",\"totalBytes\":107374182400,\"freeBytes\":53687091200},\"gpus\":null,\"running\":{\"remoteTasks\":1,\"jobs\":0,\"services\":0,\"turns\":0},\"relay\":null,\"checkedAt\":1000}"
+  let said = [
+    RigsSaid::{ address: "w/st1", station: "st1", rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":100,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"load\":" + load + "}]}"), "rigs") },
+  ]
+  let v = rigs_value(rdt_viewer(false), rdt_view(), said, lang="en", name="still.fail")
+  let rigs = rdt_list(v, "rigs")
+  let row = match base_codec::json_get(rigs[0], "host") { Some(h) => h; None => panic("a host: " + rdt_s(rigs[0])) }
+  // As the station's own row: a host reading of the same machine (`present_host`, `host_row`).
+  let same = rdt_j("{\"os\":\"Linux 6.12\",\"arch\":\"x64\",\"cpus\":8,\"cpuModel\":\"Example CPU\",\"cpuBusy\":0.8,\"load\":0.5,\"memory\":{\"totalBytes\":" + gib + ",\"usedBytes\":16106127360},\"disk\":{\"totalBytes\":107374182400,\"freeBytes\":53687091200}}")
+  rdt_must(rdt_s(row) == rdt_s(host_row(present_host(same, "en", "still.fail"))), "as a host reading: " + rdt_s(row))
+  rdt_must(rdt_f(row, "identity") == "\"Example CPU · 16 GB · Linux 6.12\"", "identity: " + rdt_s(row))
+  let meters = rdt_list(row, "meters")
+  rdt_must(rdt_f(meters[0], "percent") == "80" && rdt_f(meters[0], "level") == "\"amber\"" && rdt_f(meters[0], "total") == "\"Load 4.0\"", "cpu: " + rdt_s(meters[0]))
+  rdt_must(rdt_f(meters[1], "percent") == "94" && rdt_f(meters[1], "level") == "\"red\"", "memory: " + rdt_s(meters[1]))
+  rdt_must(rdt_f(meters[2], "percent") == "50" && rdt_f(meters[2], "level") == "\"ok\"", "disk: " + rdt_s(meters[2]))
+  // A host reading itself reads the same.
+  rdt_must(rdt_s(rig_host_row(same, "en", "still.fail")) == rdt_s(row), "a host reading")
+  // A later station that heard it says no load: none, whatever the earlier said; a rig none said anything of, none.
+  said.push(RigsSaid::{ address: "w/st2", station: "st2", rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":200,\"reached\":false,\"open\":false,\"grants\":[],\"requests\":[]}]}"), "rigs") })
+  let later = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), said, lang="en", name="still.fail"), "rigs")
+  rdt_must(rdt_f(later[0], "host") == "absent" && rdt_f(later[1], "host") == "absent", "none: " + rdt_s(later[0]))
+  // Nothing of the machine: none.
+  for none in ["null", "3", "\"x\"", "[]", "{}", "{\"unavailable\":\"first sample pending\"}", "{\"running\":{\"jobs\":1}}", "{\"cpus\":0,\"memory\":{\"totalBytes\":null},\"disk\":{\"totalBytes\":0}}"] {
+    rdt_must(rig_host_row(rdt_j(none), "en", "still.fail") is base_codec::Json::Null, "none of " + none)
+  }
+  // What it says only partly: the rest as none.
+  let partly = rig_host_row(rdt_j("{\"os\":\"Windows 11\",\"cpus\":4,\"cpuBusy\":null,\"loadAvg\":null,\"memory\":{\"totalBytes\":null,\"availableBytes\":null},\"disk\":{\"totalBytes\":null,\"freeBytes\":null}}"), "en", "still.fail")
+  rdt_must(rdt_f(partly, "identity") == "\"Windows 11\"", "partly: " + rdt_s(partly))
+  let pm = rdt_list(partly, "meters")
+  rdt_must(rdt_f(pm[0], "percent") == "0" && rdt_f(pm[1], "percent") == "0" && rdt_f(pm[2], "percent") == "0", "partly meters: " + rdt_s(partly))
+}
+
+test "only organization rigs carry managed and their pool" {
+  let view = rdt_j("{\"rigs\":[{\"id\":\"box\",\"owner\":\"u-lin\",\"managed\":\"org\",\"pool_id\":\"p1\",\"pool_name\":\"GPU\",\"isolation_mode\":\"sandboxed\",\"vault_allow\":true,\"caps\":[\"tasks\"]},{\"id\":\"node\",\"managed\":\"org\"},{\"id\":\"mine\",\"pool_id\":\"p1\",\"vault_allow\":true}]}")
+  let rows = rdt_list(rigs_value(rdt_viewer(false), view, []), "rigs")
+  rdt_must(rdt_f(rows[0], "mine") == "false", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "managed") == "\"org\"", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "poolId") == "\"p1\"" && rdt_f(rows[0], "poolName") == "\"GPU\"", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "isolationMode") == "\"sandboxed\"" && rdt_f(rows[0], "vaultAllow") == "true", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "caps") == "absent", rdt_s(view))
+  rdt_must(rdt_f(rows[1], "managed") == "\"org\"" && rdt_f(rows[1], "poolId") == "absent" && rdt_f(rows[1], "vaultAllow") == "false", rdt_s(view))
+  for k in ["managed", "poolId", "poolName", "isolationMode", "vaultAllow", "caps"] { rdt_must(rdt_f(rows[2], k) == "absent", k) }
+}
+
+// ── Faithful pre-W188 reference oracle for byte-for-byte parity regression ──
+
+fn rdt_ref_station_names(view : base_codec::Json) -> Array[(String, String)] {
+  let xs = rd_arr(rd_get(view, "stations"))
+  let out : Array[(String, String)] = []
+  for i in 0..<xs.length() {
+    out.push((rd_str(rd_get(xs[i], "id")), rd_str(rd_get(xs[i], "name"))))
+  }
+  out
+}
+
+fn rdt_ref_name_of(names : Array[(String, String)], id : String) -> Option[String] {
+  let mut out : Option[String] = None
+  for i in 0..<names.length() {
+    if names[i].0 == id {
+      out = Some(names[i].1)
+    }
+  }
+  out
+}
+
+fn rdt_ref_grant_row(g : base_codec::Json, names : Array[(String, String)]) -> Array[(String, base_codec::Json)] {
+  let station = rd_str(rd_get(g, "station"))
+  let said_name = rd_str(rd_get(g, "stationName"))
+  let station_name = if said_name.length() > 0 {
+    said_name
+  } else {
+    match rdt_ref_name_of(names, station) {
+      Some(n) => if n.length() > 0 { n } else { js_head(station, 12) }
+      None => js_head(station, 12)
+    }
+  }
+  let timeout = match rd_get(g, "timeout") {
+    Some(t) => t
+    None => base_codec::json_null()
+  }
+  [
+    ("request", base_codec::json_str(rd_str(rd_get(g, "request")))),
+    ("station", base_codec::json_str(station)),
+    ("stationName", base_codec::json_str(station_name)),
+    ("session", base_codec::json_str(rd_str(rd_get(g, "session")))),
+    ("chat", base_codec::json_str(rd_str(rd_get(g, "chat")))),
+    ("title", base_codec::json_str(rd_str(rd_get(g, "title")))),
+    ("by", base_codec::json_str(rd_str(rd_get(g, "by")))),
+    ("timeoutKind", base_codec::json_str(rd_str(rd_get(timeout, "kind")))),
+    ("timeoutSeconds", rd_number(rd_get(timeout, "seconds"))),
+    ("exp", rd_number(rd_get(g, "exp"))),
+    ("until", rd_number(rd_get(g, "until"))),
+  ]
+}
+
+fn rdt_ref_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec::Json] {
+  let mut best : Option[base_codec::Json] = None
+  for i in 0..<said.length() {
+    let rs = said[i].rigs
+    for j in 0..<rs.length() {
+      if !rd_same(rd_get(rs[j], "id"), Some(id)) {
+        continue
+      }
+      match best {
+        None => best = Some(rs[j])
+        Some(b) => if rd_at(rs[j]) > rd_at(b) { best = Some(rs[j]) }
+      }
+    }
+  }
+  best
+}
+
+fn rdt_ref_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[RigsSaid], words : Option[(String, String)]) -> Array[base_codec::Json] {
+  let names = rdt_ref_station_names(view)
+  let said : Array[RigsSaid] = []
+  for i in 0..<said_all.length() {
+    if rdt_ref_name_of(names, said_all[i].station).is_some() {
+      said.push(said_all[i])
+    }
+  }
+  let listed = rd_arr(rd_get(view, "rigs"))
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<listed.length() {
+    let l = listed[i]
+    let id = rd_str(rd_get(l, "id"))
+    let latest = rdt_ref_latest(said, base_codec::json_str(id))
+    let mut vouched = !viewer.locked
+    let requests : Array[base_codec::Json] = []
+    for s in 0..<said.length() {
+      let rs = said[s].rigs
+      for j in 0..<rs.length() {
+        if !rd_is(rd_get(rs[j], "id"), id) {
+          continue
+        }
+        if rd_true(rd_get(rs[j], "vouched")) {
+          vouched = true
+        }
+        let qs = rd_arr(rd_get(rs[j], "requests"))
+        for k in 0..<qs.length() {
+          if !rd_has(qs[k], "device") {
+            requests.push(rd_request_row(qs[k], said[s].address))
+          }
+        }
+      }
+    }
+    let mine = match viewer.sub {
+      Some(sub) => rd_str(rd_get(l, "managed")) != "org" && rd_is(rd_get(l, "owner"), sub)
+      None => false
+    }
+    let reached = match latest {
+      None => base_codec::json_null()
+      Some(r) => match rd_get(r, "reached") {
+        None | Some(base_codec::Json::Null) => base_codec::json_null()
+        Some(v) => base_codec::json_bool(rd_true(Some(v)))
+      }
+    }
+    let (open, known) = match latest {
+      None => (false, false)
+      Some(r) => match rd_get(r, "open") {
+        Some(base_codec::Json::Bool(b)) => (b, true)
+        _ => (false, false)
+      }
+    }
+    let grants : Array[base_codec::Json] = []
+    match latest {
+      Some(r) => {
+        let gs = rd_arr(rd_get(r, "grants"))
+        for k in 0..<gs.length() {
+          if !rd_has(gs[k], "device") {
+            grants.push(base_codec::json_obj(rdt_ref_grant_row(gs[k], names)))
+          }
+        }
+      }
+      None => ()
+    }
+    let host = match (latest, words) {
+      (Some(r), Some((lang, name))) => rig_host_row(rd_at_or_null(r, "load"), lang, name)
+      _ => base_codec::Json::Null
+    }
+    let row : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(rd_str(rd_get(l, "name")))),
+      ("owner", base_codec::json_str(rd_str(rd_get(l, "owner")))),
+      ("ownerEmail", base_codec::json_str(rd_str(rd_get(l, "owner_email")))),
+      ("ownerName", base_codec::json_str(rd_str(rd_get(l, "owner_name")))),
+      ("mine", base_codec::json_bool(mine)),
+      ("code", base_codec::json_str((viewer.code_of)(id))),
+      ("vouched", base_codec::json_bool(vouched)),
+      ("reached", reached),
+      ("open", base_codec::json_bool(open)),
+      ("known", base_codec::json_bool(known)),
+      ("grants", base_codec::json_arr(grants)),
+      ("requests", base_codec::json_arr(requests)),
+    ]
+    if rd_str(rd_get(l, "managed")) == "org" {
+      row.push(("managed", base_codec::json_str("org")))
+      match rd_get(l, "pool_id") { Some(base_codec::Json::Str(v)) => row.push(("poolId", base_codec::json_str(v))); _ => () }
+      match rd_get(l, "pool_name") { Some(base_codec::Json::Str(v)) => row.push(("poolName", base_codec::json_str(v))); _ => () }
+      match rd_get(l, "isolation_mode") { Some(base_codec::Json::Str(v)) => row.push(("isolationMode", base_codec::json_str(v))); _ => () }
+      row.push(("vaultAllow", base_codec::json_bool(rd_get(l, "vault_allow") is Some(base_codec::Json::Bool(true)))))
+    }
+    if !(host is base_codec::Json::Null) {
+      row.push(("host", host))
+    }
+    match (latest, words) {
+      (Some(r), Some((lang, _))) => match rd_get(r, "software") {
+        Some(base_codec::Json::Obj(sw_fs)) => {
+          let copy : Array[(String, base_codec::Json)] = []
+          for si in 0..<sw_fs.length() {
+            copy.push(sw_fs[si])
+          }
+          base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
+          row.push(("software", present_software(base_codec::json_obj(copy), lang)))
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    rows.push(base_codec::json_obj(row))
+  }
+  rows
+}
+
+fn rdt_ref_rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], lang : String = "zh", name : String = "still.fail") -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("locked", base_codec::json_bool(viewer.locked)),
+    ("app", base_codec::json_bool(viewer.app)),
+    ("personal", base_codec::json_str(match viewer.sub { Some(_) => viewer.personal; None => "none" })),
+    ("rigs", base_codec::json_arr(rdt_ref_rig_rows(viewer, view, said, Some((lang, name))))),
+  ]
+  as_shaped("RigsView", base_codec::json_obj(fields))
+}
+
+fn rdt_ref_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid]) -> Array[base_codec::Json] {
+  let names = rdt_ref_station_names(view)
+  let rigs = rdt_ref_rig_rows(viewer, view, said, None)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rigs.length() {
+    let rig = rigs[i]
+    let rig_id = match rd_get(rig, "id") {
+      Some(v) => v
+      None => base_codec::json_null()
+    }
+    let latest = rdt_ref_latest(said, rig_id)
+    let ds = match latest {
+      Some(r) => rd_arr(rd_get(r, "devices"))
+      None => []
+    }
+    let gs = match latest {
+      Some(r) => rd_arr(rd_get(r, "grants"))
+      None => []
+    }
+    let get_bool = fn(k : String) -> Bool { rd_true(rd_get(rig, k)) }
+    for k in 0..<ds.length() {
+      let d = ds[k]
+      let d_id = rd_get(d, "id")
+      let own_open = rd_true(rd_get(d, "open"))
+      let grants : Array[base_codec::Json] = []
+      for g in 0..<gs.length() {
+        let whole = !rd_has(gs[g], "device")
+        if whole || rd_same(rd_get(gs[g], "device"), d_id) {
+          let row = rdt_ref_grant_row(gs[g], names)
+          row.push(("whole", base_codec::json_bool(whole)))
+          grants.push(base_codec::json_obj(row))
+        }
+      }
+      let requests : Array[base_codec::Json] = []
+      for s in 0..<said.length() {
+        let rs = said[s].rigs
+        for j in 0..<rs.length() {
+          if !rd_same(rd_get(rs[j], "id"), Some(rig_id)) {
+            continue
+          }
+          let qs = rd_arr(rd_get(rs[j], "requests"))
+          for q in 0..<qs.length() {
+            if rd_same(rd_get(qs[q], "device"), d_id) {
+              requests.push(rd_request_row(qs[q], said[s].address))
+            }
+          }
+        }
+      }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(rd_str(d_id))),
+        ("name", base_codec::json_str(rd_str(rd_get(d, "name")))),
+        ("kind", base_codec::json_str(rd_str(rd_get(d, "kind")))),
+        ("target", base_codec::json_str(rd_str(rd_get(d, "target")))),
+      ]
+      match rd_get(d, "baud") {
+        Some(base_codec::Json::Num(n, r)) => fields.push(("baud", base_codec::Json::Num(n, r)))
+        _ => ()
+      }
+      fields.push(("via", base_codec::json_str("rig")))
+      fields.push(("station", rig_id))
+      fields.push(("stationName", rd_get(rig, "name").unwrap_or(base_codec::json_str(""))))
+      fields.push(("owner", rd_get(rig, "owner").unwrap_or(base_codec::json_str(""))))
+      fields.push(("ownerEmail", rd_get(rig, "ownerEmail").unwrap_or(base_codec::json_str(""))))
+      fields.push(("ownerName", rd_get(rig, "ownerName").unwrap_or(base_codec::json_str(""))))
+      fields.push(("mine", base_codec::json_bool(get_bool("mine"))))
+      fields.push(("online", rd_get(rig, "reached").unwrap_or(base_codec::json_null())))
+      fields.push(("open", base_codec::json_bool(get_bool("open") || own_open)))
+      fields.push(("ownOpen", base_codec::json_bool(own_open)))
+      fields.push(("grants", base_codec::json_arr(grants)))
+      fields.push(("requests", base_codec::json_arr(requests)))
+      out.push(base_codec::json_obj(fields))
+    }
+  }
+  out
+}
+
+fn rdt_ref_devices_value(
+  viewer : RigsViewer,
+  view : base_codec::Json,
+  rigs_said : Array[RigsSaid],
+  devices_said : Array[DevicesSaid],
+) -> base_codec::Json {
+  let names = rdt_ref_station_names(view)
+  let said : Array[DevicesSaid] = []
+  for i in 0..<devices_said.length() {
+    if rdt_ref_name_of(names, devices_said[i].station).is_some() {
+      said.push(devices_said[i])
+    }
+  }
+  let devices : Array[base_codec::Json] = []
+  for i in 0..<said.length() {
+    let id = said[i].station
+    let name = rdt_ref_name_of(names, id).unwrap_or("")
+    let ds = said[i].devices
+    for j in 0..<ds.length() {
+      devices.push(rd_whole_device(ds[j], id, name, viewer.sub))
+    }
+  }
+  let rig_devices = rdt_ref_rig_devices(viewer, view, rigs_said)
+  for i in 0..<rig_devices.length() {
+    devices.push(rig_devices[i])
+  }
+  let phones : Array[RdPhone] = []
+  for i in 0..<said.length() {
+    let at = said[i].station
+    let station_name = rdt_ref_name_of(names, at).unwrap_or("")
+    let ps = said[i].phones
+    for j in 0..<ps.length() {
+      let p = ps[j]
+      let id = rd_str(rd_get(p, "id"))
+      let grants : Array[base_codec::Json] = []
+      let gs = rd_arr(rd_get(p, "grants"))
+      for k in 0..<gs.length() {
+        grants.push(rd_phone_grant(gs[k], at, station_name))
+      }
+      let online = rd_true(rd_get(p, "online"))
+      let mut found = false
+      for k in 0..<phones.length() {
+        if phones[k].id == id {
+          for g in 0..<grants.length() {
+            phones[k].grants.push(grants[g])
+          }
+          phones[k].online = phones[k].online || online
+          found = true
+          break
+        }
+      }
+      if !found {
+        phones.push(RdPhone::{ id, first: p, at, station_name, grants, online })
+      }
+    }
+  }
+  let email = mn_lower(viewer.email)
+  for i in 0..<phones.length() {
+    let ph = phones[i]
+    let p = ph.first
+    let owner_email = rd_str(rd_get(p, "ownerEmail"))
+    let open = rd_true(rd_get(p, "open"))
+    devices.push(base_codec::json_obj([
+      ("id", base_codec::json_str(ph.id)),
+      ("name", base_codec::json_str(rd_str(rd_get(p, "name")))),
+      ("kind", base_codec::json_str("adb")),
+      ("target", base_codec::json_str(rd_str(rd_get(p, "target")))),
+      ("via", base_codec::json_str("phone")),
+      ("station", base_codec::json_str(ph.at)),
+      ("stationName", base_codec::json_str(ph.station_name)),
+      ("owner", base_codec::json_str(owner_email)),
+      ("ownerEmail", base_codec::json_str(owner_email)),
+      ("ownerName", base_codec::json_str(rd_str(rd_get(p, "ownerName")))),
+      ("mine", base_codec::json_bool(email.length() > 0 && owner_email == email)),
+      ("online", base_codec::json_bool(ph.online)),
+      ("open", base_codec::json_bool(open)),
+      ("ownOpen", base_codec::json_bool(open)),
+      ("grants", base_codec::json_arr(ph.grants)),
+      ("requests", base_codec::json_arr([])),
+    ]))
+  }
+  as_shaped("DevicesView", base_codec::json_obj([("app", base_codec::json_bool(viewer.app)), ("devices", base_codec::json_arr(devices))]))
+}
+
+test "rigs and devices: byte-for-byte parity at 50x25x4 scale with duplicate ids, unlisted stations, ties, non-string ids, and shared phones" {
+  let st_rows : Array[base_codec::Json] = []
+  for s in 0..<50 {
+    let sid = "st-" + s.to_string()
+    let sname = if s == 7 { "" } else { "Station " + s.to_string() }
+    st_rows.push(base_codec::json_obj([("id", base_codec::json_str(sid)), ("name", base_codec::json_str(sname))]))
+  }
+  // Duplicate station ID: later entry must win over earlier entry.
+  st_rows.push(base_codec::json_obj([("id", base_codec::json_str("st-0")), ("name", base_codec::json_str("Station Zero Final"))]))
+  st_rows.push(base_codec::json_obj([("id", base_codec::json_str("st-3")), ("name", base_codec::json_str("Station Three Final"))]))
+
+  let rig_rows : Array[base_codec::Json] = []
+  for r in 0..<25 {
+    let rid = if r == 24 { base_codec::json_int(42) } else { base_codec::json_str("rig-" + r.to_string()) }
+    let row : Array[(String, base_codec::Json)] = [
+      ("id", rid),
+      ("name", base_codec::json_str("Rig " + r.to_string())),
+      ("owner", base_codec::json_str(if r % 2 == 0 { "u-lin" } else { "u-bob" })),
+      ("owner_email", base_codec::json_str(if r % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+      ("owner_name", base_codec::json_str(if r % 2 == 0 { "Lin" } else { "Bob" })),
+    ]
+    if r == 1 {
+      row.push(("managed", base_codec::json_str("org")))
+      row.push(("pool_id", base_codec::json_str("pool-1")))
+      row.push(("vault_allow", base_codec::json_bool(true)))
+    }
+    rig_rows.push(base_codec::json_obj(row))
+  }
+  let view = base_codec::json_obj([("stations", base_codec::json_arr(st_rows)), ("rigs", base_codec::json_arr(rig_rows))])
+
+  let rigs_said : Array[RigsSaid] = []
+  let devices_said : Array[DevicesSaid] = []
+  for s in 0..<50 {
+    let sid = "st-" + s.to_string()
+    let addr = "w/" + sid
+    let said_rigs : Array[base_codec::Json] = []
+    for r in 0..<25 {
+      // Force tie on max `at` between s=10 and s=20 for even rigs; rig-23 only reported by unlisted station.
+      if r == 23 {
+        continue
+      }
+      let at = if r % 2 == 0 && (s == 10 || s == 20) {
+        999
+      } else {
+        (s * 7 + r * 3) % 100
+      }
+      let devs : Array[base_codec::Json] = []
+      for d in 0..<4 {
+        let did : base_codec::Json = if r == 2 && d == 1 {
+          base_codec::json_int(1)
+        } else if r == 2 && d == 2 {
+          base_codec::json_null()
+        } else if r == 2 && d == 3 {
+          base_codec::json_bool(true)
+        } else {
+          base_codec::json_str("r" + r.to_string() + "-d" + d.to_string())
+        }
+        let fs : Array[(String, base_codec::Json)] = [
+          ("id", did),
+          ("name", base_codec::json_str("Dev " + d.to_string())),
+          ("kind", base_codec::json_str("serial")),
+          ("target", base_codec::json_str("/dev/tty" + d.to_string())),
+          ("baud", base_codec::json_int(115200)),
+          ("open", base_codec::json_bool((s + d) % 2 == 0)),
+        ]
+        if r == 3 && d == 3 {
+          // Missing id field matches rig-level requests with missing device field.
+          fs.remove(0)
+        }
+        devs.push(base_codec::json_obj(fs))
+      }
+      let grants : Array[base_codec::Json] = [
+        base_codec::json_obj([("request", base_codec::json_str("gw-" + s.to_string() + "-" + r.to_string())), ("station", base_codec::json_str(if r == 2 { "st-0" } else { "st-" + ((s + 1) % 50).to_string() })), ("exp", base_codec::json_int(100))]),
+        base_codec::json_obj([("request", base_codec::json_str("gd-" + s.to_string() + "-" + r.to_string())), ("device", if r == 2 { rdt_j("1.0") } else { base_codec::json_str("r" + r.to_string() + "-d0") }), ("station", base_codec::json_str("st-0"))]),
+      ]
+      let reqs : Array[base_codec::Json] = [
+        base_codec::json_obj([("id", base_codec::json_str("qr-" + s.to_string() + "-" + r.to_string())), ("status", base_codec::json_str("pending")), ("at", base_codec::json_int(s))]),
+        base_codec::json_obj([("id", base_codec::json_str("qd-" + s.to_string() + "-" + r.to_string())), ("device", if r == 2 { rdt_j("1.0") } else { base_codec::json_str("r" + r.to_string() + "-d0") }), ("status", base_codec::json_str("pending"))]),
+      ]
+      if r == 2 {
+        reqs.push(base_codec::json_obj([("id", base_codec::json_str("qn-" + s.to_string())), ("device", base_codec::json_null()), ("status", base_codec::json_str("pending"))]))
+        reqs.push(base_codec::json_obj([("id", base_codec::json_str("qb-" + s.to_string())), ("device", base_codec::json_bool(true)), ("status", base_codec::json_str("pending"))]))
+      }
+      said_rigs.push(base_codec::json_obj([
+        ("id", if r == 24 { base_codec::json_int(42) } else { base_codec::json_str("rig-" + r.to_string()) }),
+        ("at", base_codec::json_int(at)),
+        ("reached", base_codec::json_bool(s % 2 == 0)),
+        ("open", base_codec::json_bool(s == 10 || s % 3 == 0)),
+        ("vouched", base_codec::json_bool(s == 5)),
+        ("grants", base_codec::json_arr(grants)),
+        ("requests", base_codec::json_arr(reqs)),
+        ("devices", base_codec::json_arr(devs)),
+      ]))
+    }
+    // Non-string rig id entry that must stay in fallback bucket without matching "".
+    if s == 0 {
+      said_rigs.push(base_codec::json_obj([("id", base_codec::json_null()), ("at", base_codec::json_int(9999)), ("open", base_codec::json_bool(true)), ("requests", base_codec::json_arr([]))]))
+    }
+    rigs_said.push(RigsSaid::{ address: addr, station: sid, rigs: said_rigs })
+    let phones : Array[base_codec::Json] = [
+      base_codec::json_obj([
+        ("id", base_codec::json_str("phone-" + (s % 5).to_string())),
+        ("name", base_codec::json_str("Phone " + s.to_string())),
+        ("target", base_codec::json_str("adb-" + s.to_string())),
+        ("ownerEmail", base_codec::json_str(if s % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+        ("online", base_codec::json_bool(s >= 45)),
+        ("open", base_codec::json_bool(s == 0)),
+        ("grants", base_codec::json_arr([
+          base_codec::json_obj([
+            ("request", base_codec::json_str("pg-" + s.to_string())),
+            ("session", base_codec::json_str("sess-" + s.to_string())),
+            ("chat", base_codec::json_str("chat-" + s.to_string())),
+            ("title", base_codec::json_str("Phone task " + s.to_string())),
+            ("by", base_codec::json_str("lin@example.com")),
+            ("timeoutKind", base_codec::json_str("hour")),
+            ("timeoutSeconds", base_codec::json_int(3600)),
+            ("exp", base_codec::json_int(100 + s)),
+            ("until", base_codec::json_int(50 + s)),
+          ]),
+        ])),
+      ]),
+    ]
+    devices_said.push(DevicesSaid::{
+      address: addr,
+      station: sid,
+      devices: [base_codec::json_obj([("id", base_codec::json_str("wd-" + s.to_string())), ("name", base_codec::json_str("Whole " + s.to_string())), ("kind", base_codec::json_str("airplay")), ("target", base_codec::json_str("t"))])],
+      phones,
+    })
+  }
+  // Unlisted station reports rig-23 (sole reporter) and overrides rig-0 latest with at=5000!
+  rigs_said.push(RigsSaid::{
+    address: "w/unlisted",
+    station: "unlisted",
+    rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig-23\",\"at\":500,\"reached\":true,\"open\":true,\"vouched\":true,\"grants\":[{\"request\":\"gu23\",\"station\":\"st-0\"}],\"requests\":[{\"id\":\"qu23\",\"device\":\"u23-d0\",\"status\":\"pending\"}],\"devices\":[{\"id\":\"u23-d0\",\"name\":\"GhostUART\",\"kind\":\"serial\",\"target\":\"/dev/u23\"}]},{\"id\":\"rig-0\",\"at\":5000,\"reached\":true,\"open\":true,\"vouched\":true,\"grants\":[{\"request\":\"gu0\",\"station\":\"st-3\"}],\"requests\":[{\"id\":\"qu0\",\"device\":\"u0-d0\",\"status\":\"pending\"},{\"id\":\"qr-unlisted\",\"status\":\"pending\"}],\"devices\":[{\"id\":\"u0-d0\",\"name\":\"UnlistedOverride\",\"kind\":\"serial\",\"target\":\"/dev/u0\"}]}]}"), "rigs"),
+  })
+  devices_said.push(DevicesSaid::{
+    address: "w/unlisted",
+    station: "unlisted",
+    devices: rdt_list(rdt_j("{\"devices\":[{\"id\":\"wd-unlisted\"}]}"), "devices"),
+    phones: rdt_list(rdt_j("{\"phones\":[{\"id\":\"phone-0\",\"online\":true,\"grants\":[{\"request\":\"pg-unlisted\"}]}]}"), "phones"),
+  })
+
+  let viewer = rdt_viewer(true)
+  let got_rigs = rigs_value(viewer, view, rigs_said, lang="en", name="still.fail")
+  let ref_rigs = rdt_ref_rigs_value(viewer, view, rigs_said, lang="en", name="still.fail")
+  rdt_must(rdt_s(got_rigs) == rdt_s(ref_rigs), "rigs_value mismatch vs pre-W188 oracle")
+
+  let got_devs = devices_value(viewer, view, rigs_said, devices_said)
+  let ref_devs = rdt_ref_devices_value(viewer, view, rigs_said, devices_said)
+  rdt_must(rdt_s(got_devs) == rdt_s(ref_devs), "devices_value mismatch vs pre-W188 oracle")
+
+  // Explicit semantic assertions for each critical boundary.
+  let rr = rdt_list(got_rigs, "rigs")
+  // rig-0 in RigsView must ignore unlisted station (at=5000) and pick s=10 over tied s=20 (both at=999).
+  rdt_must(rdt_f(rr[0], "open") == "true" && rdt_f(rr[0], "reached") == "true", "tie goes to first listed station st-10")
+  rdt_must(!rdt_s(rr[0]).contains("qr-unlisted") && !rdt_s(rr[0]).contains("gu0"), "unlisted station excluded from RigsView")
+  // Duplicate station ID: st-0 maps to "Station Zero Final", st-3 to "Station Three Final".
+  rdt_must(rdt_f(rdt_list(rr[2], "grants")[0], "stationName") == "\"Station Zero Final\"", "duplicate station id uses later entry")
+  // rig-23 has only unlisted reporter: excluded from RigsView, retained in DevicesView.
+  rdt_must(rdt_f(rr[23], "known") == "false" && rdt_f(rr[23], "vouched") == "false", "unlisted-only rig unknown in RigsView")
+  // rig-24 has non-string id 42: rd_str yields "", never matches Num(42).
+  rdt_must(rdt_f(rr[24], "known") == "false", "non-string rig id never matches Num(42)")
+  let dd = rdt_list(got_devs, "devices")
+  rdt_must(!rdt_s(got_devs).contains("wd-unlisted") && !rdt_s(got_devs).contains("pg-unlisted"), "unlisted whole device and phone excluded")
+  let mut saw_u0 = false
+  let mut saw_u23 = false
+  let mut saw_num_dev = false
+  let mut saw_null_dev = false
+  let mut saw_bool_dev = false
+  let mut saw_missing_id_dev = false
+  let mut phone0_grants = 0
+  let mut phone0_online = ""
+  let mut phone0_order_ok = false
+  let mut saw_phone_idx = -1
+  let mut phone_order : Array[String] = []
+  for i in 0..<dd.length() {
+    let id = rdt_f(dd[i], "id")
+    let st_name = rdt_f(dd[i], "stationName")
+    if id == "\"u0-d0\"" {
+      saw_u0 = true
+      rdt_must(rdt_f(rdt_list(dd[i], "grants")[0], "stationName") == "\"Station Three Final\"", "unlisted rig device grant uses duplicate station final name")
+      rdt_must(rdt_f(rdt_list(dd[i], "requests")[0], "id") == "\"qu0\"", "unlisted rig device request retained")
+    } else if id == "\"u23-d0\"" {
+      saw_u23 = true
+      rdt_must(rdt_f(rdt_list(dd[i], "requests")[0], "id") == "\"qu23\"", "unlisted-only rig device request retained")
+    } else if st_name == "\"Rig 2\"" && rdt_f(dd[i], "name") == "\"Dev 1\"" {
+      saw_num_dev = rdt_list(dd[i], "requests").length() == 50 && rdt_list(dd[i], "grants").length() == 2
+    } else if st_name == "\"Rig 2\"" && rdt_f(dd[i], "name") == "\"Dev 2\"" {
+      saw_null_dev = rdt_list(dd[i], "requests").length() == 50
+    } else if st_name == "\"Rig 2\"" && rdt_f(dd[i], "name") == "\"Dev 3\"" {
+      saw_bool_dev = rdt_list(dd[i], "requests").length() == 50
+    } else if st_name == "\"Rig 3\"" && rdt_f(dd[i], "name") == "\"Dev 3\"" {
+      saw_missing_id_dev = rdt_list(dd[i], "requests").length() == 50
+    } else if rdt_f(dd[i], "via") == "\"phone\"" {
+      phone_order.push(id)
+      if id == "\"phone-0\"" {
+        saw_phone_idx = i
+        phone0_grants = rdt_list(dd[i], "grants").length()
+        phone0_online = rdt_f(dd[i], "online")
+        phone0_order_ok = rdt_f(rdt_list(dd[i], "grants")[0], "request") == "\"pg-0\"" && rdt_f(rdt_list(dd[i], "grants")[9], "request") == "\"pg-45\""
+      }
+    }
+  }
+  rdt_must(saw_num_dev && saw_null_dev && saw_bool_dev && saw_missing_id_dev, "non-string and missing device id fallback matching")
+  rdt_must(saw_u0 && saw_u23, "unlisted station rig devices retained in DevicesView")
+  rdt_must(saw_phone_idx >= 0 && phone0_grants == 10 && phone0_online == "true" && phone0_order_ok, "shared phone merged with online OR and grant key order")
+  rdt_must(phone_order.join(",") == "\"phone-0\",\"phone-1\",\"phone-2\",\"phone-3\",\"phone-4\"", "shared phones keep first-seen order: " + phone_order.join(","))
+}

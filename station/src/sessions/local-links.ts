@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { loadMesh } from "../mesh/native.ts";
 
 export type Found = { inline: boolean; destination: string; start: number; end: number };
+export type InlineImage = { alt: string; destination: string; start: number; end: number };
 
 /// percent_decode_str(..).decode_utf8_lossy().
 export function percentDecode(text: string): string {
@@ -189,6 +190,27 @@ export function links(text: string): Found[] {
     if (!inCode(m.index!) && !found.some((f) => m.index! >= f.start && m.index! < f.end)) found.push({ inline: false, destination: m[1]!, start: m.index!, end: m.index! + m[0].length });
   }
   return found.sort((a, b) => a.start - b.start);
+}
+
+/// Inline Markdown images (`![alt](dest)`) outside fenced code blocks and inline code spans, in order.
+export function inlineImages(text: string): InlineImage[] {
+  const code = codeRanges(text);
+  const inCode = (i: number) => code.some(([s, e]) => i >= s && i < e);
+  const found: InlineImage[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (text[i] !== "!" || text[i + 1] !== "[" || inCode(i) || inCode(i + 1)) continue;
+    const close = closing(text, i + 1, inCode);
+    if (close < 0 || text[close + 1] !== "(") continue;
+    const at = inlineDestination(text, close + 2);
+    if (!at) continue;
+    found.push({ alt: text.slice(i + 2, close), destination: unescape(text.slice(at[0], at[1])), start: i, end: at[2] });
+    i = at[2] - 1;
+  }
+  return found;
 }
 
 /// The local paths `text`'s links name (file URLs, absolute paths), read by name only: nothing on disk is looked at.

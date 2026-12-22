@@ -34,18 +34,20 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let key = held_key(caller.workspace, id)
     let (record, until, uses) = match entries.get(key) {
       Some(Granted(g, exp, n)) => (g, exp, n)
-      _ => return Err(Refused(403, "no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)"))
+      _ => return Err(Refused(403, self.handover.missing_grant(db,caller.workspace,id,session,now)))
     }
     if record.session != session { return Err(Refused(403, "another session's grant")) }
     if now >= until {
       entries.remove(key)
       self.unindex_held_grant(key, record.session)
-      return Err(Refused(403, "this grant ran out: ask again"))
+      let why = expired_grant(record.idle_sec,record.fixed_sec)
+      self.handover.ended(key,session,why)
+      return Err(Refused(403, why))
     }
     if record.mode != mode { return Err(Refused(403, "grant mode mismatch")) }
     if browser_resume {
       if mode != "browser" || uses == 0 { return Err(Refused(403, "the browser grant has no use to resume")) }
-    } else if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
+    } else if record.once && uses != 0 { return Err(Refused(403, spent_grant)) }
     let item = match current_listing(db, caller.workspace, record) {
       Ok(i) => i
       Err(e) => {
@@ -65,6 +67,7 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let record = if lapses { mine_lapsed(record) } else { record }
     if !browser_resume {
       self.store_held_grant(entries, key, record, next, uses + 1)
+      if record.once { self.grants_changed(caller.workspace) }
     } else if lapses {
       self.store_held_grant(entries, key, record, until, uses)
     }
@@ -116,7 +119,8 @@ pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : Str
     let session = authenticate(db, caller, home)?
     let key = held_key(caller.workspace, id)
     match entries.get(key) {
-      Some(Granted(g, _, _)) if g.session == session => {
+      Some(Granted(g, _, uses)) if g.session == session => {
+        if g.once && uses > 0 { self.handover.ended(key,session,spent_grant) }
         entries.remove(key)
         self.unindex_held_grant(key, g.session)
         Ok(true)
@@ -138,6 +142,7 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
     if lease.cross_ws != "" {
       if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
       entries.remove(key)
+      self.handover.ended(key,lease.session,revoked_grant)
       self.unindex_held_grant(key, lease.session)
       return Ok(true)
     }
@@ -151,6 +156,7 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
       return Err(Refused(403, "vault membership required"))
     }
     entries.remove(key)
+    self.handover.ended(key,lease.session,revoked_grant)
     self.unindex_held_grant(key, lease.session)
     Ok(true)
   })
@@ -159,49 +165,57 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
 // End a session (archived or removed): forget its in-memory grants in deterministic order,
 // delete its plain vault_grants via `vault_grants_session` index, and expire its pending
 // requests via `vault_pending_session_v5` (keeper.ts `end` + secrets.ts sessionRemoved).
-pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[String] {
+pub fn VaultActor::end_session(self : VaultActor, session : String, db : Option[sql_db::Db] = None) -> Array[String] {
   if session == "" { return [] }
   let forgotten : Array[String] = []
-  let by = self.handover.by_session.lock()
-  let mem_keys : Array[String] = match by.get(session) {
-    Some(xs) => {
-      let copy : Array[String] = []
-      for k in xs { copy.push(k) }
-      let _ = by.remove(session)
-      copy
-    }
-    None => []
-  }
-  self.handover.by_session.unlock()
-  if mem_keys.length() > 0 {
-    let entries = self.held.lock()
-    for k in mem_keys {
-      match entries.get(k) {
-        Some(Granted(g, _, _)) if g.session == session => {
-          let _ = entries.remove(k)
-          forgotten.push(k)
-        }
-        _ => ()
+  let mem_keys : Array[String] = []
+  self.handover.by_session.with_lock(fn(by) {
+    match by.get(session) {
+      Some(xs) => {
+        for k in xs { mem_keys.push(k) }
+        let _ = by.remove(session)
       }
+      None => ()
     }
-    self.held.unlock()
-    let order = self.handover.held_order.lock()
-    for k in mem_keys {
-      let _ = order.remove(k)
-    }
-    self.handover.held_order.unlock()
+  })
+  if mem_keys.length() > 0 {
+    self.held.with_lock(fn(entries) {
+      for k in mem_keys {
+        match entries.get(k) {
+          Some(Granted(g, _, _)) if g.session == session => {
+            let _ = entries.remove(k)
+            self.handover.ended(k,session,archived_grant)
+            forgotten.push(k)
+          }
+          _ => ()
+        }
+      }
+    })
+    self.handover.held_order.with_lock(fn(order) {
+      for k in mem_keys {
+        let _ = order.remove(k)
+      }
+    })
   }
-  match sql_db::Db::attach(self.path) {
-    Ok(db) => {
-      let _ = end_session_in_db(db, session, forgotten)
-      db.close()
+  if self.path == "" { return forgotten }
+  let d = match db {
+    Some(warm) => warm
+    None => match sql_db::Db::attach(self.path) {
+      Ok(attached) => {
+        let _ = attached.set_writer_wal_pragmas()
+        attached
+      }
+      Err(_) => return forgotten
     }
-    Err(_) => ()
   }
+  let settled : Array[(String, String)] = []
+  let _ = end_session_in_db(d, session, forgotten, settled)
+  for x in settled { self.expired_told(d, x.0, x.1) }
+  if db.is_none() { d.close() }
   forgotten
 }
 
-fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String]) -> Result[Unit, sql_db::SqlError] {
+fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String], settled : Array[(String, String)]) -> Result[Unit, sql_db::SqlError] {
   let rows = db.all("SELECT ws, id FROM vault_grants WHERE session = ? ORDER BY rowid", [text(session)])?
   for r in rows {
     let ws = row_text(r, "ws")
@@ -210,12 +224,22 @@ fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String
     if n > 0 { forgotten.push(held_key(ws, id)) }
   }
   let _ = db.run("DELETE FROM vault_cross_listings WHERE session = ?", [text(session)])?
-  let _ = expire_session_pending(db, session)?
+  let _ = expire_session_pending(db, session, settled=Some(settled))?
   Ok(())
 }
 
-pub fn VaultDoor::end_session(self : VaultDoor, session : String) -> Unit {
-  let _ = self.actor.end_session(session)
+pub fn VaultDoor::end_session(self : VaultDoor, session : String, db : Option[sql_db::Db] = None) -> Unit {
+  let _ = self.actor.end_session(session, db=db)
+}
+
+// As `end_session`: the workspaces whose grants here it ended (each told `vault-grants-changed`).
+pub fn VaultDoor::end_session_workspaces(self : VaultDoor, session : String, db : Option[sql_db::Db] = None) -> Array[String] {
+  let out : Array[String] = []
+  for key in self.actor.end_session(session, db=db) {
+    let (ws, _) = split_held_key(key)
+    if ws != "" && !out.contains(ws) { out.push(ws) }
+  }
+  out
 }
 
 // Member denial applies to pending use, save, describe, remove, browse, or cross requests
@@ -304,7 +328,7 @@ pub fn VaultActor::deny_locked(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, id, "denied")?
+      enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, id, session, base_codec::json_obj([("status", text("denied"))]))?
       Ok(())
     }, storage)?
     let _ = entries.remove(held_key(ws, id))

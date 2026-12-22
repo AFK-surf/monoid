@@ -1,0 +1,146 @@
+import "station_sys"
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+
+// peer_sync_cooldown.pion (peer.ts `SYNC_OFFLINE_COOLDOWN_MS`): after a dial to a station timed out, background syncs
+// to it end unreached at once for 30 s with nothing dialed; requests people or tasks wait on still dial, and anything
+// connecting to it, either way, ends the cooldown.
+
+fn sc_ask(p : Plane, rq : ReplyQueue, tok : Int64, method : String, now : Int64) -> Unit {
+  match p.ask_start(Some("w1"), PP_PEER, pp_req(method), None, None, Reply::{ queue: rq, token: tok, wake: 0L }, now, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+}
+
+// A sync whose dial times out: the cooldown runs from `now + CONNECT_MS + 1`, returned.
+fn sc_time_out(h : PpHarness, rq : ReplyQueue, tok : Int64, now : Int64) -> Int64 {
+  let p = h.plane
+  sc_ask(p, rq, tok, "meshRelays.exchange", now)
+  let t = now + CONNECT_MS + 1L
+  p.active_tick(t)
+  let said = zz_replied(rq)
+  debug_assert(said == "err " + tok.to_string() + " " + NOT_CONNECTED_ERR, "its dial timed out: " + said)
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER) == Some(t + SYNC_OFFLINE_COOLDOWN_MS), "the station cools down")
+  t
+}
+
+test "D280: the background sync methods are the list peer.ts keeps, and nothing a person or task waits on" {
+  for m in ["wsRecords.digest", "wsRecords.get", "wsRecords.put", "stationMarks.get", "stationMarks.put", "ways.get", "ways.put", "meshRelays.exchange", "meshScopes.exchange", "memory.get", "memory.blobs", "memory.put", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put", "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get", "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put"] {
+    debug_assert(is_background_sync_method(m), "a background sync: " + m)
+  }
+  for m in ["task.start", "task.list", "session.message", "xshare.changed", "rig.proof", "vault.use", "describe", "replica.held", "hub.ask", "forward.open", "sched.policy", "meshRelays.revoke", "lock", "ways", ""] {
+    debug_assert(!is_background_sync_method(m), "not a background sync: " + m)
+  }
+}
+
+test "D280: after a sync's dial timed out, other syncs to the station end at once for 30 s, nothing dialed" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("d280-a"); let p = h.plane; let rq = ReplyQueue::new(16)
+  let t = sc_time_out(h, rq, 1L, 1000L)
+  let dials = pp_count_op(h.front, "connect")
+  let mut tok = 2L
+  for m in ["wsRecords.digest", "ways.get", "memory.get", "lock.kept", "meshScopes.exchange", "stationMarks.put"] {
+    sc_ask(p, rq, tok, m, t + 10L)
+    let said = zz_replied(rq)
+    debug_assert(said == "err " + tok.to_string() + " " + NOT_CONNECTED_ERR, m + " ended at once: " + said)
+    tok += 1L
+  }
+  debug_assert(pp_count_op(h.front, "connect") == dials, "no dial while cooling down")
+  debug_assert(p.net.pool.dialing.length() == 0, "nothing dialing")
+  // (its 30 s over: the next sync dials the station again)
+  sc_ask(p, rq, 20L, "ways.get", t + SYNC_OFFLINE_COOLDOWN_MS)
+  debug_assert(zz_replied(rq) == "none", "dialing, not ended")
+  debug_assert(pp_count_op(h.front, "connect") == dials + 1, "dialed again once its cooldown is over")
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "the cooldown let go")
+}
+
+test "D280: requests people wait on still dial while the station cools down; their connection ends the cooldown" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("d280-b"); let p = h.plane; let rq = ReplyQueue::new(16)
+  let t = sc_time_out(h, rq, 1L, 1000L)
+  let dials = pp_count_op(h.front, "connect")
+  sc_ask(p, rq, 2L, "task.start", t + 10L)
+  debug_assert(zz_replied(rq) == "none", "an interactive request is not held")
+  debug_assert(pp_count_op(h.front, "connect") == dials + 1, "it dials")
+  // (a sync asked while that dial goes rides on it: not ended by the cooldown)
+  sc_ask(p, rq, 3L, "wsRecords.digest", t + 20L)
+  debug_assert(zz_replied(rq) == "none", "a sync rides on the dial under way")
+  debug_assert(pp_count_op(h.front, "connect") == dials + 1, "one dial for both")
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":801}"), t + 30L, PP_SECS)
+  debug_assert(p.net.pool.connected(PP_PEER), "connected")
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "a connection made ends the cooldown")
+  for m in ["session.message", "describe", "replica.held"] {
+    debug_assert(!is_background_sync_method(m), m)
+  }
+  sc_ask(p, rq, 4L, "ways.get", t + 40L)
+  debug_assert(zz_replied(rq) == "none", "a sync goes on the connection")
+  debug_assert(pp_count_op(h.front, "connect") == dials + 1, "no new dial: the connection is kept")
+}
+
+test "D280: a station connecting to this one ends its cooldown" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("d280-c"); let p = h.plane; let rq = ReplyQueue::new(16)
+  let t = sc_time_out(h, rq, 1L, 1000L)
+  let dials = pp_count_op(h.front, "connect")
+  p.pool_peer_arrived(PP_PEER, 902L)
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "it came: no cooldown")
+  sc_ask(p, rq, 2L, "memory.get", t + 10L)
+  debug_assert(zz_replied(rq) == "none", "dialing, not ended")
+  debug_assert(pp_count_op(h.front, "connect") == dials + 1, "dialed at once")
+}
+
+test "D280: a dial refused or failed, or a request cancelled, sets no cooldown" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("d280-d"); let p = h.plane; let rq = ReplyQueue::new(16)
+  sc_ask(p, rq, 1L, "ways.get", 1000L)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "connection refused", ""), 1100L, PP_SECS)
+  debug_assert(zz_replied(rq).starts_with("err 1 the other station could not be reached"), "failed, not timed out")
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "no cooldown for a failed dial")
+  sc_ask(p, rq, 2L, "ways.get", 1200L)
+  for k in p.net.pool.dialing.keys() {
+    match p.net.pool.dialing.get(k) {
+      Some(d) => {
+        for w in d.waiters { host_runtime::cancel(w.cancel) }
+      }
+      None => ()
+    }
+  }
+  p.active_tick(1300L)
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "no cooldown for a cancelled request")
+}
+
+test "D280: a moved chain's or a rig's bootstrap ask is never held by the cooldown" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("d280-e"); let p = h.plane; let rq = ReplyQueue::new(16)
+  let t = sc_time_out(h, rq, 1L, 1000L)
+  let head = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("lock.get"))])).to_bytes()
+  let offered = exchange_for(PP_PEER, "w1", head, None, None, Some(Reply::{ queue: rq, token: 2L, wake: 0L }), -1L, Connect, t + CONNECT_MS)
+  offered.method = "lock.get"
+  offered.allow_moved_offered = true
+  debug_assert(!p.sync_cooled(offered, t + 10L), "a moved chain's ask goes")
+  let plain = exchange_for(PP_PEER, "w1", head, None, None, Some(Reply::{ queue: rq, token: 3L, wake: 0L }), -1L, Connect, t + CONNECT_MS)
+  plain.method = "lock.get"
+  debug_assert(p.sync_cooled(plain, t + 10L), "a plain lock sync is held")
+  debug_assert(zz_replied(rq) == "err 3 " + NOT_CONNECTED_ERR, "told it at once")
+}
+
+test "D280: a legacy station's own dial timing out cools it down, its connection ends that" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("d280-legacy")
+  let p = stream_test_plane(root, PP_PEER, true)
+  p.net.endpoint = 1L
+  let fl = match p.front { Some(f) => f; None => panic("missing front") }
+  let rq = ReplyQueue::new(16)
+  sc_ask(p, rq, 1L, "lock.kept", 1000L)
+  let t = 1000L + CONNECT_MS + 1L
+  p.active_tick(t)
+  debug_assert(zz_replied(rq) == "err 1 " + NOT_CONNECTED_ERR, "timed out")
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_some(), "cooled down")
+  let dials = pp_count_op(fl, "connect")
+  sc_ask(p, rq, 2L, "lock.kept", t + 10L)
+  debug_assert(zz_replied(rq) == "err 2 " + NOT_CONNECTED_ERR, "held")
+  debug_assert(pp_count_op(fl, "connect") == dials, "not dialed")
+  sc_ask(p, rq, 3L, "task.start", t + 20L)
+  debug_assert(pp_count_op(fl, "connect") == dials + 1, "a task's request dials")
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 3L), "", "{\"id\":811}"), t + 30L, PP_SECS)
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "its connection ends the cooldown")
+}

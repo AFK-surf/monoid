@@ -110,21 +110,21 @@ test("blackbox HTTP: pinned-lock GET /lock advertises builds, tracks monotonic s
     const memberLocked = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", memberDevId, "member", { sub: "u-bob", email: "bob@example.com" }));
     assert.ok(ownerLocked.helloReply.ok && memberLocked.helloReply.ok);
 
-    const lock1 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.1.9007" });
+    const lock1 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.1.12007" });
     assert.equal(lock1.status, 200, lock1.text);
     assert.ok(Array.isArray(lock1.json.serves) && lock1.json.serves.includes("builds"), lock1.text);
     assert.ok(typeof lock1.json.builds?.since === "number" && lock1.json.builds.since > 0, lock1.text);
     initialSince = lock1.json.builds.since;
-    assert.equal(lock1.json.builds.devices[ownerDevId]?.build, 9007, lock1.text);
+    assert.equal(lock1.json.builds.devices[ownerDevId]?.build, 12007, lock1.text);
 
-    // Higher build rises to 9008; lower build 9007 does not downgrade.
-    const lock2 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.2.9008" });
+    // Higher build rises to 12008; lower build 12007 does not downgrade.
+    const lock2 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.2.12008" });
     assert.equal(lock2.status, 200, lock2.text);
-    assert.equal(lock2.json.builds.devices[ownerDevId]?.build, 9008, lock2.text);
+    assert.equal(lock2.json.builds.devices[ownerDevId]?.build, 12008, lock2.text);
 
-    const lock3 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.1.9007" });
+    const lock3 = await ask(ownerLocked, "GET", "/lock", { "stillfail-build": "0.1.12007" });
     assert.equal(lock3.status, 200, lock3.text);
-    assert.equal(lock3.json.builds.devices[ownerDevId]?.build, 9008, "lower build must not downgrade recorded max");
+    assert.equal(lock3.json.builds.devices[ownerDevId]?.build, 12008, "lower build must not downgrade recorded max");
 
     // Device with no stillfail-build header is recorded as -1.
     const memberNoBuild = await ask(memberLocked, "GET", "/lock");
@@ -151,7 +151,7 @@ test("blackbox HTTP: pinned-lock GET /lock advertises builds, tracks monotonic s
     const afterRestart = await ask(ownerAfter, "GET", "/lock");
     assert.equal(afterRestart.status, 200, afterRestart.text);
     assert.equal(afterRestart.json.builds?.since, initialSince, "builds.since must persist across restart");
-    assert.equal(afterRestart.json.builds?.devices?.[ownerDevId]?.build, 9008, "highest device build must persist across restart");
+    assert.equal(afterRestart.json.builds?.devices?.[ownerDevId]?.build, 12008, "highest device build must persist across restart");
     assert.equal(afterRestart.json.builds?.devices?.[memberDevId]?.build, -1, "no-build device (-1) must persist across restart");
   } finally {
     await Promise.all(eps.map((e) => e.close()));

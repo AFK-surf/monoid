@@ -430,6 +430,7 @@ fn BarMenu::morph_open(self : BarMenu, t : Double) -> Unit {
   let omega = 2.0 * 3.141592653589793 / 0.50
   self.pinch.go(0.0, motion::tab_menu_pinch_open_spring, at=t, velocity=pinch_open * omega * 2.718281828459045, loc="src/sfapp/bar_menu.pion@stillfail")
   self.h.go(self.full(), motion::tab_menu_open_spring, at=t, loc="src/sfapp/bar_menu.pion@stillfail")
+  bar_glass_struck(t)
 }
 
 ///|
@@ -441,6 +442,19 @@ fn BarMenu::morph_close(self : BarMenu, t : Double) -> Unit {
   let headroom = sf::dmax(0.0, 1.0 - x / pinch_close)
   self.pinch.go(0.0, motion::tab_menu_pinch_close_spring, at=t, velocity=sf::dmax(v, pinch_close * omega * 2.718281828459045 * headroom), loc="src/sfapp/bar_menu.pion@stillfail")
   self.h.go(self.track, motion::tab_menu_close_spring, at=t, loc="src/sfapp/bar_menu.pion@stillfail")
+  bar_glass_struck(t)
+}
+
+///|
+/// The bar's glass struck at `t` (its pinch set out at a speed from where it stood), told to the bar's node as a way
+/// whose speed steps there (View::note_way_reversed, what its nodes inherit): the frame a strike falls in holds only the
+/// part of a frame's way after it, which sizes_steady would otherwise take for a speed the glass was seen going at
+/// before it slowed, and call the pinch's apex a dead stop.
+fn bar_glass_struck(t : Double) -> Unit {
+  match bar_timer_node.v {
+    Some(n) => n.note_way_reversed(t)
+    Option::None => ()
+  }
 }
 
 ///|

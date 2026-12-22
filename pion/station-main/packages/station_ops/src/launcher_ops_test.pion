@@ -3,7 +3,7 @@ import "base_codec"
 test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_targets, and JSON roundtrip" {
   let hist = LoopLagHistogram::new()
   let empty = hist.snapshot(10000L)
-  assert_true(empty.samples == 0 && empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.window_ms == 10000L, "empty histogram")
+  assert_true(empty.samples == 0 && empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.window_ms == 10000L && empty.over_50ms_count == 0, "empty histogram")
 
   for i in 0..<100 {
     if i < 50 {
@@ -22,10 +22,11 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   assert_true(snap.p99_ms == 41L, "p99 exact 1ms bucket")
   assert_true(snap.max_ms == 185L, "exact max")
   assert_true(snap.window_ms == 10015L, "window ms")
+  assert_true(snap.over_50ms_count == 1, "one sample >= 50ms")
 
   hist.reset()
   let after_reset = hist.snapshot(5000L)
-  assert_true(after_reset.samples == 0 && after_reset.max_ms == 0L, "reset clears histogram")
+  assert_true(after_reset.samples == 0 && after_reset.max_ms == 0L && after_reset.over_50ms_count == 0, "reset clears histogram")
 
   // compute_mesh_reachable truth table
   assert_true(compute_mesh_reachable(FrontLink::Ok, true, false, None), "attached ok without probe")
@@ -61,7 +62,7 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
     presence_online: true,
     front_attached: Some(true),
     mesh_reachable: Some(true),
-    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L }),
+    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L, over_50ms_count: 3 }),
     peer_probe: Some(ok_probe),
     relay_conflict: false,
     open_fds: Some(80),
@@ -73,7 +74,7 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   }
   assert_true(parsed.front_attached is Some(true) && parsed.mesh_reachable is Some(true), "flags roundtrip")
   match parsed.loop_lag {
-    Some(l) => assert_true(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L, "loopLag roundtrip")
+    Some(l) => assert_true(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L && l.over_50ms_count == 3, "loopLag roundtrip")
     None => panic("missing loopLag")
   }
   match parsed.peer_probe {

@@ -3,7 +3,9 @@
 // the Hub coming back: counted as the requests each station is asked (every `/lock*` request is a dial of the mesh).
 
 import "base_codec"
+import "effect"
 import "form"
+import "protocol"
 
 fn dd_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -292,4 +294,164 @@ test "dial discipline 8: the cloud is not asked its word before a station of the
   dd_must(w.cloud.asked.length() == 1, "asked once the roster came: " + w.cloud.asked.length().to_string())
   dd_must(dd_count(w, "GET /lock/person") == 0, "no station dialed for it")
   w.core.stop()
+}
+
+/// Every request either station holds answered `404` till none is left (a station from before every route asked).
+fn dd_settle(w : PrWorld) -> Unit {
+  for _round in 0..<8 {
+    let _ = w.rt.run_ready()
+    let mut any = false
+    for s in [w.s1, w.s2] {
+      for i in 0..<s.held.length() {
+        if s.held[i].0 != "answered" {
+          let k = s.held[i].1
+          s.held[i] = ("answered", fn(_e : effect::Exit[HttpReply]) -> Unit { () })
+          k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not found\"}".to_bytes() }))
+          any = true
+        }
+      }
+    }
+    if !any {
+      break
+    }
+  }
+  let _ = w.rt.run_ready()
+}
+
+/// The P2P dials both stations' requests would make (`PrStation.dials`).
+fn dd_dials(w : PrWorld) -> Array[String] {
+  let out = w.s1.dials.copy()
+  for d in w.s2.dials {
+    out.push(d)
+  }
+  out
+}
+
+/// A lend host as every app's runtime installs one (`wire_adb_lending`): nothing lent through it here.
+fn dd_lend_host() -> AdbLendHost {
+  AdbLendHost::{
+    transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
+    start: fn(_c : ClientCore, _st : String, _l : String, _p : base_codec::Json, _s : effect::EffectScope, _m : () -> Bool, _show : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+      fn(_k : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit { () }
+    },
+  }
+}
+
+/// Requests either station still holds unanswered.
+fn dd_held(w : PrWorld) -> Int {
+  let mut n = 0
+  for s in [w.s1, w.s2] {
+    for h in s.held {
+      if h.0 != "answered" {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+fn dd_wire(core : ClientCore, text : String) -> Unit {
+  let _ = core.handle_wire(text)
+  let _ = core.rt.run_ready()
+}
+
+test "dial discipline 9: streams opening on an unlocked workspace's stations the Hub carries dial no P2P link" {
+  let w = pr_world("dd-open", lw_seed(911), true)
+  dd_hub(w, ["hub"])
+  // (a desktop app: its runtime installs a lend host as every app's does, then says what it is)
+  w.core.set_adb_lend_host(dd_lend_host())
+  dd_wire(w.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\"}}")
+  let a1 = LW_WS + "/" + LW_ST
+  let a2 = LW_WS + "/" + LW_ST2
+  // (the account known, both stations reached, each stream going on again three times: an empty station, nothing shown)
+  w.core.personal_read_soon(None)
+  dd_settle(w)
+  for i in 0..<3 {
+    w.core.station_stream_opened(a1, resumed=i > 0)
+    w.core.station_stream_opened(a2, resumed=i > 0)
+    dd_settle(w)
+  }
+  dd_must(dd_dials(w).length() == 0, "no P2P dial: " + dd_dials(w).join("|"))
+  dd_must(dd_count(w, "POST /adb") == 0, "no grants asked: " + w.s1.seen.join("|"))
+  dd_must(dd_count(w, "GET /lock/person") == 0, "no lock of the person's asked")
+  dd_must(dd_held(w) == 0, "nothing left waiting")
+  // (the phone sharing page subscribed: both stations' grants read now, each once; the first answers none, the second
+  // is from before grants and answers 404)
+  w.s1.routes.set("POST /adb", (200, "{\"grants\":[],\"signs\":true}"))
+  dd_wire(w.core, "{\"id\":2,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") == 1 && w.s2.count("POST /adb") == 1, "read as the page shows them: " + w.s1.seen.join("|"))
+  // (shown again with no stream opening between: the one read stays read, the one that failed is read again)
+  dd_wire(w.core, "{\"id\":2,\"unsubscribe\":true}")
+  dd_wire(w.core, "{\"id\":3,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") == 1 && w.s2.count("POST /adb") == 2, "200 once, 404 twice: " + w.s1.seen.join("|") + " / " + w.s2.seen.join("|"))
+  // (while shown, a stream opening reads its station at once)
+  w.core.station_stream_opened(a1, resumed=true)
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") == 2, "read at once while shown")
+  // (the page let go of: streams going on read nothing more)
+  dd_wire(w.core, "{\"id\":3,\"unsubscribe\":true}")
+  w.core.station_stream_opened(a1, resumed=true)
+  w.core.station_stream_opened(a2, resumed=true)
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") == 2 && w.s2.count("POST /adb") == 2, "the page gone: nothing read as streams go on")
+  dd_must(dd_held(w) == 0, "nothing left waiting at the end")
+  w.core.stop()
+}
+
+test "dial discipline 9b: a read out as the page goes and the stream opens again clears only the opening it began after" {
+  let w = pr_world("dd-open-seq", lw_seed(915), true)
+  dd_hub(w, ["hub"])
+  w.core.set_adb_lend_host(dd_lend_host())
+  dd_wire(w.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"web\"}}")
+  let a1 = LW_WS + "/" + LW_ST
+  w.core.station_stream_opened(a1)
+  dd_settle(w)
+  // (read A asked as the page shows, held unanswered)
+  dd_wire(w.core, "{\"id\":2,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  dd_must(w.s1.count("POST /adb") == 1, "A asked")
+  // (the page gone, the stream opening again meanwhile; then A answered)
+  dd_wire(w.core, "{\"id\":2,\"unsubscribe\":true}")
+  w.core.station_stream_opened(a1, resumed=true)
+  let _ = w.rt.run_ready()
+  dd_must(w.s1.count("POST /adb") == 1, "nothing more read with the page gone")
+  w.s1.answer("POST /adb", 200, "{\"grants\":[],\"signs\":true}")
+  // (shown again: the opening after A is still owed its read, B)
+  dd_wire(w.core, "{\"id\":3,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  dd_must(w.s1.count("POST /adb") == 2, "B asked: " + w.s1.seen.join("|"))
+  dd_settle(w)
+  w.core.stop()
+}
+
+test "dial discipline 10: a station reached on P2P, or a phone that may lend, reads its grants as its stream opens" {
+  // (the Hub carrying none of it: the read rides the P2P link the stream opened on)
+  let w = pr_world("dd-open-direct", lw_seed(912), true)
+  dd_hub(w, ["direct"])
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = w.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  w.core.station_stream_opened(LW_WS + "/" + LW_ST)
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") == 1, "read on the P2P link: " + w.s1.seen.join("|"))
+  w.core.stop()
+  // (an Android phone, Hub carried: it lends by its grants, so it reads them at once)
+  let p = pr_world("dd-open-phone", lw_seed(913), true)
+  dd_hub(p, ["hub"])
+  p.core.set_adb_lend_host(dd_lend_host())
+  dd_wire(p.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"android\"}}")
+  p.core.station_stream_opened(LW_WS + "/" + LW_ST)
+  dd_settle(p)
+  dd_must(p.s1.count("POST /adb") == 1, "a phone reads its grants: " + p.s1.seen.join("|"))
+  p.core.stop()
+  // (a phone whose lend host came and that said what it is only after the stream opened: read then, once)
+  let q = pr_world("dd-open-phone-late", lw_seed(914), true)
+  dd_hub(q, ["hub"])
+  q.core.set_adb_lend_host(dd_lend_host())
+  q.core.station_stream_opened(LW_WS + "/" + LW_ST)
+  dd_settle(q)
+  dd_must(q.s1.count("POST /adb") == 0, "the lend host alone reads nothing")
+  dd_wire(q.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"android\"}}")
+  dd_settle(q)
+  dd_must(q.s1.count("POST /adb") == 1, "read once the phone said it may lend: " + q.s1.seen.join("|"))
+  q.core.stop()
 }

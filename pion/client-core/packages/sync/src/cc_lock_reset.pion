@@ -142,8 +142,10 @@ fn serves_said(list : Array[String], id : String, yes : Bool) -> base_codec::Jso
 }
 
 /// What station `id` of `ws` said as it answered a read of the lock (`keepServes`): whether it serves what a moved
-/// chain is made of (`ready`), `rootout` and `heads`; written only where it changed. What is kept not read: nothing.
-fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : Bool, root_out : Bool, heads : Bool) -> Unit {
+/// chain is made of (`ready`), `rootout`, `heads` and `moved-return`; written only where it changed. What is kept not
+/// read: nothing. Where whether it serves `moved-return` changed, the `lock` topic is told (the owner's page goes from
+/// waiting for it to its button).
+fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : Bool, root_out : Bool, heads : Bool, moved_return : Bool) -> Unit {
   let j = match self.lock_serves(ws) {
     Ok(x) => x
     Err(_) => return
@@ -151,19 +153,66 @@ fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : 
   let was = serves_list(j, "ready")
   let out = serves_list(j, "rootout")
   let hs = serves_list(j, "heads")
-  if was.contains(id) == ready && out.contains(id) == root_out && hs.contains(id) == heads {
+  let mr = serves_list(j, "movedReturn")
+  if was.contains(id) == ready && out.contains(id) == root_out && hs.contains(id) == heads && mr.contains(id) == moved_return {
     return
   }
-  let next = with_field(with_field(with_field(j, "ready", Some(serves_said(was, id, ready))), "rootout", Some(serves_said(out, id, root_out))), "heads", Some(serves_said(hs, id, heads)))
+  let next = with_field(
+    with_field(with_field(with_field(j, "ready", Some(serves_said(was, id, ready))), "rootout", Some(serves_said(out, id, root_out))), "heads", Some(serves_said(hs, id, heads))),
+    "movedReturn",
+    Some(serves_said(mr, id, moved_return)),
+  )
   match self.put_lock_serves(ws, next) {
     Ok(_) => {
       self.hand_over_topic_changed(ws)
+      if mr.contains(id) != moved_return {
+        self.tell_lock_view_changed(ws)
+      }
       if ready {
         self.moved_by_self_soon(ws)
       }
     }
     Err(_) => ()
   }
+}
+
+/// Which stations of `ws` said `moved-return` (`movedReturnHeld`): they take a whole linear chain an owner said follows
+/// the moved one. What is kept not read: none.
+fn ClientCore::moved_return_held(self : ClientCore, ws : String) -> Array[String] {
+  match self.lock_serves(ws) {
+    Ok(j) => serves_list(j, "movedReturn")
+    Err(_) => []
+  }
+}
+
+/// The stations the state in force `st` names that have not said `moved-return` (`movedReturnStationsWaited`), or
+/// whose latest lock observation shows a refusal, `head: null`, or a foreign root: an owner's return to a linear chain
+/// waits for them.
+fn ClientCore::moved_return_stations_waited(self : ClientCore, ws : String, st : lock::LockState) -> Array[String] {
+  let said = self.moved_return_held(ws)
+  let reads = self.lock_writes.reads.get(ws)
+  let held_genesis = self.held_genesis_of(ws)
+  let out : Array[String] = []
+  for id in st.stations.keys() {
+    let observed_missing = match reads {
+      Some(p) => if p.refusals.get(id).is_some() {
+        true
+      } else if p.unreachable.get(id).unwrap_or(false) {
+        false
+      } else {
+        match p.heads.get(id) {
+          Some(None) => true
+          Some(Some(h)) => Some(h.genesis) != held_genesis
+          None => false
+        }
+      }
+      None => false
+    }
+    if !said.contains(id) || observed_missing {
+      out.push(id)
+    }
+  }
+  out
 }
 
 /// Whether a removal of the root's person said here names the root's log (`rootOutServed`): every station the state in
@@ -409,26 +458,42 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
     unpinned
   }
   let serves = if base_codec::json_stringify(next) != base_codec::json_stringify(was) { Some(next) } else { None }
+  let tx_auth_epoch = self.auth.allocate_tx_auth_epoch()
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lock"), base_codec::json_str("{\"head\":null,\"entries\":[]}")]) {
+    match store::put_workspace_pref_in_burst(b, ws, "lock", "{\"head\":null,\"entries\":[]}") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match store::delete_workspace_pref_in_burst(b, ws, "lockPending") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
     match serves {
       Some(j) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockServes"), base_codec::json_str(base_codec::json_stringify(j))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockServes", base_codec::json_stringify(j)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
       None => ()
     }
-    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockSafe")]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(())
+    match store::delete_workspace_pref_in_burst(b, ws, "lockSafe") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(())
   })
   match wrote {
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
+    }
     sql::SqlResult::Err(e) => {
       let msg = "failed to persist lock state: " + e.to_string()
       self.outbox.tell(CoreEvent::LockRejected(ws, msg))

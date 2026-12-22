@@ -1,0 +1,135 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "ui"
+
+// A browser tab's × and ⌘W (screen_browser.pion's tab_closable) on the screen rig's fake core (screen_wbtest): the tab
+// shown that the station's list does not have yet closes as its × says, and a tab with no × closes by nothing.
+
+///|
+/// The station's `screens` with its desktop alone and no browser page listed; `control` whether it allows control.
+fn screens_unlisted(control : Bool) -> codec::Json {
+  let desktop = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))]))
+  codec::Json::Object(collections::ordered_map_from_array([("browser", codec::Json::True), ("control", if control { codec::Json::True } else { codec::Json::False }), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([desktop]))]))
+}
+
+///|
+/// A browser tab's live state: its kind, whether it is the viewer's own tab and opens addresses, its title and address.
+fn unlisted_state(user_tab : Bool, open_url : Bool, title : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("kind", codec::Json::String("browser")), ("userTab", if user_tab { codec::Json::True } else { codec::Json::False }), ("openUrl", if open_url { codec::Json::True } else { codec::Json::False }), ("title", codec::Json::String(title)), ("address", codec::Json::String("https://example.com/"))])
+}
+
+///|
+/// The view's tab shown, as view_tabs makes it.
+fn shown_tab(r : ScreenRig) -> ViewTab {
+  let tabs = view_tabs(r.sess()).0
+  match collections::arr_search_by(tabs, fn(t) { t.current }) {
+    Some(i) => tabs[i]
+    None => panic("abort: no tab shown")
+  }
+}
+
+///|
+/// Whether `tab`'s × closes tab `id`.
+fn closes_by(tab : ViewTab, id : String) -> Bool {
+  match tab.close {
+    Some(.Close(x)) => x == id
+    _ => false
+  }
+}
+
+///|
+test "the tab shown, not in the station's list, closes by its ×, the view gone with it as it was the last" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_new", screens=screens_unlisted(true))
+  r.state("live", more=unlisted_state(true, true, "Example"))
+  r.config()
+  r.frame(1000.0)
+  let tab = shown_tab(r)
+  if !(tab.key == "browser:u_new") { panic("assert_eq failed: the tab shown is the unlisted one") }
+  if !(closes_by(tab, "browser:u_new")) { panic("assertion failed: the unlisted tab shown has its ×") }
+  if !(r.labelled(tr("web-pages.screen.closeTab")) is Some(_)) { panic("assertion failed: its × drawn") }
+  r.tap_label(tr("web-pages.screen.closeTab"))
+  r.t.run_for(ui::move_most_ms)
+  let closed = r.told("screen.close")
+  if !(closed.length() == 1) { panic("assert_eq failed: one screen.close") }
+  if !(settings::text(Some(closed[0]), "station") == "ws-1/st-1") { panic("assert_eq failed: screen.close's station") }
+  if !(settings::text(Some(closed[0]), "screen") == "browser:u_new") { panic("assert_eq failed: screen.close's screen") }
+  if !(!(sfbase::app.nav.top() is sfbase::Page::Screen(_))) { panic("assertion failed: the view closed with its last tab") }
+  screen_done(r.t)
+}
+
+///|
+test "the tab shown, not in the station's list, closes by ⌘W and the view goes to a tab left" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:x-new", screens=browser_screens())
+  r.state("live", more=unlisted_state(false, true, "Example"))
+  r.config()
+  r.frame(1000.0)
+  if !(closes_by(shown_tab(r), "browser:x-new")) { panic("assertion failed: a tab it opens addresses in has its ×") }
+  r.key_in(true, "w", "KeyW", mod_meta)
+  r.t.run_for(ui::move_most_ms)
+  let closed = r.told("screen.close")
+  if !(closed.length() == 1) { panic("assert_eq failed: one screen.close") }
+  if !(settings::text(Some(closed[0]), "screen") == "browser:x-new") { panic("assert_eq failed: screen.close's screen") }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => { if !(at.screen == "browser:tab-1") { panic("assert_eq failed: the last tab left shown") } }
+    _ => { panic("abort: expected a tab left shown after ⌘W") }
+  }
+  screen_done(r.t)
+}
+
+///|
+test "an unlisted tab with no × (no control, or neither own nor opening addresses) closes by nothing" {
+  // the station allows no control
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_new", screens=screens_unlisted(false))
+  r.state("live", more=unlisted_state(true, true, "Example"))
+  r.config()
+  r.frame(1000.0)
+  if !(shown_tab(r).close is Option::None) { panic("assertion failed: no × without control") }
+  if !(r.labelled(tr("web-pages.screen.closeTab")) is Option::None) { panic("assertion failed: no × drawn") }
+  r.key_in(true, "w", "KeyW", mod_meta)
+  r.t.run_for(ui::move_most_ms)
+  tab_do(r.sess(), screen_ui(screen_key("ws-1/st-1", "browser:u_new")), .Close("browser:u_new"), fn() { panic("abort: closed") })
+  if !(r.told("screen.close").is_empty()) { panic("assertion failed: nothing closed without control") }
+  screen_done(r.t)
+
+  // neither the viewer's own tab nor one it opens addresses in
+  let r2 = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:x-new", screens=screens_unlisted(true))
+  r2.state("live", more=unlisted_state(false, false, "Example"))
+  r2.config()
+  r2.frame(1000.0)
+  if !(shown_tab(r2).close is Option::None) { panic("assertion failed: no × on a tab neither own nor opening addresses") }
+  r2.key_in(true, "w", "KeyW", mod_meta)
+  r2.t.run_for(ui::move_most_ms)
+  if !(r2.told("screen.close").is_empty()) { panic("assertion failed: nothing closed") }
+  screen_done(r2.t)
+
+  // a tab neither shown nor listed
+  let r3 = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_new", screens=browser_screens())
+  r3.state("live", more=unlisted_state(true, true, "Example"))
+  r3.config()
+  r3.frame(1000.0)
+  tab_do(r3.sess(), screen_ui(screen_key("ws-1/st-1", "browser:u_new")), .Close("browser:u_gone"), fn() { panic("abort: closed") })
+  if !(r3.told("screen.close").is_empty()) { panic("assertion failed: a tab neither shown nor listed is not closed") }
+  screen_done(r3.t)
+}
+
+///|
+test "a listed tab's × follows the station's closable and opening" {
+  let tab = fn(closable : Bool, opening : Bool) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:t")), ("kind", codec::Json::String("browser")), ("closable", if closable { codec::Json::True } else { codec::Json::False }), ("opening", if opening { codec::Json::True } else { codec::Json::False })]))
+  }
+  if !listed_tab_closable(tab(true, false)) { panic("assertion failed: closable and made") }
+  if listed_tab_closable(tab(true, true)) { panic("assertion failed: still opening") }
+  if listed_tab_closable(tab(false, false)) { panic("assertion failed: not closable") }
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=browser_screens())
+  r.state("live", more=unlisted_state(true, true, "收件箱 - Proton Mail"))
+  r.config()
+  r.frame(1000.0)
+  let sc = Some(browser_screens())
+  let listed = collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) })
+  // a listed tab by the station's flags, whatever the viewer's own state says
+  if !tab_closable(r.sess(), sc, listed, "browser:u_gh") { panic("assertion failed: listed closable tab") }
+  if !(closes_by(shown_tab(r), "browser:u_mail")) { panic("assertion failed: the listed tab shown has its ×") }
+  screen_done(r.t)
+}

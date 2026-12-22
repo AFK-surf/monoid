@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "motion"
 import "settings"
 import "sf"
@@ -9,6 +10,7 @@ import "sffixture"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // A new chat's first words (new_chat.mbt new_send, flight.mbt carried): the page the chat from the frame they are sent,
 // they on screen where they were typed, then into their bubble over the composer with the chat's list coming up out of
@@ -809,4 +811,299 @@ test "a new chat's first words sent on the page made as nodes: its scene drawn i
   if !(new_scene_gaps(narrow) == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:824") }
   let picture = new_scene_frames("newchat-attach", 390.0, 844.0, 2, "timeout 20000\nwait 1500\ntap icon:arrow-up\nwait 600\nexit\n")
   if !(new_scene_gaps(picture) == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:826") }
+}
+
+///|
+test "made as nodes: rapid repeated Enter presses with in-flight composer.take send only once and never emit blank messages" {
+  new_run()
+  let calls : Array[Made] = []
+  let take_held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "composer.take" {
+      take_held.push(done)
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/newchat_send_wbtest_test.pion:830@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.type_text("快按测试")
+  for _ in 0..<5 {
+    t.enter()
+  }
+  if !(take_held.length() == 1) {
+    panic("expected 1 composer.take across 5 rapid Enter presses, got " + take_held.length().to_string())
+  }
+  if !(sfbase::sending_of("ws1/st1\u{1}s-c1").length() == 1) {
+    panic("expected 1 optimistic local message, got " + sfbase::sending_of("ws1/st1\u{1}s-c1").length().to_string())
+  }
+  (base.call)("composer.take", named(calls, "composer.take")[0].params, take_held[0])
+  t.draw()
+  // Pressing Enter again after composer.take completes also sends nothing.
+  for _ in 0..<3 {
+    t.enter()
+  }
+  let sends = named(calls, "chat.send")
+  if !(sends.length() == 1) {
+    panic("expected 1 chat.send, got " + sends.length().to_string())
+  }
+  if !(settings::text(Some(sends[0].params), "text") == "快按测试") {
+    panic("unexpected sent text: " + settings::text(Some(sends[0].params), "text"))
+  }
+  if !(sfbase::toast_words() == "") {
+    panic("unexpected error toast: " + sfbase::toast_words())
+  }
+}
+
+///|
+test "made as nodes: clearing draft before composer.text settles does not let stale ready send a blank message on Enter" {
+  new_run()
+  let calls : Array[Made] = []
+  let hold_empty_text = signals::ref_new(false)
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "composer.text" && hold_empty_text.v && settings::text(Some(params), "text") == "" {
+      // Leave composer.text("") in flight so core topic still reports ready: true.
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/newchat_send_wbtest_test.pion:876@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.type_text("a")
+  t.draw()
+  hold_empty_text.v = true
+  t.key(ui::key_code_backspace)
+  t.enter()
+  t.enter()
+  if !(named(calls, "composer.take").length() == 0) {
+    panic("empty draft with stale core ready must not call composer.take")
+  }
+  if !(named(calls, "chat.send").length() == 0) {
+    panic("empty draft with stale core ready must not call chat.send")
+  }
+  if !(sfbase::sending_of("ws1/st1\u{1}s-c1").length() == 0) {
+    panic("empty draft must not create blank local message bubble")
+  }
+}
+
+///|
+test "made as nodes: rapid Enter on a legacy draft clears immediately and sends only once" {
+  new_run()
+  let calls : Array[Made] = []
+  let base = sffixture::fixture("chat")
+  let migrated = signals::ref_new(false)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let now = base.topic(name, params).get().snapshot()
+    if name != "composer" || migrated.v { return now }
+    let m = match now.value { Some(codec::Json::Object(v)) => v.copy(); _ => collections::ordered_map_new() }
+    m.set("text", codec::Json::String("旧草稿"))
+    m.set("rev", codec::Json::Number(1.0, Option::None))
+    m.set("draftId", codec::Json::String("d-legacy"))
+    m.set("contentRev", codec::Json::Number(1.0, Option::None))
+    m.set("encoding", codec::Json::Number(0.0, Option::None))
+    m.set("ready", codec::Json::True)
+    sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: now.error, version: now.version + 1 }
+  }, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "composer.take" {
+      migrated.v = true
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String("旧草稿")),
+        ("attachments", codec::Json::Array([])),
+        ("quotes", codec::Json::Array([])),
+        ("uploads", codec::Json::Array([])),
+        ("version", codec::Json::Number(2.0, Option::None)),
+      ]))))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/newchat_send_wbtest_test.pion:934@stillfail")
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<4 {
+    t.enter()
+  }
+  let migs = collections::arr_filter(named(calls, "composer.text"), fn(m) { settings::flag(Some(m.params), "ifLegacy") })
+  if !migs.is_empty() || named(calls, "composer.take").length() != 1 { panic("legacy draft must be taken directly once") }
+  t.draw()
+  let sends = named(calls, "chat.send")
+  if !(sends.length() == 1) {
+    panic("expected 1 chat.send for a legacy draft, got " + sends.length().to_string())
+  }
+  if !(settings::text(Some(sends[0].params), "text") == "旧草稿") {
+    panic("unexpected sent text: " + settings::text(Some(sends[0].params), "text"))
+  }
+}
+
+///|
+/// Home with the new chat's station picked automatically (`autoStation`), the one picked now `at` ("" none: its stations
+/// not read yet, none it last started on), what is asked of the core kept in `asked` (its name and what it is given).
+fn auto_station_core(at : signals::Signal[String], asked : Array[(String, codec::Json)]) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    asked.push((name, params))
+    (base.call)(name, params, done)
+  }, topic_read: fn(name, params) {
+    let tp = base.topic(name, params).get().snapshot()
+    match tp.value {
+      Some(codec::Json::Object(m)) if name == "newChat" => {
+        let o = m.copy()
+        o.set("autoStation", codec::Json::True)
+        match at.get() {
+          "" => {
+            o.remove("stations")
+            o.set("kept", codec::Json::String(""))
+          }
+          id => o.set("station", sffixture::fix_station(id))
+        }
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
+      }
+      _ => tp
+    }
+  } }
+  ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_send_wbtest.mbt:960:3-960:92@stillfail")
+}
+
+///|
+/// The node of the window's tree that has the focus now (a field's, the cursor in it).
+fn focused_node() -> Option[view::NodeId] {
+  collections::opt_bind(ui::view_tree(), fn(tree) { tree.focused_now().0 })
+}
+
+///|
+/// The stations `name` was asked with, the ahead asks (`newChat.place` `ahead`) left out.
+fn asked_stations(asked : Array[(String, codec::Json)], name : String) -> Array[String] {
+  let out : Array[String] = []
+  for a in asked {
+    if a.0 == name && !settings::flag(Some(a.1), "ahead") {
+      out.push(settings::text(Some(a.1), "station"))
+    }
+  }
+  out
+}
+
+///|
+/// A file given the workspace's new chat's draft from outside its composer (a share, a drop).
+fn give_new_file() -> Unit {
+  sfbase::draft_give("new:ws1", .Shared([hostapi::Picked::{ name: "notes.txt", bytes: "hi".to_bytes(), held: 0, size: 2.0, src: "" }]))
+}
+
+///|
+test "a new chat's station picked again automatically while the input method composes: its field kept, the words sent to the new one" {
+  both_pages(fn() {
+    let at = signals::signal("st1")
+    let asked : Array[(String, codec::Json)] = []
+    let t = auto_station_core(at, asked)
+    let (_, y) = bar_places_at()
+    t.tap(bar_action_x, y)
+    t.run_for(ui::move_most_ms)
+    // (a file in its draft, words written, the input method composing more)
+    give_new_file()
+    t.run_for(ui::move_most_ms)
+    if !(t.find("notes.txt") is Some(_)) { panic("assertion failed at newchat_send_wbtest.mbt:1006: its file not in it") }
+    t.tap_text("做任何事")
+    t.type_text("先写")
+    t.compose("yc")
+    t.run_for(ui::move_most_ms)
+    if !(ui::field_has_focus() && t.field_words() == "先写yc" && t.ime().1 == "先写") { panic("assertion failed at newchat_send_wbtest.mbt:1011: not composing: \{t.field_words()} \{t.ime().1}") }
+    let node = focused_node()
+    if node is Option::None { panic("assertion failed at newchat_send_wbtest.mbt:1013: its field not found") }
+    let session = t.ime_field_session()
+    // the scheduler's pick moved to another station meanwhile
+    at.set("st2")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(focused_node() == node) { panic("assertion failed at newchat_send_wbtest.mbt:1019: its field made again") }
+    if !(t.ime_field_session() == session) { panic("assertion failed at newchat_send_wbtest.mbt:1020: its input method's session begun again") }
+    if !(ui::field_has_focus() && t.ime().0) { panic("assertion failed at newchat_send_wbtest.mbt:1021: its focus let go") }
+    if !(t.field_words() == "先写yc" && t.ime().1 == "先写") { panic("assertion failed at newchat_send_wbtest.mbt:1022: what the input method composed let go: \{t.field_words()} \{t.ime().1}") }
+    if !(t.find("notes.txt") is Some(_)) { panic("assertion failed at newchat_send_wbtest.mbt:1023: its file let go") }
+    // composed on and sent: to the station picked now
+    t.type_text("yc")
+    t.draw()
+    if !(t.field_words() == "先写yc") { panic("assert_eq failed at newchat_send_wbtest.mbt:1027: \{t.field_words()}") }
+    tap_send(t)
+    t.run_for(ui::move_most_ms)
+    let placed = asked_stations(asked, "newChat.place")
+    if !(placed == ["ws1/st2"]) { panic("assert_eq failed at newchat_send_wbtest.mbt:1031: \{repr_array(placed)}") }
+    let made = asked_stations(asked, "newChat.create")
+    if !(made == ["ws1/st2"]) { panic("assert_eq failed at newchat_send_wbtest.mbt:1033: \{repr_array(made)}") }
+  })
+}
+
+///|
+test "a new chat held with no station, then given one: what waited in its draft taken in, its field never made again" {
+  both_pages(fn() {
+    let at = signals::signal("")
+    let asked : Array[(String, codec::Json)] = []
+    let t = auto_station_core(at, asked)
+    let (_, y) = bar_places_at()
+    t.tap(bar_action_x, y)
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at newchat_send_wbtest.mbt:1045: expected true") }
+    give_new_file()
+    t.draw()
+    // (held with no station: left waiting)
+    if !(sfbase::draft_waiting("new:ws1").length() == 1) { panic("assert_eq failed at newchat_send_wbtest.mbt:1049") }
+    // its station come: taken in at once
+    at.set("st1")
+    t.draw()
+    if !(sfbase::draft_waiting("new:ws1").length() == 0) { panic("assert_eq failed at newchat_send_wbtest.mbt:1053: still waiting") }
+    t.run_for(ui::move_most_ms)
+    if !(t.find("notes.txt") is Some(_)) { panic("assertion failed at newchat_send_wbtest.mbt:1055: not taken in") }
+    // and its field the same one from then, another station picked
+    t.tap_text("做任何事")
+    t.type_text("先写")
+    t.draw()
+    let node = focused_node()
+    if node is Option::None { panic("assertion failed at newchat_send_wbtest.mbt:1061: its field not found") }
+    at.set("st2")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(focused_node() == node) { panic("assertion failed at newchat_send_wbtest.mbt:1065: its field made again") }
+    if !(sfbase::draft_waiting("new:ws1").length() == 0 && t.find("notes.txt") is Some(_)) { panic("assertion failed at newchat_send_wbtest.mbt:1066") }
+  })
+}
+
+///|
+/// Whether words `a` and `b` are drawn on one line now (a row of a menu: its name and what it says of it).
+fn on_one_line(t : ui::Tester, a : String, b : String) -> Bool {
+  let seen = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  for x in seen(a) {
+    for y in seen(b) {
+      if (x.2 - y.2).abs() < 4.0 {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+test "a new chat's station picked again automatically with its # menu open: the station said current the one it is on now" {
+  let at = signals::signal("st1")
+  let asked : Array[(String, codec::Json)] = []
+  let t = auto_station_core(at, asked)
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("做任何事")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if !(on_one_line(t, "Willow", "当前设备") && !on_one_line(t, "Maple", "当前设备")) { panic("assertion failed at newchat_send_wbtest.mbt:1098: Willow not the current: \{repr_array(collections::arr_map(t.words(), fn(w) { w.0 }))}") }
+  at.set("st2")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(on_one_line(t, "Maple", "当前设备") && !on_one_line(t, "Willow", "当前设备")) { panic("assertion failed at newchat_send_wbtest.mbt:1102: Maple not the current: \{repr_array(collections::arr_map(t.words(), fn(w) { w.0 }))}") }
 }

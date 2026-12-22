@@ -55,12 +55,31 @@ test("none kept at first; this station's own set by an admin, kept after a resta
 
 test("only an owner or admin changes it, and only to a name, an emoji and an icon as the cloud takes them", () => {
   const s = station(A);
-  for (const role of ["member", "viewer"]) assert.equal(stationMarksRoute(s.cloud, "PUT", body({ name: "x" }), viewer(role), true)[0], 403, role);
+  for (const role of ["member", "viewer"])
+    assert.deepEqual(
+      stationMarksRoute(s.cloud, "PUT", body({ name: "x" }), viewer(role), true),
+      [403, { error: "only the workspace's owners and admins change a station's name and icon", errorCode: { key: "station.refused.workspace.managersOnly" } }],
+      role,
+    );
   assert.equal(stationMarksRoute(s.cloud, "GET", Buffer.alloc(0), viewer(), true)[0], 405, "its own is read in the list");
   assert.equal(stationMarksRoute(s.cloud, "PUT", body({ name: "x" }), viewer(), false)[0], 405, "the list is not written");
-  for (const bad of [{ name: "" }, { name: "x".repeat(81) }, { emoji: "a" }, { icon: "https://evil.test/track.png" }, { icon: "data:image/png;base64,AAAA" }, { icon: `${PICTURE}?x=1` }])
-    assert.equal(stationMarksRoute(s.cloud, "PUT", body(bad), viewer(), true)[0], 400, JSON.stringify(bad));
-  assert.equal(stationMarksRoute(s.cloud, "PUT", Buffer.from("{"), viewer(), true)[0], 400);
+  const NAME = { error: "name: 1 to 80 characters", errorCode: { key: "station.refused.mark.badName" } };
+  const EMOJI = { error: "emoji: one emoji, or empty for none", errorCode: { key: "station.refused.mark.badEmoji" } };
+  const ICON = {
+    error: "icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none",
+    errorCode: { key: "station.refused.mark.badIcon" },
+  };
+  for (const [bad, want] of [
+    [{ name: "" }, NAME],
+    [{ name: "x".repeat(81) }, NAME],
+    [{ emoji: "a" }, EMOJI],
+    [{ icon: "https://evil.test/track.png" }, ICON],
+    [{ icon: "data:image/png;base64,AAAA" }, ICON],
+    [{ icon: `${PICTURE}?x=1` }, ICON],
+  ] as const)
+    assert.deepEqual(stationMarksRoute(s.cloud, "PUT", body(bad), viewer(), true), [400, want], JSON.stringify(bad));
+  // (words alone: no key names these)
+  assert.deepEqual(stationMarksRoute(s.cloud, "PUT", Buffer.from("{"), viewer(), true), [400, { error: "invalid JSON" }]);
   assert.equal(s.marks.record(A), null, "nothing refused was kept");
   // Where it keeps none yet, its name is the cloud's: an icon alone set keeps that name.
   const [, r] = stationMarksRoute(s.cloud, "PUT", body({ emoji: "🦊 and more", icon: "glyph:server:blue" }), viewer(), true) as [number, any];
@@ -116,18 +135,24 @@ test("two stations brought level: each one's own reaches the other, which gives 
   stopA();
   stopB();
 
-  // One from before knows no `stationMarks.*`: asked once, not again until a record here changes.
-  const c = station(A);
-  let asked = 0;
-  const old = async () => { asked += 1; throw new Error("unknown method"); };
-  const stop = followMarks(c.marks, old, after);
-  stationMarksRoute(c.cloud, "PUT", body({ name: "x" }), viewer(), true);
-  await settle();
-  const was = asked;
-  c.cloud.lapsed();
-  await settle();
-  assert.equal(asked, was, "not asked again for nothing");
-  stop();
+  // One from before knows no `stationMarks.*`, or one of another workspace refuses it: asked once, not again until a
+  // record here changes, and nothing waits to try it again.
+  for (const refusal of ["unknown method", "unknown stationMarks method", "session and task key are required (at most 256 / 128 bytes)", "unsupported peer method stationMarks.get", "stationMarks.get is not open to other workspaces: only reading and writing in the chats shared with them"]) {
+    later.length = 0;
+    const c = station(A);
+    let asked = 0;
+    const old = async () => { asked += 1; throw new Error(refusal); };
+    const stop = followMarks(c.marks, old, after);
+    stationMarksRoute(c.cloud, "PUT", body({ name: "x" }), viewer(), true);
+    await settle();
+    const was = asked;
+    assert.ok(was > 0, refusal);
+    c.cloud.lapsed();
+    await settle();
+    assert.equal(asked, was, `not asked again for nothing: ${refusal}`);
+    assert.equal(later.length, 0, `nothing waits to try it again: ${refusal}`);
+    stop();
+  }
 });
 
 test("followMarks syncs a local mutation that arrives while an earlier stationMarks.put is in flight", async () => {

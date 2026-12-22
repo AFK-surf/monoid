@@ -2,13 +2,13 @@
 // and its surface against Feishu's stand-in (test/feishu-fake.ts), through a hub with scripted runtimes.
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { answeredCard, endedCard, questionCard, textPosts, took } from "../src/feishu/cards.ts";
+import { answeredCard, endedCard, questionCard, resolveFeishuImages, textPosts, took } from "../src/feishu/cards.ts";
 import { CONTROL, DATA, Parts, decode, encode, header } from "../src/feishu/frame.ts";
 import { messageOf, resourceOf } from "../src/feishu/parse.ts";
 import { ADDONS, Registrations, encodeAddons } from "../src/feishu/register.ts";
@@ -188,6 +188,45 @@ test("registration: the link carries what the app is to get; asked until its id 
     await settle();
     assert.equal(reg.get(again.id)!.state, "denied");
     assert.equal(polls.length, 3);
+  } finally {
+    await reg.close();
+    await t.close();
+  }
+});
+
+test("registration: Feishu's accounts begin a Lark scan, asked for the tenant's brand; an app given with Lark's brand at once is Lark's", async () => {
+  const t = testClock();
+  const posts: Json[] = [];
+  const reg = new Registrations({
+    clock: t.clock,
+    post: async (domain, form) => {
+      posts.push([domain, form]);
+      if (form.action === "init") return { supported_auth_methods: ["client_secret"] };
+      if (form.action === "begin") return { device_code: "dc", user_code: "LK-1", verification_uri_complete: "https://open.feishu.cn/page/launcher?user_code=LK-1&lpv=1", interval: 5, expires_in: 600 };
+      return { client_id: "cli_lark", client_secret: "sec", user_info: { open_id: "ou_me", tenant_brand: "lark" } };
+    },
+  });
+  try {
+    const r = await reg.begin("a@x.test", "lark", null);
+    assert.deepEqual(posts.map(([domain, form]) => [domain, form.action]), [["feishu", "init"], ["feishu", "begin"]], "a scan begins on Feishu's accounts");
+    assert.equal(posts[1][1].request_user_info, "open_id tenant_brand");
+    const url = new URL(r.url);
+    assert.equal(url.origin + url.pathname, "https://open.larksuite.com/page/cli", "Lark's people confirm on Lark's page");
+    assert.deepEqual([url.searchParams.get("user_code"), url.searchParams.get("lpv")], ["LK-1", "1"]);
+    assert.equal(r.domain, "feishu", "Lark is known only once the tenant says it");
+    const feishu = await reg.begin("a@x.test", "feishu", null);
+    const furl = new URL(feishu.url);
+    assert.equal(furl.origin + furl.pathname, "https://open.feishu.cn/page/cli");
+    await reg.cancel(feishu.id, "a@x.test");
+    await t.adjust(5000);
+    await settle();
+    assert.equal(reg.get(r.id)!.state, "done");
+    assert.equal(reg.get(r.id)!.domain, "lark", "the brand given with the app itself counts");
+    assert.deepEqual(posts.filter(([, form]) => form.action === "poll").map(([domain]) => domain)[0], "feishu");
+    assert.equal(await reg.complete(r.id, "a@x.test", "", async (made) => {
+      assert.equal(made.domain, "lark", "its connect speaks to Lark");
+      return "saved";
+    }), "saved");
   } finally {
     await reg.close();
     await t.close();
@@ -550,10 +589,12 @@ test("surface: outside thread mode a group's thread is the group's conversation,
   }
 });
 
-test("surface: a turn for a message that called nobody shows no card until the agent does something, and one that says nothing takes its card back", async () => {
+test("surface: a turn for a message that called nobody shows no card until the agent does something, and a card is never taken back: it ends saying the turn is done (FB-145)", async () => {
   const r = await surfaceRig();
   try {
     const cards = () => r.fake.calls("POST", "/open-apis/im/v1/messages").length;
+    const recalls = () => r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length;
+    const done = () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length;
     const here = { channel: "oc_g", threadTs: "om_a" };
     r.fake.message({ id: "om_a", text: "看看", at: true });
     r.fake.message({ id: "om_b", text: "闲聊" });
@@ -568,14 +609,16 @@ test("surface: a turn for a message that called nobody shows no card until the a
     r.surface.working(here, "om_b", "", null);
     await settle();
     assert.equal(cards(), 0);
-    // It went to work, then said nothing: the card went up, and comes down.
+    // It went to work, then said nothing: the card went up, and stays, saying the turn is over (Feishu leaves
+    // 「撤回了一条消息」 in the chat for each one taken back).
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "正在运行命令…", null);
     await r.fake.until("card made", () => cards() === 1);
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "", null);
-    await r.fake.until("recalled", () => r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length === 1);
-    assert.equal(r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length, 0);
+    await r.fake.until("said done", () => done() === 1);
+    assert.equal(recalls(), 0, "never taken back");
+    assert.equal(JSON.stringify(r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//)[0]!.body).includes("完成"), true, "the card says the turn is done");
     // It said something: no card for thinking, and none left to change.
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "正在思考…", null);
@@ -584,17 +627,17 @@ test("surface: a turn for a message that called nobody shows no card until the a
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "", null);
     await settle();
-    assert.equal(r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length, 1);
+    assert.equal(done(), 1);
     assert.equal(cards(), 2, "the card before, and what it said");
-    // Called by an @: the card at once; kept saying the turn is over when Feishu will not recall it.
+    // Called by an @: the card at once; it ends saying the turn is over, though the agent said nothing.
     await r.t.adjust(1000);
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_at" } });
     r.surface.working(here, "om_a", "正在思考…", null);
     await r.fake.until("card at once", () => cards() === 3);
-    r.fake.answer("DELETE /open-apis/im/v1/messages/om_at", { code: 230_000, msg: "too old" });
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("kept as done", () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length === 1);
+    await r.fake.until("said done again", () => done() === 2);
+    assert.equal(recalls(), 0, "never taken back");
   } finally {
     await r.close();
   }
@@ -664,7 +707,7 @@ test("surface: turns woken by no one's message here (a letter, a notice), after 
   }
 });
 
-test("surface: a station notice is not the agent's answer: a turn the account's cap queued takes its card back, never says it done (FB-149)", async () => {
+test("surface: a card whose turn got only a station notice ends saying done too, never taken back (FB-145)", async () => {
   const r = await surfaceRig();
   try {
     const cards = () => r.fake.calls("POST", "/open-apis/im/v1/messages").length;
@@ -673,17 +716,17 @@ test("surface: a station notice is not the agent's answer: a turn the account's 
     const here = { channel: "oc_g", threadTs: "om_a" };
     r.fake.message({ id: "om_a", text: "看看", at: true });
     await r.fake.until("heard", () => r.events.length === 1);
-    // Called by an @: its card at once; the station queues it on its account's cap and says so, and the try ends.
+    // Called by an @: its card at once; the station posts a notice of its own (a failure, a switch) and the turn ends.
+    // (A start its account's cap queues says nothing of working, so it opens no card at all: sessions_actors `say`.)
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card" } });
     r.surface.working(here, "om_a", "正在思考…", null);
     await r.fake.until("card at once", () => cards() === 1);
-    await r.surface.post(here, markNotice("⏳ 排队中：账号处于新号保护期（8/8），有空位后自动启动"), []);
+    await r.surface.post(here, markNotice("⚠️ 已切换账号"), []);
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("its end shown", () => recalls() + done() > 0);
-    assert.equal(done(), 0, "a turn that only got the station's notice is never said 完成");
-    assert.equal(recalls(), 1, "its card taken back");
-    // Its turn runs once a slot frees, and the agent answers: that card ends saying it is done.
+    await r.fake.until("its end shown", () => done() === 1);
+    assert.equal(recalls(), 0, "never taken back");
+    // The next turn's card, the agent answering, ends the same.
     await r.t.adjust(1000);
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card2" } });
     r.surface.working(here, "om_a", "正在思考…", null);
@@ -691,8 +734,8 @@ test("surface: a station notice is not the agent's answer: a turn the account's 
     await r.surface.post(here, "好了", []);
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("done", () => done() === 1);
-    assert.equal(recalls(), 1);
+    await r.fake.until("done", () => done() === 2);
+    assert.equal(recalls(), 0);
   } finally {
     await r.close();
   }
@@ -766,9 +809,9 @@ test("surface: posts as rich text in the chat, files after them; a question's bu
     const sent = r.fake.calls("POST", "/open-apis/im/v1/messages");
     assert.deepEqual(sent.map((s) => [s.query.receive_id_type, s.body.receive_id, s.body.msg_type]), [
       ["chat_id", "oc_g", "post"],
-      ["chat_id", "oc_g", "image"],
       ["chat_id", "oc_g", "file"],
     ]);
+    assert.equal(JSON.parse(sent[0]!.body.content).zh_cn.content[0][0].text, "**好了**\n\n![](img_1)");
     assert.match(ts, /^om_bot\d+$/, "the first message's id");
     assert.equal(r.fake.calls("POST", "/open-apis/im/v1/files")[0]!.body.file_type, "pdf");
     const asked = await r.surface.post({ channel: "oc_g", threadTs: "om_a" }, "合并吗", [], { type: "options", options: [{ label: "合并", recommended: true }] });
@@ -806,7 +849,8 @@ test("surface: each file goes as the message type its upload's file_type takes: 
       ["report.pdf", "pdf"],
     ]);
     const sent = r.fake.calls("POST", "/open-apis/im/v1/messages");
-    assert.deepEqual(sent.map((s) => s.body.msg_type), ["post", "media", "audio", "file", "file", "image"]);
+    assert.deepEqual(sent.map((s) => s.body.msg_type), ["post", "media", "audio", "file", "file"]);
+    assert.equal(JSON.parse(sent[0]!.body.content).zh_cn.content[0][0].text, "说明文字\n\n![](img_1)");
     assert.deepEqual(Object.keys(JSON.parse(sent[1]!.body.content)), ["file_key"], "a video goes with its file_key alone");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1039,12 +1083,13 @@ test("hub: chat_post to a Feishu chat_id with files and an options card (thread 
     });
     const id = /^Posted to oc_card\/(om_bot\d+) \(now one of your conversations\), and recorded state need_human\./.exec(answer)?.[1];
     assert.ok(id, answer);
-    // Uploaded before anything is sent; the card first, the files in its thread after it.
+    // Uploaded before anything is sent; the card carries the merged image, non-image files follow in its thread.
     const order = r.fake.calls("POST", /^\/open-apis\/im\/v1\/(images|files|messages(\/[^/]+\/reply)?)$/).map((c) => c.path.replace(/om_bot\d+/, "ID"));
-    assert.deepEqual(order, ["/open-apis/im/v1/images", "/open-apis/im/v1/files", "/open-apis/im/v1/messages", "/open-apis/im/v1/messages/ID/reply", "/open-apis/im/v1/messages/ID/reply"]);
+    assert.deepEqual(order, ["/open-apis/im/v1/images", "/open-apis/im/v1/files", "/open-apis/im/v1/messages", "/open-apis/im/v1/messages/ID/reply"]);
     const first = r.fake.calls("POST", "/open-apis/im/v1/messages").at(-1)!;
     assert.deepEqual([first.body.receive_id, first.body.msg_type], ["oc_card", "interactive"]);
-    assert.deepEqual(r.fake.calls("POST", `/open-apis/im/v1/messages/${id}/reply`).map((c) => c.body.msg_type), ["image", "file"]);
+    assert.equal(JSON.parse(first.body.content).body.elements[0].content, "选哪个\n\n![](img_1)");
+    assert.deepEqual(r.fake.calls("POST", `/open-apis/im/v1/messages/${id}/reply`).map((c) => c.body.msg_type), ["file"]);
     const buttons = (content: string) => JSON.parse(content).body.elements.filter((e: Json) => e.tag === "button");
     assert.deepEqual(buttons(first.body.content).map((b: Json) => b.behaviors[0].value.t), ["", ""], "its thread not known yet");
     // Changed once its thread is: the buttons answer there.
@@ -1494,5 +1539,227 @@ test("hub: chat_post to a Feishu user in flat DM mode (directThreads off) never 
   } finally {
     await r.close();
     await rig.close();
+  }
+});
+
+for (const p2p of [true, false]) test(`surface: a new flat ${p2p ? "DM" : "group"} rejects its previous conversation`, async () => {
+  const r = await surfaceRig();
+  try {
+    const channel = "oc_g";
+    const old = { channel, threadTs: "om_a" };
+    r.fake.message({ chat: channel, id: "om_a", text: "start", at: true, p2p });
+    await r.fake.until("first", () => r.events.length === 1);
+    r.fake.message({ chat: channel, id: "om_b", text: p2p ? "/new" : "新会话", at: true, p2p });
+    await r.fake.until("second", () => r.events.length === 2);
+    assert.equal(r.threads.current("fs", channel), "om_b");
+    const before = r.fake.seen.length;
+    r.surface.working(old, "om_a", "working", null);
+    await settle();
+    await assert.rejects(r.surface.post({ channel, threadTs: "omt_unknown" }, "unknown", []), /no longer bound/);
+    await assert.rejects(r.surface.post(old, markNotice("quota exhausted"), []), /no longer bound/);
+    await assert.rejects(r.surface.post({ ...old, replyTo: "om_b" }, "reply", []), /no longer bound/);
+    await assert.rejects(r.surface.post(old, "", [{ path: "missing", name: "old.txt", size: 1 }]), /no longer bound/);
+    await assert.rejects(r.surface.post(old, "ask", [], { type: "text" }), /no longer bound/);
+    for (const value of [{ sf: "answer", l: "yes" }, { sf: "cap_action", a: "retry", k: "old" }]) {
+      const frame = r.fake.event("card.action.trigger", { operator: { open_id: "ou_ada" }, action: { tag: "button", value: { ...value, t: "om_a" } }, context: { open_message_id: "om_old", open_chat_id: channel } }, value.sf);
+      await r.fake.until("callback acknowledged", () => r.fake.ack(frame) !== undefined);
+      assert.deepEqual(JSON.parse(Buffer.from(r.fake.ack(frame).data, "base64").toString()).toast, { type: "info", content: tr(stationLang(), "station.card.endedClosed") });
+    }
+    assert.equal(r.events.length, 2);
+    assert.equal(r.fake.seen.length, before);
+    await r.surface.post({ channel, threadTs: "om_b" }, "current", []);
+    r.threads.heardTopic("fs", "om_topic", "om_topic");
+    await r.surface.post({ channel, threadTs: "om_topic" }, "topic", []);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages").length, 1);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages/om_topic/reply").length, 1);
+  } finally {
+    await r.close();
+  }
+});
+
+test("surface: an open working card can finish after a new flat conversation begins", async () => {
+  const r = await surfaceRig();
+  try {
+    const old = { channel: "oc_g", threadTs: "om_a" };
+    r.fake.message({ id: "om_a", text: "start", at: true });
+    await r.fake.until("first", () => r.events.length === 1);
+    r.surface.working(old, "om_a", "working", null);
+    await r.fake.until("open", () => r.fake.calls("POST", "/open-apis/im/v1/messages").length === 1);
+    r.threads.begin("fs", old.channel, "om_b");
+    r.surface.working(old, "om_a", "", null);
+    await r.fake.until("done", () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length === 1);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages").length, 1);
+  } finally {
+    await r.close();
+  }
+});
+
+test("resolveFeishuImages: inline replacement, %20/angle/path matching, duplicate-name disambiguation, code protection, downgrade, and pure-image boundary (FB-182)", () => {
+  const files = [
+    { path: "/tmp/work/my shot.png", name: "my shot.png", msgType: "image", keyField: "image_key" as const, key: "img_space" },
+    { path: "/tmp/work/a/dup.png", name: "dup.png", msgType: "image", keyField: "image_key" as const, key: "img_dup_a" },
+    { path: "/tmp/work/b/dup.png", name: "dup.png", msgType: "image", keyField: "image_key" as const, key: "img_dup_b" },
+    { path: "/tmp/work/extra.png", name: "extra.png", msgType: "image", keyField: "image_key" as const, key: "img_extra" },
+    { path: "/tmp/work/huge.png", name: "huge.png", msgType: "file", keyField: "file_key" as const, key: "file_huge" },
+    { path: "/tmp/work/spec.pdf", name: "spec.pdf", msgType: "file", keyField: "file_key" as const, key: "file_pdf" },
+  ];
+  const src = [
+    "Intro ![s1](my%20shot.png) and ![s2](<my shot.png>)",
+    "Exact dup: ![da](/tmp/work/a/../a/dup.png), ambiguous: ![amb](dup.png)",
+    "Oversized: ![big photo](huge.png) and ![](spec.pdf)",
+    "Keep external ![ext](https://example.com/x.png), resolved ![ok](img_existing), link [open](my%20shot.png), escaped \\![no](my%20shot.png)",
+    "Inline code `![code](my%20shot.png)` stays literal",
+    "```md",
+    "![fenced](my%20shot.png)",
+    "![fenced2](huge.png)",
+    "```",
+    "~~~",
+    "![tilde](extra.png)",
+    "~~~",
+  ].join("\n");
+  const res = resolveFeishuImages(src, files, false);
+  assert.equal(res.text, [
+    "Intro ![s1](img_space) and ![s2](img_space)",
+    "Exact dup: ![da](img_dup_a), ambiguous: ![amb](dup.png)",
+    "Oversized: big photo (`huge.png`) and `spec.pdf`",
+    "Keep external ![ext](https://example.com/x.png), resolved ![ok](img_existing), link [open](my%20shot.png), escaped \\![no](my%20shot.png)",
+    "Inline code `![code](my%20shot.png)` stays literal",
+    "```md",
+    "![fenced](my%20shot.png)",
+    "![fenced2](huge.png)",
+    "```",
+    "~~~",
+    "![tilde](extra.png)",
+    "~~~",
+    "",
+    "![](img_dup_b)",
+    "![](img_extra)",
+  ].join("\n"));
+  assert.deepEqual(res.remaining.map((f) => [f.name, f.key]), [["huge.png", "file_huge"], ["spec.pdf", "file_pdf"]]);
+
+  // Pure image without text or card stays standalone.
+  const pureImg = resolveFeishuImages("   ", [files[0]!], false);
+  assert.equal(pureImg.text, "   ");
+  assert.deepEqual(pureImg.remaining.map((f) => f.key), ["img_space"]);
+
+  // Empty text WITH a card merges the image into the card body.
+  const cardOnlyImg = resolveFeishuImages("", [files[0]!], true);
+  assert.equal(cardOnlyImg.text, "![](img_space)");
+  assert.deepEqual(cardOnlyImg.remaining, []);
+
+  // Chinese prose + Chinese filenames (plain, angle brackets with space, percent-encoded, and normalized path).
+  const zhFiles = [
+    { path: "/tmp/目录/中文 截图.png", name: "中文 截图.png", msgType: "image", keyField: "image_key" as const, key: "img_zh_space" },
+    { path: "/tmp/目录/无空格.png", name: "无空格.png", msgType: "image", keyField: "image_key" as const, key: "img_zh_plain" },
+  ];
+  const zhSrc = [
+    "请看截图：![无空格](无空格.png)",
+    "尖括号带空格：![尖括号](<中文 截图.png>)",
+    "百分号编码：![编码](%E4%B8%AD%E6%96%87%20%E6%88%AA%E5%9B%BE.png)",
+    "规范化路径：![路径](</tmp/目录/子目录/../中文 截图.png>)",
+  ].join("\n");
+  const zhRes = resolveFeishuImages(zhSrc, zhFiles, false);
+  assert.equal(zhRes.text, [
+    "请看截图：![无空格](img_zh_plain)",
+    "尖括号带空格：![尖括号](img_zh_space)",
+    "百分号编码：![编码](img_zh_space)",
+    "规范化路径：![路径](img_zh_space)",
+  ].join("\n"));
+  assert.deepEqual(zhRes.remaining, []);
+});
+
+test("surface: FB-182 inline image replacement, merging, pure-image standalone, oversized downgrade, and options card lifecycle across post/begin/PATCH/answeredCard/cardEnded", async () => {
+  const r = await surfaceRig({ threadMode: true });
+  const dir = mkdtempSync(join(tmpdir(), "fs182-"));
+  try {
+    mkdirSync(join(dir, "d1"));
+    mkdirSync(join(dir, "d2"));
+    const shotA = join(dir, "d1", "shot.png");
+    const shotB = join(dir, "d2", "shot.png");
+    const extra = join(dir, "extra.png");
+    const huge = join(dir, "huge.png");
+    const pdf = join(dir, "doc.pdf");
+    writeFileSync(shotA, "a");
+    writeFileSync(shotB, "b");
+    writeFileSync(extra, "e");
+    writeFileSync(huge, Buffer.alloc(10 * 1024 * 1024 + 1));
+    writeFileSync(pdf, "p");
+
+    let imgSeq = 0;
+    r.fake.answer("POST /open-apis/im/v1/images", () => ({ code: 0, data: { image_key: `img_k${++imgSeq}` } }));
+
+    // 1. Pure image with empty text and no card stays standalone msg_type="image".
+    await r.surface.post({ channel: "oc_g", threadTs: "om_a" }, "", [{ name: "extra.png", path: extra, size: 1 }]);
+    let msgs = r.fake.calls("POST", "/open-apis/im/v1/messages");
+    assert.deepEqual(msgs.map((m) => m.body.msg_type), ["image"]);
+    assert.deepEqual(JSON.parse(msgs[0]!.body.content), { image_key: "img_k1" });
+
+    // 2. Post with inline image referenced twice + unreferenced image + non-image file: single post + trailing file.
+    const postCountBefore = msgs.length;
+    await r.surface.post(
+      { channel: "oc_g", threadTs: "om_a" },
+      `Look ![first](${shotA}) and again ![again](${shotA}) plus ![doc](doc.pdf)`,
+      [
+        { name: "shot.png", path: shotA, size: 1 },
+        { name: "shot.png", path: shotB, size: 1 },
+        { name: "doc.pdf", path: pdf, size: 1 },
+      ],
+    );
+    msgs = r.fake.calls("POST", "/open-apis/im/v1/messages").slice(postCountBefore);
+    assert.deepEqual(msgs.map((m) => m.body.msg_type), ["post", "file"]);
+    assert.equal(
+      JSON.parse(msgs[0]!.body.content).zh_cn.content[0][0].text,
+      "Look ![first](img_k2) and again ![again](img_k2) plus doc (`doc.pdf`)\n\n![](img_k3)",
+    );
+
+    // 3. Post with options card + inline image + oversized >10 MiB image: card downgrades huge.png (no 230099),
+    //    sends huge.png as trailing file, and answeredCard preserves img_k4.
+    const cardBefore = r.fake.calls("POST", "/open-apis/im/v1/messages").length;
+    const cardMsgId = await r.surface.post(
+      { channel: "oc_g", threadTs: "om_a" },
+      "Compare ![ui](extra.png) and ![raw](huge.png)",
+      [
+        { name: "extra.png", path: extra, size: 1 },
+        { name: "huge.png", path: huge, size: 10 * 1024 * 1024 + 1 },
+      ],
+      { type: "options", options: [{ label: "Ship", recommended: true }] },
+    );
+    const cardMsgs = r.fake.calls("POST", "/open-apis/im/v1/messages").slice(cardBefore);
+    assert.deepEqual(cardMsgs.map((m) => m.body.msg_type), ["interactive", "file"]);
+    assert.equal(JSON.parse(cardMsgs[0]!.body.content).body.elements[0].content, "Compare ![ui](img_k4) and raw (`huge.png`)");
+    const ans = await r.surface.take(
+      {
+        header: { event_type: "card.action.trigger", event_id: "ev-182-post" },
+        event: { operator: { open_id: "ou_ada" }, action: { tag: "button", value: { sf: "answer", t: "om_a", l: "Ship" } }, context: { open_message_id: cardMsgId, open_chat_id: "oc_g" } },
+      },
+      async () => {},
+    );
+    assert.equal(ans.card.data.body.elements[0].content, "Compare ![ui](img_k4) and raw (`huge.png`)");
+
+    // 4. Begin with options card + inline image: initial POST, PATCH, and cardEnded all preserve image_key.
+    const begun = await r.surface.begin(
+      "oc_new",
+      "Check ![before](extra.png)",
+      undefined,
+      [
+        { name: "extra.png", path: extra, size: 1 },
+        { name: "doc.pdf", path: pdf, size: 1 },
+      ],
+      { type: "options", options: [{ label: "OK" }] },
+    );
+    const beginCard = r.fake.calls("POST", "/open-apis/im/v1/messages").at(-1)!;
+    assert.equal(beginCard.body.msg_type, "interactive");
+    assert.equal(JSON.parse(beginCard.body.content).body.elements[0].content, "Check ![before](img_k5)");
+    assert.deepEqual(r.fake.calls("POST", `/open-apis/im/v1/messages/${begun.ts}/reply`).map((c) => c.body.msg_type), ["file"]);
+    const patches = r.fake.calls("PATCH", `/open-apis/im/v1/messages/${begun.ts}`);
+    assert.equal(patches.length, 1);
+    assert.equal(JSON.parse(patches[0]!.body.content).body.elements[0].content, "Check ![before](img_k5)");
+    await r.surface.cardEnded(begun.thread, begun.ts, "Check ![before](extra.png)", { type: "options", options: [{ label: "OK" }] }, { why: "withdrawn" });
+    const patchesAfterEnd = r.fake.calls("PATCH", `/open-apis/im/v1/messages/${begun.ts}`);
+    assert.equal(patchesAfterEnd.length, 2);
+    assert.equal(JSON.parse(patchesAfterEnd[1]!.body.content).body.elements[0].content, "Check ![before](img_k5)");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    await r.close();
   }
 });

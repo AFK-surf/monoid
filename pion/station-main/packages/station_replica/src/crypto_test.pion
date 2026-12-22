@@ -1,0 +1,139 @@
+import "station_common"
+
+fn stream_context() -> Sfb1Context {
+  Sfb1Context::{ ws: "ws", origin: "s", logical_path: "stream" }
+}
+
+fn stream_error[T](result : Result[T, String], expected : String) -> Unit {
+  match result {
+    Ok(_) => panic("expected " + expected)
+    Err(msg) => if msg != expected { panic(msg) }
+  }
+}
+
+fn open_in_chunks(data : Bytes, step : Int) -> Bytes {
+  let reader = upload_ok(Sfb1StreamOpener::new(Bytes::new(32), stream_context()))
+  let parts : Array[Bytes] = []
+  let mut offset = 0
+  while offset < data.length() {
+    let part = station_common::bytes_slice(data, offset, offset + step)
+    let frames = upload_ok(reader.push(part))
+    for i in 0..<frames.length() { parts.push(frames[i]) }
+    offset = offset + part.length()
+  }
+  upload_ok(reader.finish())
+  concat_bytes(parts)
+}
+
+test "SFB1 streams accept split fields and many frames per chunk" {
+  let key = Bytes::new(32)
+  let salt = Bytes::new(16)
+  let ctx = stream_context()
+  let plain = Bytes::new(2048)
+  for i in 0..<plain.length() { plain[i] = (i % 251).to_byte() }
+  let data = upload_ok(sfb1_seal(key, ctx, plain, salt, frame_max=32))
+  let sizes = [1, 3, 7, 1000, data.length()]
+  for i in 0..<sizes.length() {
+    let step = sizes[i]
+    assert(open_in_chunks(data, step).to_string() == plain.to_string())
+    let writer = upload_ok(Sfb1StreamSealer::new(key, ctx, salt, frame_max=32))
+    let pieces : Array[Bytes] = []
+    let mut offset = 0
+    while offset < plain.length() {
+      let frames = upload_ok(writer.push(station_common::bytes_slice(plain, offset, offset + step)))
+      for j in 0..<frames.length() { pieces.push(frames[j]) }
+      offset = offset + step
+    }
+    assert(writer.pending_len() == 32)
+    pieces.push(concat_bytes(upload_ok(writer.finish())))
+    assert(concat_bytes(pieces).to_string() == data.to_string())
+    stream_error(writer.finish(), "SFB1 stream sealer already finished")
+    stream_error(writer.push(plain), "SFB1 stream sealer already finished")
+  }
+}
+
+test "SFB1 rejects malformed fields as soon as they are complete" {
+  let key = Bytes::new(32)
+  let ctx = stream_context()
+  stream_error(Sfb1StreamOpener::new(Bytes::new(31), ctx), "SFB1 key must be 32 bytes")
+  let data = upload_ok(sfb1_seal(key, ctx, "abc".to_bytes(), Bytes::new(16)))
+  for n in 0..<data.length() {
+    let reader = upload_ok(Sfb1StreamOpener::new(key, ctx))
+    assert(upload_ok(reader.push(data.slice(0, n))).length() == 0)
+    stream_error(reader.finish(), "truncated SFB1 stream")
+  }
+  let positions = [0, 24, 21, 25, data.length() - 1]
+  let ends = [20, 25, 25, data.length(), data.length()]
+  let errors = ["invalid SFB1 magic", "invalid SFB1 frame flags: 3", "SFB1 frame too large: 8388611", "authentication failed", "authentication failed"]
+  for i in 0..<positions.length() {
+    let bad = data.slice(0, ends[i])
+    let pos = positions[i]
+    bad[pos] = (bad[pos].to_int() ^ (if pos == 21 { 128 } else { 2 })).to_byte()
+    let reader = upload_ok(Sfb1StreamOpener::new(key, ctx))
+    let last = bad.length() - 1
+    assert(upload_ok(reader.push(bad.slice(0, last))).length() == 0)
+    stream_error(reader.push(bad.slice(last, last + 1)), errors[i])
+    stream_error(reader.push(Bytes::new(1)), errors[i])
+  }
+}
+
+test "SFB1 distinguishes a partial trailing header from a later chunk" {
+  let key = Bytes::new(32)
+  let ctx = stream_context()
+  let data = upload_ok(sfb1_seal(key, ctx, Bytes::new(0), Bytes::new(16)))
+  let trailing = "trailing bytes after final SFB1 frame"
+  for n in 0..<6 {
+    let reader = upload_ok(Sfb1StreamOpener::new(key, ctx))
+    let result = reader.push(concat_bytes([data, Bytes::new(n)]))
+    if n == 5 {
+      stream_error(result, trailing)
+    } else {
+      assert(upload_ok(result).length() == 0)
+      assert(upload_ok(reader.push(Bytes::new(0))).length() == 0)
+      if n == 0 { upload_ok(reader.finish()) } else { stream_error(reader.finish(), "truncated SFB1 stream") }
+    }
+    stream_error(reader.push(Bytes::new(1)), trailing)
+  }
+}
+
+test "SFB1 opens a maximum frame in 1000 byte chunks" {
+  let plain = Bytes::new(frame_plain_max)
+  plain[0] = 42.to_byte()
+  plain[frame_plain_max - 1] = 99.to_byte()
+  let data = upload_ok(sfb1_seal(Bytes::new(32), stream_context(), plain, Bytes::new(16)))
+  assert(open_in_chunks(data, 1000).to_string() == plain.to_string())
+}
+
+test "SFB1 retains the bytes of split records when the caller reuses a chunk" {
+  let key = Bytes::new(32)
+  let salt = Bytes::new(16)
+  let ctx = stream_context()
+  let data = upload_ok(sfb1_seal(key, ctx, "abcd".to_bytes(), salt))
+  let reader = upload_ok(Sfb1StreamOpener::new(key, ctx))
+  let head = data.slice(0, 10)
+  let next = data.slice(10, 26)
+  let part = data.slice(26, 28)
+  assert(upload_ok(reader.push(head)).length() == 0)
+  assert(upload_ok(reader.push(next)).length() == 0)
+  next[15] = (next[15].to_int() ^ 1).to_byte()
+  assert(upload_ok(reader.push(part)).length() == 0)
+  part[0] = (part[0].to_int() ^ 1).to_byte()
+  let frames = upload_ok(reader.push(data.slice(28, data.length())))
+  assert(frames.length() == 1 && frames[0].to_string() == "abcd")
+  upload_ok(reader.finish())
+}
+
+test "SFB1 keeps earlier fragments in place until a frame is complete" {
+  let reader = upload_ok(Sfb1StreamOpener::new(Bytes::new(32), stream_context()))
+  let prefix = concat_bytes(["SFB1".to_bytes(), Bytes::new(16), u32_be_bytes(frame_plain_max), Bytes::new(1)])
+  assert(upload_ok(reader.push(prefix)).length() == 0)
+  let chunk = Bytes::new(1000)
+  assert(upload_ok(reader.push(chunk)).length() == 0)
+  let first = reader.buf.parts[0]
+  for i in 1..<4194 {
+    assert(upload_ok(reader.push(chunk)).length() == 0)
+    assert(physical_equal(first, reader.buf.parts[0]))
+    assert(reader.buf.size == 5 + (i + 1) * 1000)
+  }
+  stream_error(reader.finish(), "truncated SFB1 stream")
+}

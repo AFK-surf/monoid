@@ -1,0 +1,183 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.stt.gemini",
+#|  "version": "0.1.0",
+#|  "name": "Google Gemini",
+#|  "summary": "Turns speech into text as it is spoken with the Gemini Live API's input transcription.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.stt": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+#|  "capabilities": {
+#|    "ws": { "outbound": ["wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"], "allowPrivateIp": false },
+#|    "secrets": [
+#|      {
+#|        "key": "api_key",
+#|        "label": "Gemini API Key",
+#|        "mode": "inject",
+#|        "inject": { "hosts": ["generativelanguage.googleapis.com"], "header": "x-goog-api-key", "prefix": "" }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let KEY : String = "AIzaSyGem-7Hq3Zx9Lw"
+
+fn fresh() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.set_secret("api_key", KEY).is_ok(), "key stored")
+  hh
+}
+
+fn opened(id : String, locale : String, hints : Array[String]) -> harness::Harness {
+  let hh = fresh()
+  let o = hh.stt_start(id, "pcm_s16le", locale, hints)
+  ck(o.is_done() && o.steps == 2, "dialled and set up: " + o.error_code() + " " + o.steps.to_string())
+  hh
+}
+
+fn sent_of(hh : harness::Harness) -> Array[String] {
+  match hh.conn(1L) {
+    Some(c) => c.sent
+    None => []
+  }
+}
+
+fn audio_of(b : String) -> String {
+  "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"" + proto::b64_encode(b) + "\"}}}"
+}
+
+let READY : String = "{\"setupComplete\":{}}"
+
+test "provider_stt_gemini: dials with the key in x-goog-api-key, sets up (its transcription config empty), holds audio until the setup is complete" {
+  let hh = opened("stt-1", "zh-CN", ["Monoid", "Pion"])
+  match hh.conn(1L) {
+    Some(c) => {
+      ck(c.url == SOCKET, "the socket: " + c.url)
+      ck(c.handshake.length() == 1 && c.handshake[0].name == "x-goog-api-key" && c.handshake[0].value == KEY, "key in the handshake")
+    }
+    None => ck(false, "connection 1")
+  }
+  let sent = sent_of(hh)
+  ck(
+    sent.length() == 1 &&
+    sent[0] ==
+    "{\"setup\":{\"model\":\"models/gemini-transcribe-live-1\",\"generationConfig\":{\"responseModalities\":[\"TEXT\"]},\"inputAudioTranscription\":{}}}",
+    "setup: " + sent[0],
+  )
+  let a = "\u{0}\u{1}\"\\\n" + "\u{7f}"
+  let _ = hh.stt_audio(a, 20L)
+  let _ = hh.stt_audio("bc", 20L)
+  ck(sent_of(hh).length() == 1, "nothing before the setup is complete")
+  // (the server's JSON as a binary message of UTF-8)
+  ck(hh.stt_frame(1L, READY, true).is_done(), "ready")
+  ck(sent_of(hh) == [sent[0], audio_of(a), audio_of("bc")], "the held audio, in order")
+  let _ = hh.stt_audio("de", 20L)
+  ck(sent_of(hh).length() == 4 && sent_of(hh)[3] == audio_of("de"), "then live")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean: " + hh.violations.length().to_string())
+}
+
+test "provider_stt_gemini: interim then settled transcription, text or binary, serverContent or top level; commit ends the audio" {
+  let hh = opened("stt-2", "", [])
+  ck(sent_of(hh)[0].contains("\"inputAudioTranscription\":{}"), "nothing said of the language: " + sent_of(hh)[0])
+  let _ = hh.stt_frame(1L, READY, false)
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"interimInputTranscription\":{\"text\":\"你\"}}}", true)
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"你好，\"}}}", false)
+  let _ = hh.stt_frame(1L, "{\"interimInputTranscription\":{\"text\":\"世\"}}", true)
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"text\":\"ignored\"}]}}}", false)
+  ck(hh.transcripts.length() == 3, "three said: " + hh.transcripts.length().to_string())
+  ck(hh.transcripts[1].final_ && hh.transcripts[1].segment == 0L && hh.transcripts[2].segment == 1L, "segments")
+  // (a turn completing before the commit closes nothing)
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"turnComplete\":true}}", false)
+  ck(hh.open_conns() == [1L], "still open")
+  ck(hh.stt_end("commit", "").is_done(), "committed")
+  ck(sent_of(hh)[sent_of(hh).length() - 1] == AUDIO_END && hh.pending_timers() == 1, "the audio's end said")
+  let _ = hh.stt_frame(1L, "{\"inputTranscription\":{\"text\":\"世界。\"}}", true)
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"turnComplete\":true}}", true)
+  ck(hh.open_conns().length() == 0, "closed once the turn completed")
+  ck(hh.final_text() == "你好，世界。", "what was said: " + hh.final_text())
+  ck(hh.violations.length() == 0, "clean")
+}
+
+test "provider_stt_gemini: a commit before the setup completes sends what was held, then the audio's end" {
+  let hh = opened("stt-3", "en", [])
+  let _ = hh.stt_audio("xy", 20L)
+  ck(hh.stt_end("commit", "").is_done() && sent_of(hh).length() == 1, "waits for the setup")
+  let _ = hh.stt_frame(1L, READY, true)
+  let sent = sent_of(hh)
+  ck(sent.length() == 3 && sent[1] == audio_of("xy") && sent[2] == AUDIO_END, "then the end")
+  let _ = hh.stt_frame(1L, "{\"serverContent\":{\"generationComplete\":true}}", false)
+  ck(hh.open_conns().length() == 0, "closed")
+}
+
+test "provider_stt_gemini: a model chosen, models/ added where missing, an unusable one left for the default" {
+  let hh = fresh()
+  hh.set_config(proto::obj([("model", proto::js("gemini-2.5-flash"))]))
+  ck(hh.stt_start("stt-4", "pcm_s16le", "", []).is_done(), "started")
+  ck(sent_of(hh)[0].contains("\"model\":\"models/gemini-2.5-flash\""), "prefixed")
+  let h2 = fresh()
+  h2.set_config(proto::obj([("model", proto::js("models/gemini-live-2.5"))]))
+  ck(h2.stt_start("stt-5", "pcm_s16le", "", []).is_done() && sent_of(h2)[0].contains("\"model\":\"models/gemini-live-2.5\""), "kept")
+  let h3 = fresh()
+  h3.set_config(proto::obj([("model", proto::js("../x"))]))
+  ck(h3.stt_start("stt-6", "pcm_s16le", "zh CN", []).is_done(), "started")
+  ck(sent_of(h3)[0].contains("models/gemini-transcribe-live-1") && sent_of(h3)[0].contains("\"inputAudioTranscription\":{}"), "default, nothing of the locale")
+}
+
+test "provider_stt_gemini: an error fails the op, cancel closes, wav is refused, the deadline closes, junk is let be" {
+  let hh = opened("stt-7", "", [])
+  let e = hh.stt_frame(1L, "{\"error\":{\"code\":403,\"message\":\"API key not valid.\"}}", true)
+  ck(e.error_code() == "stt_service", "the service's failure said")
+  let h2 = opened("stt-8", "", [])
+  let _ = h2.stt_audio("held", 20L)
+  ck(h2.stt_end("cancel", "").is_done() && h2.open_conns().length() == 0, "closed at once")
+  let h3 = fresh()
+  ck(h3.stt_start("s3", "wav", "", []).error_code() == "unsupported_format" && h3.conns.length() == 0, "wav refused")
+  let h4 = opened("stt-9", "", [])
+  let _ = h4.stt_frame(1L, READY, false)
+  let _ = h4.stt_end("commit", "")
+  let _ = h4.advance(FLUSH_MS)
+  ck(h4.open_conns().length() == 0, "closed at the deadline")
+  let h5 = opened("stt-10", "", [])
+  ck(h5.stt_frame(1L, "\u{ff}\u{fe}", true).is_done() && h5.stt_frame(1L, "nope", false).is_done(), "let be")
+  ck(h5.transcripts.length() == 0, "nothing said")
+}
+
+test "provider_stt_gemini: a refused socket fails the start, a reflected key never reaches the plugin" {
+  let hh = fresh()
+  hh.refuse_ws(SOCKET)
+  ck(hh.stt_start("s4", "pcm_s16le", "", []).error_code() == "stt_unavailable", "unavailable")
+  let h2 = opened("stt-11", "", [])
+  let _ = h2.stt_frame(1L, READY, false)
+  let o = h2.stt_frame(1L, "{\"inputTranscription\":{\"text\":\"" + KEY + "\"}}", false)
+  ck(o.error_code() == "secret_echo_blocked" && h2.transcripts.length() == 0, "withheld")
+  ck(h2.assert_no_secret_leak().is_ok(), "nothing crossed")
+}
+
+test "provider_stt_gemini: early audio is held for a few sessions at most, the oldest let go of" {
+  for i in 0..<12 {
+    hold("s" + i.to_string(), "AAAA")
+  }
+  ck(take_held("s0").length() == 0 && take_held("s3").length() == 0, "the oldest let go of")
+  ck(take_held("s4") == ["AAAA"] && take_held("s11") == ["AAAA"], "the latest kept")
+  for i in 5..<11 {
+    let _ = take_held("s" + i.to_string())
+  }
+}
+
+test "provider_stt_gemini: no key on this device is said as such" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.stt_start("stt-nokey", "pcm_s16le", "", []).error_code() == "secret_unset" && hh.open_conns().length() == 0, "no key: secret_unset")
+}

@@ -1,0 +1,39 @@
+import "station_sys"
+import "host_runtime"
+
+test "ChromeHost pool_browsers map keeps two concurrent pool browsers alive without replacing each other" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let users = UserBrowserScreens::load("/tmp/sf-pool-browser-multi-test", false)
+  let host = ChromeHost::new("/tmp/sf-pool-browser-multi-test", users, stop)
+
+  let b1 = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("b1: " + e) }
+  let b2 = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("b2: " + e) }
+  let _ = b1.tabs.lock(); b1.tabs.set("{\"active\":\"t1\"}"); b1.tabs.unlock()
+  let _ = b2.tabs.lock(); b2.tabs.set("{\"active\":\"t2\"}"); b2.tabs.unlock()
+
+  // Registering two different pool browser keys must not replace the first.
+  if let Some(old) = host.pool_browsers.get("pool:p1") { old.end("replaced") }
+  host.pool_browsers.set("pool:p1", b1)
+  if let Some(old) = host.pool_browsers.get("pool:p2") { old.end("replaced") }
+  host.pool_browsers.set("pool:p2", b2)
+
+  debug_assert(b1.is_open(), "first pool browser must stay open when second opens")
+  debug_assert(b2.is_open(), "second pool browser must stay open")
+  debug_assert(host.pool_browsers.length() == 2, "both pool browsers tracked")
+
+  // Re-registering the SAME key replaces only that key, leaving the other open.
+  let b1_new = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("b1_new: " + e) }
+  let _ = b1_new.tabs.lock(); b1_new.tabs.set("{\"active\":\"t1b\"}"); b1_new.tabs.unlock()
+  if let Some(old) = host.pool_browsers.get("pool:p1") { old.end("replaced") }
+  host.pool_browsers.set("pool:p1", b1_new)
+  debug_assert(!b1.is_open(), "old handle for same key was replaced")
+  debug_assert(b1_new.is_open(), "new handle for same key is open")
+  debug_assert(b2.is_open(), "other pool browser remains unaffected")
+
+  // Releasing the host closes all tracked pool browsers.
+  host.release_process(false)
+  debug_assert(!b1_new.is_open(), "b1_new closed on release_process")
+  debug_assert(!b2.is_open(), "b2 closed on release_process")
+  debug_assert(host.pool_browsers.length() == 0, "pool_browsers cleared")
+}

@@ -503,7 +503,6 @@ test("Pion -> Node handover: replaying stale T1 stopRequested snapshot with a li
           wait: null,
         },
         turnText: "T1-original-input",
-        turnHadOutput: false,
         workingFor: [],
         notices: ["keep-session-notice"],
         waitingMs: null,
@@ -527,7 +526,6 @@ test("Pion -> Node handover: replaying stale T1 stopRequested snapshot with a li
   assert.equal(cleanSnap.turn?.id, "t-2", "actor adopts DB open turn T2");
   assert.equal(cleanSnap.stopRequested, false, "actor stopRequested cleared");
   assert.equal(cleanSnap.turnText, undefined, "stale T1 turnText dropped");
-  assert.equal(cleanSnap.turnHadOutput, undefined, "stale T1 turnHadOutput dropped");
   assert.deepEqual(cleanSnap.notices, ["keep-session-notice"], "session-level notices preserved");
   assert.equal(adoptedSess.aborts, 0, "live T2 runner must NOT be aborted by stale T1 stopRequested");
   const noticesBefore = rig.store.db.prepare("SELECT notice FROM entries WHERE thread = ? AND notice IS NOT NULL").all(thread) as Array<{ notice: string }>;

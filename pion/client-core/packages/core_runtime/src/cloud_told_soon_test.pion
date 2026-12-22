@@ -1,0 +1,184 @@
+// The views of many workspaces read in the background and answered in one wave (`read_workspace_view`,
+// `cloud_commit_told_soon`): their pages told and their stations reconciled once after the wave, not once a
+// workspace, with the same stations linked, by the same signatures, and the same pages said as when each is answered
+// in a wake of its own; a workspace's ways read once however many of its stations are dialled; and what a session
+// that ended left to tell is never told.
+
+import "base_codec"
+
+extern "C" fn cts_puts(line : Ptr) -> Int = "puts"
+
+fn cts_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = cts_puts(str_data_ptr(held))
+}
+
+fn cts_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+let CTS_WS_DIGITS : String = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/// The `i`th of the test's workspaces (a ULID).
+fn cts_ws(i : Int) -> String {
+  "01ARZ3NDEKTSV4RRFFQ69G5FA" + CTS_WS_DIGITS.slice(i, i + 1)
+}
+
+/// The `j`th station of workspace `i` (64 hex digits).
+fn cts_st(i : Int, j : Int) -> String {
+  let d = "0123456789abcdef"
+  let c = d.slice(i % 16, i % 16 + 1) + d.slice(j % 16, j % 16 + 1)
+  let mut out = ""
+  for _ in 0..<32 {
+    out = out + c
+  }
+  out
+}
+
+fn cts_wss(n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n {
+    out.push(cts_ws(i))
+  }
+  out
+}
+
+fn cts_stations(i : Int, per : Int) -> Array[String] {
+  let out : Array[String] = []
+  for j in 0..<per {
+    out.push(cts_st(i, j))
+  }
+  out
+}
+
+/// A session whose `/v1/me` named `n` workspaces, their views asked and none answered yet.
+fn cts_asked(h : Harness, n : Int) -> RuntimeSession {
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, cts_wss(n))
+  for i in 0..<n {
+    cts_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + cts_ws(i)) == 1, "the view of workspace " + i.to_string() + " asked")
+  }
+  sess
+}
+
+/// Every station linked and what it was dialled with, one a line in order.
+fn cts_linked(sess : RuntimeSession) -> String {
+  let keys = sess.autodialed.keys()
+  keys.sort()
+  let out : Array[String] = []
+  for k in keys {
+    out.push(k + "=" + sess.autodialed.get(k).unwrap_or("") + (if sess.mesh_transports.get(k).is_some() { " mesh" } else { "" }))
+  }
+  out.join("\n")
+}
+
+/// The views of `n` workspaces of `per` stations each answered: in one wave (each answer handed the shell, the runtime
+/// run once after them all), or each in a wake of its own.
+fn cts_answer(h : Harness, n : Int, per : Int, wave : Bool) -> Unit {
+  for i in 0..<n {
+    let url = IT_ORIGIN + "/v1/workspaces/" + cts_ws(i)
+    let c = match h.take_fetch(url) {
+      Some(c) => c
+      None => panic("no GET held of " + url)
+    }
+    let body = workspace_json(cts_ws(i), cts_stations(i, per))
+    if wave {
+      h.sh.answer(c.id, base_codec::json_obj([
+        ("status", base_codec::json_int(200)),
+        ("headers", base_codec::json_arr([])),
+        ("redirected", base_codec::json_bool(false)),
+      ]), bytes=Some(body.to_bytes()))
+    } else {
+      h.reply(c, 200, body)
+    }
+  }
+  let _ = h.rt.run_ready()
+}
+
+test "cloud told soon: eight workspaces' views answered in one wave reconcile their stations once, linking what eight wakes link" {
+  let n = 8
+  let per = 3
+  // (each answered in a wake of its own: the baseline)
+  let h1 = Harness::new()
+  let s1 = cts_asked(h1, n)
+  let runs1 = s1.autodial_runs
+  cts_answer(h1, n, per, false)
+  let each = s1.autodial_runs - runs1
+  let linked1 = cts_linked(s1)
+  // (in one wave)
+  let h2 = Harness::new()
+  let s2 = cts_asked(h2, n)
+  let runs2 = s2.autodial_runs
+  cts_answer(h2, n, per, true)
+  let once = s2.autodial_runs - runs2
+  let linked2 = cts_linked(s2)
+  cts_say("cloud-told-soon workspaces=" + n.to_string() + " stations=" + (n * per).to_string() + " reconciles-each=" + each.to_string() + " reconciles-wave=" + once.to_string())
+  cts_must(each == n, "each view alone reconciles once: " + each.to_string())
+  cts_must(once == 1, "a wave reconciles once: " + once.to_string())
+  cts_must(linked1.length() > 0 && linked1 == linked2, "the same stations linked, as dialled:\n" + linked1 + "\n--\n" + linked2)
+  for i in 0..<n {
+    for j in 0..<per {
+      cts_must(linked(s2, cts_ws(i), cts_st(i, j)), "station " + j.to_string() + " of workspace " + i.to_string() + " linked")
+    }
+  }
+  cts_must(s2.cloud_told_soon.keys().length() == 0 && s2.cloud_told_soon_gen == -1L, "nothing left to tell")
+}
+
+test "cloud told soon: a page of one workspace, of all, and the switcher's marks told after a wave as after each alone" {
+  let n = 4
+  let views : Array[String] = []
+  for wave in [false, true] {
+    let h = Harness::new()
+    let sess = cts_asked(h, n)
+    send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"" + cts_ws(2) + "\"}}")
+    send(h, sess, "{\"id\":72,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+    send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"workspaces\"}}")
+    let _ = h.rt.run_ready()
+    cts_answer(h, n, 2, wave)
+    let _ = h.rt.run_ready()
+    let w = emitted_view(71L)
+    let m = emitted_view(72L)
+    let l = emitted_view(73L)
+    views.push(base_codec::json_stringify(w) + "\n" + base_codec::json_stringify(m) + "\n" + base_codec::json_stringify(l))
+  }
+  cts_must(views[0].length() > 0 && views[0] == views[1], "the pages say the same:\n" + views[0] + "\n--\n" + views[1])
+  cts_must(views[1].contains(cts_st(2, 1)), "the workspace's page names its stations: " + views[1])
+}
+
+test "cloud told soon: what a session that ended left to tell is let go of, never told under the next" {
+  let h = Harness::new()
+  let sess = cts_asked(h, 3)
+  let runs = sess.autodial_runs
+  for i in 0..<3 {
+    cloud_commit_told_soon(sess, cts_ws(i))
+  }
+  cts_must(sess.cloud_told_soon.keys().length() == 3, "held to tell")
+  let _ = bump_runtime_session_gen(sess)
+  cts_must(sess.cloud_told_soon.keys().length() == 0 && sess.cloud_told_soon_gen == -1L, "let go of with its session")
+  let _ = h.rt.run_ready()
+  cts_must(sess.autodial_runs == runs, "nothing reconciled for the session that ended: " + (sess.autodial_runs - runs).to_string())
+}
+
+test "autodial: twenty stations of four workspaces read each workspace's ways once" {
+  let h = Harness::new()
+  let sess = cts_asked(h, 4)
+  cts_answer(h, 4, 5, true)
+  for i in 0..<4 {
+    for j in 0..<5 {
+      cts_must(linked(sess, cts_ws(i), cts_st(i, j)), "linked")
+    }
+  }
+  let from = h.ran.length()
+  let _ = reconcile_station_autodial(sess)
+  let mut ways = 0
+  for i in from..<h.ran.length() {
+    if h.ran[i].contains("FROM workspace_pref") { ways += 1 }
+  }
+  cts_say("autodial-ways workspaces=4 stations=20 workspace_pref-reads=" + ways.to_string())
+  // (a workspace preference is read once a station besides, as before; the ways once a workspace: 20 + 4, where they
+  // were read once a station too, 20 + 20)
+  cts_must(ways <= 20 + 4, "a workspace's ways read once, not once a station: " + ways.to_string())
+}

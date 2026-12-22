@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 fn invalid_params(message : String) -> protocol::CoreError {
@@ -54,8 +55,7 @@ fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[prot
   if !self.can_read_station(station) {
     return Some(self.gate_err())
   }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(station) {
     return Some(ClientCore::pending_confirm_err(lang=self.lang))
   }
   None
@@ -172,6 +172,13 @@ fn ClientCore::message_client(self : ClientCore, given : Option[String]) -> Opti
   }
 }
 
+fn ClientCore::session_write_thread(self : ClientCore, station : String, session : String, moved : Option[Int]) -> Option[Int] {
+  match moved {
+    Some(_) => moved
+    None => self.lookup_thread_for_session(station, session)
+  }
+}
+
 /// `chat.send` by session (`core/calls.ts` `chatSendTo`: `station`, `session`, `text`, `attachments`, `quotes`,
 /// `client`), as `views/calls.ts` `chatSendTo`: to a chat asked for here and made, its thread's outbox; one not made
 /// yet, kept with it (`pendingQueue`) and sent, in order, once its station makes it, the chat asked for again where its
@@ -189,17 +196,25 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let resolved_station = match store::resolve_chat_now(self.db, src_station, session) {
-    sql::SqlResult::Ok(Some(loc)) => loc.station
-    _ => src_station
+  match self.write_refused(src_station) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  // The destination list may not have arrived yet. Keep the thread from the same move as the station.
+  let (resolved_station, moved_thread) = match store::resolve_chat_now(self.db, src_station, session) {
+    sql::SqlResult::Ok(Some(loc)) => (loc.station, loc.thread)
+    sql::SqlResult::Ok(None) => (src_station, None)
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
   let station = match self.canonical_write_station(resolved_station) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  match self.write_refused(station) {
-    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
-    None => ()
+  if station != src_station {
+    match self.write_refused(station) {
+      Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+      None => ()
+    }
   }
   // A known thread can have an older first queue that is loaded only on demand.
   if !session.starts_with(PENDING_PREFIX) {
@@ -233,6 +248,17 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
+  let has_attachments = match attachments {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  let has_quotes = match quotes {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  if !has_attachments && uploads.length() == 0 && !has_quotes && trim_ws_cm(text).length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "station.admin.emptyMessage"))))
+  }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
   let restore = self.local_outbox.restore_target(station, None, Some(session))
   let queued = fn() -> base_codec::Json {
@@ -259,8 +285,21 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         Ok(Some(qid)) => {
           self.start_send_trace(station, idem, None, Some(session))
           let failed = match self.local_outbox.pending_of(session) { Some(op) => op.failed.is_some(); None => false }
-          if failed || !self.local_outbox.online || self.station_down(station) || self.local_outbox.transport_for(station).is_none() {
-            self.local_outbox.send_failed(station, idem)
+          // (the same reads in the same order as before: the first that holds is why its send ends)
+          let blocked = if failed {
+            Some(SendFailure::PendingFailed)
+          } else if !self.local_outbox.online {
+            Some(SendFailure::Offline)
+          } else if self.station_down(station) {
+            Some(SendFailure::StationDown)
+          } else if self.local_outbox.transport_for(station).is_none() {
+            Some(SendFailure::StationUnregistered)
+          } else {
+            None
+          }
+          match blocked {
+            Some(why) => self.local_outbox.send_failed(station, None, Some(session), idem, why)
+            None => ()
           }
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
         }
@@ -272,11 +311,16 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       if session.starts_with(PENDING_PREFIX) {
         return no_chat
       }
-      match self.lookup_thread_for_session(station, session) {
+      match self.session_write_thread(station, session, moved_thread) {
+        None if station != src_station => return no_chat
         Some(th) if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_none() => th
         _ => {
           match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued(), fn() -> Unit { self.start_send_trace(station, idem, None, Some(session)) }) {
-            sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
+            sql::SqlResult::Ok(_) => {
+              // (a chat answered by session alone, a notice's window: kept in 待处理 as handled)
+              self.inbox_auto_keep_chat_by_session(station, session, only_if_marked=true)
+              return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
+            }
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
           }
         }
@@ -284,8 +328,10 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     }
   }
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
+  let cache = SendTargetCache::new(station, thread)
   let cc = self.cc_of_send(station, thread)
-  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(thread), Some(session))), uploads)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(thread), Some(session), cache=Some(cache))), uploads)
+  let eff_restore = match restore { Some(s) => Some(s); None => self.local_outbox.restore_target(station, Some(thread), Some(session), cache=Some(cache)) }
   match self.local_outbox.send_message(
     self.rt,
     thread,
@@ -299,10 +345,13 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     client=client,
     cc=cc,
     extra=as_file,
-    restore=match restore { Some(s) => Some(s); None => self.local_outbox.restore_target(station, Some(thread), Some(session)) },
+    restore=eff_restore,
     on_kept=fn() -> Unit { self.start_send_trace(station, idem, Some(thread), Some(session)) },
+    thread_read=cache.thread_read,
   ) {
     sql::SqlResult::Ok(_) => {
+      // (a chat answered by session, a notice's window or a new chat's: kept in 待处理 as handled)
+      self.inbox_auto_keep_chat(station, thread, only_if_marked=true, cache=Some(cache))
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("id", base_codec::json_str(idem)),
         ("station", base_codec::json_str(station)),
@@ -383,8 +432,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
           }
         } else {
           match self.local_outbox.pending_discard(session, entry) {
-            Ok(_) => {
+            Ok(gone) => {
               self.client_reports.pending_discarded(station, session, entry)
+              // (given up, never made: no place kept for it in a folder)
+              if gone { self.folder_order_key_moved(station, session, "") }
               None
             }
             Err(e) => Some(e)
@@ -399,7 +450,7 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       if session.starts_with(PENDING_PREFIX) {
         return Some(protocol::CoreEvent::Err(id, outbox_refusal(self.lang, "no_chat")))
       } else {
-        match self.lookup_thread_for_session(station, session) {
+        match self.session_write_thread(station, session, resolved_thread) {
           Some(th) => th
           None => return Some(protocol::CoreEvent::Err(id, outbox_refusal(self.lang, "no_chat")))
         }
@@ -426,7 +477,12 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     self.local_outbox.discard_message(self.rt, station, thread, entry)
   }
   match res {
-    Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    Ok(_) => {
+      if retry {
+        self.inbox_auto_keep_chat(station, thread, only_if_marked=true)
+      }
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
     Err(code) =>
     if code.starts_with(OUTBOX_STORAGE) {
       // (what it changes could not be kept: said as it is, nothing changed)
@@ -480,7 +536,8 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let asked = match self.row_asked_card(station, th, seq) {
+  let cache = SendTargetCache::new(station, th)
+  let asked = match self.row_asked_card(station, th, seq, cache=Some(cache)) {
     Ok(Some(d)) => d
     Ok(None) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.already_answered"))))
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
@@ -511,7 +568,8 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
   let cc = self.cc_of_send(station, th)
-  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(th), None)), uploads)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(th), None, cache=Some(cache))), uploads)
+  let restore = self.local_outbox.restore_target(station, Some(th), None, cache=Some(cache))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -525,17 +583,21 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     client=self.message_client(None),
     cc=cc,
     extra=as_file,
-    restore=self.local_outbox.restore_target(station, Some(th), None),
+    restore=restore,
     on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
+    answers=seq,
+    thread_read=cache.thread_read,
   ) {
-    sql::SqlResult::Ok(_) =>
-    Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("station", base_codec::json_str(station)),
-      ("queued", base_codec::json_bool(true)),
-      ("thread", base_codec::json_int(th)),
-      ("seq", base_codec::json_int(seq)),
-      ("clientKey", base_codec::json_str(ck)),
-    ]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()), cache=Some(cache))
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(station)),
+        ("queued", base_codec::json_bool(true)),
+        ("thread", base_codec::json_int(th)),
+        ("seq", base_codec::json_int(seq)),
+        ("clientKey", base_codec::json_str(ck)),
+      ]), None))
+    }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -573,7 +635,11 @@ fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_c
       if archived {
         match self.local_outbox.give_up_pending(op) {
           sql::SqlResult::Err(e) => return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })))
-          sql::SqlResult::Ok(_) => self.rows_memo.invalidate_station(st)
+          sql::SqlResult::Ok(_) => {
+            self.rows_memo.invalidate_station(st)
+            // (never made: no place kept for it in a folder)
+            self.folder_order_key_moved(st, op.client_key, "")
+          }
         }
       }
     }

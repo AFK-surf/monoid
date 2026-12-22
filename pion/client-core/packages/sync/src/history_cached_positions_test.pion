@@ -1,0 +1,140 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+
+test "history span batch agrees with the full summary in key order and reuses a keyed plan" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = es_open(sh, "span-batch")
+  es_run(db, "WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ns WHERE n<512) INSERT INTO entry SELECT 's',1,n,'{}' FROM ns")
+  es_run(db, "INSERT INTO entry VALUES ('s',2,513,'{}'),('s',3,-1,'{}'),('s',4,1,'{}'),('s',4,2,'{}'),('s',4,3,'{}'),('other',5,1,'{}')")
+  es_run(db, "DELETE FROM entry WHERE thread=4 AND n IN (1,3)")
+  es_must(es_rows(db, "SELECT 1 FROM entry_span WHERE thread=4 AND min_n IS NULL AND max_n IS NULL").length() == 1, "unknown bounds")
+  let ids = [4, 1, 3, 5, 4, 2]
+  let got = pcb_ok(store::history_entry_spans_batch(db, "s", ids))
+  let full = pcb_ok(store::history_entries_batch(db, "s", ids))
+  es_must(got == [(4, 1, 2, 2), (1, 512, 1, 512), (3, -1, -1, -1), (5, 0, 0, 0), (4, 1, 2, 2), (2, 1, 513, 513)], "ordered spans")
+  es_must(got.length() == full.length(), "one per key")
+  for i in 0..<full.length() {
+    let s = full[i]
+    es_must(got[i] == (s.id, s.cnt, s.min_n, s.max_n), "same bounds and count")
+  }
+  let q = store::sql_history_entry_spans_batch()
+  let mut keyed = false
+  let mut bounds = 0
+  for r in pcb_ok(db.all("EXPLAIN QUERY PLAN " + q, params=[base_codec::json_str("[1,4]"), base_codec::json_str("s")])) {
+    let plan = sql::col_text(r, 3)
+    if plan.contains("SEARCH ec USING PRIMARY KEY") { keyed = true }
+    if plan.contains("COVERING INDEX entry_n") { bounds += 1 }
+    es_must(!plan.contains("SCAN ") || plan.starts_with("SCAN k VIRTUAL TABLE") || plan == "SCAN s", plan)
+    es_must(!plan.contains("TEMP B-TREE") && !plan.contains("AUTOMATIC"), plan)
+  }
+  es_must(keyed && bounds == 2, "entry_span and both bounds by key")
+  let conn = match sh.db_of(db.id) { Some(c) => c; None => panic("missing connection") }
+  let stmt = match conn.prepare(q) { Ok(s) => s; Err(e) => panic(e.message) }
+  for keys in ["[4]", "[2,1,5]", "[]"] {
+    es_must(stmt.bind_text(1, keys) == sqlite_ffi::SQLITE_OK && stmt.bind_text(2, "s") == sqlite_ffi::SQLITE_OK, "bind")
+    let mut rc = stmt.step()
+    while rc == sqlite_ffi::SQLITE_ROW { rc = stmt.step() }
+    es_must(rc == sqlite_ffi::SQLITE_DONE && stmt.reset() == sqlite_ffi::SQLITE_OK, "read")
+  }
+  es_must(stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, false) == 0, "stable plan")
+  let _ = stmt.finalize()
+  db.close()
+  sh.dispose()
+}
+
+fn cached_positions_seed(core : ClientCore, n : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for id in 1..=n { rows.push(tlr_json(tlr_row(id, "40"))) }
+  core.seed_thread_lasts_from_rows(DL_ST, core.db.table_generation("thread"), rows)
+}
+
+test "history splits missing spans from missing positions only when the second read pays" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let _ = hs_seed(core)
+  let span = store::sql_history_entry_spans_batch()
+  let full = store::sql_history_entries_batch()
+  for item in [(16, 2), (4, 1), (3, 1), (2, 4), (0, 6), (6, 0)] {
+    let (known, unknown) = item
+    let ids = tlr_ids(1, known + unknown)
+    core.history.clear()
+    if known > 0 { cached_positions_seed(core, known) }
+    sh.ran.clear()
+    let sums = tlr_sums(core, DL_ST, ids)
+    let expected = if unknown == 0 { [span] } else if known >= 4 { [span, full] } else { [full] }
+    hrb_must(sh.ran == expected, "batch choice: " + sh.ran.join(" | "))
+    for id in ids {
+      let s = tlr_sum(sums, id)
+      hrb_must(s.cnt == 40 && s.min_n == 1 && s.max_n == 40 && s.last == 40 && !s.cloud_evicted, "summary")
+      hrb_must(core.thread_position_cached(DL_ST, id) == Some((40, false)), "position held")
+    }
+    sh.ran.clear()
+    let _ = tlr_sums(core, DL_ST, ids)
+    hrb_must(sh.ran.length() == 0, "warm")
+  }
+  let ids = [2, 1, 2]
+  es_run(core.db, "DELETE FROM entry WHERE thread=1 AND n=40")
+  for tally in [true, false] {
+    core.history.clear()
+    cached_positions_seed(core, 2)
+    for warm in [false, true] {
+      sh.ran.clear()
+      if tally {
+        let behind : Map[Int, Bool] = Map::new()
+        hrb_must(core.history_tally_slice(DL_ST, ids, behind) && behind.keys() == [1], "only one behind")
+      } else {
+        let reads : Array[HistoryRead] = []
+        hrb_must(core.history_threads_slice(DL_ST, ids, reads, HoleProbes::new()), "plan")
+        hrb_must(reads.length() == 1 && reads[0].path() == "/threads/1/entries?after=39&limit=50", "missing tail")
+      }
+      hrb_must(sh.ran == (if warm { [] } else { [span] }), "no thread read")
+    }
+  }
+  core.history.clear()
+  cached_positions_seed(core, 2)
+  core.db.verified_tables.remove(store::ENTRY_SPAN_READY)
+  sh.ran.clear()
+  let _ = tlr_sums(core, DL_ST, [1, 2])
+  hrb_must(sh.ran == [store::sql_history_entries_batch_scan()], "fill in progress")
+  core.db.verified_tables.set(store::ENTRY_SPAN_READY, true)
+  core.history.clear()
+  cached_positions_seed(core, 2)
+  core.db.set_read_only(true)
+  sh.ran.clear()
+  let _ = tlr_sums(core, DL_ST, [1, 2])
+  hrb_must(sh.ran == [full] && core.thread_position_cached(DL_ST, 1).is_none(), "read only")
+  core.stop()
+  sh.dispose()
+}
+
+test "history publishes neither half of a split after a failure or a generation change" {
+  let armed = [""]
+  let (core, sh) = hrb_open_with_hook(effect::Runtime::new(), fn(_, q) -> Option[shell::AskResult] {
+    if armed[0] == q && q != "" { return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" })) }
+    None
+  })
+  let _ = hs_seed(core)
+  for change in ["entry", "thread", store::sql_history_entry_spans_batch(), store::sql_history_entries_batch()] {
+    core.history.clear()
+    cached_positions_seed(core, 4)
+    armed[0] = change
+    let reads : Array[HistoryRead] = []
+    let ok = core.db.with_read_trace(fn(q) {
+      if q == store::sql_history_entry_spans_batch() && (change == "entry" || change == "thread") {
+        let _ = pcb_ok(core.db.run("UPDATE " + change + " SET json=json WHERE 0"))
+      }
+    }, fn() { core.history_threads_slice(DL_ST, [1, 2, 3, 4, 5], reads, HoleProbes::new()) })
+    armed[0] = ""
+    hrb_must(!ok && reads.length() == 0 && core.history.entry_spans.length() == 0, "no partial spans")
+    hrb_must(core.thread_position_cached(DL_ST, 5).is_none(), "no partial positions")
+    let _ = tlr_sums(core, DL_ST, [1, 2, 3, 4, 5])
+  }
+  core.stop()
+  sh.dispose()
+}

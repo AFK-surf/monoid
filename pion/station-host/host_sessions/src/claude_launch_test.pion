@@ -27,7 +27,8 @@ fn prompt_fixture_text(text : String, count : Int) -> String {
   out.to_string()
 }
 
-test "Claude chat instructions contain public workspace memory and enable station tool restrictions" {
+test "Claude chat instructions contain public workspace memory and enable station tool restrictions" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-claude-memory-" + fresh_id()
   let people = dir + "/skills/people"
   debug_assert(station_sys::mkdir_p(people), "create memory directory")
@@ -67,7 +68,7 @@ test "Claude chat instructions contain public workspace memory and enable statio
     Ok(spec) => spec
     Err(why) => panic(why)
   }
-  debug_assert(has_name(launch.args, "--append-system-prompt-file") && has_name(launch.args, "--disallowedTools"), "the flags reach Claude")
+  debug_assert(has_name(launch.args.to_array(), "--append-system-prompt-file") && has_name(launch.args.to_array(), "--disallowedTools"), "the flags reach Claude")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

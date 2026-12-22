@@ -25,7 +25,7 @@ fn us_index() -> WsIndex {
   let db = us_db()
   let stats = match RevIndex::open(db, "stats_index") { Ok(r) => r; Err(e) => panic(e) }
   let tasks = match RevIndex::open(db, "task_index") { Ok(r) => r; Err(e) => panic(e) }
-  WsIndex::{ db: db, stats: stats, tasks: tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: true, building: false, again: false, again_usage: false, has_unread: false, unread_needs_usage: false, attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [] }
+  WsIndex::{ db: db, stats: stats, tasks: tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: true, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
 }
 
 fn us_usage(day : String, session : String, calls : Int) -> String {
@@ -92,7 +92,7 @@ test "comma-usage: a build of spending that did not read its station keeps that 
   x.spent.set("st2", true)
   x.spent.set("st3", true)
   let _ = keeper_take(x, false)
-  keeper_keep_unread(x, Some(["st3"]))
+  keeper_keep_unread(x, Some(["st3"]), false)
   debug_assert(!x.moved_all, "not any chat")
   debug_assert(x.spent.length() == 1 && x.spent.contains("st3"), "the one not read alone")
   match keeper_take(x, false) {
@@ -100,7 +100,7 @@ test "comma-usage: a build of spending that did not read its station keeps that 
     None => panic("tried again")
   }
   // The read failed: every station whose spending it took, again as spending.
-  keeper_keep_unread(x, None)
+  keeper_keep_unread(x, None, false)
   debug_assert(!x.moved_all && x.spent.contains("st3"), "failed: kept")
 }
 
@@ -142,16 +142,20 @@ test "comma-usage: a build of one station's spending takes away its usage rows n
 test "comma-usage: this station's spending is said beside what moved, and again by the next telling when not taken" {
   debug_assert(comma_tells(us_json("{\"threads\":[],\"sessions\":[]}"), true), "spending alone is told")
   debug_assert(!comma_tells(us_json("{\"threads\":[],\"sessions\":[]}"), false), "nothing moved, nothing spent: not told")
-  debug_assert(notify_told_usage(true, false, 1, 0), "spent since the last")
-  debug_assert(notify_told_usage(false, true, 3, 1), "the last said it and was not taken: said again")
-  debug_assert(!notify_told_usage(false, true, 3, 2), "the last said it and every station took it")
-  debug_assert(!notify_told_usage(false, false, 3, 1), "nothing spent")
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  nt_is(nt_tell(tr, cur, [3], true, Some(["p1"]), []), ["p1=[3]+u"], "spent since the last: said beside what moved")
+  // (refused and taken over before its tries were spent: said again with the next)
+  notify_round(tr, ["ws"], nt_deltas([], true), cur, cur.fetch_add(1) + 1, [1L], fn(_ws : String) -> Option[Array[String]] { Some(["p1"]) }, notify_message,
+    fn(_t : Array[NotifyTarget]) -> Array[Bool] { let _ = cur.fetch_add(1); [false] }, fn(_ms : Int64) -> Bool { true })
+  nt_is(nt_tell(tr, cur, [4], false, Some(["p1"]), []), ["p1=[4]+u"], "the last said it and was not taken: said again")
+  nt_is(nt_tell(tr, cur, [5], false, Some(["p1"]), []), ["p1=[5]"], "the last said it and every station took it")
 }
 
 test "comma-usage: this station's spending does not begin again the whole build's tries spent on a station not answering" {
   let x = us_index()
   x.has_unread = true
-  x.unread_needs_usage = true
+  x.unread_usage.set("st2", true)
   let mut tries = 0
   while keeper_retry_delay(x) is Some(_) { tries = tries + 1 }
   debug_assert(tries == UNREAD_RETRY_MAX_ATTEMPTS, "the whole build tried again until its tries were spent")
@@ -166,17 +170,162 @@ test "comma-usage: this station's spending does not begin again the whole build'
 }
 
 test "comma-usage: a telling of spending alone whose tries were spent is said again as spending, never any chat" {
-  let mk = fn(ts : Array[Int]) -> ChatsMoved {
-    let m = ChatsMoved::new()
-    for t in ts { m.threads.set(t.to_string(), base_codec::json_int(t)) }
-    m
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  let _ = nt_tell(tr, cur, [], true, Some(["p1"]), ["p1"])
+  nt_is(nt_tell(tr, cur, [5], false, Some(["p1"]), []), ["p1=[5]+u"], "what moved since alone, and its spending")
+  let _ = nt_tell(tr, cur, [6], true, Some(["p1"]), ["p1"])
+  nt_is(nt_tell(tr, cur, [7], false, Some(["p1"]), []), ["p1=any+u"], "one that said a chat: any chat")
+  let s = nt_told([], false)
+  s.moved.sessions.set("k", true)
+  debug_assert(s.spent().moved.whole, "one that said a session: any chat")
+}
+
+test "comma pool: saturation restores scope without using a remote retry" {
+  let x = us_index()
+  x.attempts = 2
+  let m = ChatsMoved::new()
+  m.take_whole()
+  x.moved.set("a", m)
+  x.spent.set("b", true)
+  debug_assert(keeper_take(x, false) is Some(_), "scope taken")
+  x.building = true
+  x.spent.set("c", true)
+  keeper_defer(x, false, 42L)
+  debug_assert(!x.building && !x.has_unread && x.attempts == 2, "no remote failure")
+  debug_assert(x.retry_at == 42L + UNREAD_RETRY_MS && x.moved["a"].whole && x.spent.contains("b") && x.spent.contains("c"), "merge and replay")
+  debug_assert(keeper_take(x, true) is Some(_), "whole build")
+  x.building = true
+  keeper_defer(x, true, 43L)
+  debug_assert(!x.building && x.unread_usage_all && x.attempts == 2, "whole build retained")
+  x.db.close()
+}
+
+fn us_some(rows : Array[String], part : String) -> Bool {
+  for r in rows { if r.contains(part) { return true } }
+  false
+}
+
+// A build of every station's usage left st3 unread (stats.ts `#unreadUsage`, station/test/comma-usage-scoped.test.ts).
+fn us_left_unread(ids : String) -> WsIndex {
+  let x = us_index()
+  x.spent.set("", true)
+  debug_assert(keeper_take(x, true) is Some(_), "the whole build")
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, ids), true)
+  x.building_moved = None
+  x.building_spent = []
+  x.building_unread_usage = []
+  x
+}
+
+test "comma-usage: a station a build of every station's usage left unread is retried alone, its usage of every day and all its chats" {
+  let x = us_left_unread("[\"st3\"]")
+  debug_assert(us_is(x.unread_usage.keys(), ["st3"]) && !x.unread_usage_all, "st3 alone, for the retries")
+  debug_assert(x.moved.length() == 0 && !x.moved_all && x.spent.length() == 0, "nothing of it for the next build of what moved")
+  debug_assert(keeper_has_unread_usage(x), "a retry owed")
+  match keeper_take(x, false, retry_usage=true) {
+    Some((moved, spent)) => {
+      debug_assert(moved == "{\"st3\":{\"whole\":true}}" && us_is(spent, ["st3"]), "st3 whole and its usage: " + moved)
+      debug_assert(us_is(x.building_unread_usage, ["st3"]) && !keeper_has_unread_usage(x), "taken by the retry")
+    }
+    None => panic("a retry of st3")
   }
-  let a = notify_told_keys(mk([5]), mk([]), 2, 0, 1)
-  debug_assert(!a.whole && a.threads.length() == 1 && a.threads.get("5") is Some(_), "what moved since alone")
-  debug_assert(notify_told_usage(false, true, 2, 0), "and its spending")
-  let b = notify_told_keys(mk([7]), mk([6]), 2, 0, 1)
-  debug_assert(b.whole, "one that said a chat: any chat")
-  let s = ChatsMoved::new()
-  s.sessions.set("k", true)
-  debug_assert(notify_told_keys(mk([7]), s, 2, 0, 1).whole, "one that said a session: any chat")
+  // Its usage from the first day a whole build reads, never the last two days of a station's spending.
+  let now = 1797264000000L + 12L * 3600000L
+  let from = comma_build_from(now, BUILD_SPAN_MS)
+  debug_assert(comma_spent_usage_from(now, from, "[\"st3\"]", true) == from, "every day")
+  debug_assert(comma_spent_usage_from(now, from, "[\"st3\"]", false) == comma_recent_usage_from(now), "a station's spending: two days")
+  debug_assert(comma_spent_usage_from(now, from, "[]", false) == from, "none spent")
+  // It answers: nothing left; it does not: st3 alone again, never every station, nor what moved.
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"st3\"]"), false)
+  debug_assert(us_is(x.unread_usage.keys(), ["st3"]) && !x.unread_usage_all && x.moved.length() == 0 && x.spent.length() == 0, "st3 again")
+  x.db.close()
+}
+
+test "comma-usage: a chat of a station answering moved while another's usage is retried: that chat alone, the retry kept" {
+  let x = us_left_unread("[\"st3\"]")
+  x.attempts = 1
+  let _ = moved_note(x.moved, us_json("{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[4],\"sessions\":[]}"), spent=x.spent)
+  match keeper_take(x, false) {
+    Some((moved, spent)) => debug_assert(moved.contains("\"st2\"") && !moved.contains("\"st3\"") && spent.length() == 0, "st2's chat alone: " + moved)
+    None => panic("a build of st2's chat")
+  }
+  debug_assert(us_is(x.unread_usage.keys(), ["st3"]) && x.building_unread_usage.length() == 0, "the retry's station untouched")
+  // (the second's settle does not begin the retries again while one is owed: `due`, `keeper_spent_here`)
+  keeper_spent_here(x)
+  debug_assert(x.attempts == 1, "the retries' count kept")
+  // A build of every station's chats that did not read st3 leaves it to the retries, never the next chats' build.
+  x.moved_all = true
+  let _ = keeper_take(x, false)
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"st3\"]"), false)
+  debug_assert(x.moved.length() == 0 && !x.moved_all, "st3 not kept for the next second's build")
+  x.db.close()
+}
+
+test "comma-usage: a build of every station's usage that failed or said no list is tried again whole" {
+  for ids in ["bad", "[\"st3\",\"st3\"]", "[]"] {
+    let x = us_index()
+    let _ = keeper_take(x, true)
+    keeper_keep_unread(x, keeper_unread_ids(x, if ids == "[]" { 1 } else { 2 }, ids), true)
+    debug_assert(x.unread_usage_all && keeper_has_unread_usage(x), "every station again: " + ids)
+    debug_assert(!x.moved_all, "a second's build reads what moved alone: " + ids)
+    x.db.close()
+  }
+  // Failed outright (`index_build`'s -1): the same.
+  let y = us_index()
+  let _ = keeper_take(y, true)
+  keeper_keep_unread(y, keeper_unread_ids(y, -1, "[]"), true)
+  debug_assert(y.unread_usage_all && !y.moved_all, "failed whole, what moved by key still")
+  // The next such build takes what was owed.
+  let _ = keeper_take(y, true)
+  debug_assert(!keeper_has_unread_usage(y), "taken by the whole build")
+  y.db.close()
+}
+
+test "comma-usage: a retry of one station that failed is tried again for that station alone" {
+  let x = us_left_unread("[\"st3\"]")
+  x.spent.set("st2", true)
+  let _ = moved_note(x.moved, us_json("{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[4],\"sessions\":[]}"), spent=x.spent)
+  let _ = keeper_take(x, false, retry_usage=true)
+  // (the roster not current: the whole read refused)
+  keeper_keep_unread(x, keeper_unread_ids(x, -1, "[]"), false)
+  debug_assert(us_is(x.unread_usage.keys(), ["st3"]) && !x.unread_usage_all, "st3 again, never every station")
+  debug_assert(!x.moved_all && !x.moved.contains("st3") && !x.spent.contains("st3"), "st3 the retries' alone")
+  debug_assert(x.moved.contains("st2") && x.spent.contains("st2"), "what else it took kept")
+  x.db.close()
+}
+
+test "comma-usage: rebuilt after the retries were spent: the station left unread alone" {
+  let x = us_left_unread("[\"st3\"]")
+  x.started = true
+  let mut tries = 0
+  while keeper_retry_delay(x) is Some(_) { tries = tries + 1 }
+  debug_assert(tries == UNREAD_RETRY_MAX_ATTEMPTS && us_is(x.unread_usage.keys(), ["st3"]), "spent, st3 still owed")
+  match keeper_take(x, false, retry_usage=true) {
+    Some((moved, spent)) => debug_assert(moved == "{\"st3\":{\"whole\":true}}" && us_is(spent, ["st3"]), moved)
+    None => panic("rebuilt")
+  }
+  x.db.close()
+}
+
+test "comma-usage: a retry of one station's usage takes away its rows of every day no longer given and no other station's" {
+  let old = "2026-11-20"
+  let day = "2026-12-14"
+  let db = us_db()
+  let here0 = StationRows::{ station: None, usage: Some(us_json("{\"rows\":[" + us_usage(day, "s1", 1) + "],\"people\":{}}")), chats: [us_chat(1, "working")] }
+  let st2 = StationRows::{ station: Some("st2"), usage: Some(us_json("{\"rows\":[" + us_usage(old, "t1", 1) + "],\"people\":{}}")), chats: [us_chat(1, "working")] }
+  let st3 = StationRows::{ station: Some("st3"), usage: Some(us_json("{\"rows\":[" + us_usage(old, "u1", 1) + "],\"people\":{}}")), chats: [us_chat(1, "working"), us_chat(2, "working")] }
+  let _ = match comma_apply_rows(db, [here0, st2, st3], [], "2026-11-13", true) { Ok(v) => v; Err(e) => panic(e) }
+  let before = us_rows(db, "stats_index", 0)
+  // st3 again, whole, its usage of every day: u1 retired, u2 of the same old day new, chat 2 gone.
+  let st3b = StationRows::{ station: Some("st3"), usage: Some(us_json("{\"rows\":[" + us_usage(old, "u2", 2) + "],\"people\":{}}")), chats: [us_chat(1, "all_done")] }
+  let _ = match comma_apply_rows(db, [st3b], [], "2026-11-13", false, task_drop=Some(comma_moved_drop([("st3", None)], []))) { Ok(v) => v; Err(e) => panic(e) }
+  let after = us_rows(db, "stats_index", 0)
+  let removed = us_rows(db, "stats_index", 1)
+  debug_assert(removed.length() == 1 && removed[0].contains("\u{0}u1\u{0}"), "one tombstone, u1's of the old day")
+  debug_assert(us_some(after, "\u{0}" + old + "\u{0}u2\u{0}"), "u2 of the old day filled")
+  for r in before { if !r.contains("@st3") { debug_assert(after.contains(r), "as it was: " + r) } }
+  let tasks = us_rows(db, "task_index", 0)
+  debug_assert(!us_some(tasks, "2@st3=") && us_some(tasks, "1@st2="), "st3's chat gone, st2's kept")
+  db.close()
 }

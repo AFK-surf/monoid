@@ -1,0 +1,94 @@
+// Tests for `folders.decideOrganize`: deny, preflight failure abort, full approve applying
+// folder deletes/updates/creates + cross-station `batch-pin` + outcome reporting, and param validation.
+
+import "base_codec" as b
+import "effect"
+
+test "folders.decideOrganize deny posts allow:false without changing local folders" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "fo-deny", lw_seed(251), st)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"fo_deny1\",\"allow\":false}"
+  rg_must(lw_call(core, 1, "folders.decideOrganize", p).is_none(), "async")
+  let _ = rt.run_ready()
+  let line = rg_answer(st, "POST /folders/proposals/fo_deny1/decide ", 200, "{\"ok\":true,\"proposal\":{\"id\":\"fo_deny1\",\"status\":\"denied\",\"by\":\"a@b.c\"}}")
+  rg_must(line.contains("\"allow\":false"), "body carries allow:false: " + line)
+  rg_must(rg_str(rg_at(rg_at(rg_frame(core, 1), "ok"), "proposal"), "status") == "denied", "ok proposal.status denied")
+}
+
+test "folders.decideOrganize aborts before mutating folders when preflight rejects" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "fo-preflight-fail", lw_seed(252), st)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"fo_stale1\",\"allow\":true}"
+  rg_must(lw_call(core, 2, "folders.decideOrganize", p).is_none(), "async")
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /folders/proposals/fo_stale1/check", 422, "{\"error\":\"already decided\",\"code\":\"station.refused.foldersOrganize.gone\"}")
+  let _ = rt.run_ready()
+  let frame = rg_frame(core, 2)
+  rg_must(b::json_get(frame, "error").is_some(), "reply is error frame")
+  rg_must(!has_live_folder(core.folder_doc(LW_WS)), "no folders created after failed preflight")
+}
+
+test "folders.decideOrganize approve applies folder creates/updates/deletes, runs batch-pin, and reports stats" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "fo-approve", lw_seed(253), st)
+  let addr = LW_WS + "/" + LW_ST
+  // Seed station overview with folders feature and two existing personal folders.
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(addr), b::json_str("{\"features\":[\"folders\"]}")])
+  let seed = rg_json(
+    "{\"folders\":{\"f_old\":{\"id\":\"f_old\",\"name\":\"Old Messy\",\"rev\":1,\"updatedAt\":100},\"f_keep\":{\"id\":\"f_keep\",\"name\":\"live2d-forge\",\"rev\":1,\"updatedAt\":100}}}",
+  )
+  rg_must(core.folder_take(LW_WS, seed).is_some(), "seed folders")
+
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"fo_ok1\",\"allow\":true,\"session\":\"s1\"}"
+  rg_must(lw_call(core, 3, "folders.decideOrganize", p).is_none(), "async")
+  let _ = rt.run_ready()
+  let plan_resp = "{\"ok\":true,\"proposal\":{\"id\":\"fo_ok1\",\"status\":\"pending\",\"reason\":\"Clean up\",\"person\":\"a@b.c\",\"plan\":{\"create\":[{\"name\":\"Comma\",\"prompt\":\"Focus on Comma\"}],\"update\":[{\"id\":\"f_keep\",\"name\":\"Live2D Forge\",\"prompt\":\"Pipeline\"}],\"delete\":[\"f_old\"],\"moves\":[{\"station\":\"" + addr + "\",\"session\":\"s1\",\"pinned\":true,\"folder\":\"Comma\"},{\"station\":\"" + addr + "\",\"session\":\"s2\",\"pinned\":true,\"folder\":\"\"}]}}}"
+  let _ = rg_answer(st, "GET /folders/proposals/fo_ok1/check", 200, plan_resp)
+  let _ = rt.run_ready()
+
+  // Local folder doc updated immediately: f_old gone, f_keep renamed, Comma created.
+  let doc = core.folder_doc(LW_WS)
+  rg_must(!live_folder(doc, "f_old"), "f_old deleted")
+  rg_must(j_str(shared_field(shared_field(doc, "folders"), "f_keep"), "name") == "Live2D Forge", "f_keep renamed")
+  rg_must(b::json_stringify(doc).contains("\"Comma\"") && b::json_stringify(doc).contains("Focus on Comma"), "Comma created with prompt")
+
+  // Station receives POST /sessions/batch-pin for both moves.
+  let pin_line = rg_answer(
+    st,
+    "POST /sessions/batch-pin ",
+    200,
+    "{\"applied\":2,\"skipped\":0,\"previous\":[{\"session\":\"s1\",\"pinned\":false,\"folder\":null},{\"session\":\"s2\",\"pinned\":false,\"folder\":null}]}",
+  )
+  rg_must(pin_line.contains("\"session\":\"s1\"") && pin_line.contains("\"session\":\"s2\""), "batch-pin includes both moves: " + pin_line)
+  let _ = rt.run_ready()
+
+  // Station receives POST /folders/proposals/fo_ok1/decide with applied counts.
+  let decide_line = rg_answer(
+    st,
+    "POST /folders/proposals/fo_ok1/decide ",
+    200,
+    "{\"ok\":true,\"proposal\":{\"id\":\"fo_ok1\",\"status\":\"approved\",\"by\":\"a@b.c\"}}",
+  )
+  rg_must(decide_line.contains("\"allow\":true") && decide_line.contains("\"created\":1") && decide_line.contains("\"updated\":1") && decide_line.contains("\"deleted\":1") && decide_line.contains("\"applied\":2"), "decide reports counts: " + decide_line)
+  let ok = rg_at(rg_frame(core, 3), "ok")
+  rg_must(j_bool(ok, "ok"), "ok response")
+  rg_must(present::cj_arr(ok, "undo").length() == 2, "undo list returned")
+}
+
+test "folders.decideOrganize validates required params" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "fo-bad", lw_seed(254), st)
+  let addr = LW_WS + "/" + LW_ST
+  let (c1, _) = ro_now(core, 10, "folders.decideOrganize", "{\"request\":\"fo_1\",\"allow\":false}")
+  rg_must(c1 == "invalid_params", "missing station: " + c1)
+  let (c2, _) = ro_now(core, 11, "folders.decideOrganize", "{\"station\":\"" + addr + "\",\"allow\":false}")
+  rg_must(c2 == "invalid_params", "missing request: " + c2)
+  let (c3, _) = ro_now(core, 12, "folders.decideOrganize", "{\"station\":\"" + addr + "\",\"request\":\"fo_1\"}")
+  rg_must(c3 == "invalid_params", "missing allow: " + c3)
+}

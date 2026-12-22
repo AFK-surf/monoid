@@ -10,7 +10,8 @@ import "crypto"
 import "station_connects"
 import "station_sys"
 
-test "parity(hub-routes): UploadPartsBook save_part chunked resume/overlap/SHA256-reuse & take_upload idempotent/conflict" {
+test "parity(hub-routes): UploadPartsBook save_part chunked resume/overlap/SHA256-reuse & take_upload idempotent/conflict" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("hub-routes-uploads")
   let data = dir + "/data"
   let ws_dir = dir + "/ws"

@@ -1,0 +1,665 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// A job's parts its own page shows on every screen (the 任务 tab beside a chat on 中屏 and 大屏, its sheet on a phone):
+// the line under its name (its state's word in its tone, how long it has run or when it ended, its exit code, how many
+// notices), its command (a line, whole as pressed, copied), what it said as a timeline (each notice its time of day by a
+// quiet rail, the days apart where they are more than today's, the newest whole, an older long one two lines till
+// pressed) and its last output (pressed, its output). Words apart by room, never a `·` between.
+
+///|
+/// The day of a notice's `clock` as the core says it (fmt_day_clock: today's the time of day alone, another day's
+/// `M/D HH:MM`): "" for today's.
+pub fn job_clock_day(clock : String) -> String {
+  match utf16::find(clock, " ") {
+    Some(i) => utf16::substr(clock, start=0, end=i)
+    Option::None => ""
+  }
+}
+
+///|
+/// The time of day of a notice's `clock` (job_clock_day's), without its day.
+pub fn job_clock_time(clock : String) -> String {
+  match utf16::find(clock, " ") {
+    Some(i) => utf16::substr(clock, start=i + 1, end=utf16::len(clock))
+    Option::None => clock
+  }
+}
+
+///|
+/// Whether `notices` (newest first) were said on more days than today: then each day's are headed by it.
+pub fn job_notices_days(notices : Array[codec::Json]) -> Bool {
+  collections::arr_iter(notices).find_first(fn(n) { job_clock_day(settings::text(Some(n), "clock")) != "" }) is Some(_)
+}
+
+///|
+/// The head over notice `i` of `notices`: where they were said on more days than today, the first of its day's its day
+/// (today's 今天); else "".
+pub fn job_notice_day_head(notices : Array[codec::Json], i : Int) -> String {
+  guard i >= 0 && i < notices.length() && job_notices_days(notices) else { return "" }
+  let day = job_clock_day(settings::text(Some(notices[i]), "clock"))
+  if i > 0 && job_clock_day(settings::text(Some(notices[i - 1]), "clock")) == day {
+    return ""
+  }
+  if day == "" { sf::t("core-views.usage.today") } else { day }
+}
+
+///|
+/// Whether notice `i` is the last of its day's in `notices` (the rail ends under it).
+pub fn job_notice_ends_day(notices : Array[codec::Json], i : Int) -> Bool {
+  guard i >= 0 && i + 1 < notices.length() else { return true }
+  job_clock_day(settings::text(Some(notices[i]), "clock")) != job_clock_day(settings::text(Some(notices[i + 1]), "clock"))
+}
+
+///|
+/// Whether a notice's `words` are long enough to show two lines of till pressed (past job_notice_fold_at UTF-16 units,
+/// or more than a line).
+pub fn job_notice_long(words : String) -> Bool {
+  utf16::len(words) > job_notice_fold_at || utf16::find(words, "\n") is Some(_)
+}
+
+///|
+/// What a notice is known by among those opened whole (its time and words: its place changes as newer come).
+pub fn job_notice_key(n : Option[codec::Json]) -> String {
+  settings::text(n, "clock") + "\u{1}" + settings::text(n, "text")
+}
+
+///|
+/// Notice `i` of `notices` (newest first) in block `row` of a timeline: its day's head where it is its day's first (and
+/// they are of more days than today); its time of day in its column, its dot on its words' first line on the rail (the
+/// newest's bigger, `live`'s in green while the job runs), the rail on to the next of its day; its words, the newest
+/// whole, an older long one two lines till pressed (`open` the keys of those opened whole: job_notice_key).
+pub fn job_notice_line_node(row : view::View, notices : () -> Array[codec::Json], i : () -> Int, live : () -> Bool, open : signals::Signal[Array[String]]) -> Unit {
+  let nv = fn() { collections::arr_get(notices(), i()) }
+  let words = fn() { settings::text(nv(), "text") }
+  let folds = fn() { i() > 0 && job_notice_long(words()) }
+  let folded = fn() { folds() && !open.get().contains(job_notice_key(nv())) }
+  let head = fn() { job_notice_day_head(notices(), i()) }
+  sf::style_node(row, fn() { job_line_block() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  row.show(fn() { head() != "" }, fn(h) {
+    sf::style_node(h, fn() { if i() == 0 { job_day_head_first() } else { job_day_head() } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    sf::words_node(h, head, fn() { job_day_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  row.box(fn(line) {
+    sf::style_node(line, fn() { job_line_row() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    // its time of day, on its words' first line (the smaller words dropped to their baseline)
+    line.box(fn(a) {
+      sf::style_node(a, fn() { job_line_time() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      a.margin(.By(fn() { (0.0, sf::baseline_drop(a, .Ui, .Meta), 0.0, 0.0) }), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      sf::words_node(a, fn() { job_clock_time(settings::text(nv(), "clock")) }, fn() { job_time_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+    job_rail_node(line, fn() { if i() == 0 { job_dot_newest } else { job_dot_older } }, fn() {
+      let p = sf::theme().p
+      if i() > 0 { sf::alpha(p.text, job_dot_older_share) } else if live() { p.green_ink } else { p.muted }
+    }, fn() {
+      let ns = notices()
+      i() == 0 || job_notice_day_head(ns, i()) != ""
+    }, fn() { job_notice_ends_day(notices(), i()) })
+    // (an older long one pressed opens whole or folds back; the rest press nothing, said as words alone)
+    sf::action_box_node(line, words, fn(_) {
+      let k = signals::untracked(fn() { job_notice_key(nv()) })
+      let now = signals::untracked(fn() { open.get() })
+      let next = collections::arr_filter(now, fn(x) { x != k })
+      if next.length() == now.length() {
+        next.push(k)
+      }
+      open.set(next)
+    }, expanded=fn() { !folded() }, disabled=fn() { !folds() }, said_while_disabled=false, fn(b) {
+      sf::style_node(b, fn() { job_line_words() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      b.grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      sf::hover_ground_node(b, on=folds)
+      sf::words_node(b, words, fn() { if folded() { job_words_folded } else { job_words_whole } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .allow_ellipsis(.By(folded), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A notice's (or run's) rail in `line`: across its row, its dot on its words' first line (`dot` across, in `ink`), a
+/// hairline over it unless it `starts` its day's, under it on to the next unless it `ends` them.
+fn job_rail_node(line : view::View, dot : () -> Double, dot_ink : () -> Int64, starts : () -> Bool, ends : () -> Bool) -> Unit {
+  line.box(fn(r) {
+    sf::style_node(r, fn() { job_rail() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    r.fills_across(.Is(true), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    let ink = fn() { sf::alpha(sf::theme().p.text, job_rail_share) }
+    // (down to its dot's top: half its words' first line less half the dot)
+    r.box(fn(t) {
+      t
+      .width(.Is(Some(1.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .height(.By(fn() {
+        t.words_redone() |> ignore
+        let line = sf::node_sp(t, ui::tree_theme().text_size(.Ui).1)
+        Some(sf::dmax(0.0, (line - dot()) / 2.0))
+      }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .ground(.By(fn() { if starts() { 0L } else { ink() } }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+    r.box(fn(d) {
+      d
+      .width(.By(fn() { Some(dot()) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .height(.By(fn() { Some(dot()) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .radius(.By(fn() { dot() / 2.0 }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .ground(.By(dot_ink), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+    r.box(fn(u) {
+      u
+      .width(.Is(Some(1.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .ground(.By(fn() { if ends() { 0L } else { ink() } }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The line under a job's name in `v` (its words' start as its name's): its state's word in its tone's ink, how long it
+/// has run (or when it ended), its exit code where it failed with one, how many notices it said; apart by room alone,
+/// wrapped where they run past it. The job as `job` says it now; where it stands, `at` (its room round it).
+pub fn job_meta_line_node(v : view::View, job : () -> Option[codec::Json], at? : () -> ui::Style) -> Unit {
+  let at = match at { Some(f) => f, None => fn() { ui::style() } }
+  let running = fn() { settings::text(job(), "state") == "running" }
+  // (a schedule's: how often it runs, its next time and how long till then, as the core says them)
+  let sched = fn() { settings::field(job(), "scheduleView") }
+  let sched_text = fn(k : String) { settings::text(sched(), k) }
+  // (how long it has run; once over, when it ended: what the core's detail says after its word)
+  let when = fn() {
+    if sched() is Some(codec::Json::Object(_)) {
+      sched_text("cadenceText")
+    } else if running() {
+      settings::text(job(), "age")
+    } else {
+      let parts = settings::text(job(), "detail").split(" · ")
+      collections::arr_get(parts, 1).unwrap_or("")
+    }
+  }
+  let code = fn() {
+    match settings::field(job(), "exitCode") {
+      Some(codec::Json::Number(n, _)) if n != 0.0 && !running() => n.to_int().to_string()
+      _ => ""
+    }
+  }
+  // (how many runs it had, else, from a station from before, how many notices it said)
+  let ran = fn() {
+    match settings::field(job(), "runCount") {
+      Some(codec::Json::Number(n, _)) if n > 0.0 => n.to_int()
+      _ => settings::items(job(), "runs").length()
+    }
+  }
+  let told = fn() { settings::items(job(), "notices").length() }
+  sf::style_node(v, fn() { job_meta_row().then(at()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.wraps(.Is(Some(ui::Space::px(.S0_5))), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  v.show(fn() { settings::text(job(), "word") != "" }, fn(w) {
+    w
+    .words(.By(fn() { settings::text(job(), "word") }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    .words_look(.By(fn() { ui::style_words(job_state_words) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    .ink(.By(fn() {
+      let p = sf::theme().p
+      match settings::text(job(), "tone") {
+        "up" | "live" => p.green_ink
+        "restart" => p.warn_ink
+        "fail" => p.red
+        _ => p.muted
+      }
+    }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { when() != "" }, fn(w) { sf::words_node(w, when, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { job_kind_of(job()) == "task" && settings::text(job(), "stationName") != "" }, fn(w) {
+    sf::words_node(w, fn() { settings::text(job(), "stationName") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { sched_text("nextText") != "" }, fn(w) { sf::words_node(w, fn() { sched_text("nextText") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { sched_text("nextInText") != "" }, fn(w) { sf::words_node(w, fn() { sched_text("nextInText") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { code() != "" && !(sched() is Some(codec::Json::Object(_))) }, fn(w) {
+    sf::words_node(w, fn() { sf::t("core-logic.jobs.exit_code", args=[("code", code())]) }, fn() { job_exit_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { told() > 0 || ran() > 0 }, fn(w) {
+    sf::words_node(w, fn() {
+      if ran() > 0 { sf::t("web-main.jobs.runCount", args=[("n", ran().to_string())]) } else { sf::t("core-logic.jobs.notices", args=[("n", told().to_string())]) }
+    }, fn() { job_told_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}
+
+///|
+/// A job's command in `v` (where it has one): mono on a faint ground in a hairline, a line cut short till pressed, then
+/// whole; its copy key at its end on its first line, a check said in its place a moment once copied. Its tip (`tips`)
+/// the whole of it where the line cuts it; where it stands, `at` (its room round it).
+pub fn job_command_node(v : view::View, command : () -> String, tips? : sf::TipLayer, at? : () -> ui::Style) -> Unit {
+  let at = match at { Some(f) => f, None => fn() { ui::style() } }
+  let whole = signals::signal(false, same=fn(a, b) { a == b })
+  let copied = signals::signal(false, same=fn(a, b) { a == b })
+  let copied_end : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  sf::style_node(v, fn() { job_command_bar().then(at()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  let words = sf::action_box_node(v, command, fn(_) { whole.set(!signals::untracked(fn() { whole.get() })) }, expanded=fn() { whole.get() }, fn(b) {
+    b.grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    // (its first line on the copy key's middle)
+    b.margin(.By(fn() {
+      b.words_redone() |> ignore
+      let line = sf::node_sp(b, ui::tree_theme().text_size(.Caption).1)
+      (0.0, sf::dmax(0.0, (job_copy_side - line) / 2.0), 0.0, 0.0)
+    }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+    b.box(fn(w) {
+      w
+      .words_runs(.By(fn() { [text::span(command(), mono=true)] }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(if whole.get() { job_command_whole } else { job_command_line }) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .ink(.By(fn() { ui::style_ink(job_command_line) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .allow_ellipsis(.By(fn() { !whole.get() }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  match tips {
+    Some(t) => sf::tip_node(t, words, fn() { if whole.get() { "" } else { command() } }, within=true, repeats=true) |> ignore
+    Option::None => ()
+  }
+  let copy_said = fn() { sf::t(if copied.get() { "common.copied" } else { "common.copy" }) }
+  let key = sf::action_box_node(v, copy_said, fn(_) {
+    sfbase::copy_then(signals::untracked(command), fn() {
+      (copied_end.v)()
+      copied.set(true)
+      copied_end.v = v.at_moment(v.cause_at() + sf::copied_ms, later=true, fn() { copied.set(false) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    })
+  }, fn(b) {
+    sf::style_node(b, fn() { job_copy_key() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    sf::hover_ground_node(b)
+    sf::icon_node(b, "", job_copy_icon, .By(fn() {
+      let p = sf::theme().p
+      if copied.get() {
+        p.green_ink
+      } else if sf::lit_node(b) {
+        p.text
+      } else {
+        p.muted
+      }
+    }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  match tips {
+    Some(t) => sf::tip_node(t, key, copy_said) |> ignore
+    Option::None => ()
+  }
+  v.owns(fn() { (copied_end.v)() }) |> ignore
+}
+
+///|
+/// A job's last output in `v` while it `said` one: a hairline over it, then 最后输出 and how long ago apart, its last
+/// line in mono under them, a chevron at its end; pressed, `press` (its output shown).
+pub fn job_last_bar_node(v : view::View, said : () -> String, last : () -> String, press : () -> Unit) -> Unit {
+  // (the core's words say when after its word for it: put apart by room here)
+  let part = fn(k : Int) {
+    let s = said()
+    match utf16::find(s, " · ") {
+      Some(i) => if k == 0 { utf16::substr(s, start=0, end=i) } else { utf16::substr(s, start=i + 3, end=utf16::len(s)) }
+      Option::None => if k == 0 { s } else { "" }
+    }
+  }
+  v.show(fn() { said() != "" }, fn(s) {
+    sf::style_node(s, fn() { job_last_foot() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    s.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfpages/job_timeline_node.pion@stillfail") }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    sf::action_box_node(s, said, fn(_) { press() }, fn(b) {
+      sf::style_node(b, fn() { job_last_press() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      sf::hover_ground_node(b)
+      b.box(fn(c) {
+        sf::style_node(c, fn() { job_last_text() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+        c.box(fn(t) {
+          sf::style_node(t, fn() { job_last_head() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+          sf::words_node(t, fn() { part(0) }, fn() { job_last_label }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+          sf::words_node(t, fn() { part(1) }, fn() { job_last_ago }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+        |> ignore
+        c.show(fn() { last() != "" }, fn(w) {
+          w
+          .words_runs(.By(fn() { [text::span(last(), mono=true)] }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+          .words_look(.By(fn() { ui::style_words(job_last_mono) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+          .ink(.By(fn() { ui::style_ink(job_last_mono) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/job_timeline_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(b, "chevron-right", job_last_chevron, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.subtle } }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}
+
+///|
+/// What a job is (`kind`): the core's word, else a service where it has a port, a watch where it keeps watch, a task.
+pub fn job_kind_of(job : Option[codec::Json]) -> String {
+  match settings::text(job, "kind") {
+    "" => if settings::field(job, "port") is Some(codec::Json::Number(_, _)) { "service" } else if settings::flag(job, "watch") { "watch" } else { "task" }
+    k => k
+  }
+}
+
+///|
+/// Whether a job of kind `kind` shows its runs first (a watch, a schedule), else its output.
+pub fn job_runs_first(kind : String) -> Bool {
+  kind == "watch" || kind == "schedule"
+}
+
+///|
+/// What came of a run in a word (its outcome), what a run says that said nothing of its own.
+pub fn job_outcome_word(outcome : String) -> String {
+  sf::t(
+    match outcome {
+      "changed" => "web-main.jobs.outcome.changed"
+      "ok" => "web-main.jobs.outcome.ok"
+      "noop" => "web-main.jobs.outcome.noop"
+      "failed" => "web-main.jobs.outcome.failed"
+      _ => "web-main.jobs.outcome.running"
+    },
+  )
+}
+
+///|
+/// The ink of a run's dot and its pulse's mark: changed and ok green, failed red, running green, nothing new quiet.
+pub fn job_outcome_ink(outcome : String) -> Int64 {
+  let p = sf::theme().p
+  match outcome {
+    "changed" | "ok" | "running" | "r" | "c" | "o" => p.green_ink
+    "failed" | "f" => p.red
+    _ => sf::alpha(p.text, job_pulse_quiet)
+  }
+}
+
+///|
+/// What a job is for (`summary`) in `v`, where it says: a line or two for people, muted, under its name.
+pub fn job_summary_node(v : view::View, job : () -> Option[codec::Json], at? : () -> ui::Style) -> Unit {
+  let at = match at { Some(f) => f, None => fn() { ui::style() } }
+  v.show(fn() { settings::text(job(), "summary") != "" }, fn(w) {
+    sf::style_node(w, fn() { job_summary_box().then(at()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    w.min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { settings::text(job(), "summary") }, fn() { job_summary_words }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}
+
+///|
+/// A job's pulse in `v` where it says one: its last runs, oldest first, a small capsule each in its outcome's ink (a run
+/// under way breathing), each's time, what came of it and how long in its tip (`tips`).
+pub fn job_pulse_node(v : view::View, job : () -> Option[codec::Json], tips? : sf::TipLayer, at? : () -> ui::Style) -> Unit {
+  let at = match at { Some(f) => f, None => fn() { ui::style() } }
+  let pulse = fn() { settings::text(job(), "pulse") }
+  v.show(fn() { pulse() != "" }, fn(row) {
+    sf::style_node(row, fn() { job_pulse_row().then(at()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    row.each(fn() { collections::arr_makei(utf16::len(pulse()), fn(i) { i }) }, fn(i) { i }, fn(m, k) {
+      let i = k.untracked()
+      // (its run: the pulse oldest first, the runs newest first)
+      let run = fn() {
+        let runs = settings::items(job(), "runs")
+        collections::arr_get(runs, utf16::len(pulse()) - 1 - i)
+      }
+      let mark = fn() { utf16::substr(pulse(), start=i, end=i + 1) }
+      sf::style_node(m, fn() { job_pulse_mark() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      m.ground(.By(fn() { job_outcome_ink(mark()) }), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      m.radius(.Is(job_pulse_w / 2.0), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      match tips {
+        Some(t) => sf::tip_node(t, m, fn() {
+          let r = run()
+          let parts = [settings::text(r, "clock"), job_outcome_word(settings::text(r, "outcome")), settings::text(r, "durationText")]
+          collections::arr_filter(parts, fn(x) { x != "" }).join("  ")
+        }) |> ignore
+        Option::None => ()
+      }
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}
+
+///|
+/// The rows a job's runs show as (newest first): a run its own (its index times 2), a stretch of two or more of one day
+/// that brought nothing new one row (its first's index times 2, plus 1), its runs after it where `open` holds its first's
+/// id.
+pub fn job_run_rows(runs : Array[codec::Json], open : Array[String]) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < runs.length() {
+    let j = job_run_fold_end(runs, i)
+    if j > i {
+      out.push(i * 2 + 1)
+      if open.contains(settings::text(Some(runs[i]), "id")) {
+        for k in i..<(j + 1) {
+          out.push(k * 2)
+        }
+      }
+      i = j + 1
+    } else {
+      out.push(i * 2)
+      i = i + 1
+    }
+  }
+  out
+}
+
+///|
+/// The last of the stretch of runs that brought nothing new from run `i` on, within its day (`i` itself where it is
+/// none, or alone).
+pub fn job_run_fold_end(runs : Array[codec::Json], i : Int) -> Int {
+  let noop = fn(k : Int) { settings::text(Some(runs[k]), "outcome") == "noop" }
+  let day = fn(k : Int) { job_clock_day(settings::text(Some(runs[k]), "clock")) }
+  if i >= runs.length() || !noop(i) {
+    return i
+  }
+  let mut j = i
+  while j + 1 < runs.length() && noop(j + 1) && day(j + 1) == day(i) {
+    j = j + 1
+  }
+  j
+}
+
+///|
+/// A job's runs as a timeline in `v` (newest first, its days apart as its notices'): a run its time, its dot in its
+/// outcome's ink, what came of it (its own words, else its outcome's) and how long it took; pressed, where it said it
+/// (`go`: its post in the chat, its turn in its agent's history) where it says one, else whole where it is long; a
+/// stretch that brought nothing new one quiet row (how many, from when to when), opened in place and folded back
+/// (`open`: the first's ids of those opened). A list of its own, a row a block.
+pub fn job_runs_list_node(v : view::View, job : () -> Option[codec::Json], open : signals::Signal[Array[String]], go : (codec::Json) -> Unit) -> Unit {
+  let runs = fn() { settings::items(job(), "runs") }
+  let rows = signals::computed(fn(_) { job_run_rows(runs(), open.get()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.scrolls_reused(view::Scroll::list(), fn() { rows.get() }, shape=fn(k) { k % 2 }, fn(row, k) {
+    job_run_line_node(row, runs, fn() { rows.get() }, k, open, go)
+  }, est=job_notice_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
+  |> ignore
+}
+
+///|
+/// Row `k` of a job's runs (job_run_rows' key) in block `row`.
+fn job_run_line_node(row : view::View, runs : () -> Array[codec::Json], rows : () -> Array[Int], k : () -> Int, open : signals::Signal[Array[String]], go : (codec::Json) -> Unit) -> Unit {
+  let fold = signals::untracked(k) % 2 == 1
+  let first = fn() { k() / 2 }
+  let last = fn() { if fold { job_run_fold_end(runs(), first()) } else { first() } }
+  let run = fn() { collections::arr_get(runs(), first()) }
+  let day_of = fn(key : Int) { job_clock_day(settings::text(collections::arr_get(runs(), key / 2), "clock")) }
+  let at = fn() {
+    let rs = rows()
+    let me = k()
+    let mut found = 0
+    for i in 0..<rs.length() {
+      if rs[i] == me {
+        found = i
+        break
+      }
+    }
+    found
+  }
+  let spans = fn() { collections::arr_iter(runs()).find_first(fn(r) { job_clock_day(settings::text(Some(r), "clock")) != "" }) is Some(_) }
+  let starts = fn() {
+    let p = at()
+    p == 0 || day_of(rows()[p - 1]) != day_of(k())
+  }
+  let ends = fn() {
+    let p = at()
+    let rs = rows()
+    p + 1 >= rs.length() || day_of(rs[p + 1]) != day_of(k())
+  }
+  let head = fn() {
+    if !spans() || !starts() { return "" }
+    let d = day_of(k())
+    if d == "" { sf::t("core-views.usage.today") } else { d }
+  }
+  let outcome = fn() { if fold { "noop" } else { settings::text(run(), "outcome") } }
+  let opened = fn() { fold && open.get().contains(settings::text(run(), "id")) }
+  let jumps = fn() {
+    !fold && (match settings::field(run(), "messageSeq") { Some(codec::Json::Number(n, _)) => n > 0.0; _ => false } || settings::text(run(), "turnId") != "")
+  }
+  let words = fn() {
+    if fold {
+      sf::t("web-main.jobs.noopFolded", args=[("n", (last() - first() + 1).to_string())])
+    } else {
+      match settings::text(run(), "summary") { "" => job_outcome_word(outcome()); s => s }
+    }
+  }
+  let long = fn() { !fold && !jumps() && job_notice_long(words()) }
+  // (how long it took, or a stretch's span: at the line's end, after its words where the line is narrow)
+  let side = fn() {
+    if fold {
+      job_clock_time(settings::text(collections::arr_get(runs(), last()), "clock")) + " – " + job_clock_time(settings::text(run(), "clock"))
+    } else {
+      settings::text(run(), "durationText")
+    }
+  }
+  let narrow = fn() { sf::look_node(row) is .Narrow }
+  let whole = signals::signal(false, same=fn(a, b) { a == b })
+  sf::style_node(row, fn() { job_line_block() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  row.show(fn() { head() != "" }, fn(h) {
+    sf::style_node(h, fn() { if at() == 0 { job_day_head_first() } else { job_day_head() } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    sf::words_node(h, head, fn() { job_day_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  row.box(fn(line) {
+    sf::style_node(line, fn() { job_line_row() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    line.box(fn(a) {
+      sf::style_node(a, fn() { job_line_time() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      a.margin(.By(fn() { (0.0, sf::baseline_drop(a, .Ui, .Meta), 0.0, 0.0) }), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      // (an open stretch's time left to its runs under it, its span at its end: none said twice)
+      sf::words_node(a, fn() { if opened() { "" } else { job_clock_time(settings::text(run(), "clock")) } }, fn() { job_time_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+    job_rail_node(line, fn() { if at() == 0 && !fold { job_dot_newest } else { job_dot_older } }, fn() { job_outcome_ink(outcome()) }, starts, ends)
+    sf::action_box_node(line, words, fn(_) {
+      if fold {
+        let id = signals::untracked(fn() { settings::text(run(), "id") })
+        let now = signals::untracked(fn() { open.get() })
+        let next = collections::arr_filter(now, fn(x) { x != id })
+        if next.length() == now.length() {
+          next.push(id)
+        }
+        open.set(next)
+      } else if signals::untracked(jumps) {
+        match signals::untracked(run) {
+          Some(r) => go(r)
+          Option::None => ()
+        }
+      } else if signals::untracked(long) {
+        whole.set(!signals::untracked(fn() { whole.get() }))
+      }
+    }, expanded=fn() { if fold { opened() } else { whole.get() } }, disabled=fn() { !(fold || jumps() || long()) }, said_while_disabled=false, fn(b) {
+      sf::style_node(b, fn() { job_run_words() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      b.grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      sf::hover_ground_node(b, on=fn() { fold || jumps() || long() })
+      let look = fn() { if outcome() == "noop" { job_run_quiet_words } else if long() && !whole.get() { job_words_folded } else { job_words_whole } }
+      b.box(fn(w) {
+        w
+        .words_runs(.By(fn() {
+          let out = [text::span(words())]
+          if narrow() && side() != "" {
+            out.push(text::span("  " + side(), color=sf::theme().p.subtle))
+          }
+          out
+        }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+        .ink(.By(fn() { ui::style_ink(look()) }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .allow_ellipsis(.By(fn() { long() && !whole.get() }), loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+      // (how long it took, or a stretch's span; on the words' first line, the smaller dropped to its baseline)
+      b.box(fn(d) {
+        sf::style_node(d, fn() { job_run_side() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")
+        d.margin(.By(fn() { (0.0, sf::baseline_drop(d, .Ui, .Meta), 0.0, 0.0) }), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+        sf::words_node(d, fn() { if narrow() { "" } else { side() } }, fn() { job_time_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+        sf::icon_node(d, "", job_run_chevron, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.subtle } }), name_now=fn() {
+          if fold { if opened() { "chevron-up" } else { "chevron-down" } } else if jumps() { "chevron-right" } else { "" }
+        }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A job's runs as job_runs_list_node lays them out, each a block of `v` itself (no list of its own: a sheet that scrolls
+/// whole, a phone's).
+pub fn job_runs_each_node(v : view::View, job : () -> Option[codec::Json], open : signals::Signal[Array[String]], go : (codec::Json) -> Unit) -> Unit {
+  let runs = fn() { settings::items(job(), "runs") }
+  let rows = signals::computed(fn(_) { job_run_rows(runs(), open.get()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.each(fn() { rows.get() }, fn(k) { k }, fn(row, at) {
+    let k = at.untracked()
+    job_run_line_node(row, runs, fn() { rows.get() }, fn() { k }, open, go)
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}
+
+///|
+/// A schedule's config (its second view, 配置与日志) in `v`: how often it runs, its zone and how it runs, each a line
+/// of a label and its words; then what it is woken with (its prompt, read of the job's own read as the view shows:
+/// `job.get`) or its command, a bar to open whole and copy (job_command_node). `src`, `station`, `id`: whose.
+pub fn job_schedule_config_node(v : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tips? : sf::TipLayer, at? : () -> ui::Style) -> Unit {
+  let at = match at { Some(f) => f, None => fn() { ui::style() } }
+  let sched = fn() { settings::field(job(), "scheduleView") }
+  let prompt : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  // (its prompt is not in a list of jobs: read of its own read once as this shows)
+  (src.call)("job.get", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])), fn(res) {
+    match res {
+      Ok(v) => prompt.set(settings::text(Some(v), "prompt"))
+      Err(_) => ()
+    }
+  })
+  sf::style_node(v, fn() { job_schedule_config().then(at()) }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  for pair in [("web-main.jobs.schedule.rule", "cadenceText"), ("web-main.jobs.schedule.zone", "tz"), ("web-main.jobs.schedule.mode", "modeText")] {
+    let (label, key) = pair
+    v.box(fn(line) {
+      sf::style_node(line, fn() { job_meta_row() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      // (labels one width, so their words start in a column)
+      sf::words_node(line, fn() { sf::t(label) }, fn() { job_told_words }, loc="src/sfpages/job_timeline_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_timeline_node.pion@stillfail").min_width(.Is(Some(job_schedule_label_w)), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+      sf::words_node(line, fn() { settings::text(sched(), key) }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/job_timeline_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_timeline_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }
+  let woken = fn() { settings::text(sched(), "mode") != "command" }
+  // (its label over it, then its bar: a column of the two)
+  v.show(fn() { woken() && prompt.get() != "" }, fn(p) {
+    sf::style_node(p, fn() { job_schedule_prompt_box() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    sf::words_node(p, fn() { sf::t("web-main.jobs.schedule.prompt") }, fn() { job_told_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+    p.box(fn(c) { job_command_node(c, fn() { prompt.get() }, tips?=tips, at=fn() { job_schedule_prompt_at() }) }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { !woken() && settings::text(job(), "command") != "" }, fn(p) {
+    sf::style_node(p, fn() { job_schedule_prompt_box() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    p.box(fn(c) { job_command_node(c, fn() { settings::text(job(), "command") }, tips?=tips, at=fn() { job_schedule_prompt_at() }) }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+}

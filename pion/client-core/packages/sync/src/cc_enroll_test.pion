@@ -1,0 +1,153 @@
+// Tests for `station.decideEnroll`: deny (unsigned), preflight check before minting (no orphan tokens),
+// approve full (station check -> cloud `/enrollments` -> canonical station decide),
+// and approve tasks (station check -> `rig_add_k` -> canonical station decide).
+
+import "base_codec"
+import "effect"
+import "i18n"
+
+test "station.decideEnroll deny posts allow:false to station without hitting cloud" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, _) = rg_core(rt, "enr-deny", lw_seed(241), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_deny1\",\"allow\":false,\"mode\":\"full\",\"name\":\"gpu-box\"}"
+  rg_must(lw_call(core, 1, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "deny must not call cloud")
+  rg_must(h.asked.length() == 0, "deny must not prompt lock")
+  let line = rg_answer(st, "POST /enroll/requests/en_deny1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_deny1\",\"status\":\"denied\",\"by\":\"a@b.c\",\"mode\":\"full\",\"name\":\"gpu-box\"}}")
+  rg_must(line.contains("\"allow\":false"), "body carries allow:false: " + line)
+  rg_must(rg_str(rg_at(rg_at(rg_frame(core, 1), "ok"), "request"), "status") == "denied", "ok request.status denied")
+}
+
+test "station.decideEnroll aborts before minting cloud token when station preflight check rejects" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, _) = rg_core(rt, "enr-preflight-fail", lw_seed(245), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_stale1\",\"allow\":true,\"mode\":\"full\",\"name\":\"gpu-box\"}"
+  rg_must(lw_call(core, 4, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "must not call cloud before station check succeeds")
+  let _ = rg_answer(st, "GET /enroll/requests/en_stale1/check", 422, "{\"error\":\"already decided\",\"code\":\"station.refused.enroll.gone\"}")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "must NEVER mint orphan cloud token after 422 preflight")
+  let frame = rg_frame(core, 4)
+  rg_must(base_codec::json_get(frame, "error").is_some(), "reply is error frame")
+}
+
+test "station.decideEnroll refuses without calling cloud when preflight request.mode disagrees" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, _) = rg_core(rt, "enr-mode-mismatch", lw_seed(246), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  // Caller asks for tasks mode, but station's authoritative pending request is full mode.
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_mismatch1\",\"allow\":true,\"mode\":\"tasks\",\"name\":\"gpu-box\"}"
+  rg_must(lw_call(core, 5, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /enroll/requests/en_mismatch1/check", 200, "{\"ok\":true,\"request\":{\"id\":\"en_mismatch1\",\"status\":\"pending\",\"mode\":\"full\",\"name\":\"gpu-box\"}}")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "must NEVER mint cloud token when preflight mode disagrees")
+  let frame = rg_frame(core, 5)
+  rg_must(rg_str(rg_at(frame, "error"), "code") == "bad_params", "mode mismatch returns bad_params")
+}
+
+test "station.decideEnroll approve full preflights station, mints with approver-edited name, and posts canonical fields" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, _) = rg_core(rt, "enr-full", lw_seed(242), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  // Approver edits the proposed name "gpu-box" to "  prod-gpu  " before approving.
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_full1\",\"allow\":true,\"mode\":\"full\",\"name\":\"  prod-gpu  \"}"
+  rg_must(lw_call(core, 2, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "cloud not called before preflight check")
+  let _ = rg_answer(st, "GET /enroll/requests/en_full1/check", 200, "{\"ok\":true,\"request\":{\"id\":\"en_full1\",\"status\":\"pending\",\"mode\":\"full\",\"name\":\"gpu-box\"}}")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 1, "one cloud enrollment call after preflight")
+  rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/enrollments"), "cloud path: " + cloud.asked[0])
+  rg_must(cloud.asked[0].contains("\"name\":\"prod-gpu\""), "cloud mints with trimmed edited name: " + cloud.asked[0])
+  rg_must(!cloud.asked[0].contains("gpu-box"), "cloud uses edited name instead of original proposed name")
+  cloud.answer(
+    rt,
+    0,
+    Ok(
+      rg_json(
+        "{\"token\":\"tok_one\",\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_one\",\"installWindows\":\"irm https://still.fail/install.ps1 | iex\",\"installDocker\":\"docker run tok_one\",\"command\":\"stillfail enroll tok_one\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}",
+      ),
+    ),
+  )
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  let line = rg_answer(st, "POST /enroll/requests/en_full1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_full1\",\"status\":\"approved\",\"by\":\"a@b.c\",\"mode\":\"full\",\"name\":\"prod-gpu\"}}")
+  rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("\"name\":\"prod-gpu\""), "body forwards edited name to station /decide: " + line)
+  rg_must(line.contains("\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_one"), "body carries canonical install: " + line)
+  rg_must(line.contains("\"installWindows\":\"irm https://still.fail/install.ps1 | iex"), "body carries canonical installWindows: " + line)
+  rg_must(line.contains("\"installDocker\":\"docker run tok_one"), "body carries canonical installDocker: " + line)
+  rg_must(line.contains("\"command\":\"stillfail enroll tok_one --lock "), "body carries canonical command with lock head: " + line)
+  rg_must(line.contains("\"token\":\"tok_one\""), "body carries token")
+  rg_must(line.contains("\"expiresAt\":\"2099-01-01T00:00:00Z\""), "body carries expiresAt: " + line)
+  rg_must(line.contains("\"lock\":true"), "body carries lock:true: " + line)
+  let ok_req = rg_at(rg_at(rg_frame(core, 2), "ok"), "request")
+  rg_must(rg_str(ok_req, "status") == "approved", "ok request.status approved")
+  rg_must(rg_str(ok_req, "name") == "prod-gpu", "ok request.name prod-gpu")
+}
+
+test "station.decideEnroll approve tasks falls back to preflight name when name omitted and forwards it" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, g) = rg_core(rt, "enr-tasks", lw_seed(243), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  // Omit name: falls back to station /check's authoritative request.name ("my-rig").
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_tasks1\",\"allow\":true,\"mode\":\"tasks\"}"
+  rg_must(lw_call(core, 3, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "cloud not called before preflight check")
+  let _ = rg_answer(st, "GET /enroll/requests/en_tasks1/check", 200, "{\"ok\":true,\"request\":{\"id\":\"en_tasks1\",\"status\":\"pending\",\"mode\":\"tasks\",\"name\":\"my-rig\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(cloud.asked.length() == 1, "one rig enrollment cloud call")
+  rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/rigs/enrollments"), "rig cloud path: " + cloud.asked[0])
+  rg_must(cloud.asked[0].contains("\"name\":\"my-rig\""), "rig cloud call uses fallback preflight name: " + cloud.asked[0])
+  cloud.answer(
+    rt,
+    0,
+    Ok(
+      rg_json(
+        "{\"token\":\"tok_rig\",\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_rig\",\"command\":\"stillfail enroll tok_rig\"}",
+      ),
+    ),
+  )
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  let root = lw_hash(g)
+  let line = rg_answer(st, "POST /enroll/requests/en_tasks1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_tasks1\",\"status\":\"approved\",\"by\":\"a@b.c\",\"mode\":\"tasks\",\"name\":\"my-rig\"}}")
+  rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("\"name\":\"my-rig\""), "body carries name: " + line)
+  rg_must(line.contains("\"install\":") && line.contains("rig:" + root), "tasks canonical install pins personal rig root: " + line)
+  rg_must(rg_str(rg_at(rg_at(rg_frame(core, 3), "ok"), "request"), "status") == "approved", "ok request.status approved")
+}
+
+test "station.decideEnroll validates required and edited name params" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "enr-bad", lw_seed(244), st)
+  let addr = LW_WS + "/" + LW_ST
+  let (c1, _) = ro_now(core, 10, "station.decideEnroll", "{\"request\":\"en_1\",\"allow\":false}")
+  rg_must(c1 == "invalid_params", "missing station: " + c1)
+  let (c2, _) = ro_now(core, 11, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":\"   \"}")
+  rg_must(c2 == "bad_params", "whitespace-only name on allow: " + c2)
+  let (c3, _) = ro_now(core, 12, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"bogus\",\"name\":\"x\"}")
+  rg_must(c3 == "bad_params", "bad mode: " + c3)
+  let (c4, _) = ro_now(core, 13, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":\"bad\\nname\"}")
+  rg_must(c4 == "bad_params", "control char name on allow: " + c4)
+  let (c5, _) = ro_now(core, 14, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":123}")
+  rg_must(c5 == "bad_params", "non-string name on allow: " + c5)
+}

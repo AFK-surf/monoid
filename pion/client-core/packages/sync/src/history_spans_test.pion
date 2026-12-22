@@ -1,0 +1,487 @@
+// Real SQLite checks for the history planner and the entry writes that keep its spans current.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "shell"
+import "store"
+import "wire"
+
+/// One cooperative slice completes synchronously when it contains at most 64 threads.
+fn hs_paths(core : ClientCore, ids : Array[Int]) -> Array[String] {
+  let paths : Array[String] = []
+  let finished = [false]
+  core.history_layer_threads_k(DL_ST, ids, 0, [], HoleProbes::new(), fn() -> Bool { true }, fn(result : Option[Array[HistoryRead]]) -> Unit {
+    match result {
+      Some(reads) => {
+        for r in reads { paths.push(r.path()) }
+        finished[0] = true
+      }
+      None => panic("history slice failed")
+    }
+  })
+  hrb_must(finished[0], "slice complete")
+  paths
+}
+
+fn hs_seed(core : ClientCore) -> Array[Int] {
+  let ids : Array[Int] = []
+  for id in 1..=50 {
+    ids.push(id)
+    hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 40, 0, 0, 1000, 1000, 'chat', 's1', '{}')", params=[base_codec::json_str(DL_ST), base_codec::json_int(id)]) is sql::SqlResult::Ok(_), "insert thread")
+  }
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < 40) INSERT INTO entry (station, thread, n, json) SELECT station, id, n, '{}' FROM thread CROSS JOIN ns WHERE station = ?", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(2000), "insert 2,000 entries")
+  ids
+}
+
+test "history sweeps read only thread last on a warm slice of 2000 entries" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let ids = hs_seed(core)
+  sh.ran.clear()
+  let cold = hs_paths(core, ids)
+  hrb_must(cold.length() == 0 && hrb_count_batch_queries(sh.ran) == 1, "one cold aggregate")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == cold, "same plan on second sweep")
+  hrb_must(sh.ran.length() == 0, "a warm sweep holds spans and positions: no statement")
+  // Positions let go of with a write of `thread`: one last-only read.
+  hrb_must(core.db.run("UPDATE thread SET read = read WHERE station = ? AND id = 1", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "thread write")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == cold, "same plan on third sweep")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 0 && sh.ran.length() == 1, "one warm query")
+  core.stop()
+}
+
+test "history mixed slices preserve order, repeated ids, holes and current last" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let ids = hs_seed(core)
+  // Keep 2,000 entries. Move one head, one interior number and the empty thread's 40 to thread 1.
+  let st = [base_codec::json_str(DL_ST)]
+  hrb_must(core.db.run("UPDATE entry SET thread = 1, n = CASE thread WHEN 3 THEN 41 WHEN 4 THEN 42 ELSE n + 42 END WHERE station = ? AND ((thread = 3 AND n = 1) OR (thread = 4 AND n = 15) OR thread = 5)", params=st) is sql::SqlResult::Ok(42), "move entries")
+  hrb_must(core.db.run("UPDATE thread SET last = 41 WHERE station = ? AND id = 2", params=st) is sql::SqlResult::Ok(1), "behind")
+  ids.push(2)
+  ids.push(5)
+  sh.ran.clear()
+  let cold = hs_paths(core, ids)
+  hrb_must(hrb_count_batch_queries(sh.ran) == 1, "one cold query")
+  hrb_must(cold == ["/threads/2/entries?after=40&limit=50", "/threads/3/entries?from=1&to=1", "/threads/4/entries?from=15&to=15", "/threads/5/entries?limit=50", "/threads/2/entries?after=40&limit=50", "/threads/5/entries?limit=50"], "cold plan: " + cold.join(","))
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == cold && hrb_count_batch_queries(sh.ran) == 0, "same warm plan without aggregation")
+  core.history.entry_spans.remove(entry_span_key(DL_ST, 2))
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == cold && hrb_count_batch_queries(sh.ran) == 1 && sh.ran.length() == 1, "one query for the span let go of, positions held")
+  hrb_must(core.db.run("UPDATE thread SET last = 40 WHERE station = ? AND id = 2", params=st) is sql::SqlResult::Ok(1), "caught up")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, [2]).length() == 0 && hrb_count_batch_queries(sh.ran) == 0, "thread last is always fresh")
+  sh.ran.clear()
+  hrb_must(store::history_threads_last_batch(core.db, DL_ST, []) is sql::SqlResult::Ok(_) && sh.ran.length() == 0, "empty batch skips SQL")
+  match store::history_threads_last_batch(core.db, DL_ST, [5, 999, 2, 5]) {
+    sql::SqlResult::Ok(rows) => hrb_must(rows == [(5, 40, false), (999, 0, false), (2, 40, false), (5, 40, false)], "last order")
+    _ => panic("last query failed")
+  }
+  core.stop()
+}
+
+test "history spans track SSE, pages and snapshots and lose unaccounted writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let ids = hs_seed(core)
+  let _ = hs_paths(core, ids)
+  let ev = core.events
+  let live = wire::Event::{ id: None, name: "thread", data: "{\"id\":1,\"entries\":[{\"n\":42},{\"n\":41},{\"n\":42,\"edit\":true},{\"n\":40}]}" }
+  hrb_must(ev.apply_sse_batch([live]) is sql::SqlResult::Ok(_), "SSE")
+  hrb_must(core.entry_span_cached(DL_ST, 1) == Some(Some((1, 42, 42))), "out of order, duplicate and replacement")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids).length() == 0 && hrb_count_batch_queries(sh.ran) == 0, "SSE preserved peers")
+  hrb_must(ev.apply_thread_entries(2, shape_parse(cw_entries(DL_ST, 2, 40, 42)), quiet=true) is sql::SqlResult::Ok(3), "quiet page")
+  hrb_must(core.entry_span_cached(DL_ST, 2) == Some(Some((1, 42, 42))), "page overlapping held range")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids).length() == 0 && hrb_count_batch_queries(sh.ran) == 0, "page preserved peers")
+  hrb_must(ev.apply_snapshot(shape_parse("{\"entries\":[{\"thread\":3,\"n\":43},{\"thread\":2,\"n\":43},{\"thread\":3,\"n\":43}]}")) is sql::SqlResult::Ok(_), "snapshot")
+  hrb_must(core.entry_span_cached(DL_ST, 3) == Some(Some((1, 43, 41))) && core.entry_span_cached(DL_ST, 2) == Some(Some((1, 43, 43))), "snapshot grouped by thread")
+  hrb_must(core.db.run("UPDATE thread SET last = 43 WHERE station = ? AND id = 3", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "last")
+  sh.ran.clear()
+  let plan = hs_paths(core, ids)
+  hrb_must(plan == ["/threads/3/entries?from=41&to=42"] && hrb_count_entry_numbers(sh.ran) == 1 && hrb_count_batch_queries(sh.ran) == 0, "one gap fallback: " + plan.join(","))
+  hrb_must(core.db.run("DELETE FROM entry WHERE station = ? AND thread = 4 AND n = 40", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "direct delete")
+  hrb_must(core.entry_span_cached(DL_ST, 5).is_none(), "delete invalidates peers")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, [4, 5]) == ["/threads/4/entries?after=39&limit=50"] && hrb_count_batch_queries(sh.ran) == 1, "deleted tail read back")
+  hrb_must(core.db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 4, 40, '{}')", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "direct insert")
+  hrb_must(core.entry_span_cached(DL_ST, 5).is_none(), "insert invalidates peers")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, [4, 5]).length() == 0 && hrb_count_batch_queries(sh.ran) == 1, "inserted tail read back")
+  let _ = core.db.flush_soon()
+  sh.fail_commits = 1
+  let _ = ev.apply_thread_entries(4, shape_parse(cw_entries(DL_ST, 4, 41, 41)))
+  hrb_must(core.db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
+  ev.handle_deferred_commit_loss()
+  let _ = hs_paths(core, [4])
+  hrb_must(core.entry_span_cached(DL_ST, 4) == Some(Some((1, 40, 40))), "no phantom append after rollback")
+  core.stop()
+}
+
+test "history partial hits append no reads if either SQL batch fails" {
+  let rt = effect::Runtime::new()
+  let fail = [""]
+  let (core, _) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
+    if fail[0] != "" && stmt.starts_with(fail[0]) {
+      return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))
+    }
+    None
+  })
+  let _ = hs_paths(core, [1])
+  for query in ["SELECT k.value, COALESCE(t.last, 0), CASE WHEN", store::sql_history_entries_batch()] {
+    fail[0] = query
+    core.history.thread_lasts.clear()
+    let reads : Array[HistoryRead] = []
+    hrb_must(!core.history_threads_slice(DL_ST, [1, 2, 1], reads, HoleProbes::new()), "error propagated")
+    hrb_must(reads.length() == 0 && core.entry_span_cached(DL_ST, 2).is_none(), "no partial output")
+  }
+  core.stop()
+}
+
+test "history keeps 167 slices warm across a single entry commit" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  for pass in 0..<2 {
+    sh.ran.clear()
+    for batch in 0..<167 {
+      let ids : Array[Int] = []
+      for i in 1..=64 { ids.push(batch * 64 + i) }
+      let plan = hs_paths(core, ids)
+      hrb_must(plan.length() == (if pass == 1 && batch == 0 { 63 } else { 64 }), "one complete thread after commit")
+    }
+    hrb_must(sh.ran.length() == (if pass == 0 { 167 } else { 0 }) && hrb_count_batch_queries(sh.ran) == (if pass == 0 { 167 } else { 0 }), "one batch per cold slice, none warm")
+    if pass == 0 {
+      hrb_must(core.events.apply_thread_entries(1, shape_parse(cw_entries(DL_ST, 1, 1, 1))) is sql::SqlResult::Ok(1), "append to empty thread")
+      hrb_must(core.history.entry_spans.length() == 10688 && core.history.entry_span_gen == core.db.table_generation("entry"), "one generation for all spans")
+    }
+  }
+  core.stop()
+}
+
+test "history mixed slice probes a thread past 512 while its short neighbor stays warm" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let _ = hs_seed(core)
+  let _ = hs_paths(core, [1, 2])
+  // Cross the limit from a cached short span. The first window cannot reach the gap at 41.
+  let page = shape_parse(cw_entries(DL_ST, 1, 42, 600))
+  hrb_must(core.events.apply_thread_entries(1, page, quiet=true) is sql::SqlResult::Ok(559), "extend thread")
+  let key = entry_span_key(DL_ST, 1)
+  // (a hole at 41 past 512: kept uncounted with its bounds, as the cold read says it)
+  hrb_must(core.history.entry_spans.get(key) == Some(Some((1, 600, -1))), "a span grown past the limit across a hole kept uncounted")
+  match store::history_entries_batch(core.db, DL_ST, [1]) {
+    sql::SqlResult::Ok(rows) => hrb_must(rows.length() == 1 && rows[0].max_n == 600 && rows[0].cnt == -1, "long thread is not counted")
+    _ => panic("long summary failed")
+  }
+  let probes = HoleProbes::new()
+  let reads : Array[HistoryRead] = []
+  sh.ran.clear()
+  hrb_must(core.history_threads_slice(DL_ST, [2, 1, 2], reads, probes), "mixed slice")
+  hrb_must(reads.length() == 0 && probes.length() == 1 && !probes.failed, "schedule the next window")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 0 && hrb_count_entry_numbers(sh.ran) == 0, "no summary read: the span held")
+  hrb_must(core.entry_span_cached(DL_ST, 1) == Some(Some((1, 600, -1))), "cache uncounted long span")
+  hrb_must(hrb_path(core.history_probe_step(DL_ST, probes)) == "/threads/1/entries?from=41&to=41" && probes.length() == 0, "second window finds the gap")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, [2]).length() == 0 && sh.ran.length() == 0, "short neighbor remains warm")
+  core.stop()
+}
+
+test "uncounted long spans stay warm across slices and update bounds on positive commits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let st = [base_codec::json_str(DL_ST)]
+  hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?1, 10, 1, 600, 0, 0, 1000, 1000, 'chat', 's1', '{}'), (?1, 11, 1, 600, 0, 0, 1000, 1000, 'chat', 's1', '{}')", params=st) is sql::SqlResult::Ok(2), "seed long threads")
+  // (each with a hole at 300: past 512 and not unbroken, so uncounted)
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(2) UNION ALL SELECT n + 1 FROM ns WHERE n < 600) INSERT INTO entry (station, thread, n, json) SELECT ?1, 10, n, '{}' FROM ns WHERE n <> 300", params=st) is sql::SqlResult::Ok(598), "seed thread 10")
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < 600) INSERT INTO entry (station, thread, n, json) SELECT ?1, 11, n, '{}' FROM ns WHERE n <> 300", params=st) is sql::SqlResult::Ok(599), "seed thread 11")
+  let sums1 : Map[Int, store::EntryFillSummary] = Map::new()
+  sh.ran.clear()
+  hrb_must(core.history_slice_summaries(DL_ST, [10, 11], sums1), "cold slice")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 1, "one cold batch")
+  hrb_must(core.entry_span_cached(DL_ST, 10) == Some(Some((2, 600, -1))) && core.entry_span_cached(DL_ST, 11) == Some(Some((1, 600, -1))), "cached uncounted spans")
+  // Warm slice hits cache with 0 history_entries_batch calls.
+  let sums2 : Map[Int, store::EntryFillSummary] = Map::new()
+  sh.ran.clear()
+  hrb_must(core.history_slice_summaries(DL_ST, [10, 11], sums2), "warm slice")
+  let s10 = match sums2.get(10) { Some(s) => s; None => panic("missing sum 10") }
+  hrb_must(hrb_count_batch_queries(sh.ran) == 0 && s10.cnt == -1 && s10.min_n == 2 && s10.max_n == 600, "warm hit with 0 batch queries")
+  // Positive commit updates min_n and max_n in place while keeping cnt == -1.
+  let live = wire::Event::{ id: None, name: "thread", data: "{\"id\":10,\"entries\":[{\"n\":1},{\"n\":605}]}" }
+  hrb_must(core.events.apply_sse_batch([live]) is sql::SqlResult::Ok(_), "positive commit")
+  hrb_must(core.entry_span_cached(DL_ST, 10) == Some(Some((1, 605, -1))), "min/max updated in place")
+  hrb_must(core.entry_span_cached(DL_ST, 11) == Some(Some((1, 600, -1))), "peer uncounted span preserved")
+  // Non-positive key conservatively evicts only the affected thread.
+  let neg = wire::Event::{ id: None, name: "thread", data: "{\"id\":10,\"entries\":[{\"n\":0}]}" }
+  hrb_must(core.events.apply_sse_batch([neg]) is sql::SqlResult::Ok(_), "zero key commit")
+  hrb_must(core.entry_span_cached(DL_ST, 10).is_none(), "non-positive key evicts conservatively")
+  hrb_must(core.entry_span_cached(DL_ST, 11) == Some(Some((1, 600, -1))), "peer still warm")
+  // history_entries_read uses cached cnt=-1 without calling history_entries_batch.
+  hrb_must(core.db.run("UPDATE thread SET last = 610 WHERE station = ? AND id = 11", params=st) is sql::SqlResult::Ok(1), "raise last")
+  sh.ran.clear()
+  let next = core.history_entries_read(DL_ST, 11)
+  hrb_must(hrb_path(next) == "/threads/11/entries?after=600&limit=50" && hrb_count_batch_queries(sh.ran) == 0, "history_entries_read warm cnt=-1")
+  core.stop()
+}
+
+test "covering listed indexes and deduplicated history_entries_batch EXPLAIN and parity" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let st = [base_codec::json_str(DL_ST)]
+  // Empty open created both covering partial indexes immediately.
+  hrb_must(core.db.verified_tables.contains(store::THREAD_LISTED_ID_SEEN), "thread_listed_id seen on empty open")
+  hrb_must(core.db.verified_tables.contains(store::SESSION_LISTED_KEY_SEEN), "session_listed_key seen on empty open")
+  // Verify EXPLAIN QUERY PLAN uses covering index with 0 temp B-tree for both queries.
+  for item in [
+    ("SELECT id FROM thread INDEXED BY thread_listed_id WHERE station = ? AND listed = 1 ORDER BY id DESC LIMIT ?", [base_codec::json_str(DL_ST), base_codec::json_int(64)]),
+    ("SELECT id FROM thread INDEXED BY thread_listed_id WHERE station = ? AND listed = 1 AND id < ? ORDER BY id DESC LIMIT ?", [base_codec::json_str(DL_ST), base_codec::json_int(100), base_codec::json_int(64)]),
+    ("SELECT key FROM session INDEXED BY session_listed_key WHERE station = ? AND listed = 1 ORDER BY key ASC LIMIT ?", [base_codec::json_str(DL_ST), base_codec::json_int(32)]),
+    ("SELECT key FROM session INDEXED BY session_listed_key WHERE station = ? AND listed = 1 AND key > ? ORDER BY key ASC LIMIT ?", [base_codec::json_str(DL_ST), base_codec::json_str("k0"), base_codec::json_int(32)]),
+  ] {
+    let rows = match core.db.all("EXPLAIN QUERY PLAN " + item.0, params=item.1) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic("explain: " + e.message)
+    }
+    let mut covering = false
+    for r in rows {
+      let detail = sql::col_text(r, 3)
+      hrb_must(!detail.contains("USE TEMP B-TREE"), "no temp b-tree: " + detail)
+      if detail.contains("USING COVERING INDEX") { covering = true }
+    }
+    hrb_must(covering, "expected covering index for " + item.0)
+  }
+  // Verify both batch plans: 0 temp B-tree, 0 automatic index, thread PK; `entry_span` read by its key with 2 correlated
+  // lookups (a bound let go of) and no count where it is whole, `entry_n` with 3 (not 5) where the count is read.
+  for plan in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3)] {
+    let eqp = match core.db.all("EXPLAIN QUERY PLAN " + plan.0, params=[base_codec::json_str("[1,2]"), base_codec::json_str(DL_ST)]) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic("batch explain: " + e.message)
+    }
+    let mut correlated = 0
+    let mut has_thread_pk = false
+    let mut has_entry_n = false
+    let mut has_span_pk = false
+    for r in eqp {
+      let detail = sql::col_text(r, 3)
+      hrb_must(!detail.contains("USE TEMP B-TREE") && !detail.contains("AUTOMATIC"), "batch no temp b-tree: " + detail)
+      if detail.contains("CORRELATED SCALAR SUBQUERY") { correlated += 1 }
+      if detail.contains("sqlite_autoindex_thread_1") { has_thread_pk = true }
+      if detail.contains("COVERING INDEX entry_n") { has_entry_n = true }
+      if detail.contains("SEARCH ec USING PRIMARY KEY") { has_span_pk = true }
+    }
+    let spans = plan.1 == 2
+    hrb_must(correlated == plan.1 && has_thread_pk && (spans || has_entry_n) && has_span_pk == spans, "batch plan correlated=" + correlated.to_string())
+  }
+  // Seed mixed listed/unlisted threads & sessions, verify covering fast path and fallback produce identical pages.
+  for i in 1..=20 {
+    let listed = if i % 2 == 0 { 1 } else { 0 }
+    hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, json) VALUES (?, ?, ?, ?, '{}')", params=[base_codec::json_str(DL_ST), base_codec::json_int(i), base_codec::json_int(listed), base_codec::json_int(i)]) is sql::SqlResult::Ok(1), "seed thread")
+    hrb_must(core.db.run("INSERT INTO session (station, key, listed, ord, summary) VALUES (?, ?, ?, ?, '{}')", params=[base_codec::json_str(DL_ST), base_codec::json_str("k" + (100 + i).to_string()), base_codec::json_int(listed), base_codec::json_int(i)]) is sql::SqlResult::Ok(1), "seed session")
+  }
+  let collect_threads = fn() -> Array[Int] {
+    let all : Array[Int] = []
+    let mut cur : Option[Int] = None
+    while true {
+      let (ids, next) = match store::history_listed_thread_page(core.db, DL_ST, cur, 3) {
+        sql::SqlResult::Ok(p) => p
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      for id in ids { all.push(id) }
+      match next { None => break; Some(b) => cur = Some(b) }
+    }
+    all
+  }
+  let collect_sessions = fn() -> Array[String] {
+    let all : Array[String] = []
+    let mut cur : Option[String] = None
+    while true {
+      let (keys, next) = match store::history_listed_session_page(core.db, DL_ST, cur, 3) {
+        sql::SqlResult::Ok(p) => p
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      for k in keys { all.push(k) }
+      match next { None => break; Some(a) => cur = Some(a) }
+    }
+    all
+  }
+  let fast_t = collect_threads()
+  let fast_s = collect_sessions()
+  hrb_must(fast_t == [20, 18, 16, 14, 12, 10, 8, 6, 4, 2], "fast threads")
+  hrb_must(fast_s.length() == 10 && fast_s[0] == "k102" && fast_s[9] == "k120", "fast sessions")
+  // Drop indexes & clear seen flags -> fallback must return identical results, then maint_log_index rebuilds and re-enables.
+  hrb_must(core.db.exec("DROP INDEX thread_listed_id; DROP INDEX session_listed_key") is sql::SqlResult::Ok(_), "drop indexes")
+  core.db.verified_tables.remove(store::THREAD_LISTED_ID_SEEN)
+  core.db.verified_tables.remove(store::SESSION_LISTED_KEY_SEEN)
+  let left = store::maint_log_indexes_left(core.db)
+  hrb_must(left.contains(store::THREAD_LISTED_ID_NAME) && left.contains(store::SESSION_LISTED_KEY_NAME), "maint_log_indexes_left reports both")
+  hrb_must(collect_threads() == fast_t && collect_sessions() == fast_s, "fallback matches fast path")
+  hrb_must(store::maint_log_index(core.db, None, store::THREAD_LISTED_ID_NAME) is store::MaintStepped::More(false), "maint builds thread_listed_id")
+  hrb_must(store::maint_log_index(core.db, None, store::SESSION_LISTED_KEY_NAME) is store::MaintStepped::More(false), "maint builds session_listed_key")
+  hrb_must(core.db.verified_tables.contains(store::THREAD_LISTED_ID_SEEN) && core.db.verified_tables.contains(store::SESSION_LISTED_KEY_SEEN), "maint marks seen")
+  hrb_must(collect_threads() == fast_t && collect_sessions() == fast_s, "rebuilt fast path matches")
+  // Edge cases of sql_history_entries_batch: empty thread (2), negative n (4), >512 (6), missing (999), duplicate (2).
+  hrb_must(core.db.run("INSERT INTO entry (station, thread, n, json) VALUES (?1, 4, -2, '{}'), (?1, 4, 5, '{}'), (?1, 6, 1, '{}'), (?1, 6, 600, '{}')", params=st) is sql::SqlResult::Ok(4), "seed edge entries")
+  let batch = match store::history_entries_batch(core.db, DL_ST, [2, 4, 6, 999, 2]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  hrb_must(batch.length() == 5, "batch count")
+  hrb_must(batch[0].id == 2 && batch[0].last == 2 && batch[0].cnt == 0 && batch[0].min_n == 0 && batch[0].max_n == 0, "empty thread")
+  hrb_must(batch[1].id == 4 && batch[1].last == 4 && batch[1].cnt == -1 && batch[1].min_n == -2 && batch[1].max_n == 5, "negative n")
+  hrb_must(batch[2].id == 6 && batch[2].last == 6 && batch[2].cnt == -1 && batch[2].min_n == 1 && batch[2].max_n == 600, "long thread")
+  hrb_must(batch[3].id == 999 && batch[3].last == 0 && batch[3].cnt == 0 && batch[3].min_n == 0 && batch[3].max_n == 0, "missing thread")
+  hrb_must(batch[4].id == 2 && batch[4].last == 2 && batch[4].cnt == 0, "duplicate id preserved in order")
+  core.stop()
+}
+
+test "history_entries_batch counts none and one number without a third look and every other span as counted" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let st = [base_codec::json_str(DL_ST)]
+  // (thread id, its numbers' low and high (none where high < low), the one left out (-9 none))
+  let seeds : Array[(Int, Int, Int, Int)] = [
+    (1, 1, 0, -9), (2, 0, 0, -9), (3, 1, 1, -9), (4, 512, 512, -9), (5, -1, -1, -9), (6, 600, 600, -9),
+    (7, 1, 10, -9), (8, 1, 600, 300), (9, 0, 512, -9), (10, 3, 9, 5), (11, -2, 4, -9),
+  ]
+  for sd in seeds {
+    hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, json) VALUES (?, ?, 1, ?, '{}')", params=[st[0], base_codec::json_int(sd.0), base_codec::json_int(sd.0 * 100)]) is sql::SqlResult::Ok(1), "seed thread")
+    if sd.2 >= sd.1 {
+      hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(?3) UNION ALL SELECT n + 1 FROM ns WHERE n < ?4) INSERT INTO entry (station, thread, n, json) SELECT ?1, ?2, n, '{}' FROM ns WHERE n <> ?5", params=[st[0], base_codec::json_int(sd.0), base_codec::json_int(sd.1), base_codec::json_int(sd.2), base_codec::json_int(sd.3)]) is sql::SqlResult::Ok(_), "seed entries")
+    }
+  }
+  let ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99]
+  let got = match store::history_entries_batch(core.db, DL_ST, ids) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("batch: " + e.message)
+  }
+  // (id, last, cnt, min, max)
+  let want : Array[(Int, Int, Int, Int, Int)] = [
+    (1, 100, 0, 0, 0), (2, 200, 1, 0, 0), (3, 300, 1, 1, 1), (4, 400, 1, 512, 512), (5, 500, -1, -1, -1), (6, 600, 1, 600, 600),
+    (7, 700, 10, 1, 10), (8, 800, -1, 1, 600), (9, 900, 513, 0, 512), (10, 1000, 6, 3, 9), (11, 1100, -1, -2, 4), (99, 0, 0, 0, 0),
+  ]
+  hrb_must(got.length() == want.length(), "one summary an id")
+  for i in 0..<want.length() {
+    let g = got[i]
+    let w = want[i]
+    hrb_must(g.id == w.0 && g.last == w.1 && g.cnt == w.2 && g.min_n == w.3 && g.max_n == w.4, "thread " + w.0.to_string() + ": " + g.id.to_string() + " " + g.last.to_string() + " " + g.cnt.to_string() + " " + g.min_n.to_string() + " " + g.max_n.to_string())
+  }
+  // (as counting each would say, where it is counted)
+  for g in got {
+    if g.cnt < 0 { continue }
+    let counted = match core.db.all("SELECT COUNT(n) FROM entry WHERE station = ? AND thread = ?", params=[st[0], base_codec::json_int(g.id)]) {
+      sql::SqlResult::Ok(rs) => sql::col_int(rs[0], 0)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    hrb_must(counted == g.cnt, "thread " + g.id.to_string() + " counted " + counted.to_string())
+  }
+  core.stop()
+}
+
+fn hs_window_scans(ran : Array[String]) -> Int {
+  let mut n = 0
+  for q in ran { if q == "SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?" { n += 1 } }
+  n
+}
+
+/// What a cold read says of `id` (`history_entries_batch`), as `entry_span_cached` holds it.
+fn hs_cold(core : ClientCore, st : String, id : Int) -> Option[(Int, Int, Int)] {
+  match store::history_entries_batch(core.db, st, [id]) {
+    sql::SqlResult::Ok(rs) => if rs[0].cnt == 0 { None } else { Some((rs[0].min_n, rs[0].max_n, rs[0].cnt)) }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn hs_fmt(span : Option[(Int, Int, Int)]) -> String {
+  match span {
+    Some((lo, hi, cnt)) => lo.to_string() + ".." + hi.to_string() + " #" + cnt.to_string()
+    None => "none"
+  }
+}
+
+/// Each span held warm the same as read cold.
+fn hs_same(core : ClientCore, ids : Array[Int], step : String) -> Unit {
+  for id in ids {
+    match core.entry_span_cached(DL_ST, id) {
+      Some(warm) => {
+        let cold = hs_cold(core, DL_ST, id)
+        hrb_must(warm == cold, step + ": thread " + id.to_string() + " warm " + hs_fmt(warm) + " cold " + hs_fmt(cold))
+      }
+      None => ()
+    }
+  }
+}
+
+test "long threads held unbroken plan of entry_span alone: no window looked through, warm spans as cold through every write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let st = [base_codec::json_str(DL_ST)]
+  hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?1, 20, 1, 2000, 0, 0, 1000, 1000, 'chat', 's1', '{}'), (?1, 21, 1, 2000, 0, 0, 1000, 1000, 'chat', 's1', '{}'), (?1, 22, 1, 1500, 0, 0, 1000, 1000, 'chat', 's1', '{}')", params=st) is sql::SqlResult::Ok(3), "seed threads")
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT ?1, 20, n, '{}' FROM ns", params=st) is sql::SqlResult::Ok(2000), "seed 1..2000")
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(501) UNION ALL SELECT n + 1 FROM ns WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT ?1, 21, n, '{}' FROM ns", params=st) is sql::SqlResult::Ok(1500), "seed 501..2000")
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < 1500) INSERT INTO entry (station, thread, n, json) SELECT ?1, 22, n, '{}' FROM ns WHERE n <> 700", params=st) is sql::SqlResult::Ok(1499), "seed 1..1500 but 700")
+  // (another station's thread of the same number, unbroken and short: never read for these)
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < 5) INSERT INTO entry (station, thread, n, json) SELECT 'other', 20, n, '{}' FROM ns") is sql::SqlResult::Ok(5), "seed another station")
+  let ids = [20, 21, 22]
+  let probes = HoleProbes::new()
+  let reads : Array[HistoryRead] = []
+  sh.ran.clear()
+  hrb_must(core.history_threads_slice(DL_ST, [20, 21], reads, probes), "cold slice")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 1 && hs_window_scans(sh.ran) == 0 && probes.length() == 0, "one summary, no window: " + sh.ran.join(" | "))
+  let paths : Array[String] = []
+  for r in reads { paths.push(r.path()) }
+  // (20 whole from 1: nothing; 21 the page before 501)
+  hrb_must(paths == ["/threads/21/entries?from=451&to=500"], "cold plan: " + paths.join(","))
+  // (22 with a hole: looked for a window at a time, as before)
+  sh.ran.clear()
+  let holed = HoleProbes::new()
+  hrb_must(core.history_threads_slice(DL_ST, [22], [], holed) && hs_window_scans(sh.ran) == 1, "a hole's first window")
+  hrb_must(core.entry_span_cached(DL_ST, 20) == Some(Some((1, 2000, 2000))) && core.entry_span_cached(DL_ST, 21) == Some(Some((501, 2000, 1500))) &&
+    core.entry_span_cached(DL_ST, 22) == Some(Some((1, 1500, -1))), "spans held as read")
+  hrb_must(hs_cold(core, "other", 20) == Some((1, 5, 5)), "the other station's own")
+  sh.ran.clear()
+  let again : Array[HistoryRead] = []
+  hrb_must(core.history_threads_slice(DL_ST, [20, 21], again, HoleProbes::new()) && sh.ran.length() == 0 && again.length() == 1, "warm: no statement")
+  hs_same(core, ids, "read")
+  // (written on: appended, put before, past a hole, the hole filled, a number not above 0)
+  let put = fn(id : Int, from : Int, to : Int, step : String) -> Unit {
+    hrb_must(core.events.apply_thread_entries(id, shape_parse(cw_entries(DL_ST, id, from, to)), quiet=true) is sql::SqlResult::Ok(_), step)
+    hs_same(core, ids, step)
+  }
+  put(20, 2001, 2001, "appended")
+  hrb_must(core.entry_span_cached(DL_ST, 20) == Some(Some((1, 2001, 2001))), "appended held counted")
+  put(21, 451, 500, "put before")
+  hrb_must(core.entry_span_cached(DL_ST, 21) == Some(Some((451, 2000, 1550))), "put before held counted")
+  put(20, 2005, 2005, "past a hole")
+  hrb_must(core.entry_span_cached(DL_ST, 20) == Some(Some((1, 2005, -1))), "a hole: uncounted, bounds held")
+  put(20, 2002, 2004, "the hole filled")
+  sh.ran.clear()
+  hrb_must(hrb_path(core.history_entries_read(DL_ST, 20)) == "" && hs_window_scans(sh.ran) == 0, "whole again: nothing to read, no window")
+  hrb_must(core.entry_span_cached(DL_ST, 20) == Some(Some((1, 2005, 2005))), "filled: counted again")
+  let zero = wire::Event::{ id: None, name: "thread", data: "{\"id\":21,\"entries\":[{\"n\":0}]}" }
+  hrb_must(core.events.apply_sse_batch([zero]) is sql::SqlResult::Ok(_), "a number of 0")
+  hs_same(core, ids, "a number of 0")
+  hrb_must(hs_cold(core, DL_ST, 21) == Some((0, 2000, -1)), "0 and a hole: uncounted")
+  // (a bare delete, and writes rolled back: what is held let go of with the generation, read again as cold)
+  hrb_must(core.db.run("DELETE FROM entry WHERE station = ? AND thread = 20 AND n = 1000", params=st) is sql::SqlResult::Ok(1), "bare delete")
+  hs_same(core, ids, "bare delete")
+  let _ = core.history_entries_read(DL_ST, 20)
+  hrb_must(hs_cold(core, DL_ST, 20) == Some((1, 2005, -1)) && core.entry_span_cached(DL_ST, 20) == Some(Some((1, 2005, -1))), "a hole deleted: uncounted")
+  hrb_must(core.db.exec("BEGIN IMMEDIATE; INSERT INTO entry (station, thread, n, json) VALUES ('" + DL_ST + "', 20, 1000, '{}'); SAVEPOINT sp; DELETE FROM entry WHERE station = '" + DL_ST + "' AND thread = 22; ROLLBACK TO sp; RELEASE sp; ROLLBACK") is sql::SqlResult::Ok(_), "rolled back")
+  hs_same(core, ids, "rolled back")
+  let _ = core.history_entries_read(DL_ST, 22)
+  hs_same(core, ids, "read after the roll back")
+  hrb_must(hs_cold(core, "other", 20) == Some((1, 5, 5)), "the other station's untouched")
+  core.stop()
+}

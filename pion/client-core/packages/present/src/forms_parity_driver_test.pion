@@ -70,35 +70,6 @@ fn fp_run(spec_text : String) -> Array[String] {
     out.push(view())
     fm_profile_finish(d, Some(protocol::CoreError::{ code: "x", message: "failed words" }))
     out.push(view())
-  } else if kind == "decision" {
-    let d = fm_decision_new(overview)
-    out.push(fp_ok(d.value))
-    let steps = cj_arr(s, "steps")
-    for i in 0..<steps.length() {
-      let _ = fm_decision_value(d, overview, lang)
-      out.push(match fm_decision_edit(d, overview, steps[i], lang) {
-        Ok(_) => fp_ok(d.value)
-        Err(e) => fp_err(e)
-      })
-      out.push(fp_ok(fm_decision_value(d, overview, lang)))
-    }
-    out.push(fp_res(fm_decision_begin(d, lang)))
-    out.push(fp_ok(fm_decision_value(d, overview, lang)))
-    fm_decision_finish(d, true)
-    out.push(fp_ok(fm_decision_value(d, overview, lang)))
-  } else if kind == "policy" {
-    let d = fm_policy_new(overview)
-    out.push(fp_ok(fm_policy_value(d, overview)))
-    let steps = cj_arr(s, "steps")
-    for i in 0..<steps.length() {
-      out.push(match fm_policy_edit(d, overview, steps[i], lang) {
-        Ok(_) => fp_ok(fm_policy_value(d, overview))
-        Err(e) => fp_err(e)
-      })
-    }
-    out.push(fp_res(fm_policy_begin(d, lang)))
-    fm_policy_finish(d, true)
-    out.push(fp_ok(fm_policy_value(d, overview)))
   } else if kind == "flow" {
     let d = FormFlow::{ generation: 1, pending: false, value: fm_flow_initial(cj_at(s, "input"), "still.fail") }
     let pick = cj_at(s, "pick")

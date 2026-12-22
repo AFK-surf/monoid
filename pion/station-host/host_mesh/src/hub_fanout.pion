@@ -102,6 +102,13 @@ pub fn PlaneInbox::fanout_to(self : PlaneInbox, ws : String, request : base_code
   false
 }
 
+pub fn PlaneInbox::try_fanout_to(self : PlaneInbox, ws : String, request : base_codec::Json, timeout_ms : Int64, to : Reply) -> Bool {
+  let message = PlaneMessage::Fanout(ws, base_codec::json_stringify(request), timeout_ms, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
+  false
+}
+
 fn Plane::hub_fanout(self : Plane, ws : String, request : base_codec::Json, timeout_ms : Int64, to : Reply, now : Int64, secs : Int64) -> Unit {
   let h = self.hub
   let none = Ok(PeerAnswer::of(base_codec::json_null(), None))

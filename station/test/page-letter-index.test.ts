@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { archivePolicyIndexStep } from "./reference/backfill/archive-policy-index.ts";
+import { installJobEnds, jobEndsStep } from "./reference/backfill/job-ends.ts";
 import { PAGE_LETTER_KEYS, pageLetterGcNeedsWork, pageLetterGcStep, pageLetterReady,
   pageLetterStep } from "./reference/backfill/page-letter-index.ts";
 import { installLegacySaid } from "../src/store/legacy-said-build.ts";
@@ -354,13 +354,17 @@ test("periodic probes stay at 5 s while another lookup is active and back off on
   const dir = mkdtempSync(join(tmpdir(), "page-letter-gc-retire-"));
   const time = testClock();
   const path = join(dir, "stillfail.db");
-  // Seed a store with a retiring non-GC lookup (`legacy-policy`) alongside `page-letter-gc`.
+  // Seed a store with a retiring non-GC lookup (`job-ends`) alongside `page-letter-gc`.
   {
     const seed = Store.open(path);
     try {
-      const putPolicy = seed.db.prepare("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(?,?,?,?,?)");
-      for (let n = 1; n <= 70; n++) putPolicy.run(n, JSON.stringify({ version: n }), '{"kind":"agent"}', `change ${n}`, "ws1");
-      seed.db.exec("DROP INDEX archive_policy_by_ws");
+      const put = seed.db.prepare(`INSERT INTO jobs (id, session_key, name, command, cwd, token, state, started_at, ended_at, log)
+        VALUES (?, 's', 'n', 'c', '/tmp', ?, 'exited', 1, ?, 'l')`);
+      for (let n = 1; n <= 70; n++) put.run(`j${n}`, `t${n}`, n * 10);
+      for (const r of seed.db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'job_ends_%'").all() as { name: string }[])
+        seed.db.exec(`DROP TRIGGER "${r.name}"`);
+      seed.db.exec("DROP TABLE job_ends_meta; DROP TABLE job_ends; DROP TABLE job_ends_replaced");
+      installJobEnds(seed.db);
     } finally { seed.close(); }
   }
   const store = Store.open(path, null, time.clock), db = store.db;
@@ -397,14 +401,14 @@ test("periodic probes stay at 5 s while another lookup is active and back off on
     assert.equal(workers.length, 1);
     const worker = workers[0]!;
     while (worker.pending.length > 0) {
-      assert.deepEqual(worker.pending.shift(), { kind: "legacy-policy" });
-      worker.emit("message", archivePolicyIndexStep(db));
+      assert.deepEqual(worker.pending.shift(), { kind: "job-ends" });
+      worker.emit("message", jobEndsStep(db));
     }
-    await given(worker.ended.promise, "legacy-policy finishes and retires");
+    await given(worker.ended.promise, "job-ends finishes and retires");
     await builder.ready;
     checking = true;
     await time.adjust(4 * 60_000);
-    assert.equal(probes, 0, "once legacy-policy retires, periodic interval backs off from 5 s to 5 min");
+    assert.equal(probes, 0, "once job-ends retires, periodic interval backs off from 5 s to 5 min");
     await time.adjust(60_000);
     assert.ok(probes > 0, "backed-off periodic probe still runs at 5 minutes");
   } finally { await builder.close(); store.close(); }

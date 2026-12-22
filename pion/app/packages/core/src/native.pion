@@ -35,6 +35,12 @@ extern "C" fn c_mbc_wall_ms() -> Double = "pion_mbc_wall_ms"
 
 extern "C" fn c_mbc_screen_ack(call : Double, ts : Double) -> Int64 = "pion_mbc_screen_ack"
 
+extern "C" fn c_mbc_screen_ack_wait(
+  call : Double,
+  ts : Double,
+  wait_us : Int64,
+) -> Int64 = "pion_mbc_screen_ack_wait"
+
 extern "C" fn c_mbc_screen_input(
   call : Double,
   input : Ptr,
@@ -72,6 +78,11 @@ fn ffi_stop() -> Unit {
   c_mbc_stop()
 }
 
+/// Whether the core runs in this process, its frames handed over as values on its bus (`core_bus`): every native app.
+fn bus_supported() -> Bool {
+  true
+}
+
 fn ffi_has_web_auth() -> Int {
   c_mbc_has_web_auth().to_int()
 }
@@ -101,6 +112,10 @@ fn ffi_wall_ms() -> Double {
 
 fn ffi_screen_ack(call : Double, ts : Double) -> Int {
   c_mbc_screen_ack(call, ts).to_int()
+}
+
+fn ffi_screen_ack_wait(call : Double, ts : Double, wait_us : Int64) -> Int {
+  c_mbc_screen_ack_wait(call, ts, wait_us).to_int()
 }
 
 fn ffi_screen_input(call : Double, input : String) -> Int {

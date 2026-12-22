@@ -15,7 +15,7 @@ import "view"
 //
 // In: what another app shares into still.fail (Android's share sheet: ACTION_SEND of a link, some text or files,
 // ACTION_SEND_MULTIPLE of files, iOS's share extension's as the app next comes to the front, @ui.shared_in;
-// MBUI_SHARE_TEXT and MBUI_SHARE_TITLE for scripted runs, the host's MBUI_SHARE_FILES on macOS and iOS) opens one
+// INVAR_SHARE_TEXT and STILLFAIL_SHARE_TITLE for scripted runs, the host's INVAR_SHARE_FILES on macOS and iOS) opens one
 // sheet: what is shared at its top (its title, the app's subject or its first line; a link's mark or text's), 发到
 // the chats it can go to (the core's `shareIn` view: the one a thing from the same site went to last first, saying so;
 // 搜索 from six chats), 新 chat last (then which station,
@@ -89,7 +89,7 @@ struct ShareIn {
 
 ///|
 /// Whether what is shared fills the window rather than a sheet: over another app in a browser, its window the browser
-/// extension's own (web/src/mbui/share.ts), with nothing of another app under it.
+/// extension's own (web/src/app/share.ts), with nothing of another app under it.
 fn share_inline() -> Bool {
   sfbase::share_over.get() && ui::platform() == 4
 }
@@ -224,9 +224,9 @@ fn share_in_frame(c : ui::Ctx, src : sfbase::Source) -> Unit {
       share_in.env_taken.set(true)
     } else if !share_in.env_taken.get() {
       share_in.env_taken.set(true)
-      let words = ui::env("MBUI_SHARE_TEXT")
+      let words = ui::env("INVAR_SHARE_TEXT")
       if words != "" {
-        let title = ui::env("MBUI_SHARE_TITLE")
+        let title = ui::env("STILLFAIL_SHARE_TITLE")
 
         got = Some((words, if title == "" { Option::None } else { Some(title) }))
       }
@@ -427,7 +427,7 @@ fn share_opened(station : String, session : String, title : String, files : Arra
   sfbase::history_push()
   // over another app: the app opens at the chat (ShareActivity openApp: MainActivity's openItem, over Home); a
   // browser's window the extension shares from has the chat open in the browser's still.fail tab, and goes
-  // (web/src/mbui/share.ts)
+  // (web/src/app/share.ts)
   if sfbase::share_over.get() {
     if ui::platform() == 4 {
       let link = if session == "" { "" } else { sfbase::chat_link(station, session) }
@@ -912,7 +912,7 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
           .width(.Is(Some(share_tile)), loc="src/sfapp/share.pion@stillfail")
           .height(.Is(Some(share_tile)), loc="src/sfapp/share.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfapp/share.pion@stillfail")
-          .radius(.Is(look.tile_corner), loc="src/sfapp/share.pion@stillfail")
+          .radius(.Is(sf::look_corner(look.tile_corner)), loc="src/sfapp/share.pion@stillfail")
           .clips(.Is(true), loc="src/sfapp/share.pion@stillfail")
           .ground(.By(fn() { sf::theme().p.chip }), loc="src/sfapp/share.pion@stillfail")
           .image(.Is(Some((f.image, "", share_tile_px))), loc="src/sfapp/share.pion@stillfail")
@@ -1021,7 +1021,7 @@ fn share_row_node(b : view::View, look : ShareLook, title : () -> String, sub : 
       (if look.wide { share_row_look_wide() } else { share_row_look() }).then(ui::style(min_h=.Fixed(look.row_h), px=sf::room_of(look.row_padx), py=sf::room_of(look.row_pady), gap=sf::room_of(look.gap)))
     }, loc="src/sfapp/share.pion@stillfail")
     r
-    .radius(.Is(look.row_corner), loc="src/sfapp/share.pion@stillfail")
+    .radius(.Is(sf::look_corner(look.row_corner)), loc="src/sfapp/share.pion@stillfail")
     .alpha(.By(fn() { if enabled() || busy() { 1.0 } else { share_row_faint } }), loc="src/sfapp/share.pion@stillfail")
     |> ignore
     // (wide, lit under the pointer; narrow, a finger's press rippling over it: what it is to the hand, the keyboard and
@@ -1029,7 +1029,7 @@ fn share_row_node(b : view::View, look : ShareLook, title : () -> String, sub : 
     if look.wide {
       sf::hover_ground_node(r, on=enabled)
     } else {
-      sf::rippled_node(r, fn() { if enabled() { press() } }, look.row_corner, title, loc="src/sfapp/share.pion@stillfail")
+      sf::rippled_node(r, fn() { if enabled() { press() } }, sf::look_corner(look.row_corner), title, loc="src/sfapp/share.pion@stillfail")
     }
     r.box(fn(m) {
       m.width(.Is(Some(look.col)), loc="src/sfapp/share.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/share.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/share.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/share.pion@stillfail") |> ignore

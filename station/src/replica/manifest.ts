@@ -483,8 +483,9 @@ function isMissingErr(e: unknown): boolean {
 }
 
 /// Loads local compact `WorkPassed.heads` transcript files from `<replica>/manifests/`.
-/// If a local manifest file is missing, falls back to `<replica>/own/<ws>/<gen>/head.json` ONLY if the
-/// recomputed canonical root hash strictly matches `head.transcriptManifest`; otherwise throws.
+/// If a local manifest file is missing, falls back to `<replica>/own/<ws>/<gen>/head.json` ONLY where that head (one
+/// written before heads named their transcripts by manifest on disk) carries them inline and their recomputed canonical
+/// root hash strictly matches `head.transcriptManifest`; a head naming them by manifest alone has nothing else: throws.
 export async function loadLocalTranscriptFiles(replicaDir: string, head: Head): Promise<Record<string, number>> {
   if (head.transcriptManifest === undefined) {
     return head.transcriptFiles ?? {};
@@ -515,7 +516,10 @@ export async function loadLocalTranscriptFiles(replicaDir: string, head: Head): 
   if (diskHead === null || diskHead.gen !== head.gen || diskHead.workspace !== head.workspace || diskHead.origin !== head.origin) {
     throw new Error(`local transcript manifest ${head.transcriptManifest} missing and own head.json unreadable`);
   }
-  const diskTf = diskHead.transcriptFiles ?? {};
+  const diskTf = diskHead.transcriptFiles;
+  if (diskTf === undefined) {
+    throw new Error(`local transcript manifest ${head.transcriptManifest} missing and own head.json names it alone`);
+  }
   const recomputed = encodeTranscriptManifest(diskTf);
   if (recomputed.rootHash !== head.transcriptManifest) {
     throw new Error(

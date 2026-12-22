@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, lstat, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
-import { createConnection, type Socket } from "node:net";
+import { Socket } from "node:net";
 import { join } from "node:path";
 import { niced } from "../ops/nice.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -16,6 +16,7 @@ import { platform } from "../platform/index.ts";
 import { runnerBinary, runnerBinarySoon } from "../platform/processes.ts";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
+import { wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { agentScopes, dropMarker, markerMissing } from "../jobs/agent-scope.ts";
 
 export type RunnerInfo = {
@@ -67,12 +68,15 @@ const RUNNER_READY_MS = 30_000;
 /// `pty`: the program on a pseudo-terminal of that size (a person's terminal, terminals/), not on pipes.
 /// `dir`: where its files are kept, for a runner that is not the hub's to take up (a model server's, model-servers.ts);
 /// default: the agents' runners (`runnersDir`). `wanted`: whether it is still wanted (its caller not let go, its
-/// caller's deadline not passed), asked right before one that failed in a cgroup scope before it ran is started again
-/// as before (jobs/agent-scope.ts).
+/// caller's deadline not passed), checked immediately before each spawn, including the cgroup fallback.
 export async function startRunner(data: string, id: string, program: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, pty?: { cols: number; rows: number }, dir: string = runnersDir(data), wanted: () => boolean = () => true): Promise<RunnerInfo> {
   // Looked for as the runner would (its PATH is `env`'s): one not there is told apart from a runner that failed.
   env = await withShellCommand(program, env);
   if (!/[\\/]/.test(program) && (await platform.findCommandSoon(program, env)) === null) return Promise.reject(new CommandMissing(program));
+  const cgroup = wrapCgroupSpawn(program, args, env);
+  program = cgroup.program;
+  args = cgroup.args;
+  env = cgroup.env;
   const binary = await runnerBinarySoon();
   // Lower than the station (ops/nice.ts), the runtime it starts and what that starts too.
   const [command, given] = niced(binary, ["--dir", dir, "--id", id, "--cwd", cwd, ...(pty ? ["--pty", `${pty.cols}x${pty.rows}`] : []), "--", program, ...args]);
@@ -80,6 +84,7 @@ export async function startRunner(data: string, id: string, program: string, arg
   // (its marker beside the runner's files, whose directory the runner would make itself: as it would, 0700)
   if (scoped.marker !== null) await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined);
   try {
+    if (!wanted()) throw new Error(`runner ${id} not started: the station's agents were let go`);
     return await runnerStarted(scoped.command, scoped.args, scoped.env, scoped.marker !== null);
   } catch (error) {
     // (one that ended without a ready line, or never started, whose scope's shell never ran: started again as before)
@@ -359,22 +364,32 @@ export class RunnerConnection {
   /// Once its socket closed (the runner gone, or another station attached to it); its errors are heard, so one never
   /// goes unhandled.
   readonly closed: Promise<void>;
-  /// Whether it reached its runner: true once connected, false where its socket closed first.
+  /// True once the station sent the attach request. False if it closed the socket first.
   readonly opened: Promise<boolean>;
 
   /// `line` is called for each whole line in order, one at a time (a promise is waited for); once it is done, the line
   /// is acknowledged.
-  constructor(info: RunnerInfo, line: (stream: "out" | "err", text: string, from: number, to: number) => void | Promise<void>) {
+  constructor(info: RunnerInfo, line: (stream: "out" | "err", text: string, from: number, to: number) => void | Promise<void>, wanted: () => boolean = () => true) {
     this.info = info;
     this.exited = new Promise((resolve) => (this.exit = resolve));
-    this.socket = createConnection(info.socket);
+    this.socket = new Socket();
     this.closed = new Promise((resolve) => this.socket.once("close", () => resolve()));
     this.opened = new Promise((resolve) => {
-      this.socket.once("connect", () => resolve(true));
+      this.socket.once("connect", () => {
+        if (!wanted()) {
+          this.socket.destroy();
+          resolve(false);
+          return;
+        }
+        this.send({ op: "attach" });
+        resolve(true);
+      });
       this.socket.once("close", () => resolve(false));
     });
     this.socket.on("error", () => {});
-    this.socket.on("connect", () => this.send({ op: "attach" }));
+    // The runner drops its previous connection as soon as it accepts a new one.
+    if (wanted()) this.socket.connect(info.socket);
+    else this.socket.destroy();
     this.socket.on("data", (chunk) => {
       if (this.left) return;
       this.carry += chunk.toString("utf8");

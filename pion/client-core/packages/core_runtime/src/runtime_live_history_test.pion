@@ -153,6 +153,9 @@ fn rlh_transcripts(h : Harness) -> Unit {
     if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
       return Some(match details.get(sk) { Some(d) => [base_codec::json_arr([base_codec::json_str(d)])]; None => [] })
     }
+    if stmt == store::sql_session_detail_session_and_threads(false) {
+      return Some(match details.get(sk) { Some(d) => [base_codec::json_arr([base_codec::Json::Null, base_codec::json_str(d)])]; None => [] })
+    }
     if stmt == "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)" {
       match details.get(sk) {
         Some(d) => match base_codec::json_parse(d) {
@@ -177,8 +180,13 @@ fn rlh_transcripts(h : Harness) -> Unit {
       details.set(param_text(p, 1) + "\n" + param_text(p, 2), param_text(p, 0))
       return Some([base_codec::Json::Null])
     }
-    if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" || stmt == former_log_insert("transcript") {
-      held.set(key_of(p, int_of(2)), param_text(p, 3))
+    if stmt.starts_with("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ") || stmt == former_log_insert("transcript") {
+      // One row or many, four parameters a row.
+      let mut at = 0
+      while at + 3 < p.length() {
+        held.set(param_text(p, at) + "\n" + param_text(p, at + 1) + "\n" + int_of(at + 2).to_string(), param_text(p, at + 3))
+        at += 4
+      }
       return Some([base_codec::Json::Null])
     }
     None

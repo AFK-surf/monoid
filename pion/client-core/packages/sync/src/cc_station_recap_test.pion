@@ -1,0 +1,385 @@
+// Unit tests for on-demand `usageRecap` station sync (`cc_station_recap.pion`):
+// (a) zero network traffic before subscription,
+// (b) subscribe fetches + ETag 304 reuse on refresh,
+// (c) 404 station marks `partial: true` without blocking `reading: false`,
+// (d) transient 503 clears on unsubscribe and retries on re-subscribe,
+// (e) workspace drop clears in-memory cache and state.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn csr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cc_station_recap_test failed: " + msg)
+  }
+}
+
+fn csr_recap_body(cost : Double, calls : Double) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("year", base_codec::json_int(2026)),
+      ("reading", base_codec::json_bool(false)),
+      ("total", base_codec::json_obj([
+        ("cost", base_codec::json_num(cost)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(calls)),
+        ("input", base_codec::json_num(1000000.0)),
+        ("cacheRead", base_codec::json_num(0.0)),
+        ("cacheWrite", base_codec::json_num(0.0)),
+        ("output", base_codec::json_num(200000.0)),
+      ])),
+      ("days", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("2026-06-15"),
+          base_codec::json_num(cost),
+          base_codec::json_num(calls),
+          base_codec::json_num(1200000.0),
+          base_codec::json_int(1),
+        ]),
+      ])),
+      ("models", base_codec::json_arr([])),
+      ("chats", base_codec::json_arr([])),
+    ]),
+  )
+}
+
+fn csr_make_transport(
+  calls : Array[(String, String, Array[(String, String)])],
+  responder : (String, Array[(String, String)]) -> effect::Exit[HttpReply],
+) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, path : String, headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      calls.push((m, path, headers))
+      k(responder(path, headers))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }
+}
+
+fn csr_eval_recap(core : ClientCore, ws : String) -> base_codec::Json {
+  let t = protocol::Topic::{
+    name: "usageRecap",
+    params: [("scope", base_codec::json_str(ws)), ("year", base_codec::json_int(2026))],
+  }
+  match core.evaluate_usage_recap_topic(99L, t) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("evaluate_usage_recap_topic returned no Value")
+  }
+}
+
+test "cc_station_recap: on-demand fetch, ETag 304 reuse, 404 partial, 503 unsubscribe recovery, and workspace drop" {
+  let now = 1797940800000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "csr-1")
+  let h = match store::open_account_db(sh.sh, "csr-1") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let calls_a : Array[(String, String, Array[(String, String)])] = []
+  let mode_a = [200] // 200 -> normal, 304 -> if-none-match, 503 -> transient failure
+  let tr_a = csr_make_transport(calls_a, fn(path, headers) {
+    if path.starts_with("/usage/recap") {
+      let mut inm = ""
+      for i in 0..<headers.length() {
+        if ascii_lower(headers[i].0) == "if-none-match" { inm = headers[i].1 }
+      }
+      if mode_a[0] == 503 {
+        effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "".to_bytes() })
+      } else if inm == "\"etag-a-1\"" {
+        effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", "\"etag-a-1\"")], body: "".to_bytes() })
+      } else {
+        effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"etag-a-1\"")], body: csr_recap_body(42.0, 10.0).to_bytes() })
+      }
+    } else {
+      effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() })
+    }
+  })
+
+  let calls_b : Array[(String, String, Array[(String, String)])] = []
+  let tr_b = csr_make_transport(calls_b, fn(path, _headers) {
+    if path.starts_with("/usage/recap") {
+      effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "not found".to_bytes() })
+    } else {
+      effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() })
+    }
+  })
+
+  let st_a = CH_WS + "/st-a"
+  let st_b = CH_WS + "/st-b"
+  let core = ClientCore::new(CH_WS, st_a, rt, h.db, tr_a, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":[{\"id\":\"st-a\",\"name\":\"A\",\"online\":true},{\"id\":\"st-b\",\"name\":\"B\",\"online\":true}],\"members\":[]}",
+  )
+  let _ = store::upsert_station_doc(core.db, st_a, "overview", "{\"id\":\"st-a\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+  let _ = store::upsert_station_doc(core.db, st_b, "overview", "{\"id\":\"st-b\",\"name\":\"B\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+  core.register_station_transport(st_b, tr_b, workspace=CH_WS)
+
+  // (a) Before subscribing to usageRecap: zero /usage/recap requests
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 0 && calls_b.length() == 0, "must issue 0 /usage/recap requests before subscribe")
+
+  // (b) & (c) Subscribe: st-a returns 200 + ETag, st-b returns 404 -> partial: true, reading: false
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 1, "st-a should fetch once on subscribe, got " + calls_a.length().to_string())
+  csr_must(calls_b.length() == 1, "st-b should fetch once on subscribe, got " + calls_b.length().to_string())
+  let v1 = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v1, "reading"), "404 station must not stall reading: true")
+  csr_must(present::cj_true(v1, "partial"), "404 station must mark partial: true")
+  csr_must(present::cj_string(v1, "costText") == Some("$42.00"), "expected $42.00 from st-a, got " + present::cj_string(v1, "costText").unwrap_or(""))
+
+  // Refresh while subscribed: st-a sends If-None-Match and reuses 304; st-b 404 is cached (no retry loop)
+  core.refresh_station_recaps_shown(st_a)
+  core.refresh_station_recaps_shown(st_b)
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 2, "st-a should refresh with ETag, got " + calls_a.length().to_string())
+  csr_must(calls_b.length() == 1, "st-b 404 must not retry on refresh, got " + calls_b.length().to_string())
+  let mut saw_inm = false
+  for i in 0..<calls_a[1].2.length() {
+    if ascii_lower(calls_a[1].2[i].0) == "if-none-match" && calls_a[1].2[i].1 == "\"etag-a-1\"" {
+      saw_inm = true
+    }
+  }
+  csr_must(saw_inm, "refresh must send If-None-Match header")
+
+  // (d) Transient 503: stays refused during active sub, clears on unsubscribe, and retries on re-subscribe (while 404 stays cached)
+  mode_a[0] = 503
+  core.refresh_station_recaps_shown(st_a)
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 3, "st-a 503 attempt counted")
+  let ka = recap_cache_key_cc(st_a, 2026, core.utc_offset_min)
+  let kb = recap_cache_key_cc(st_b, 2026, core.utc_offset_min)
+  csr_must(core.station_recaps_refused.get(ka) == Some(503), "st-a should record 503")
+  csr_must(core.station_recaps_refused.get(kb) == Some(404), "st-b should retain 404")
+
+  // Unsubscribe clears non-404 transient refusal on st-a, keeps 404 on st-b
+  let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  csr_must(core.station_recaps_refused.get(ka).is_none(), "unsubscribe must clear transient 503 refusal")
+  csr_must(core.station_recaps_refused.get(kb) == Some(404), "unsubscribe must keep 404 refusal until reconnect")
+
+  // Re-subscribe recovers st-a (200) without re-hitting 404 st-b
+  mode_a[0] = 200
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 4, "re-subscribe must retry previously 503 station, got " + calls_a.length().to_string())
+  csr_must(calls_b.length() == 1, "re-subscribe must not retry 404 station, got " + calls_b.length().to_string())
+  csr_must(core.station_recaps_refused.get(ka).is_none(), "st-a recovered cleanly")
+
+  // (e) Workspace drop clears all recap caches & state
+  core.drop_workspace_recaps(CH_WS, [st_a, st_b])
+  csr_must(core.station_recaps.length() == 0, "drop_workspace_recaps must clear station_recaps")
+  csr_must(core.station_recaps_refused.length() == 0, "drop_workspace_recaps must clear station_recaps_refused")
+  csr_must(core.recap_tags.length() == 0, "drop_workspace_recaps must clear recap_tags")
+  csr_must(core.recap_waiting.length() == 0, "drop_workspace_recaps must clear recap_waiting")
+  csr_must(core.recap_out.length() == 0, "drop_workspace_recaps must clear recap_out")
+}
+
+test "cc_station_recap: background usage SSE invalidates live cache for reopen conditional GET, and was_pending does not fire after unsubscribe" {
+  let now = 1797940800000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "csr-2")
+  let h = match store::open_account_db(sh.sh, "csr-2") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let calls : Array[(String, String, Array[(String, String)])] = []
+  let version = [1]
+  let deferred : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let hold_next = [false]
+  let tr = StationTransport::{
+    request_k: fn(m : String, path : String, headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      calls.push((m, path, headers))
+      if hold_next[0] {
+        hold_next[0] = false
+        deferred.push(k)
+        return
+      }
+      let mut inm = ""
+      for i in 0..<headers.length() {
+        if ascii_lower(headers[i].0) == "if-none-match" { inm = headers[i].1 }
+      }
+      let cur_tag = "\"etag-v" + version[0].to_string() + "\""
+      if inm == cur_tag {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", cur_tag)], body: "".to_bytes() }))
+      } else {
+        let cost = if version[0] == 1 { 42.0 } else { 99.0 }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", cur_tag)], body: csr_recap_body(cost, 10.0).to_bytes() }))
+      }
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }
+  let st = CH_WS + "/st-a"
+  let core = ClientCore::new(CH_WS, st, rt, h.db, tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":[{\"id\":\"st-a\",\"name\":\"A\",\"online\":true}],\"members\":[]}")
+  let _ = store::upsert_station_doc(core.db, st, "overview", "{\"id\":\"st-a\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+
+  // Open -> 200 v1 ($42.00)
+  let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 1, "initial open fetches once")
+  csr_must(present::cj_string(csr_eval_recap(core, CH_WS), "costText") == Some("$42.00"), "initial v1 cost")
+
+  // Close -> background usage SSE arrives while closed (no immediate fetch)
+  let _ = core.handle_wire("{\"id\":10,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  version[0] = 2
+  core.refresh_station_recaps_shown(st)
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 1, "background usage SSE while closed must not fetch immediately")
+
+  // Reopen -> sends conditional GET with If-None-Match: "etag-v1" and gets 200 v2 ($99.00)
+  let _ = core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 2, "reopen must revalidate with conditional GET")
+  let mut saw_v1_inm = false
+  for i in 0..<calls[1].2.length() {
+    if ascii_lower(calls[1].2[i].0) == "if-none-match" && calls[1].2[i].1 == "\"etag-v1\"" { saw_v1_inm = true }
+  }
+  csr_must(saw_v1_inm, "reopen conditional GET must carry previous ETag")
+  csr_must(present::cj_string(csr_eval_recap(core, CH_WS), "costText") == Some("$99.00"), "reopen must show fresh v2 cost")
+
+  // Unchanged reopen -> conditional GET gets 304
+  let _ = core.handle_wire("{\"id\":11,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  let _ = core.handle_wire("{\"id\":12,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 3, "unchanged reopen sends conditional GET for 304")
+  csr_must(present::cj_string(csr_eval_recap(core, CH_WS), "costText") == Some("$99.00"), "304 keeps v2 cost")
+
+  // In-flight refresh + was_pending while unsubscribed -> must not fire trailing request
+  hold_next[0] = true
+  core.refresh_station_recaps_shown(st)
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 4 && deferred.length() == 1, "in-flight refresh held")
+  core.refresh_station_recaps_shown(st) // sets pending = true on inflight
+  let _ = core.handle_wire("{\"id\":12,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  (deferred[0])(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", "\"etag-v2\"")], body: "".to_bytes() }))
+  let _ = rt.run_ready()
+  csr_must(calls.length() == 4, "was_pending must not fire trailing request after unsubscribe, got " + calls.length().to_string())
+  csr_must(core.recap_places.holds(recap_cache_key_cc(st, 2026, core.utc_offset_min)) == false, "ReadSlots must be released after unsubscribe")
+}
+
+test "cc_station_recap: hiding trims cached recaps back to RECAPS_HELD (32)" {
+  let now = 1797940800000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "csr-trim")
+  let h = match store::open_account_db(sh.sh, "csr-trim") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"t-trim\"")], body: csr_recap_body(1.0, 1.0).to_bytes() }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }
+  let st0 = CH_WS + "/st-0"
+  let core = ClientCore::new(CH_WS, st0, rt, h.db, tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let mut stations_json = "["
+  for i in 0..<33 {
+    if i > 0 { stations_json = stations_json + "," }
+    let sid = "st-" + i.to_string()
+    stations_json = stations_json + "{\"id\":\"" + sid + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true}"
+  }
+  stations_json = stations_json + "]"
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":" + stations_json + ",\"members\":[]}")
+  for i in 0..<33 {
+    let addr = CH_WS + "/st-" + i.to_string()
+    let _ = store::upsert_station_doc(core.db, addr, "overview", "{\"id\":\"st-" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+  }
+  // Subscribe to year 2026 so all 33 stations are actively shown and cached in memory.
+  let _ = core.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  for i in 0..<33 {
+    let addr = CH_WS + "/st-" + i.to_string()
+    let k = recap_cache_key_cc(addr, 2026, core.utc_offset_min)
+    let doc = match base_codec::json_parse(csr_recap_body(1.0, 1.0)) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    core.put_station_recap(addr, 2026, core.utc_offset_min, doc)
+    core.recap_tags.set(k, "\"t-" + i.to_string() + "\"")
+  }
+  csr_must(core.station_recaps.length() == 33, "all 33 shown stations held while subscribed, got " + core.station_recaps.length().to_string())
+  // Unsubscribe -> recap_topic_hidden trims cached recaps & tags back to RECAPS_HELD (32).
+  let _ = core.handle_wire("{\"id\":20,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  csr_must(core.station_recaps.length() <= RECAPS_HELD, "station_recaps must trim to <= 32 after hide, got " + core.station_recaps.length().to_string())
+  csr_must(core.recap_tags.length() <= RECAPS_HELD, "recap_tags must trim to <= 32 after hide, got " + core.recap_tags.length().to_string())
+}
+
+test "cc_station_recap: stale callback after rapid hide and reopen does not remove new request recap_out" {
+  let now = 1797940800000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "csr-race")
+  let h = match store::open_account_db(sh.sh, "csr-race") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let deferred : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      deferred.push(k)
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }
+  let st = CH_WS + "/st-a"
+  let core = ClientCore::new(CH_WS, st, rt, h.db, tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":[{\"id\":\"st-a\",\"name\":\"A\",\"online\":true}],\"members\":[]}")
+  let _ = store::upsert_station_doc(core.db, st, "overview", "{\"id\":\"st-a\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+
+  let out_key = st + "\n/usage/recap?year=2026&tz=" + core.utc_offset_min.to_string()
+  let cache_k = recap_cache_key_cc(st, 2026, core.utc_offset_min)
+
+  // Open #1 -> request #1 in flight
+  let _ = core.handle_wire("{\"id\":30,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 1, "first request must be in flight")
+  csr_must(core.recap_out.get(out_key) == Some(cache_k), "first request must register recap_out")
+
+  // Hide -> clears recap_out, then rapidly reopen #2 -> request #2 in flight
+  let _ = core.handle_wire("{\"id\":30,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  csr_must(core.recap_out.get(out_key).is_none(), "hide must clear recap_out for hidden request")
+  let _ = core.handle_wire("{\"id\":31,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 2, "reopen must start second request")
+  csr_must(core.recap_out.get(out_key) == Some(cache_k), "second request must register recap_out")
+
+  // Stale callback #1 arrives late -> must NOT remove request #2's recap_out entry!
+  (deferred[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"stale\"")], body: csr_recap_body(1.0, 1.0).to_bytes() }))
+  let _ = rt.run_ready()
+  csr_must(core.recap_out.get(out_key) == Some(cache_k), "stale callback must not remove new request's recap_out")
+
+  // Callback #2 finishes -> clears recap_out and stores v2 body ($77.00)
+  (deferred[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"fresh\"")], body: csr_recap_body(77.0, 5.0).to_bytes() }))
+  let _ = rt.run_ready()
+  csr_must(core.recap_out.get(out_key).is_none(), "active callback must clear recap_out when done")
+  csr_must(present::cj_string(csr_eval_recap(core, CH_WS), "costText") == Some("$77.00"), "fresh callback must populate costText")
+}

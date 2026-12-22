@@ -1,0 +1,31 @@
+import "hostapi"
+import "pixels"
+import "ui"
+
+test "FB-166: copying from the chat menu requests the whole image after a thumbnail failed" {
+  let src = "chat/thumb-failed.png"
+  let t = ui::Tester::tree(menus_image_node, images=[(src, 600, 400)], finish=false, loc="src/sfpages/menus_image_wbtest_test.pion:6@stillfail")
+  let host = hostapi::host()
+  let prev_then = host.clipboard_set_image_then
+  let written : Array[Bytes] = []
+  host.clipboard_set_image_then = Some(fn(b, done) {
+    written.push(b)
+    done(true)
+  })
+  ui::image_decode_ahead(src, 128.0)
+  t.draw()
+  if t.pending().length() != 1 { panic("expected the thumbnail decode") }
+  t.finish(1, t.pending()[0].1, ok=false)
+  t.frame()
+  menu_doing.untracked().image.set(src)
+  t.draw()
+  if t.pending().length() != 1 || !t.image_loads().contains((src, image_copy_px)) {
+    panic("copy did not request the whole image after the thumbnail failed")
+  }
+  t.finish(1, t.pending()[0].1)
+  t.frame()
+  host.clipboard_set_image_then = prev_then
+  if written.length() != 1 { panic("menu did not write a PNG") }
+  if !(pixels::decode_png(written[0]) is Some((600, 400, _))) { panic("expected the whole PNG") }
+  if menu_doing.untracked().image.get() != "" { panic("copy still pending") }
+}

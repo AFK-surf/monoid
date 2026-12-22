@@ -63,7 +63,7 @@ globalStyle(":root", {
     "--subtle": color(PALETTE.light.subtle, "light"),
     // What is drawn to be seen with nothing in it, at its faintest (a line, a gauge's empty cell, a placeholder's block):
     // the ink at an opacity, so it stands as far off whatever it lies on (the page, a card, a menu), at least 1.25 to 1
-    // (mbui ui/contrast.mbt); an opaque grey was that on the page alone (a station's empty cells on its card, 1.03 to
+    // (Invar's ui/contrast.pion); an opaque grey was that on the page alone (a station's empty cells on its card, 1.03 to
     // 1 in the dark, 2026-10-26). The same on the canvas as the grey it was.
     "--line": color(PALETTE.light.line, "light"),
     "--line-strong": color(PALETTE.light.line_strong, "light"),
@@ -241,7 +241,7 @@ globalStyle('input[type="checkbox"]', {
 });
 globalStyle('input[type="checkbox"]:hover:not(:disabled)', { borderColor: vars.fieldHover });
 globalStyle('input[type="checkbox"]:checked', { background: vars.primary, borderColor: vars.primary });
-/** How far the tick is in: its scale, clear up to half its size (apps/mbui AGENTS.md, Motion). */
+/** How far the tick is in: its scale, clear up to half its size (the MoonBit app's AGENTS.md, Motion). */
 const tickIn = createVar({ syntax: "<number>", inherits: false, initialValue: "0" });
 globalStyle('input[type="checkbox"]::before', {
   content: '""', width: "12px", height: "12px", background: vars.onPrimary,

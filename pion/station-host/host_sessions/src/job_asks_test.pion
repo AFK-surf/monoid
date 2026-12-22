@@ -1,12 +1,15 @@
+import "station_sys"
 import "base_codec"
 import "sessions_remote"
 import "station_jobs"
+import "sql_db"
 
 // A task's asks from the `station_task` call to the job's own scope, through the functions each part runs: the
 // requester's spec (`with_task_asks`), the running station's check and queue (`spec_resources`, `task_queue`), the
 // job's record (`keep_job_asks`), a restart (`hydrate_job_asks`), the queue's slots (`job_slots`) and its fence
 // (`job_fence_of`).
-test "a task's asks reach its job's scope and its slots, and outlive a restart of the station" {
+test "a task's asks reach its job's scope and its slots, and outlive a restart of the station" (w : World) {
+  station_sys::set_world(w)
   let num = fn(n : Double) -> base_codec::Json { base_codec::json_num(n) }
   let args = base_codec::json_obj([("require", base_codec::json_obj([("cpus", num(4.0)), ("memoryMaxBytes", num(4294967296.0))]))])
   let spec = sessions_remote::with_task_asks(base_codec::json_obj([("command", base_codec::json_str("make"))]), args)
@@ -37,5 +40,118 @@ test "a task's asks reach its job's scope and its slots, and outlive a restart o
   forget_job_asks(db, after, line)
   let again : Map[String, station_jobs::JobResourceLimits] = Map::new()
   jl_must(after.length() == 0 && hydrate_job_asks(db, again) is Ok(_) && again.length() == 0, "let go")
+  db.close()
+}
+
+fn asks_fixture(w : World) -> (sql_db::Db, Map[String, station_jobs::JobResourceLimits], base_codec::Json) {
+  station_sys::set_world(w)
+  let db = jbs_open_db()
+  let asks : Map[String, station_jobs::JobResourceLimits] = Map::new()
+  jl_must(hydrate_job_asks(db, asks) is Ok(_), "create asks")
+  (db, asks, base_codec::json_obj([("cpus", base_codec::json_int(4))]))
+}
+
+fn asks_trace(db : sql_db::Db) -> Array[String] {
+  let sql : Array[String] = []
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { sql.push(s) }))
+  sql
+}
+
+fn asks_count(sql : Array[String], part : String) -> Int {
+  let mut n = 0
+  for s in sql { if s.contains(part) { n += 1 } }
+  n
+}
+
+fn asks_rows(db : sql_db::Db) -> Int {
+  da_ok(db.all("SELECT job FROM job_asks", []), "asks").length()
+}
+
+test "job_asks and the job commit together" (w : World) {
+  let (db, asks, q) = asks_fixture(w)
+  let j = d8p_job_record("one", None, false)
+  let sql = asks_trace(db)
+  jl_must(persist_new_job(db, asks, j, q, None) is Ok(_), "admit")
+  db.set_query_observer(None)
+  jl_must(asks_count(sql, "BEGIN IMMEDIATE") == 1 && asks_count(sql, "COMMIT") == 1 && sql[0] == "BEGIN IMMEDIATE", "one transaction from admission through insert")
+  jl_must(asks_rows(db) == 1 && job_slots(asks, j.id, false) == 4 && da_ok(db.first("SELECT id FROM jobs WHERE id='one'", []), "job") is Some(_), "committed job and asks")
+  db.close()
+}
+
+test "job_asks roll back on duplicate job ids" (w : World) {
+  let (db, asks, q) = asks_fixture(w)
+  let j = d8p_job_record("taken", None, false)
+  jl_must(insert_job_with_sandbox(db, j, None) is Ok(_), "seed")
+  jl_must(persist_new_job(db, asks, j, q, None) is Err(_), "duplicate")
+  jl_must(asks_rows(db) == 0 && asks.length() == 0, "no orphan or early publication")
+  jl_must(keep_job_asks(db, asks, j.id, base_codec::json_obj([("cpus", base_codec::json_int(2))])) is Ok(_), "old asks")
+  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    jl_must(persist_new_job(t, asks, j, q, None) is Err(_), "nested duplicate")
+    Ok(())
+  }), "outer commit")
+  let loaded : Map[String, station_jobs::JobResourceLimits] = Map::new()
+  jl_must(hydrate_job_asks(db, loaded) is Ok(_) && job_slots(loaded, j.id, false) == 2 && job_slots(asks, j.id, false) == 2, "old asks intact")
+  db.close()
+}
+
+test "job_asks reject a twenty-first job before either write" (w : World) {
+  let (db, asks, q) = asks_fixture(w)
+  for i in 0..<20 { jl_must(insert_job_with_sandbox(db, d8p_job_record(i.to_string(), None, false), None) is Ok(_), "seed") }
+  let sql = asks_trace(db)
+  match persist_new_job(db, asks, d8p_job_record("extra", None, false), q, None) {
+    Err(e) => jl_must(e == "this chat has 20 jobs already", "limit message")
+    Ok(_) => panic("admitted a twenty-first job")
+  }
+  db.set_query_observer(None)
+  jl_must(asks_count(sql, "INSERT") == 0 && asks.length() == 0 && asks_rows(db) == 0 && da_ok(db.all("SELECT id FROM jobs", []), "jobs").length() == 20, "limit leaves both tables unchanged")
+  db.close()
+}
+
+test "job_asks prune by primary key in bounded chunks and retry failures" (w : World) {
+  let (db, asks, q) = asks_fixture(w)
+  let line : Map[String, Bool] = Map::new()
+  for n in [0, 1, 50, 300] {
+    for i in 0..<n { jl_must(keep_job_asks(db, asks, i.to_string(), q) is Ok(_), "seed expired") }
+    if n == 300 {
+      for i in 0..<20 {
+        let id = "live-" + i.to_string()
+        line.set(id, true)
+        jl_must(keep_job_asks(db, asks, id, q) is Ok(_), "seed live")
+      }
+      for analyzed in [false, true] {
+        if analyzed { da_ok(db.exec("ANALYZE"), "analyze") }
+        let plan = ajf_explain(db, JOB_ASKS_DELETE, [base_codec::json_str("[]")])
+        jl_must(plan.contains("SEARCH job_asks USING") && plan.contains("INDEX sqlite_autoindex_job_asks_1") && !plan.contains("SCAN job_asks"), plan)
+      }
+    }
+    let sql = asks_trace(db)
+    forget_job_asks(db, asks, line)
+    db.set_query_observer(None)
+    let deletes = if n == 0 { 0 } else if n == 300 { 2 } else { 1 }
+    let tx = if n == 300 { 1 } else { 0 }
+    jl_must(sql.length() == deletes + tx * 2 && asks_count(sql, "DELETE FROM job_asks") == deletes && asks_count(sql, "BEGIN IMMEDIATE") == tx && asks_count(sql, "COMMIT") == tx, "prune statements for " + n.to_string())
+    jl_must(asks_count(sql, "json_each") == (if n > 1 { deletes } else { 0 }), "chunked deletes")
+    jl_must(asks.length() == line.length() && asks_rows(db) == line.length(), "only live remain")
+  }
+  for row in da_ok(db.all("SELECT job FROM job_asks", []), "survivors") {
+    let id = text_column(row, "job")
+    jl_must(line.contains(id) && asks.contains(id), "live in both")
+  }
+  da_ok(db.set_query_only(true), "block deletes")
+  forget_job_asks(db, asks, Map::new())
+  jl_must(asks.length() == 20 && asks_rows(db) == 20, "retryable")
+  da_ok(db.set_query_only(false), "allow deletes")
+  forget_job_asks(db, asks, Map::new())
+  jl_must(asks.length() == 0 && asks_rows(db) == 0, "retry")
+  db.close()
+}
+
+test "job_asks skip storage for plain jobs" (w : World) {
+  let (db, asks, _q) = asks_fixture(w)
+  let sql = asks_trace(db)
+  jl_must(persist_new_job(db, asks, d8p_job_record("plain", None, false), base_codec::json_obj([]), None) is Ok(_), "plain job")
+  db.set_query_observer(None)
+  jl_must(asks_count(sql, "job_asks") == 0 && asks_count(sql, "BEGIN IMMEDIATE") == 1 && asks_count(sql, "COMMIT") == 1, "plain transaction")
+  jl_must(asks.length() == 0 && da_ok(db.first("SELECT id FROM jobs WHERE id='plain'", []), "plain") is Some(_), "plain stored")
   db.close()
 }

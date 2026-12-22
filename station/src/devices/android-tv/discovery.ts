@@ -351,7 +351,7 @@ export async function scanAndroidTv(opts?: { timeoutMs?: number; host?: string }
         // ignore malformed packets
       }
     });
-    sock.bind(0, () => {
+    sock.bind(0, () => { // local-discovery: an mDNS query's unicast answers come from the LAN, to this ephemeral port, for timeoutMs (<= 10 s)
       const query = buildMdnsQuery(MDNS_SERVICES);
       sock.send(query, MDNS_PORT, MDNS_ADDR, () => {});
     });

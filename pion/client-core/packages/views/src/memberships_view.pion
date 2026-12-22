@@ -233,6 +233,17 @@ fn mv_mark(out : Array[(String, base_codec::Json)], p : Option[MembershipPlace])
   }
 }
 
+fn mv_mixed_places(v : base_codec::Json, id : String) -> Option[Array[base_codec::Json]] {
+  for warning in mv_list(v, "multi_workspace_warnings").unwrap_or([]) {
+    if mv_str(warning, "station") != Some(id) { continue }
+    let places = mv_list(warning, "workspaces").unwrap_or([])
+    for place in places {
+      if mv_str(place, "id").unwrap_or("") == "" { return Some(places) }
+    }
+  }
+  None
+}
+
 /// `cloudMembershipsOf`: the cloud's word on the workspaces `address` is in, none from a cloud before it. The view's own
 /// list first (this core keeps the view whole), else the one the TypeScript core kept beside a view it stripped of it
 /// (`db/docs.ts` `putWorkspace`), until this core commits the view again; a station the list leaves out is in this
@@ -245,6 +256,24 @@ pub fn membership_cloud_of(env : MembershipsEnv, address : String) -> Option[Arr
   let v = match (env.workspace)(ws) {
     Some(v) => if mv_is_obj(v) { v } else { return None }
     None => return None
+  }
+  mv_cloud_list(env, ws, id, v, mv_mixed_places(v, id))
+}
+
+fn mv_cloud_list(env : MembershipsEnv, ws : String, id : String, v : base_codec::Json, mixed : Option[Array[base_codec::Json]]) -> Option[Array[base_codec::Json]] {
+  // Memberships omit peer IDs. Never join them by name or position to identify external owners.
+  if mixed is Some(places) {
+    let local : Array[base_codec::Json] = []
+    for i in 0..<places.length() {
+      let peer = mv_str(places[i], "id").unwrap_or("")
+      if peer == "" { continue }
+      local.push(base_codec::json_obj([
+        ("workspace_name", base_codec::json_str(mv_str(places[i], "name").unwrap_or(""))),
+        ("home", base_codec::json_bool(i == 0)),
+        ("here", base_codec::json_bool(peer == ws)),
+      ]))
+    }
+    return Some(local)
   }
   let sm = match mv_list(v, "station_memberships") {
     Some(xs) => xs
@@ -371,7 +400,7 @@ fn mv_held_old(held : Option[base_codec::Json]) -> Bool {
 }
 
 /// `stationWorkspacesOf`: what the station itself said, none where nothing was read or it is from before.
-fn mv_station_workspaces(env : MembershipsEnv, here : String) -> Option[Array[base_codec::Json]] {
+fn mv_station_workspaces(env : MembershipsEnv, here : String, mixed : Option[Array[base_codec::Json]]) -> Option[Array[base_codec::Json]] {
   let h = match env.held {
     Some(h) => h
     None => return None
@@ -381,7 +410,22 @@ fn mv_station_workspaces(env : MembershipsEnv, here : String) -> Option[Array[ba
   }
   let list : Array[base_codec::Json] = []
   let raw = mv_list(h, "workspaces").unwrap_or([])
+  // The online station can report additional peers alongside the cloud list.
+  let allowed = match mixed {
+    Some(places) => {
+      let ids : Map[String, Bool] = Map::new()
+      for place in places {
+        let peer = mv_str(place, "id").unwrap_or("")
+        if peer != "" { ids.set(peer, true) }
+      }
+      Some(ids)
+    }
+    None => None
+  }
   for i in 0..<raw.length() {
+    if allowed is Some(ids) {
+      if ids.get(mv_str(raw[i], "workspace").unwrap_or("")).is_none() { continue }
+    }
     match mv_station_item(env, here, raw[i]) {
       Some(m) => list.push(m)
       None => ()
@@ -403,13 +447,18 @@ pub fn project_memberships(env : MembershipsEnv, address : String) -> base_codec
   if !membership_manages(env, address) {
     return base_codec::json_obj(none(false))
   }
-  let here = match membership_address(address) {
-    Some((ws, _)) => ws
+  let (here, id) = match membership_address(address) {
+    Some(pair) => pair
     None => return base_codec::json_obj(none(false))
   }
   let rig_only = membership_rig_only(env, address)
-  let station_ws = if rig_only { None } else { mv_station_workspaces(env, here) }
-  match membership_cloud_of(env, address) {
+  let v = match (env.workspace)(here) {
+    Some(v) if mv_is_obj(v) => v
+    _ => return base_codec::json_obj(none(true))
+  }
+  let mixed = mv_mixed_places(v, id)
+  let station_ws = if rig_only { None } else { mv_station_workspaces(env, here, mixed) }
+  match mv_cloud_list(env, here, id, v, mixed) {
     Some(cloud_ws) => {
       let items : Array[base_codec::Json] = []
       for i in 0..<cloud_ws.length() {
@@ -439,10 +488,6 @@ pub fn project_memberships(env : MembershipsEnv, address : String) -> base_codec
       return base_codec::json_obj(out)
     }
     None => ()
-  }
-  match (env.workspace)(here) {
-    Some(v) => if !mv_is_obj(v) { return base_codec::json_obj(none(true)) }
-    None => return base_codec::json_obj(none(true))
   }
   // A cloud from before `station_memberships`: the whole list is said to be unavailable, never a part shown as whole
   // (nor a rig's made up).

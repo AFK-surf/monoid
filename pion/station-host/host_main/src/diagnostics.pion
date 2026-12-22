@@ -1,4 +1,7 @@
+import "host_runtime"
+import "host_shim"
 import "json"
+import "os"
 import "sqlite_ffi"
 import "station_store"
 
@@ -32,6 +35,25 @@ fn fs_write_private_atomic_bytes(path : String, data : Bytes) -> Result[Unit, St
   }
 }
 
+fn zero_allocator_stats() -> os::AllocatorStats {
+  os::AllocatorStats::{
+    slab_mapped_pages: 0L,
+    slab_chunk_bytes: 0L,
+    slab_shared_partial_pages: 0L,
+    slab_shared_remote_lists: 0L,
+    med_cached_bytes: 0L,
+    tls_thread_count: 0L,
+    trim_epoch: 0L,
+    slab_advised_bytes: 0L,
+    slab_live_bytes: 0L,
+    slab_live_objects: 0L,
+    med_live_bytes: 0L,
+    large_live_bytes: 0L,
+    large_cached_bytes: 0L,
+    trim_pending_threads: 0L,
+  }
+}
+
 fn heap_request_at(
   dir : String,
   pid : Int,
@@ -40,19 +62,114 @@ fn heap_request_at(
   sample_metrics : () -> (Int64, Int),
   log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
   write_snapshot : (String, Bytes) -> Result[Unit, String] = fs_write_private_atomic_bytes,
+  sample_allocator : () -> os::AllocatorStats = zero_allocator_stats,
+  memory_trend : () -> String = fn() -> String { "null" },
+  sample_sqlite : () -> SqliteMemory = zero_sqlite_memory,
+  sample_c_heap : () -> host_shim::MallocStats = zero_malloc_stats,
+  // What the long-lived containers hold (host_runtime live_counts.pion): atomics their owners told, read with no lock.
+  sample_containers : () -> String = host_runtime::live_counts_json,
+  // Each slab size class (`os::allocator_slab_class_stats`): read as it stands, with no trim of its own.
+  sample_slab_classes : () -> Array[os::SlabClassStats] = fn() -> Array[os::SlabClassStats] { [] },
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
+  if station_sys::lstat_raw(req).is_none() { return false }
   let claimed = req + "." + pid_str
   if !station_sys::rename(req, claimed) { return false }
   let _ = station_sys::unlink(claimed)
   let (rss_bytes, open_fds) = sample_metrics()
+  let alloc = sample_allocator()
+  let sq = sample_sqlite()
+  let ch = sample_c_heap()
+  let containers = sample_containers()
+  let slab_classes = sample_slab_classes()
   let started = now_ms()
   let file_name = "heap-" + started.to_string() + ".pion-heap.json"
   let path = dir + "/" + file_name
   let up = started - boot_ms
   let uptime_ms = if up < 0L { 0L } else { up }
-  let snapshot = "{\"format\":\"pion-diag-v1\",\"runtime\":\"pion\",\"pid\":" + pid_str + ",\"rssBytes\":" + rss_bytes.to_string() + ",\"openFds\":" + open_fds.to_string() + ",\"uptimeMs\":" + uptime_ms.to_string() + "}"
+  let alloc_json = "{\"slabMappedPages\":"
+  + alloc.slab_mapped_pages.to_string()
+  + ",\"slabChunkBytes\":"
+  + alloc.slab_chunk_bytes.to_string()
+  + ",\"slabSharedPartialPages\":"
+  + alloc.slab_shared_partial_pages.to_string()
+  + ",\"slabSharedRemoteLists\":"
+  + alloc.slab_shared_remote_lists.to_string()
+  + ",\"medCachedBytes\":"
+  + alloc.med_cached_bytes.to_string()
+  + ",\"tlsThreadCount\":"
+  + alloc.tls_thread_count.to_string()
+  + ",\"trimEpoch\":"
+  + alloc.trim_epoch.to_string()
+  + ",\"slabAdvisedBytes\":"
+  + alloc.slab_advised_bytes.to_string()
+  + ",\"slabLiveBytes\":"
+  + alloc.slab_live_bytes.to_string()
+  + ",\"slabLiveObjects\":"
+  + alloc.slab_live_objects.to_string()
+  + ",\"medLiveBytes\":"
+  + alloc.med_live_bytes.to_string()
+  + ",\"largeLiveBytes\":"
+  + alloc.large_live_bytes.to_string()
+  + ",\"largeCachedBytes\":"
+  + alloc.large_cached_bytes.to_string()
+  + ",\"trimPendingThreads\":"
+  + alloc.trim_pending_threads.to_string()
+  + "}"
+  let classes_sb = StringBuilder()
+  classes_sb.write_string("[")
+  for k in 0..<slab_classes.length() {
+    let c = slab_classes[k]
+    if k > 0 { classes_sb.write_string(",") }
+    classes_sb.write_string("{\"classBytes\":" + c.class_bytes.to_string())
+    classes_sb.write_string(",\"mappedPages\":" + c.mapped_pages.to_string())
+    classes_sb.write_string(",\"advisedBytes\":" + c.advised_bytes.to_string())
+    classes_sb.write_string(",\"liveObjects\":" + c.live_objects.to_string())
+    classes_sb.write_string(",\"liveBytes\":" + c.live_bytes.to_string() + "}")
+  }
+  classes_sb.write_string("]")
+  let snapshot = "{\"format\":\"pion-diag-v1\",\"runtime\":\"pion\",\"pid\":"
+  + pid_str
+  + ",\"rssBytes\":"
+  + rss_bytes.to_string()
+  + ",\"openFds\":"
+  + open_fds.to_string()
+  + ",\"uptimeMs\":"
+  + uptime_ms.to_string()
+  + ",\"allocator\":"
+  + alloc_json
+  + ",\"sqlite\":{\"usedBytes\":"
+  + sq.used.to_string()
+  + ",\"highwaterBytes\":"
+  + sq.highwater.to_string()
+  + ",\"connections\":"
+  + sq.conns.to_string()
+  + ",\"connectionsMost\":"
+  + sq.conns_most.to_string()
+  + ",\"statements\":"
+  + sq.stmts.to_string()
+  + ",\"statementsMost\":"
+  + sq.stmts_most.to_string()
+  + "}"
+  + ",\"cHeap\":{\"available\":"
+  + (if ch.ok { "true" } else { "false" })
+  + ",\"arenaBytes\":"
+  + ch.arena.to_string()
+  + ",\"usedBytes\":"
+  + ch.used.to_string()
+  + ",\"freeBytes\":"
+  + ch.free.to_string()
+  + ",\"mmapBytes\":"
+  + ch.mmap.to_string()
+  + "}"
+  + ",\"memoryTrend\":"
+  + memory_trend()
+  + ",\"containers\":"
+  + containers
+  + ",\"slabClasses\":"
+  + classes_sb.to_string()
+  + "}"
   let snap_bytes = snapshot.to_bytes()
   let answer = match write_snapshot(path, snap_bytes) {
     Ok(_) => {
@@ -85,8 +202,13 @@ fn heap_request(w : World, dir : String) -> Unit {
     getpid(),
     fn() -> Int64 { clock_now_ms(w) },
     boot,
-    fn() -> (Int64, Int) { (host_rss_bytes(), host_open_fds()) },
+    fn() -> (Int64, Int) { (host_rss_bytes(w), host_open_fds()) },
     log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
+    memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
+    sample_sqlite=sqlite_memory_now,
+    sample_c_heap=host_shim::malloc_stats,
+    sample_slab_classes=fn() -> Array[os::SlabClassStats] { os::allocator_slab_class_stats(w) },
   )
 }
 
@@ -182,5 +304,5 @@ fn station_status_with_state(state : json::JsonValue, db : sqlite_ffi::Db, ver :
     json::field("warm",json::JsonValue::JInt(warm_keys.length().to_int64())),
     json::field("total",json::JsonValue::JInt(all_keys.length().to_int64())),
   ])
-  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("waiting",json::JsonValue::JInt(waiting_rows.length().to_int64()))]))
+  json::stringify(obj([json::field("version",json::JsonValue::JStr(ver)),json::field("enrolled",json::JsonValue::JBool(enrolled)),json::field("reached",json::JsonValue::JBool(false)),json::field("schemaVersion",json::JsonValue::JInt(schema)),json::field("agents",agents),json::field("tasks",json::JsonValue::JArr(tasks)),json::field("origin",field_value(state,"origin")),json::field("workspace",field_value(state,"workspace")),json::field("workspaceName",field_value(state,"workspace_name")),json::field("station",field_value(state,"station")),json::field("stationName",field_value(state,"name")),json::field("waiting",json::JsonValue::JInt(waiting_rows.length().to_int64()))]))
 }

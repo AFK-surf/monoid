@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_stateful"
 import "host_runtime"
@@ -6,7 +7,8 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "parity(autoarchive-jobs-bounded): startup manual archive with closed handover gate never deadlocks Serving and stops DB jobs" {
+test "parity(autoarchive-jobs-bounded): startup manual archive with closed handover gate never deadlocks Serving and stops DB jobs" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("abp-startup-nodeadlock")
   let db = wt_setup_db(d)
   let db_path = d + "/stillfail.db"
@@ -36,7 +38,8 @@ test "parity(autoarchive-jobs-bounded): startup manual archive with closed hando
   db.close()
 }
 
-test "parity(autoarchive-last-bounded): timer-enqueued ReadIndexBuilder completes thread and >2^53 i64 keys resume across reopen" {
+test "parity(autoarchive-last-bounded): timer-enqueued ReadIndexBuilder completes thread and >2^53 i64 keys resume across reopen" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("abp-last-e2e-i64")
   let db = wt_setup_db(d)
   let db_path = d + "/stillfail.db"
@@ -162,7 +165,8 @@ test "parity(autoarchive-last-bounded): timer-enqueued ReadIndexBuilder complete
   db.close()
 }
 
-test "parity(autoarchive-jobs-bounded): manual archive_chat_at asynchronously awaits ReadIndexBuilder before stopping exited services and falls back on failure" {
+test "parity(autoarchive-jobs-bounded): manual archive_chat_at asynchronously awaits ReadIndexBuilder before stopping exited services and falls back on failure" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("abp-async-putaway")
   let db = wt_setup_db(d)
   let db_path = d + "/stillfail.db"

@@ -354,6 +354,23 @@ test("the files route and a message give what the Rust station gives", async () 
       assert.equal(a.status, 200, name);
       return { type: a.headers["content-type"], total: Number(a.headers["stillfail-total"]), version: a.headers["stillfail-preview"], body: a.body as Buffer };
     };
+    const route = "/sessions/" + encodeURIComponent(made.key);
+    const cached = Buffer.from("preview");
+    writeFileSync(join(thumbs, idOf(join(uploads, "missing.png")) + ".jpg"), cached);
+    writeFileSync(join(thumbs, idOf(join(uploads, "missing.mp4")) + ".poster.jpg"), cached);
+    const image: [string, string] = ["name", "missing.png"];
+    for (const mode of ["1", "2"]) {
+      const answer = await ask("GET", route + "/files", "", [image, ["thumb", mode]]);
+      assert.equal(answer.status, 200);
+      assert.equal(answer.headers["stillfail-thumb-only"], "1");
+      assert.deepEqual(answer.body, cached);
+    }
+    assert.equal((await ask("GET", route + "/files", "", [image])).status, 404);
+    assert.deepEqual((await part2("missing.png", 1, 3)).body, cached.subarray(1,4));
+    const poster = await ask("GET", route + "/poster", "", [["name", "missing.mp4"]]);
+    assert.equal(poster.status, 200);
+    assert.equal(poster.headers["content-type"], "image/jpeg");
+    assert.deepEqual(poster.body, cached);
     const head = await part2("big.png", 0, 1000);
     const tail = await part2("big.png", 1000, body.length);
     assert.deepEqual([head.type, head.total, head.body.length], ["image/jpeg", body.length, 1000]);

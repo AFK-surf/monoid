@@ -104,7 +104,8 @@ fn pb_step_all(db : sql_db::Db, thread : Int64, after : Int64) -> Int {
   panic("post_blocks_step did not converge")
 }
 
-test "parity(post-blocks): install without scan, suffix-only batching, recursive trigger parity, and concurrent WAL writer" {
+test "parity(post-blocks): install without scan, suffix-only batching, recursive trigger parity, and concurrent WAL writer" (w : World) {
+  station_sys::set_world(w)
   // 1) Old populated DB: install_post_blocks sets fresh=0 without scanning; suffix-only batching covers only requested suffix.
   let db = pb_open_mem()
   let t1 = pb_seed_old_thread(db, "old-1")
@@ -150,7 +151,7 @@ test "parity(post-blocks): install without scan, suffix-only batching, recursive
   }
 
   // 3) Concurrent WAL writer modifying old rows between steps reconciles to exact oracle.
-  let root = "/tmp/pb-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pb-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/old.db"
   let db1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -188,13 +189,12 @@ test "parity(post-after-bounded): indexed query plan, 5000-row lookup, negative 
   let _ = db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','chat',1);")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for n in 1..=5000 {
-        let ak = if n % 2 == 1 { "person" } else { "agent" }
-        let _ = t.run(
-          "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) VALUES(1,?1,'message',?2,'someone-else',?3,'',?1)",
-          [base_codec::json_int(n), base_codec::json_str(ak), base_codec::json_str("m" + n.to_string())],
-        )?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) " +
+        "SELECT 1,n,'message',CASE WHEN n % 2 = 1 THEN 'person' ELSE 'agent' END,'someone-else','m' || n,'',n FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 5000 entries",
@@ -282,22 +282,29 @@ test "parity(post-after-bounded): indexed query plan, 5000-row lookup, negative 
   }
 }
 
-test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-letter skip, and cross-connection snapshot" {
+test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-letter skip, and cross-connection snapshot" (w : World) {
+  station_sys::set_world(w)
   let db = pb_open_mem()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s','ember','s','claude','cc','/w/s','s',1,1,'ws1')", []).is_ok(), "insert session s")
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','one',1),(2,'ember','CHAT','two',1)", [])
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1),(2,'s','ember',1)", []).is_ok(), "insert thread_sessions")
 
   let positions : Array[station_store::PostPosition] = []
+  for n in 1..=100 {
+    positions.push(station_store::PostPosition::{ thread: 1L, n: n.to_int64() })
+  }
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for n in 1..=5100 {
-        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) VALUES(1,?1,'message','person','other',?2,'hello',?1)", [base_codec::json_int(n), base_codec::json_str("m" + n.to_string())])?
-        if n <= 100 {
-          let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s')", [base_codec::json_int(n)])?
-          positions.push(station_store::PostPosition::{ thread: 1L, n: n.to_int64() })
-        }
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5100) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) SELECT 1,n,'message','person','other','m' || n,'hello',n FROM seq",
+        [],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100) " +
+        "INSERT INTO deliveries(thread,n,session) SELECT 1,n,'s' FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 5100 rows",
@@ -348,7 +355,7 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
   debug_assert(letter_said.contains("ts=\"letter\">") && !letter_said.contains("before="), "apart letter has no before=")
   db.close()
 
-  let root = "/tmp/pb-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pb-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -386,8 +393,9 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
   clone_rm_rf(root)
 }
 
-test "parity(post-block-builder): fail-open v13 upgrade, background PostBlockCoordinator, end-of-thread fast path, and snapshot" {
-  let root = "/tmp/pb-builder-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+test "parity(post-block-builder): fail-open v13 upgrade, background PostBlockCoordinator, end-of-thread fast path, and snapshot" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/pb-builder-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/station.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

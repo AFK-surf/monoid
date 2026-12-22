@@ -290,3 +290,129 @@ test "search_input_node: holding words, its clear key's round end is the ground'
     }
   }
 }
+
+///|
+test "search_input_node: in Comma's look its clear key is a square inside the rim, as far in from the top, bottom and end, its corners the field's moved in, pointed at or not" {
+  let fails : Array[String] = []
+  for platform in [0, 2] {
+    for dark in [false, true] {
+      set_comma_look(true)
+      set_dark(Some(dark))
+      let f = ui::Field::new(text="5")
+      let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=400.0, dark=dark, platform=platform, loc="src/controls/search_input_node_wbtest.pion:5@ui")
+      ui::set_view_app(fn(root) {
+        set_comma_look(true)
+        set_dark(Some(dark))
+        root.box(fn(b) {
+          b.width(.Is(Some(300.0)), loc="src/controls/search_input_node_wbtest.pion:6@ui") |> ignore
+          search_input_node(b, f, fn() { "搜索设置" }, loc="src/controls/search_input_node_wbtest.pion:7@ui") |> ignore
+        }, loc="src/controls/search_input_node_wbtest.pion:8@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.draw()
+      let at = "platform \{platform} dark \{dark}"
+      let l = theme().chat_list
+      let (kx, ky, kw, kh) = t.get(.Button, label=search_clear_label()).rect
+      // the field's ground: as tall as the band, wider than the key, holding it
+      let grounds = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.3 - l.band_h).abs() < 0.5 && r.2 > 100.0 && r.0 <= kx && r.0 + r.2 >= kx + kw })
+      if grounds.length() == 0 {
+        fails.push("\{at}: no field ground")
+        continue
+      }
+      let g = grounds[0]
+      let side = l.band_h - 2.0 * search_clear_inset
+      if !((kw - side).abs() <= 0.5 && (kh - side).abs() <= 0.5) { fails.push("\{at}: key \{kw}x\{kh}, not \{side} square") }
+      if !((ky - g.1 - search_clear_inset).abs() <= 0.5) { fails.push("\{at}: top inset \{ky - g.1}") }
+      if !((g.1 + g.3 - ky - kh - search_clear_inset).abs() <= 0.5) { fails.push("\{at}: bottom inset \{g.1 + g.3 - ky - kh}") }
+      if !((g.0 + g.2 - kx - kw - search_clear_inset).abs() <= 0.5) { fails.push("\{at}: end inset \{g.0 + g.2 - kx - kw}") }
+      // pointed at (a desktop's: a touch screen's keys show no ground for a pointer): its ground drawn inside the
+      // field's, its corners the field's moved in
+      t.move_to(kx + kw / 2.0, ky + kh / 2.0)
+      t.run_for(ui::move_most_ms)
+      let hot = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - side).abs() < 0.5 && (r.3 - side).abs() < 0.5 })
+      if platform != 0 {
+        ()
+      } else if hot.length() == 0 {
+        fails.push("\{at}: no ground as it is pointed at")
+      } else {
+        let h = hot[0]
+        let (c0, c1, c2, c3) = h.5
+        let want = comma_control_corner - search_clear_inset
+        if !((c0 - want).abs() <= 0.25 && (c1 - want).abs() <= 0.25 && (c2 - want).abs() <= 0.25 && (c3 - want).abs() <= 0.25) { fails.push("\{at}: its corners \{c0} \{c1} \{c2} \{c3}, not \{want}") }
+        if !(h.0 >= g.0 + 1.0 && h.1 >= g.1 + 1.0 && h.0 + h.2 <= g.0 + g.2 - 1.0 && h.1 + h.3 <= g.1 + g.3 - 1.0) { fails.push("\{at}: its ground over the rim") }
+      }
+      let corners = t.corner_faults()
+      if !(corners == []) { fails.push("\{at}: corners " + corners.join(" | ")) }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 { panic(fails.join("; ")) }
+}
+
+///|
+test "panel_search_input_node: hovering the text field child lights the container in both Comma and glass looks" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for dark in [false, true] {
+      set_comma_look(comma)
+      set_dark(Some(dark))
+      let f = ui::Field::new()
+      let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=400.0, dark=dark, platform=0, loc="src/controls/search_input_node_wbtest.pion:360@ui")
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        set_dark(Some(dark))
+        root.box(fn(e) {
+          e
+          .width(.Is(Some(50.0)), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .height(.Is(Some(50.0)), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .presses(.Is(true))
+          .focusable(.Is(true))
+          .says(.Is(Some(view::said(.Button, label="别处"))), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .on_press(fn() { })
+          |> ignore
+        }, loc="src/controls/search_input_node_wbtest.pion@ui")
+        |> ignore
+        root.box(fn(b) {
+          b.width(.Is(Some(300.0)), loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+          panel_search_input_node(b, f, fn() { "搜索模型" }, loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+        }, loc="src/controls/search_input_node_wbtest.pion@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.draw()
+      let at = "comma \{comma} dark \{dark}"
+      let (fx, fy, fw, fh) = t.get(.TextField, label="搜索模型").rect
+      let rest_color = if comma { alpha(theme().p.text, if dark { 0.08 } else { 0.045 }) } else { ui::tree_theme().color(.Tint) }
+      let hot_color = if comma { theme().p.raised } else { ui::tree_theme().color(.TintStrong) }
+      let container_color = fn() -> Option[Int64] {
+        let hits = collections::arr_filter(t.drawn_rects(), fn(r) {
+          (r.3 - menu_row_min).abs() < 0.5 && r.2 > 100.0 && r.0 <= fx && r.0 + r.2 >= fx + fw && r.1 <= fy && r.1 + r.3 >= fy + fh
+        })
+        if hits.is_empty() { Option::None } else { Some(hits[0].4) }
+      }
+      let show_color = fn(c : Option[Int64]) -> String {
+        match c {
+          Some(v) => "\{v}"
+          Option::None => "none"
+        }
+      }
+      if container_color() != Some(rest_color) {
+        fails.push("\{at}: rest ground expected \{rest_color}, got \{show_color(container_color())}")
+      }
+      // Hover directly over the inner TextField (not the search icon): container must still light up.
+      t.move_to(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+      if container_color() != Some(hot_color) {
+        fails.push("\{at}: hover ground over TextField expected \{hot_color}, got \{show_color(container_color())}")
+      }
+      t.leave()
+      t.run_for(ui::move_most_ms)
+      if container_color() != Some(rest_color) {
+        fails.push("\{at}: leave ground expected \{rest_color}, got \{show_color(container_color())}")
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 { panic(fails.join("; ")) }
+}

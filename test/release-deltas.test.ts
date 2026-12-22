@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { crc32, deflateRawSync, gunzipSync, zstdCompressSync } from "node:zlib";
-import { applyFile, storedZip, treeFiles } from "../scripts/delta.ts";
-import { earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
+import { applyFile, ensureNativeDelta, ensureNativeDeltaAsync, storedZip, treeFiles } from "../scripts/delta.ts";
+import { compileDeltaJava, mergeDeltas, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
 
 // scripts/release-deltas.ts on a release directory of every kind of feed, the releases "published" before it a
 // directory too (--releases): the deltas made, each giving the package's raw form from what an installed build has
@@ -109,7 +109,7 @@ function rawInstaller(stub: Buffer, files: { name: string; data: Buffer }[]): Bu
 }
 
 // Signed as scripts/release-sign.ts signs (station/test/release-fakes.ts's way): a key of the test's own.
-const { privateKey } = generateKeyPairSync("ed25519");
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const signed = (words: object) => {
   const b = Buffer.from(JSON.stringify(words));
   return { release: b.toString("base64"), signature: sign(null, b, privateKey).toString("base64"), key: "test" };
@@ -174,16 +174,15 @@ const stationFiles = (n: number) => ({
 });
 const STATION = { linux: "beta/stillfail-station-linux-x64.tar.gz", win: "beta/stillfail-station-win32-x64.zip" };
 
-let javaClasses: string | undefined;
+// All releases here use the same sources. Their workers still run in their own processes.
+const tools = mkdtempSync(join(tmpdir(), "release-deltas-tools-"));
+process.on("exit", () => rmSync(tools, { recursive: true, force: true }));
+const fast = ensureNativeDelta(tools);
+if (fast) process.env.STILLFAIL_DELTA_FAST_BIN = fast;
+let classes: string | undefined;
+const javaClasses = () => classes ??= compileDeltaJava(tools);
 function java(args: string[]) {
-  if (!javaClasses) {
-    javaClasses = mkdtempSync(join(tmpdir(), "release-deltas-java-"));
-    process.on("exit", () => rmSync(javaClasses!, { recursive: true, force: true }));
-    const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
-    const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
-    execFileSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", javaClasses, ...srcs], { stdio: "pipe" });
-  }
-  const r = spawnSync("java", ["-Xmx256m", "-cp", javaClasses, "dev.mbui.Delta", ...args], { encoding: "utf8" });
+  const r = spawnSync("java", ["-Xmx256m", "-cp", javaClasses(), "dev.mbui.Delta", ...args], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
 }
 
@@ -199,9 +198,8 @@ function station(dir: string, n: number, names: { linux: string; win: string } =
 }
 
 /** Every feed, build 101 in `rel`, build 100 (and 99, which 100's deltas are from) published in `pub`. */
-function world(t: { after(f: () => void): void }, o: { android?: boolean } = {}) {
-  const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+function template(android: boolean) {
+  const tmp = mkdtempSync(join(tools, "world-"));
   const pub = join(tmp, "pub"), rel = join(tmp, "rel");
   // Mac: 100 published, its feed offering a delta from 99 (so 99 is a base too)
   for (const n of [99, 100]) put(pub, MAC(n), macZip(n));
@@ -221,7 +219,7 @@ function world(t: { after(f: () => void): void }, o: { android?: boolean } = {})
   put(rel, `${WIN(101)}.raw.zst`, zstdCompressSync(winRaw(101)));
   put(rel, "win/beta/latest.json", winFeed(101));
   // Android, repacked by the app's own code (platform/apk), as releases are
-  if (o.android) {
+  if (android) {
     for (const [dir, n] of [[pub, 100], [rel, 101]] as const) {
       put(tmp, `${n}.apk`, apkZip(n));
       java(["repack", join(tmp, `${n}.apk`), join(tmp, `${n}.re.apk`)]);
@@ -240,10 +238,35 @@ function world(t: { after(f: () => void): void }, o: { android?: boolean } = {})
   const now = station(rel, 101);
   const { words, ...feed } = now;
   put(rel, "station-beta.json", feed);
-  return { tmp, pub, rel, stationWords: words, prevStationWords: before.words };
+  return { tmp, stationWords: words, prevStationWords: before.words };
 }
 
-const run = (rel: string, pub: string, ...more: string[]) => {
+// Only the signed inputs are shared. Each case edits its own files and
+// metadata. The templates live under tools and are removed with it on exit.
+const templates = new Map<boolean, ReturnType<typeof template>>();
+function world(t: { after(f: () => void): void }, o: { android?: boolean } = {}) {
+  const android = o.android ?? false;
+  let source = templates.get(android);
+  if (!source) {
+    source = template(android);
+    templates.set(android, source);
+  }
+  const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  cpSync(source.tmp, tmp, { recursive: true, verbatimSymlinks: true });
+  const { stationWords, prevStationWords } = structuredClone(source);
+  return { tmp, pub: join(tmp, "pub"), rel: join(tmp, "rel"), stationWords, prevStationWords };
+}
+
+async function run(rel: string, pub: string, android = false) {
+  const jobs = Math.max(1, Math.min(4, availableParallelism(), Math.floor(totalmem() / (2 * 1024 ** 3))));
+  const { lines } = await releaseDeltas(rel, {
+    releases: pub, bases: 10, jobs, deadline: null, into: rel,
+    ...(android ? { javaClasses: javaClasses() } : {}),
+  });
+  return { out: lines.join("\n") };
+}
+const cli = (rel: string, pub: string, ...more: string[]) => {
   const r = spawnSync(process.execPath, [script, rel, "--releases", pub, ...more], { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "", GITHUB_STEP_SUMMARY: "" } });
   assert.equal(r.status, 0, r.stderr);
   return { out: r.stdout, err: r.stderr };
@@ -275,9 +298,14 @@ const applied = (tmp: string, files: Record<string, Buffer>, delta: string) => {
 };
 const strip = (files: Record<string, Buffer>, prefix: string) => Object.fromEntries(Object.entries(files).map(([k, v]) => [k.slice(prefix.length), v]));
 
-test("every feed's deltas: made from what an installed build has, giving the raw package, the feeds amended", { skip: noJava }, (t) => {
+test("every feed's deltas: made from what an installed build has, giving the raw package, the feeds amended", { skip: noJava }, async (t) => {
   const w = world(t, { android: true });
-  const { out } = run(w.rel, w.pub);
+  const raw = join(w.tmp, "raw");
+  writeFileSync(raw, winRaw(101));
+  const zst = spawnSync(process.execPath, [script, "--zst", raw, raw + ".zst"], { encoding: "utf8" });
+  assert.equal(zst.status, 0, zst.stderr);
+  assert.deepEqual(readFileSync(raw + ".zst"), zstdCompressSync(winRaw(101)));
+  const { out } = await run(w.rel, w.pub, true);
 
   // Mac: from 100 and from 99 (100's feed's own), newest first; `raw` the zip stored
   const mac = json(w.rel, "mac/beta/latest.json");
@@ -337,11 +365,12 @@ test("every feed's deltas: made from what an installed build has, giving the raw
   assert.match(out, /station-beta linux-x64 101: from 100 [0-9.]+ MB; package/);
 });
 
-test("the station's feed carries the signed words of the releases before it, to go back to", (t) => {
+test("the station's feed carries the signed words of the releases before it, to go back to", async (t) => {
   const w = world(t);
   const prev = json(w.pub, "station-beta.json");
-  run(w.rel, w.pub);
+  await run(w.rel, w.pub);
   const st = json(w.rel, "station-beta.json");
+  assert.ok(verify(null, Buffer.from(prev.release, "base64"), publicKey, Buffer.from(prev.signature, "base64")), "valid signed station input");
   assert.deepEqual(st.earlier, [{ version: prev.version, release: prev.release, signature: prev.signature, key: prev.key }]);
   // (the archives they name are where a station downloads them: 100's under its own name)
   assert.ok(existsSync(join(w.pub, `station/archive/beta/100-${w.prevStationWords.builds["win32-x64"].sha256}-win32-x64.zip`)));
@@ -384,20 +413,20 @@ test("moveInto: renamed where it can be, copied then renamed into place across d
   assert.equal(existsSync(join(d, "into/x/c.delta")), false);
 });
 
-test("run again, nothing changes; one pair at a time, the same is made", (t) => {
+test("run again, nothing changes; one pair at a time, the same is made", async (t) => {
   const w = world(t);
   const again = join(w.tmp, "again");
   cpSync(w.rel, again, { recursive: true });
-  run(w.rel, w.pub);
+  await run(w.rel, w.pub);
   const first = snapshot(w.rel);
   assert.ok(Object.keys(first).some((f) => f.endsWith(".delta")));
-  run(w.rel, w.pub);
+  await run(w.rel, w.pub);
   assert.deepEqual(snapshot(w.rel), first, "a second run changes nothing");
-  run(again, w.pub, "--jobs", "1");
+  cli(again, w.pub, "--jobs", "1");
   assert.deepEqual(snapshot(again), first, "the same at --jobs 1");
 });
 
-test("by default the 10 newest bases: the published build and 9 of the builds its deltas are from", (t) => {
+test("by default the 10 newest bases: the published build and 9 of the builds its deltas are from", async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const pub = join(tmp, "pub"), rel = join(tmp, "rel");
@@ -406,7 +435,7 @@ test("by default the 10 newest bases: the published build and 9 of the builds it
   put(pub, "mac/beta/latest.json", { versionCode: 100, versionName: "0.1.100", ...file(MAC(100), macZip(100)), deltas: froms.map((from) => ({ from, file: `${MAC(100)}.from-${from}.delta`, sha256: "c".repeat(64), size: 10 })) });
   put(rel, MAC(101), macZip(101));
   put(rel, "mac/beta/latest.json", { versionCode: 101, versionName: "0.1.101", ...file(MAC(101), macZip(101)) });
-  run(rel, pub);
+  await run(rel, pub);
   const mac = json(rel, "mac/beta/latest.json");
   assert.deepEqual(mac.deltas.map((d: { from: number }) => d.from), [100, 99, 98, 97, 96, 95, 94, 93, 92, 91]);
   const stored = storedZip(macZip(101));
@@ -417,7 +446,7 @@ test("--into: the deltas and the amended feeds there, the release directory as i
   const w = world(t);
   const into = join(w.tmp, "into");
   const before = snapshot(w.rel);
-  run(w.rel, w.pub, "--into", into);
+  cli(w.rel, w.pub, "--into", into);
   assert.deepEqual(snapshot(w.rel), before);
   const made = Object.keys(snapshot(into));
   assert.ok(made.includes("mac/beta/latest.json") && made.includes("station-beta.json"));
@@ -425,12 +454,12 @@ test("--into: the deltas and the amended feeds there, the release directory as i
   assert.ok(!made.includes(MAC(101)), "not the packages");
 });
 
-test("no feed published before: no deltas, the feeds as they were, and said so", (t) => {
+test("no feed published before: no deltas, the feeds as they were, and said so", async (t) => {
   const w = world(t);
   rmSync(w.pub, { recursive: true });
   mkdirSync(w.pub);
   const before = snapshot(w.rel);
-  const { out } = run(w.rel, w.pub);
+  const { out } = await run(w.rel, w.pub);
   // (only this station release's archives, under their own names, for the releases after it)
   const after = snapshot(w.rel);
   for (const name of Object.keys(after)) if (!(name in before)) assert.match(name, /^station\/archive\/beta\/101-/);
@@ -449,7 +478,7 @@ test("a base not there, a delta too big, a delta that fails: each left out, the 
   put(w.pub, `${WIN(100)}.raw.zst`, zstdCompressSync(Buffer.from("not an installer")));
   const prev = winFeed(100);
   put(w.pub, "win/beta/latest.json", { ...prev, signed: signed({ kind: "stillfail-desktop-win", version: "0.1.100", build: 100, file: WIN(100).split("/")[1], sha256: prev.sha256, size: prev.size }) });
-  const { out, err } = run(w.rel, w.pub);
+  const { out, err } = cli(w.rel, w.pub);
   const mac = json(w.rel, "mac/beta/latest.json");
   assert.deepEqual(mac.deltas.map((d: { from: number }) => d.from), [100]);
   assert.match(out, /mac\/beta 101: from 100 [0-9.]+ MB, from 99 not there;/);
@@ -464,18 +493,21 @@ test("a base not there, a delta too big, a delta that fails: each left out, the 
   for (const f of Object.keys(snapshot(w.rel))) assert.doesNotMatch(f, /x64-(linux\.tar\.gz|win\.exe)\.from-/, "nothing left of what was not kept");
 });
 
-test("a station's base pruned, a package not the one its feed names: those left out, the rest made", (t) => {
+test("a station's base pruned, a package not the one its feed names: those left out, the rest made", async (t) => {
   const w = world(t);
   rmSync(join(w.pub, "station/archive"), { recursive: true });
-  const { out } = run(w.rel, w.pub);
+  const { out } = await run(w.rel, w.pub);
   const st = json(w.rel, "station-beta.json");
   assert.equal(st.deltas["win32-x64"], undefined, "100's Windows archive is nowhere");
   assert.equal(st.deltas["linux-x64"].length, 1);
   assert.match(out, /station-beta win32-x64 101: from 100 not there/);
   // a package not the one its feed names: that feed left as it was, the others made
   const w2 = world(t);
+  assert.ok(existsSync(join(w2.pub, "station/archive")), "the first case pruned only its own archive");
+  assert.notEqual(w2.stationWords.builds, w.stationWords.builds);
+  assert.notEqual(w2.prevStationWords.builds, w.prevStationWords.builds);
   put(w2.rel, MAC(101), macZip(102));
-  const r = run(w2.rel, w2.pub);
+  const r = cli(w2.rel, w2.pub);
   assert.equal(json(w2.rel, "mac/beta/latest.json").deltas, undefined);
   assert.match(r.err, /mac\/beta\/latest\.json: no deltas: .*not the one its feed names/);
   assert.ok(json(w2.rel, "linux/mbui/latest.json").deltas);
@@ -539,7 +571,7 @@ test("--releases a URL: redirects followed, what is not there passed over, the s
   const w = world(t);
   const local = join(w.tmp, "local");
   cpSync(w.rel, local, { recursive: true });
-  run(local, w.pub);
+  await run(local, w.pub);
   const s = await serve(t, w.pub);
   const r = await runAsync(w.rel, s.url);
   assert.equal(r.status, 0, r.err);
@@ -563,17 +595,28 @@ test("--releases a URL that cuts a base off halfway, HEAD refused: that base lef
   assert.ok(s.served.some((x) => x.method === "GET" && x.status === 404 && x.path.includes("station/archive/beta/101-")), "has by a GET of its first byte");
 });
 
-test("--platform, one run a platform, then --merge: the feed as one run of every platform amends it, the fragments gone", (t) => {
+test("--platform, one run a platform, then --merge: the feed as one run of every platform amends it, the fragments gone", async (t) => {
   const w = world(t);
   const whole = join(w.tmp, "whole");
   cpSync(w.rel, whole, { recursive: true });
-  run(whole, w.pub);
+  await run(whole, w.pub);
   const platforms = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+  for (const args of [["--platform", "linux-x64", "--platform", "win32-x64"], ["--platform", "linux-x64,win32-x64,linux-x64"]]) {
+    const dir = join(w.tmp, `batch-${args.length}`);
+    mkdirSync(dir);
+    cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
+    cli(w.rel, w.pub, ...args, "--into", dir);
+    assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")).sort(),
+      ["station-beta.deltas.linux-x64.json", "station-beta.deltas.win32-x64.json"]);
+    const merge = spawnSync(process.execPath, [script, "--merge", dir], { encoding: "utf8" });
+    assert.equal(merge.status, 0, merge.stderr);
+    assert.equal(readFileSync(join(dir, "station-beta.json"), "utf8"), readFileSync(join(whole, "station-beta.json"), "utf8"));
+  }
   const merged = (dir: string, only: string[]) => {
     cpSync(w.rel, dir, { recursive: true });
     for (const p of platforms) {
       const into = join(w.tmp, `${p}-${only.length}`);
-      run(w.rel, w.pub, "--platform", p, "--into", into);
+      cli(w.rel, w.pub, "--platform", p, "--into", into);
       // (the apps' feeds are not this run's)
       assert.ok(!existsSync(join(into, "mac/beta/latest.json")) && !existsSync(join(into, "station-beta.json")));
       if (only.includes(p)) cpSync(into, dir, { recursive: true });
@@ -650,7 +693,7 @@ test("persistent --worker and Android DeltaBatch JVM verify multiple bases and r
   put(rel, APK(101), readFileSync(join(tmp, "101.re.apk")));
   put(rel, "android/beta/latest.json", { versionCode: 101, versionName: "0.1.101", ...file(APK(101), readFileSync(join(rel, APK(101)))) });
   // --jobs 1 forces a single persistent worker + single DeltaBatch JVM to process all 4 bases sequentially
-  const { out } = run(rel, pub, "--jobs", "1");
+  const { out } = cli(rel, pub, "--jobs", "1");
   const feed = json(rel, "android/beta/latest.json");
   assert.deepEqual(feed.deltas.map((d: { from: number }) => d.from), [100, 99, 98]);
   assert.match(out, /from 97 failed/);
@@ -659,4 +702,245 @@ test("persistent --worker and Android DeltaBatch JVM verify multiple bases and r
     java(["apply", join(pub, APK(d.from)), join(rel, d.file), madeOut]);
     assert.ok(readFileSync(madeOut).equals(readFileSync(join(rel, APK(101)))), `android from ${d.from}`);
   }
+});
+
+test("a missing Windows package does not stop Linux deltas in the same run", (t) => {
+  const w = world(t);
+  rmSync(join(w.rel, STATION.win));
+  const into = join(w.tmp, "partial");
+  cli(w.rel, w.pub, "--platform", "win32-x64,linux-x64", "--into", into);
+  assert.equal(json(into, "station-beta.deltas.linux-x64.json").deltas.length, 1);
+});
+
+test("--platform rejects empty and unknown entries", () => {
+  for (const p of ["", "linux-x64,", "linux-x64,unknown"]) {
+    const r = spawnSync(process.execPath, [script, "unused", "--platform", p], { encoding: "utf8" });
+    assert.match(r.stderr, /usage: release-deltas/);
+    assert.notEqual(r.status, 0);
+  }
+});
+
+for (const arch of ["x64", "arm64"]) test(`Windows preview (${arch}) checks the handoff before moving the feed`, async t => {
+  const tmp = mkdtempSync(join(tmpdir(), "preview-win-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const part = arch === "x64" ? "win" : "win-arm64";
+  const feed = part + "/mbui/latest.json";
+  const exe = (n: number) => `win/stillfail-mbui-${n}-${arch}-win.exe`;
+  const setup = `pion/app/out/setup${arch === "x64" ? "" : "-arm64"}`;
+  const bin = join(tmp, "bin");
+  const beta = "pion/app/scripts/beta.sh";
+  for (const path of [beta, "pion/app/scripts/check-zero-hermes.sh", "pion/app/scripts/preview-win.mjs",
+    "scripts/release-put.sh", "scripts/release-deltas.ts", "scripts/release-sign.ts", "scripts/release-included.ts",
+    "scripts/changelog.ts", "scripts/delta.ts", "shared/delta.ts", "shared/release-keys.ts", "shared/release-signed.ts"]) {
+    put(tmp, path, readFileSync(join(root, path)));
+  }
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "commit", "-qm", "fixture", "--allow-empty"], { cwd: tmp });
+  const program = (path: string, body: string) => {
+    put(tmp, path, "#!/bin/sh\nset -e\n" + body);
+    chmodSync(join(tmp, path), 0o755);
+  };
+  // Only the installer entry point and PE tools are stand-ins. Run the real
+  // signing, compression, checksum, delta, write-once and feed scripts.
+  const installer = setup + "/stillfail-setup-0.1.101.exe";
+  program(installer, 'cp "$RAW" "$2"\n#' + "X".repeat(32_000));
+  put(tmp, installer + ".raw", rawInstaller(winStub, winEntries(101).slice(0, 2)));
+  put(tmp, setup + "/files/app.exe", "app");
+  put(tmp, setup + "/files/app.dll", "dll");
+  program("bin/objdump", "echo kernel32.dll");
+  program("bin/sleep", "exit 0");
+  program("bin/pnpm", "exit 1");
+  program("bin/curl", `
+out= upload= status= method=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -w) shift; status=$1 ;;
+    -X) shift; method=$1 ;;
+    */objects/*) key=\${1#*/objects/} ;;
+    *) ;;
+  esac
+  shift
+done
+[ -n "\${key:-}" ] || exit 22
+obj=$BUCKET/$key
+if [ "$method" = DELETE ]; then
+  echo "$key" >> "$BUCKET/deletes"
+  rm -f "$obj"
+elif [ -n "$upload" ]; then
+  mkdir -p "$(dirname "$obj")"
+  cp "$upload" "$obj"
+  echo "$key" >> "$BUCKET/puts"
+  if command -v md5sum >/dev/null; then tag=$(md5sum "$obj" | cut -d' ' -f1); else tag=$(md5 -q "$obj"); fi
+  printf '{"etag":"%s"}' "$tag"
+elif [ -f "$obj" ]; then
+  cp "$obj" "$out"
+  [ -z "$status" ] || printf 200
+elif [ -n "$status" ]; then printf 404
+else exit 22
+fi`);
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const bucket = (run: string) => join(tmp, run, "releases");
+  const invoke = (run: string, cmd: string, cache = run, error?: RegExp, seconds = "60") => {
+    const r = spawnSync("bash", [beta, cmd, part], { cwd: tmp, encoding: "utf8", env: {
+      PATH: bin + ":" + process.env.PATH, RAW: join(tmp, installer + ".raw"), OBJDUMP: join(bin, "objdump"),
+      STILLFAIL_WIN_ARCH: arch, STILLFAIL_BUILD: "101", STILLFAIL_CACHE: join(tmp, cache, "cache"),
+      STILLFAIL_ORIGIN: join(tmp, run), BUCKET: bucket(run), CLOUDFLARE_API_TOKEN: "test", CLOUDFLARE_ACCOUNT_ID: "test",
+      STILLFAIL_RELEASE_KEYS: Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("base64"),
+      ...(cmd === "win" ? { RELEASE_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString() } : {}),
+      STILLFAIL_DELTA_FAST_BIN: fast ?? "", STILLFAIL_DELTAS_SECONDS: seconds,
+    } });
+    if (error) {
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, error);
+      t.diagnostic(arch + " rejected " + error.source);
+    } else assert.equal(r.status, 0, r.stderr + r.stdout);
+    return r.stdout;
+  };
+  const before = { versionCode: 100, file: exe(100) };
+  for (const run of ["old", "split"]) {
+    put(bucket(run), feed, before);
+    put(bucket(run), exe(100) + ".raw.zst", zstdCompressSync(rawInstaller(winStub, winEntries(100).slice(0, 2))));
+    invoke(run, "win");
+  }
+  invoke("old", "publish");
+  put(tmp, "split/cache/hand/stale", "old run");
+  const out = invoke("split", "put-files");
+  assert.equal(out.match(/by R2's own answer/g)?.length, 2);
+  const r2 = bucket("split"), hand = join(tmp, "split/cache/hand");
+  assert.deepEqual(readdirSync(hand).sort(), ["latest.json", "receipt"]);
+  assert.ok(readdirSync(hand).reduce((n, f) => n + statSync(join(hand, f)).size, 0) < 10_000);
+  const publish = (error?: RegExp, seconds = "60") => {
+    cpSync(hand, join(tmp, "ubuntu/cache/hand"), { recursive: true });
+    invoke("split", "publish-windows", "ubuntu", error, seconds);
+    const cache = join(tmp, "ubuntu/cache");
+    assert.ok(!readdirSync(cache, { recursive: true, encoding: "utf8" }).some(name => name.endsWith(".staged")));
+    assert.ok(!existsSync(join(r2, "deletes")), "permanent R2 objects must never be deleted");
+    if (error) {
+      assert.deepEqual(json(r2, feed), before);
+      assert.ok(!readFileSync(join(r2, "puts"), "utf8").includes(feed));
+    }
+  };
+  const path = join(r2, exe(101)), raw = path + ".raw.zst";
+  const original = readFileSync(path), compressed = readFileSync(raw);
+  rmSync(path);
+  publish(/could not get/);
+  writeFileSync(path, Buffer.alloc(original.length));
+  publish(/wrong installer/, "0");
+  writeFileSync(path, original);
+  rmSync(raw);
+  publish(/could not get/);
+  writeFileSync(raw, zstdCompressSync(winRaw(100)));
+  publish(/wrong raw installer/, "0");
+  const rel = join(tmp, "tampered");
+  put(rel, feed, readFileSync(join(hand, "latest.json")));
+  const result = await releaseDeltas(rel, { into: rel, releases: r2, bases: 1, jobs: 1, deadline: null });
+  assert.match(result.warnings.join(" "), /not the raw installer its signed words say/);
+  assert.equal(json(rel, feed).deltas, undefined);
+  writeFileSync(raw, compressed);
+  const originalFeed = readFileSync(join(hand, "latest.json"));
+  const forged = json(hand, "latest.json");
+  forged.signed.signature = Buffer.alloc(64).toString("base64");
+  put(hand, "latest.json", forged);
+  publish(/signature does not verify/);
+  put(hand, "latest.json", originalFeed);
+  const receipt = readFileSync(join(hand, "receipt"));
+  put(hand, "receipt", "wrong");
+  publish(/receipt mismatch/);
+  put(hand, "receipt", receipt);
+  const checkInstallers = () => {
+    assert.deepEqual(readFileSync(path), original);
+    assert.deepEqual(readFileSync(raw), compressed);
+  };
+  publish();
+  checkInstallers();
+  const current = json(r2, feed);
+  assert.equal(current.deltas.length, 1);
+  for (const name of [feed, exe(101), exe(101) + ".raw.zst", current.deltas[0].file]) {
+    assert.deepEqual(readFileSync(join(r2, name)), readFileSync(join(bucket("old"), name)), name);
+  }
+  assert.equal(readFileSync(join(r2, "puts"), "utf8").trim().split("\n").at(-1), feed);
+  const releases = {
+    async head() { return null; },
+    async get(key: string) {
+      const data = readFileSync(join(r2, key));
+      return { body: new Response(data).body!, size: data.length, httpEtag: "fixture" };
+    },
+  };
+  // Exercise the real download route without requiring Workers globals in the Node project.
+  const releasesUrl = new URL("../cloud/src/releases.ts", import.meta.url).href;
+  const { latestDownload } = await import(releasesUrl) as {
+    latestDownload(bucket: typeof releases, app: string): Promise<unknown>;
+  };
+  const download = await latestDownload(releases, part + "-mbui");
+  assert.deepEqual(download, { kind: "ok", file: exe(101) });
+
+  for (const mode of ["disabled", "failed"]) {
+    put(r2, feed, before);
+    if (mode === "failed") put(tmp, "scripts/release-deltas.ts", "process.exit(1);");
+    publish(undefined, mode === "disabled" ? "0" : "60");
+    assert.deepEqual(readFileSync(join(r2, feed)), originalFeed);
+    checkInstallers();
+    t.diagnostic(arch + " published verified installer without deltas (" + mode + "), no DELETE");
+  }
+});
+
+test("the async compiler shares the native delta cache", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delta-async-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const given = process.env.STILLFAIL_DELTA_FAST_BIN;
+  delete process.env.STILLFAIL_DELTA_FAST_BIN;
+  t.after(() => { if (given !== undefined) process.env.STILLFAIL_DELTA_FAST_BIN = given; });
+  const bin = await ensureNativeDeltaAsync(dir);
+  assert.equal(bin, ensureNativeDelta(dir));
+  if (process.env.STILLFAIL_DELTA_JS !== "1" && spawnSync("cc", ["--version"]).status === 0) assert.ok(bin && dirname(bin) === dir && existsSync(bin));
+});
+
+test("station shards before signing produce the same archives, deltas, fragments and merged feed", (t) => {
+  const w = world(t);
+  const input = join(w.tmp, "unsigned"), expected = join(w.tmp, "signed"), actual = join(w.tmp, "early");
+  cpSync(join(w.rel, "beta"), join(input, "beta"), { recursive: true });
+  const args = ["--platform", "linux-x64,win32-x64"];
+  const hashes = Object.entries(w.stationWords.builds).flatMap(([p, b]) => ["--expect-sha256", `${p}=${b.sha256}`]);
+  cli(w.rel, w.pub, ...args, "--into", expected);
+  cli(input, w.pub, ...args, "--station-build", "101", "--channel", "beta", ...hashes, "--into", actual);
+  assert.deepEqual(snapshot(actual), snapshot(expected));
+  for (const dir of [expected, actual]) {
+    cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
+    assert.deepEqual(mergeDeltas(dir).warnings, []);
+  }
+  assert.deepEqual(snapshot(actual), snapshot(expected));
+});
+
+test("station shards reject missing, malformed and incorrect package hashes", (t) => {
+  const w = world(t);
+  const into = join(w.tmp, "bad");
+  const invoke = (...args: string[]) => spawnSync(process.execPath, [script, w.rel, "--into", into, "--releases", w.pub,
+    "--station-build", "101", "--channel", "beta", "--platform", "linux-x64", ...args], { encoding: "utf8" });
+  assert.equal(invoke().status, 2);
+  for (const value of ["linux-x64=abc", "linux-x64=" + "A".repeat(64), "unknown=" + "a".repeat(64)]) {
+    assert.equal(invoke("--expect-sha256", value).status, 2);
+  }
+  const r = invoke("--expect-sha256", "linux-x64=" + "0".repeat(64));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not the one its feed names/);
+  assert.deepEqual(snapshot(into), {});
+});
+
+test("merge drops a whole mismatched station fragment and filters future history", (t) => {
+  const w = world(t);
+  const feed = "station-beta.json", name = "station-beta.deltas.linux-x64.json";
+  const original = readFileSync(join(w.rel, feed));
+  cli(w.rel, w.pub, "--platform", "linux-x64");
+  const f = json(w.rel, name), d = f.deltas[0];
+  for (const bad of [{ ...d, file: d.file.replace("/101-", "/102-") },
+    { ...d, file: d.file.replace(w.stationWords.builds["linux-x64"].sha256, "0".repeat(64)) },
+    { ...d, from: 101 }]) {
+    put(w.rel, name, { ...f, deltas: [d, bad] });
+    assert.match(mergeDeltas(w.rel).warnings.join(" "), /signed station build/);
+    assert.deepEqual(readFileSync(join(w.rel, feed)), original);
+  }
+  put(w.rel, name, { ...f, earlier: [...f.earlier, json(w.rel, feed), {}] });
+  assert.match(mergeDeltas(w.rel).warnings.join(" "), /invalid earlier/);
+  assert.deepEqual(json(w.rel, feed).earlier, f.earlier);
 });

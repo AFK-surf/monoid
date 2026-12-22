@@ -12,7 +12,7 @@ import "ui"
 // chat shows, it makes its way in, and the core is told the end not seen in the change that brings it, never told it
 // seen before its words are drawn whole, and told the end seen and it read once, at the moment its way ends; caught up
 // on (not said), it is simply there, seen and at the end in that change. On 小屏 and 大屏, its rows on the host's
-// pixels, every frame a device draws (Tester::run_shown) (the coordinator of the migration, 2026-11-14; mbui's
+// pixels, every frame a device draws (Tester::run_shown) (the coordinator of the migration, 2026-11-14; Invar's
 // src/view/list_sight_coming_test.mbt).
 
 ///|
@@ -137,7 +137,7 @@ test "chat as nodes, a message said at its foot at its end: the end told not see
             if !(!x.end || x.at >= whole) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:128: \{name}: told the end seen at \{dmath::format_double_shortest(x.at)}, its words whole at \{dmath::format_double_shortest(whole)}: \{s}") }
           }
           // (told the end seen and it read once, at its way's end, its words whole by then (on the host's pixels its row is
-          // at its rest a frame or so before its way ends: mbui's rows_on_way))
+          // at its rest a frame or so before its way ends: Invar's rows_on_way))
           let read = collections::arr_filter(told, fn(x) { x.end && x.end_seq == 171.0 && x.seen == 171.0 })
           if !(read.length() == 1) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:133: \{name}: \{s}") }
           if !(ends > cause && read[0].at == ends) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:134: \{name}: its way ends at \{dmath::format_double_shortest(ends)}, its words whole at \{dmath::format_double_shortest(whole)}: \{s}") }

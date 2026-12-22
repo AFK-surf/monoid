@@ -1,3 +1,4 @@
+import "station_sys"
 // A turn a crash cut off taken up by itself where the station is set to (config.json `resumeAfterCrash`,
 // adopt_turn.pion `adopt_cut_off_turns_with`), once: one cut off as it went on from one cut off, one that said its
 // state or asks a person, and a session whose latest turn ended are not (`crash_resumable`); every one is left for a
@@ -89,7 +90,8 @@ fn cr_adopt(dir : String, db : sql_db::Db, crash_resume : Bool) -> (Array[String
   (resumed, manual, owner)
 }
 
-test "crash resume: set, a turn a crash cut off is taken up once; one cut off as it went on is left for a person" {
+test "crash resume: set, a turn a crash cut off is taken up once; one cut off as it went on is left for a person" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("crash-resume-on")
   let db = cr_store(dir)
   let (resumed, manual, owner) = cr_adopt(dir, db, true)
@@ -110,7 +112,8 @@ test "crash resume: set, a turn a crash cut off is taken up once; one cut off as
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "crash resume: not set, every turn a crash cut off is left for a person" {
+test "crash resume: not set, every turn a crash cut off is left for a person" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("crash-resume-off")
   let db = cr_store(dir)
   let (resumed, manual, _) = cr_adopt(dir, db, false)
@@ -134,7 +137,8 @@ test "crash resume: a shared app-server's turns are each given a mailbox, or non
   }
 }
 
-test "crash resume: a turn whose runner was found but not taken up is judged as every other" {
+test "crash resume: a turn whose runner was found but not taken up is judged as every other" (w : World) {
+  station_sys::set_world(w)
   let ended : Array[String] = []
   let end = fn(key : String, _turn : String) -> Unit { ended.push(key) }
   left_not_taken_up(false, "s-off", "t", end)

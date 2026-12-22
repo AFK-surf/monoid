@@ -22,7 +22,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Where a change reaches people: the station, the web app (and the Electron desktop app, which carries it), the Android app, the desktop app's own (the Electron app's shell, mbui's desktop app), or still.fail cloud (live as it deploys). */
+/** Where a change reaches people: the station, the web app (and the Electron desktop app, which carries it), the Android app, the desktop app's own (the Electron app's shell, Invar's desktop app), or still.fail cloud (live as it deploys). */
 export type Part = "station" | "web" | "android" | "desktop" | "cloud";
 const PART_NAMES: readonly string[] = ["station", "web", "android", "desktop", "cloud"] satisfies Part[];
 const isPart = (name: string): name is Part => PART_NAMES.includes(name);
@@ -51,8 +51,8 @@ const PARTS: [RegExp, Part[]][] = [
   [/^shared\//, ["station"]],
   // The station: station/ (src/, assets/, and its native parts; not its tests), and mesh/ in the history before it (the Rust one).
   [/^station\/(src|native|assets)\/|^mesh\//, ["station"]],
-  // still.fail's app in pure Pion (pion/app on pion/ui, its core's host in client/hermes-host), every app's since
-  // apps/mbui went (the web's too). What one platform's own files alone build reaches that platform (iOS is no part
+  // still.fail's app in pure Pion (pion/app on pion/ui, its core's host in client/hermes-host before iOS took the Pion
+  // core alone and it was deleted: kept for the commits from before), every app's since the MoonBit app went (the web's too). What one platform's own files alone build reaches that platform (iOS is no part
   // yet), the desktop's own pages (sfdesk) the desktop; the core's host the apps but the web's.
   [/^pion\/app\/ios\/|^client\/hermes-host\/(ios|apple_product)/, []],
   [/^(pion\/app\/android\/|client\/hermes-host\/android_)/, ["android"]],
@@ -61,12 +61,12 @@ const PARTS: [RegExp, Part[]][] = [
   [/^pion\/(app|ui)\//, ["web", "android", "desktop"]],
   // Android's native shell (the web's iroh, client/iroh-wasm, is among what Android does not carry).
   [/^client\/(shell\/|Cargo\.)/, ["android"]],
-  // The core, which every app carries; but what client/core-ts/scripts/not-carried.txt says the apps do not.
+  // The core, which every app carried; but what `NOT_CARRIED` says the apps did not.
   [/^client\//, ["web", "android"]],
   [/^web\//, ["web"]],
   [/^apps\/android\//, ["android"]],
   [/^apps\/desktop\//, ["desktop"]],
-  // still.fail's mbui app before it (apps/mbui, mbui itself in libs/ui, its component library in libs/ui): the Android app since 2026-10-23 (the Kotlin one,
+  // still.fail's MoonBit app before it (apps/mbui, its UI framework and component library in libs/ui): the Android app since 2026-10-23 (the Kotlin one,
   // apps/android, before it), and the desktop app, in the Electron one's place since 2026-10-26 (it tells the core it is
   // "desktop"). What one platform's host alone builds reaches that platform (iOS is no part yet); the desktop's own
   // pages (src/sfdesk, and what sfapp still has of them: its wide frame, the menu bar, the settings ported from the
@@ -79,14 +79,14 @@ const PARTS: [RegExp, Part[]][] = [
 ];
 
 // What changes no app by itself: tests, the lists of what the Android app carries, and the types the clients read
-// (client/core-ts/src/shapes/schema.ts, and the bindings made from it), which change with the code that fills them;
-// the core's scripts (what they make is in its src/); mbui's tests, fixtures, tapes, kept answers, films, demos, tools
+// (shared/shapes/schema.ts, before it the TypeScript core's, and the bindings made from it), which change with the code
+// that fills them; the TypeScript core's scripts (what they made was in its src/) and the end-to-end runs (e2e/); the MoonBit app's tests, fixtures, tapes, kept answers, films, demos, tools
 // and docs.
 const CHANGES_NOTHING = new RegExp(
   [
-    /^client\/core-ts\/(test|bench|harness|side|scripts|e2e)\//,
+    /^client\/core-ts\/(test|bench|harness|side|scripts)\/|^e2e\//,
     /^apps\/android\/[^/]+\/src\/(androidTest|test)\/|^apps\/android\/(carries\.sh|not-carried\.txt)$/,
-    /^client\/core-ts\/src\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
+    /^client\/core-ts\/src\/shapes\/schema\.ts$|^shared\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
     /^pion\/(app|ui)\/(e2e|screens|scripts|tools)\/|^pion\/(app|ui)\/packages\/(sffilm|sfreplay|sfreplay_flows|sfkept|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|sfrealsize|sffixture|sfstorybook|sf_smoke|sf_test)\/|_test\.pion$/,
     /^(apps\/mbui|libs\/ui)\/([^/]+|(detlint\.counts|e2e|docs|screens|scripts|tools|bench|goldens|test|web)\/.*)$/,
     /^apps\/mbui\/src\/(sffilm|sfreplay|sffix|sfkept|sflayout|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|coredemo|books|photos|videos)\//,
@@ -110,7 +110,7 @@ const SAID_IN: Record<string, Part[]> = {
 };
 
 /**
- * The parts a commit's files reach (`notCarried`: the paths client/core-ts/scripts/not-carried.txt names). A commit that by itself
+ * The parts a commit's files reach (`notCarried`: the paths `NOT_CARRIED` names). A commit that by itself
  * changes nothing anyone uses (its tests, say, carrying the line for the commits before it) reaches where its files are.
  */
 export function partsOf(files: string[], notCarried: RegExp | null = null): Part[] {
@@ -126,11 +126,14 @@ export function partsOf(files: string[], notCarried: RegExp | null = null): Part
   return [...(code.size ? code : words)].sort();
 }
 
-/** client/core-ts/scripts/not-carried.txt's paths, as one expression (null: there is none). */
-export function readNotCarried(root: string): RegExp | null {
-  const file = join(root, "client/core-ts/scripts/not-carried.txt");
-  const paths = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")) : [];
-  return paths.length ? new RegExp(paths.join("|")) : null;
+/** Paths under client/ that the apps' core never carried, for the commits from before the TypeScript core was deleted
+ * (its not-carried.txt as it last was: git show fc6fef1bae:client/core-ts/scripts/not-carried.txt): the web's iroh, and
+ * the TypeScript core's tests and its web and node hosts. */
+const NOT_CARRIED = /^client\/iroh-wasm\/|^client\/core-ts\/(test|bench|harness|side)\/|^client\/core-ts\/src\/hosts\/(web|node|node-iroh|node-addon|node-sql)\.ts$|^client\/core-ts\/src\/(index|comma|iroh|iroh-bindings|testing)\.ts$/;
+
+/** The paths under client/ the apps do not carry, as one expression (`root` kept for the callers from before). */
+export function readNotCarried(_root: string): RegExp | null {
+  return NOT_CARRIED;
 }
 
 const TRAILER = /^([A-Za-z][A-Za-z0-9-]*):\s*(.*)$/;

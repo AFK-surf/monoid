@@ -14,7 +14,7 @@ import "view"
 // fixture's chat: the same words where they were and the same rectangles drawn in the list, as it opens, at its top and
 // in its middle; on 小屏 (a finger's, narrow), 中屏 and 大屏 (a mouse's, wide); as its view changes at rest.
 //
-// Those comparisons are a sweep of screens at rest, as the app's sweeps are (mbui's AGENTS.md, Time in a test is
+// Those comparisons are a sweep of screens at rest, as the app's sweeps are (Invar's AGENTS.md, Time in a test is
 // declared): run at the default rate alone (@ui.test_at_a_rate), their Testers' frames not judged for how what moves
 // goes (Tester::motion_unjudged); they go with the old list. Not looked into for that: at 24 and 7 frames a second the
 // old page's shell draws more of its round buttons over the list (317 things, 310 at the default rate: its bell and its
@@ -751,7 +751,7 @@ test "a long message a block a piece: the pointer on any of its pieces shows its
       t.run_for(ui::move_most_ms)
       if !(more()) { panic("assertion failed at chat_body_node_wbtest.mbt:828: its ⋯ with the pointer on " + p) }
     }
-    t.move_to(2.0, 2.0)
+    t.leave()
     t.run_for(ui::move_most_ms)
     if more() { panic("assertion failed at chat_body_node_wbtest.mbt:832: no ⋯ with the pointer gone") }
   } else { { panic("abort: fail at chat_body_node_wbtest.mbt:809: no agent's message") } }
@@ -1136,4 +1136,433 @@ test "chat_table_bleed_end reserves outline rail clearance on wide panes and lea
   if (table_clip_w - want_clip).abs() > 0.5 {
     panic("expected wide chat table clip width \{want_clip} (clearing outline rail), got \{table_clip_w}")
   }
+}
+
+///|
+test "a wide table beside the outline rail: its bar starts at the table's left edge, not out past it by the end's smaller bleed" {
+  sfbase::reset()
+  reset()
+  let (_, _, _, _, _) = body_table_case(2, body_wide_text(Some("表格在下面。"), 10), body_wide_table(Some("表格在下面。"), 10, 9), false)
+  let pane_w = body_screens()[2].1
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let side = row_side(pane_w)
+  let grab = ui::tree_scroll_bar().grab
+  // (the table's sideways thumb: one wider than tall, left of the rail)
+  let thumbs = tr.thumbs_now()
+  let mut ink : Option[(Double, Double)] = Option::None
+  for d in tr.drawn() {
+    if thumbs.contains(d.id) && d.w > d.h {
+      ink = Some((d.x + grab, d.w - grab - grab))
+    }
+  }
+  let (x, _) = match ink {
+    Some(i) => i
+    Option::None => panic("the wide table draws no sideways bar")
+  }
+  if x < side - 0.5 {
+    panic("the table's bar starts at \{dmath::format_double_shortest(x)}, out past its left edge \{dmath::format_double_shortest(side)}")
+  }
+  if x > side + 8.0 {
+    panic("the table's bar starts at \{dmath::format_double_shortest(x)}, not at its left edge \{dmath::format_double_shortest(side)}")
+  }
+}
+
+///|
+/// A chat in Comma's look as chat_body_node draws it, `w` by 600 on `platform`, its list's foot `foot` and a composer
+/// `composer_h` tall under it: the viewer's message (its agents yet to take it as `waiting` says) and an agent's after
+/// it (`agent_after`), or the viewer's last; where the composer stands told to `composer_at`.
+fn comma_gap_new(w : Double, platform : Int, foot : Double, composer_h : Double, waiting : signals::Signal[Bool], agent_after : Bool, composer_at : signals::Ref[Option[view::View]], pair? : signals::Signal[Bool], next_mine? : Bool, scale? : Double) -> ui::Tester {
+  let pair = pair.unwrap_or(signals::signal(false))
+  let next_mine = next_mine.unwrap_or(false)
+  sfbase::reset()
+  reset()
+  let src = sffixture::fixture("history")
+  let mine = fn(w : Bool) { "{\"seq\":2,\"ts\":\"t2\",\"mine\":true,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"by\":{\"name\":\"Lin\"},\"text\":\"好，就这么办\",\"followed\":" + (if pair.get() { "true" } else { "false" }) + ",\"waiting\":" + (if w { "true" } else { "false" }) + ",\"time\":{\"createdAt\":{\"ago\":\"2 分钟前\",\"full\":\"2026-11-11 21:06\"}}}" }
+  let agent = "{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"author\":\"ag\",\"by\":{\"name\":\"Codex\"},\"text\":\"收到，我先看一下发布清单。\",\"time\":{\"createdAt\":{\"ago\":\"1 分钟前\",\"full\":\"2026-11-11 21:07\"}}}"
+  let first = "{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"author\":\"ag\",\"by\":{\"name\":\"Codex\"},\"text\":\"清单在这里。\",\"time\":{\"createdAt\":{\"ago\":\"3 分钟前\",\"full\":\"2026-11-11 21:05\"}}}"
+  let view_of = fn(w : Bool) {
+    let next = "{\"seq\":4,\"ts\":\"t4\",\"mine\":true,\"joined\":true,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"by\":{\"name\":\"Lin\"},\"text\":\"顺便把截图也换了\",\"waiting\":true,\"time\":{\"createdAt\":{\"ago\":\"刚刚\",\"full\":\"2026-11-11 21:08\"}}}"
+    // (the viewer's own after it a while later, not joined to it: apart, as after an agent's)
+    let later = "{\"seq\":5,\"ts\":\"t5\",\"mine\":true,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"by\":{\"name\":\"Lin\"},\"text\":\"收到，我先看一下发布清单。\",\"time\":{\"createdAt\":{\"ago\":\"1 分钟前\",\"full\":\"2026-11-11 21:20\"}}}"
+    let ms = if pair.get() { [first, mine(w), next] } else if agent_after { [first, mine(w), if next_mine { later } else { agent }] } else { [first, mine(w)] }
+    sfbase::chat_view_made(bluedot_json("{\"title\":\"发布\",\"messages\":[" + ms.join(",") + "]}"))
+  }
+  let view = signals::computed(fn(_) { view_of(waiting.get()) }, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let here : MessageNodeHere = MessageNodeHere::{
+      station: body_ref.station,
+      session: body_ref.session,
+      view: fn() { view.get() },
+      width: fn() { w },
+      tips: tips,
+      stint: fn() { 0 },
+      jump: Option::None,
+      picture: Option::None,
+    }
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail") |> ignore
+      // (the chat it is: its way to the newest over the composer and what it reads told, as a chat's page has it)
+      chat_body_node(f, src, here, fn() { sfbase::entries_of(view.get()) }, sending=fn() { [] }, core=Some(sfbase::settings_core(src, body_ws)), foot=fn() { foot }, to=body_ref, composer=fn(cv) {
+        cv.box(fn(c) {
+          composer_at.v = Some(c)
+          c.height(.Is(Some(composer_h)), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail") |> ignore
+        }, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+        |> ignore
+      })
+      |> ignore
+    }, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+  }, w=w, h=600.0, platform=platform, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+  t.set_rows_on_pixels(true)
+  match scale {
+    Some(x) => t.set_font_scale(x)
+    Option::None => ()
+  }
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "comma look: what is said under the viewer's message off the flow clears the agent's message after it and the composer, the rows standing as they do without it" {
+  sf::set_words(sfbase::fill)
+  let waiting_words = sf::t("web-main.chat.waitingAgent")
+  let fail = fn(s : String) {
+    sf::set_comma_look(false)
+    panic(s)
+  }
+  // (a desktop's pane split narrow, its list's foot the desktop's; a phone's, its foot the phone's)
+  // (and the system's words at 1.3: what is said under it grows with them)
+  for case in [(660.0, 0, 24.0, 1.0), (390.0, 2, 10.0, 1.0), (660.0, 0, 24.0, 1.3), (390.0, 2, 10.0, 1.3)] {
+    let (w, platform, foot, scale) = case
+    for agent_after in [true, false] {
+      let waiting = signals::signal(true)
+      let composer_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let t = comma_gap_new(w, platform, foot, 80.0, waiting, agent_after, composer_at)
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+      }
+      let at = "\{w} wide at \{scale}, " + (if agent_after { "an agent's after it" } else { "the last" })
+      let said = match t.rect_of(waiting_words) {
+        Some(r) => r
+        Option::None => {
+          fail(at + ": waiting not drawn")
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      }
+      let foot_of_it = said.1 + said.3
+      let next_top = if agent_after {
+        // (the first of its row drawn: its name, else its words)
+        let mut top = 1.0e9
+        for x in t.words() {
+          if (x.0 == "Codex" || x.0 == "收到，我先看一下发布清单。") && x.2 > said.1 && x.2 < top {
+            top = x.2
+          }
+        }
+        if top == 1.0e9 {
+          fail(at + ": the agent's row not drawn")
+        }
+        top
+      } else {
+        match composer_at.v {
+          Some(c) => c.rect().1
+          Option::None => {
+            fail(at + ": no composer")
+            0.0
+          }
+        }
+      }
+      if foot_of_it > next_top {
+        fail(at + ": waiting's foot \{foot_of_it} under what comes next, at \{next_top}")
+      }
+      let faults = t.audit()
+      if !faults.is_empty() {
+        fail(at + ": " + faults.join(" | "))
+      }
+      // (taken: the rows where they stood)
+      let mine_at = t.rect_of("好，就这么办")
+      let agent_at = t.rect_of("收到，我先看一下发布清单。")
+      waiting.set(false)
+      t.run_for(ui::move_most_ms)
+      if t.rect_of("好，就这么办") != mine_at || t.rect_of("收到，我先看一下发布清单。") != agent_at {
+        fail(at + ": taken, the rows moved")
+      }
+      // (its time under a pointer on its bubble, under it where waiting was: clear of what comes next too)
+      if platform == 0 {
+        match mine_at {
+          Some(r) => t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+          Option::None => fail(at + ": its words not drawn")
+        }
+        t.run_for(ui::move_most_ms)
+        match t.rect_of("2 分钟前") {
+          Some(r) if r.1 > said.1 - 0.5 =>
+          if r.1 + r.3 > next_top {
+            fail(at + ": its time's foot \{r.1 + r.3} under what comes next, at \{next_top}")
+          }
+          _ => fail(at + ": its time not shown under it under a pointer")
+        }
+        let faults = t.audit()
+        if !faults.is_empty() {
+          fail(at + ", its time shown: " + faults.join(" | "))
+        }
+        if t.rect_of("好，就这么办") != mine_at || t.rect_of("收到，我先看一下发布清单。") != agent_at {
+          fail(at + ": its time shown, the rows moved")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: the viewer's next message close under their last keeps joined_gap between the two bubbles, nothing under the first, its foot's room the list's as before" {
+  sf::set_words(sfbase::fill)
+  let fail = fn(s : String) {
+    sf::set_comma_look(false)
+    panic(s)
+  }
+  let bubbles = fn(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+    let primary = sf::theme().p.primary
+    let out : Array[(Double, Double, Double, Double)] = []
+    for r in t.drawn_rects() {
+      if r.4 == primary && r.2 > 20.0 && r.3 > 20.0 {
+        out.push((r.0, r.1, r.2, r.3))
+      }
+    }
+    out
+  }
+  for case in [(660.0, 0, 24.0), (390.0, 2, 10.0)] {
+    let (w, platform, foot) = case
+    let waiting = signals::signal(true)
+    let pair = signals::signal(false)
+    let composer_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = comma_gap_new(w, platform, foot, 80.0, waiting, false, composer_at, pair=pair)
+    let one = bubbles(t)
+    if one.length() != 1 {
+      fail("\{w} wide: \{one.length()} bubbles drawn, one sent")
+    }
+    pair.set(true)
+    t.run_for(ui::move_most_ms * 3.0)
+    let two = bubbles(t)
+    if two.length() != 2 {
+      fail("\{w} wide: \{two.length()} bubbles drawn, two sent")
+    }
+    let (a, b) = if two[0].1 < two[1].1 { (two[0], two[1]) } else { (two[1], two[0]) }
+    let gap = b.1 - (a.1 + a.3)
+    if (gap - joined_gap).abs() > 0.5 {
+      fail("\{w} wide: \{gap} between the two bubbles, joined_gap \{joined_gap}")
+    }
+    // (the first moved up by what came under it alone: the second bubble and the gap joining them)
+    let moved = one[0].1 - a.1
+    if (moved - (b.3 + joined_gap)).abs() > 0.5 {
+      fail("\{w} wide: the first went up \{moved}, what came under it \{b.3 + joined_gap}")
+    }
+    if t.rect_of(sf::t("web-main.chat.waitingAgent")) is Some(r) && r.1 < b.1 {
+      fail("\{w} wide: waiting still said under the first")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: two sent one after another under an agent's message, on their way and taken by the core by key: the first followed, nothing said under it in the joined gap, the last's said under it" {
+  sf::set_words(sfbase::fill)
+  let fail = fn(s : String) {
+    sf::set_comma_look(false)
+    panic(s)
+  }
+  let primary_bubbles = fn(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+    let primary = sf::theme().p.primary
+    let out : Array[(Double, Double, Double, Double)] = []
+    for r in t.drawn_rects() {
+      if r.4 == primary && r.2 > 20.0 && r.3 > 20.0 {
+        out.push((r.0, r.1, r.2, r.3))
+      }
+    }
+    // (top to bottom)
+    if out.length() == 2 && out[1].1 < out[0].1 {
+      [out[1], out[0]]
+    } else {
+      out
+    }
+  }
+  let agent = "{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"author\":\"ag\",\"by\":{\"name\":\"Codex\"},\"text\":\"收到，我先看一下发布清单。\",\"time\":{\"createdAt\":{\"ago\":\"1 分钟前\",\"full\":\"2026-11-11 21:07\"}}}"
+  // (as the core says it: followed by the next of the viewer's own close under it, joined to the one before)
+  let taken = fn(seq : Int, id : String, text : String, joined : Bool, followed : Bool) {
+    "{\"seq\":" + seq.to_string() + ",\"ts\":\"t" + seq.to_string() + "\",\"mine\":true,\"outgoing\":\"" + id + "\",\"followed\":" + (if followed { "true" } else { "false" }) + ",\"joined\":" + (if joined { "true" } else { "false" }) + ",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"by\":{\"name\":\"Lin\"},\"text\":\"" + text + "\",\"waiting\":true,\"time\":{\"createdAt\":{\"ago\":\"刚刚\",\"full\":\"2026-11-11 21:08\"}}}"
+  }
+  let sent = fn(id : String, text : String, joined : Bool) -> sfbase::LocalSent {
+    sfbase::LocalSent::{ row: sfbase::Outgoing::{ ..chat_body_no_out, id, text, joined, state: "sending" }, before: collections::ordered_map_new(), newest: 3.0 }
+  }
+  for case in [(660.0, 0, 24.0), (390.0, 2, 10.0)] {
+    let (w, platform, foot) = case
+    sfbase::reset()
+    reset()
+    let src = sffixture::fixture("history")
+    let chat_of = fn(ms : Array[String]) { bluedot_json("{\"title\":\"发布\",\"messages\":[" + ms.join(",") + "]}") }
+    let items = keyed_of(chat_of([agent]))
+    // (the head none of its messages: they are the keyed list's, as a source keeping them by key gives them)
+    let head = signals::signal(sfbase::chat_view_made(chat_of([])))
+    let sending = [sent("o1", "好，就这么办", false), sent("o2", "顺便把截图也换了", true)]
+    sf::set_words(sfbase::fill)
+    sfbase::absolute_times.set(false)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      let here : MessageNodeHere = MessageNodeHere::{
+        station: body_ref.station,
+        session: body_ref.session,
+        view: fn() { head.get() },
+        width: fn() { w },
+        tips: tips,
+        stint: fn() { 0 },
+        jump: Option::None,
+        picture: Option::None,
+      }
+      root.box(fn(f) {
+        f.grow(.Is(1.0), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail") |> ignore
+        chat_body_node(f, src, here, fn() { sfbase::entries_of(head.get()) }, sending=fn() { sending }, core=Some(sfbase::settings_core(src, body_ws)), foot=fn() { foot }, msgs=fn() { Some(sfbase::chat_messages_of(items)) }, composer=fn(cv) {
+          cv.box(fn(c) { c.height(.Is(Some(80.0)), loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail") |> ignore }, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail") |> ignore
+        })
+        |> ignore
+      }, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+    }, w=w, h=600.0, platform=platform, loc="src/sfpages/chat_body_node_wbtest.pion:0@stillfail")
+    t.set_rows_on_pixels(true)
+    let check = fn(step : String) {
+      let bs = primary_bubbles(t)
+      if bs.length() != 2 {
+        fail("\{w} wide, \{step}: \{bs.length()} bubbles drawn")
+      }
+      let gap = bs[1].1 - (bs[0].1 + bs[0].3)
+      if (gap - joined_gap).abs() > 0.5 {
+        fail("\{w} wide, \{step}: \{gap} between the two, joined_gap \{joined_gap}")
+      }
+      // (nothing said of the first in the joined gap between them, nor over the second)
+      for x in t.words() {
+        if x.5 > 0.01 && x.2 + x.4 > bs[0].1 + bs[0].3 + 0.5 && x.2 < bs[1].1 + bs[1].3 - 0.5 && x.0 != "顺便把截图也换了" {
+          fail("\{w} wide, \{step}: 「\{x.0}」 said at \{x.2} between the first's foot \{bs[0].1 + bs[0].3} and the second's \{bs[1].1 + bs[1].3}")
+        }
+      }
+      let faults = t.audit()
+      if !faults.is_empty() {
+        fail("\{w} wide, \{step}: " + faults.join(" | "))
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    check("both on their way")
+    t.run_for(sending_shows_ms + ui::move_most_ms)
+    check("both on their way a while (正在发送)")
+    // (the core takes the first, then the second)
+    let first = bluedot_json(taken(4, "o1", "好，就这么办", false, false))
+    items.put(keyed_key(first), first)
+    t.run_for(ui::move_most_ms)
+    check("the first taken")
+    let second = bluedot_json(taken(5, "o2", "顺便把截图也换了", true, false))
+    items.put(keyed_key(first), bluedot_json(taken(4, "o1", "好，就这么办", false, true)))
+    items.put(keyed_key(second), second)
+    t.run_for(ui::move_most_ms * 2.0)
+    check("both taken")
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: at 1.3 across the widths where what is said of the viewer's message moves from under the bubble to beside it, the room under it holds it clear of the next, an agent's or their own" {
+  sf::set_words(sfbase::fill)
+  let waiting_words = sf::t("web-main.chat.waitingAgent")
+  let fail = fn(s : String) {
+    sf::set_comma_look(false)
+    panic(s)
+  }
+  for w in [700.0, 701.0, 720.0, 747.0, 748.0, 800.0] {
+    for next_mine in [false, true] {
+      let waiting = signals::signal(true)
+      let composer_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let t = comma_gap_new(w, 0, 24.0, 80.0, waiting, true, composer_at, next_mine=next_mine, scale=1.3)
+      let at = "\{w} wide at 1.3, " + (if next_mine { "their own after it" } else { "an agent's after it" })
+      let mine_at = t.rect_of("好，就这么办")
+      let next_at = t.rect_of("收到，我先看一下发布清单。")
+      let (mine_r, next_top) = match (mine_at, next_at) {
+        (Some(a), Some(b)) => {
+          // (the first of the next row drawn: its name where it has one, else its words)
+          let mut top = b.1
+          for x in t.words() {
+            if x.0 == "Codex" && x.2 > a.1 && x.2 < top {
+              top = x.2
+            }
+          }
+          (a, top)
+        }
+        _ => {
+          fail(at + ": not drawn")
+          ((0.0, 0.0, 0.0, 0.0), 0.0)
+        }
+      }
+      let foot_of = fn(words : String) -> Option[Double] {
+        let mut f : Option[Double] = Option::None
+        for x in t.words() {
+          if x.0 == words && x.5 > 0.01 && x.2 > mine_r.1 && x.2 < next_top + 40.0 {
+            f = Some(x.2 + x.4)
+          }
+        }
+        f
+      }
+      match foot_of(waiting_words) {
+        Some(f) => if f > next_top + 0.01 { fail(at + ": waiting's foot \{f} past the next row's top \{next_top}") }
+        Option::None => fail(at + ": waiting not seen")
+      }
+      let faults = t.audit()
+      if !faults.is_empty() {
+        fail(at + ": " + faults.join(" | "))
+      }
+      waiting.set(false)
+      t.run_for(ui::move_most_ms)
+      if t.rect_of("好，就这么办") != mine_at || t.rect_of("收到，我先看一下发布清单。") != next_at {
+        fail(at + ": taken, the rows moved")
+      }
+      t.move_to(mine_r.0 + mine_r.2 / 2.0, mine_r.1 + mine_r.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      match foot_of("2 分钟前") {
+        Some(f) => if f > next_top + 0.01 { fail(at + ": its time's foot \{f} past the next row's top \{next_top}") }
+        Option::None => fail(at + ": its time not shown under a pointer")
+      }
+      let faults = t.audit()
+      if !faults.is_empty() {
+        fail(at + ", its time shown: " + faults.join(" | "))
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "chat_body newest membership survives lazy pages, duplicates and rest" {
+  let counts : signals::Ref[collections::OrderedMap[String, Int]] = signals::ref_new(collections::ordered_map_new())
+  let indexed : signals::Ref[Array[String]] = signals::ref_new([])
+  if chat_key_came(["a","b"], "b", counts, indexed) || !counts.v.is_empty() { panic("indexed an unchanged tail") }
+  let snapshots : Array[Array[String]] = [[], ["a"], ["a","b"], ["p","a","b"], ["p","a","a","b"], ["p","a","b"], ["p","c","b"], ["b"], []]
+  for before in snapshots {
+    for k in ["a","b","c","p","x"] {
+      if chat_key_came(before,k,counts,indexed) == before.contains(k) { panic("wrong membership " + k) }
+    }
+  }
+  chat_key_came(["a","b"],"x",counts,indexed) |> ignore
+  counts.v.clear()
+  indexed.v = []
+  if !chat_key_came(["c"],"a",counts,indexed) { panic("retained rows after rest") }
 }

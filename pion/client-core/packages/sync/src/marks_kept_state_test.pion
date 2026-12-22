@@ -1,0 +1,439 @@
+// What a chat kept read in the inbox makes of its record, kept beside it (`chat_row.state`, `views` `marks_kept.pion`),
+// on real SQLite (`sqlite_shell`): made of the record on a cold read and written as the marks' rows are
+// (`flush_marks_rows`), then read in its place by id, thread and session, on a core opened again too, the items byte
+// for byte as each read alone of its record (`marks_kept_read_item`); let go of by every write of the record, of
+// another language's, beside a list's row either way round, read again of the record where it does not hold, and
+// never left behind by a rolled back commit.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn mkst_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("marks_kept_state_test failed: " + msg)
+  }
+}
+
+fn mkst_int(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: " + e.message + ": " + q)
+  }
+}
+
+fn mkst_text(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> String {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { "-" } else { sql::col_opt_text(rows[0], 0).unwrap_or("null") }
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: " + e.message + ": " + q)
+  }
+}
+
+/// The states kept, of every chat.
+fn mkst_states(db : sql::Sql) -> Int {
+  mkst_int(db, "SELECT count(*) FROM chat_row WHERE state IS NOT NULL")
+}
+
+/// The state kept of chat `id` on station 1, `-` where it keeps no row, `null` where it keeps none.
+fn mkst_state_of(db : sql::Sql, id : String) -> String {
+  mkst_text(db, "SELECT state FROM chat_row WHERE station = ? AND id = ?", params=[base_codec::json_str(pcs_address(1)), base_codec::json_str(id)])
+}
+
+fn mkst_flush(core : ClientCore, what : String) -> Int {
+  match core.workspace_marks.flush_marks_rows(core.db) {
+    sql::SqlResult::Ok(n) => {
+      mkst_must(!core.workspace_marks.has_pending_marks_rows(), what + ": nothing left held")
+      n
+    }
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: flush: " + what + ": " + e.message)
+  }
+}
+
+/// A core opened again on the same database (a cold start): a new connection and a new core, its marks made once.
+fn mkst_reopen(rt : effect::Runtime, s : sqlite_shell::SqliteShell, lang : String, want : Int) -> ClientCore {
+  let h = match store::open_account_db(s.sh, DK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: open again: " + e.message)
+  }
+  mkst_must(mkst_states(h.db) == want, "opened again: states " + mkst_states(h.db).to_string() + " rows " + mkst_int(h.db, "SELECT count(*) FROM chat_row").to_string() +
+    " chats " + mkst_int(h.db, "SELECT count(*) FROM chat").to_string() + " kept " + mkst_text(h.db, "SELECT value FROM meta WHERE key = 'kept chat_row'"))
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, st.transport(), fn() -> Unit { }, lang=Some(lang))
+  mkst_must(mkst_states(core.db) == want, "opened again: a new core: " + mkst_states(core.db).to_string())
+  let _ = core.set_db_account_sub("u-alice")
+  mkst_must(mkst_states(core.db) == want, "opened again: its account: " + mkst_states(core.db).to_string())
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  core.attach_station_transport(pcs_address(2), st.transport(), workspace=OPS_WS)
+  if core.lang != lang { core.set_row_language(lang) }
+  match core.own_workspace_marks(summary=false) {
+    Ok(_) => ()
+    Err(e) => panic("marks_kept_state_test: marks: " + e)
+  }
+  mkst_must(core.workspace_marks.kept_station_name(OPS_WS, pcs_address(1)) == Some("Station 1"), "the stations' names are held again")
+  mkst_must(mkst_states(core.db) == want, "opened again: its marks: " + mkst_states(core.db).to_string())
+  core
+}
+
+/// The core's language moved to `lang`, its marks made again (the stations' names `marks_kept` reads go with them).
+fn mkst_lang(core : ClientCore, lang : String) -> Unit {
+  core.set_row_language(lang)
+  match core.own_workspace_marks(summary=false) {
+    Ok(_) => ()
+    Err(e) => panic("marks_kept_state_test: marks: " + e)
+  }
+  mkst_must(core.lang == lang && core.workspace_marks.kept_station_name(OPS_WS, pcs_address(1)) == Some("Station 1"), "marks made in " + lang)
+}
+
+/// `ikb_cases` and moves (by session, and by thread to a thread there).
+fn mkst_cases(core : ClientCore) -> Array[String] {
+  let keys = ikb_cases(core)
+  // (one whose line is worded in the language: a card asking, its question empty)
+  ikb_chat(core, 1, "asks", "asks", 36, 1.0, extra=",\"card\":{\"seq\":5,\"card\":{}}")
+  keys.push(ikb_key(1, "asks"))
+  ikb_run(core, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'gone', ?, NULL, 61, 1, 0)", [base_codec::json_str(pcs_address(1)), base_codec::json_str(pcs_address(2))])
+  ikb_chat(core, 2, "gone-there", "gone", 61, 1.0)
+  ikb_run(core, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'tsess', ?, 50, 62, 1, 0)", [base_codec::json_str(pcs_address(1)), base_codec::json_str(pcs_address(2))])
+  ikb_chat(core, 2, "t-there", "tsess", 62, 1.0)
+  keys.push(ikb_key(1, "gone"))
+  keys.push(ikb_key(1, "thread:50"))
+  mkst_derive(core.db)
+  keys
+}
+
+/// The records' columns made as a write of the app makes them (written above as rows alone): else an open after makes
+/// them, its writes letting go of what is kept beside them.
+fn mkst_derive(db : sql::Sql) -> Unit {
+  let mut n = 0
+  while store::maint_chat_derive_needed(db) && n < 50 {
+    let _ = store::maint_chat_derive(db, None, 500)
+    n += 1
+  }
+  mkst_must(!store::maint_chat_derive_needed(db), "every record made")
+}
+
+/// The items read together and each alone, byte for byte the same; what was held to be kept.
+fn mkst_same(core : ClientCore, entries : Array[(String, Int64, Option[Int64])], what : String) -> String {
+  let many = ikb_same(core, entries, what).join("\n")
+  mkst_must(many.length() > 0, what + ": items listed")
+  many
+}
+
+/// What `entries` list in `lang` read together and each alone, whatever the core's language.
+fn mkst_pair(core : ClientCore, entries : Array[(String, Int64, Option[Int64])], lang : String) -> (String, String) {
+  let many : Array[String] = []
+  match views::marks_kept_read_items(core.db, core.workspace_marks, OPS_WS, entries, lang) {
+    sql::SqlResult::Ok(items) => { for it in items { many.push(it.0 + "=" + base_codec::json_stringify(it.1)) } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let each : Array[String] = []
+  for e in entries {
+    match views::marks_kept_read_item(core.db, core.workspace_marks, OPS_WS, e.0, e.1, e.2, lang) {
+      sql::SqlResult::Ok(Some(item)) => each.push(e.0 + "=" + base_codec::json_stringify(item))
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Err(err) => panic(err.message)
+    }
+  }
+  (many.join("\n"), each.join("\n"))
+}
+
+/// The plan of `stmt`, none of it a walk of `chat` or `chat_row`.
+fn mkst_plan(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  match core.db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let d = sql::col_text(r, 3)
+        mkst_must(!(d.starts_with("SCAN c") || d.starts_with("SCAN r") || d.contains("SCAN chat")), "a walk of a table: " + d + " in " + stmt)
+        out.push(d)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: plan: " + e.message)
+  }
+  out.join(" | ")
+}
+
+test "chat_row.state: made on a cold read, kept by the flush, read in the record's place by id, thread, session and a move, opened again too" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let lang = core.lang
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  mkst_must(core.db.verified_tables.contains("chat_row"), "chat_row stands")
+  mkst_must(mkst_states(core.db) == 0, "nothing kept yet")
+  let want = mkst_same(core, entries, "cold")
+  mkst_must(core.workspace_marks.has_pending_marks_rows(), "what the records made is held to be kept")
+  let wrote = mkst_flush(core, "cold")
+  mkst_must(wrote > 0 && wrote == mkst_states(core.db), "every state held written: " + wrote.to_string() + " vs " + mkst_states(core.db).to_string())
+  mkst_must(mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE state IS NOT NULL AND key = ? AND whole = '' AND sent = ''", [base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + lang + "/kept")]) == wrote, "keyed as a chat kept read's, no list's")
+  // (archived in its record, silenced and led: kept as never listed)
+  for id in ["arch-json", "muted", "led"] {
+    mkst_must(mkst_state_of(core.db, id).contains("\"x\":1"), "kept as never listed: " + id + " " + mkst_state_of(core.db, id))
+  }
+  mkst_must(mkst_state_of(core.db, "arch-only") == "-", "an archived row alone keeps none")
+  // (being archived from here: kept as its record says, left out by the change)
+  mkst_must(mkst_state_of(core.db, "going").contains("\"s\":\"going\"") && !ikb_has(want.split("\n"), ikb_key(1, "going"), ""), "being archived: kept, never listed")
+  // (the same core: every item of its state, none held again)
+  let from = s.ran.length()
+  mkst_must(ikb_many(core, entries).join("\n") == want, "hot: the same items")
+  mkst_must(!core.workspace_marks.has_pending_marks_rows(), "hot: nothing made of a record")
+  mkst_must(ikb_count(s, from, store::sql_chats_by_keys()) == 0 && ikb_count(s, from, store::sql_chat_by_key()) == 0, "hot: no record read by key")
+  // (opened again: a new connection and core, once what was deferred is committed)
+  mkst_must(core.db.flush_soon() is sql::SqlResult::Ok(_) && mkst_states(core.db) == wrote, "committed: " + mkst_states(core.db).to_string())
+  let again = mkst_reopen(rt, s, lang, wrote)
+  mkst_must(again.lang == lang && mkst_states(again.db) == wrote, "opened again: every state stands: " + mkst_states(again.db).to_string() + " in " + again.lang)
+  let cold_from = s.ran.length()
+  mkst_must(ikb_many(again, entries).join("\n") == want, "opened again: the same items, byte for byte")
+  mkst_must(!again.workspace_marks.has_pending_marks_rows(), "opened again: nothing made of a record")
+  mkst_must(ikb_count_by(s, cold_from, "keys") <= 2 && ikb_count_by(s, cold_from, "threads") <= 2 && ikb_count_by(s, cold_from, "sessions") <= 2, "a statement a way, for the keys and where they went")
+  mkst_must(ikb_count(s, cold_from, store::sql_chats_by_keys()) == 0 && ikb_count(s, cold_from, store::sql_chat_by_key()) == 0, "opened again: no record read")
+  mkst_must(ikb_same(again, entries, "opened again, each alone").join("\n") == want, "each alone the same")
+  // (by key: a state read in its record's place, the record's columns none)
+  let pairs = base_codec::json_str("[[\"" + pcs_address(1) + "\",\"c1\"],[\"" + pcs_address(1) + "\",\"muted\"],[\"" + pcs_address(1) + "\",\"none\"]]")
+  let prefix = base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + lang + "/")
+  match again.db.all(views::sql_marks_kept_by_keys(), params=[pairs, prefix]) {
+    sql::SqlResult::Ok(rows) => {
+      mkst_must(rows.length() == 3, "a row a key")
+      for i in 0..<2 {
+        mkst_must(sql::col_opt_text(rows[i], 1) is Some(_) && sql::col_opt_text(rows[i], 2) is None && sql::col_opt_text(rows[i], 4) is None, "a hit reads no record: " + i.to_string())
+      }
+      mkst_must(sql::col_opt_text(rows[2], 1) is None && sql::col_opt_text(rows[2], 4) is None, "none found")
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let p1 = mkst_plan(again, views::sql_marks_kept_by_keys(), [pairs, prefix])
+  mkst_must(p1.contains("sqlite_autoindex_chat_row_1") && (p1.contains("SEARCH c USING PRIMARY KEY") || p1.contains("sqlite_autoindex_chat_1")), "by key: " + p1)
+  let p2 = mkst_plan(again, views::sql_marks_kept_by_threads(), [base_codec::json_str("[[\"" + pcs_address(1) + "\",30]]"), prefix])
+  mkst_must(p2.contains("chat_thread") && p2.contains("sqlite_autoindex_chat_row_1"), "by thread: " + p2)
+  let p3 = mkst_plan(again, views::sql_marks_kept_by_sessions(), [base_codec::json_str("[[\"" + pcs_address(1) + "\",\"sd\"]]"), prefix])
+  mkst_must(p3.contains("chat_session") && p3.contains("sqlite_autoindex_chat_row_1"), "by session: " + p3)
+  s.dispose()
+}
+
+test "chat_row.state: a chat written, archived or deleted lets its state go, made again of its record" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  let _ = mkst_same(core, entries, "cold")
+  let _ = mkst_flush(core, "cold")
+  let st1 = base_codec::json_str(pcs_address(1))
+  let acts : Array[(String, String, () -> Unit)] = [
+    ("renamed", "c1", fn() { ikb_chat(core, 1, "c1", "c1", 11, 1.0, extra=",\"title\":\"Renamed\"") }),
+    ("unread", "x2", fn() { ikb_run(core, "UPDATE chat SET unread = 1 WHERE station = ? AND id = 'x2'", [st1]) }),
+    ("archived", "x2", fn() { ikb_run(core, "UPDATE chat SET archived = 1 WHERE station = ? AND id = 'x2'", [st1]) }),
+    ("deleted", "a-dup", fn() { ikb_run(core, "DELETE FROM chat WHERE station = ? AND id = 'a-dup'", [st1]) }),
+    ("silenced", "th-a", fn() { ikb_run(core, "UPDATE chat SET json = json_set(json, '$.muted', json('true')) WHERE station = ? AND id = 'th-a'", [st1]) }),
+  ]
+  for act in acts {
+    let (what, id, f) = act
+    mkst_must(mkst_state_of(core.db, id) != "-", what + ": kept before")
+    let before = mkst_same(core, entries, what + ": before")
+    f()
+    mkst_must(mkst_state_of(core.db, id) == "-", what + ": let go of at once")
+    let after = mkst_same(core, entries, what)
+    // (its unread column alone: its line the same, none of these chats saying one)
+    mkst_must(what == "unread" || after != before, what + ": read again: " + after)
+    let _ = mkst_flush(core, what)
+    mkst_must(ikb_many(core, entries).join("\n") == after && !core.workspace_marks.has_pending_marks_rows(), what + ": its state read again")
+  }
+  mkst_must(ikb_has(ikb_many(core, entries), ikb_key(1, "c1"), "Renamed"), "renamed shown")
+  mkst_must(!ikb_has(ikb_many(core, entries), ikb_key(1, "s2"), "\"session\":\"x2\""), "archived: no longer listed")
+  mkst_must(mkst_state_of(core.db, "th-a") == "-" || mkst_state_of(core.db, "th-a").contains("\"x\":1"), "silenced: kept as never listed")
+  s.dispose()
+}
+
+test "chat_row.state: another language's is never read, swept as the language moves, refused on a read-only handle" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let first = core.lang
+  let other = if first == "en" { "zh" } else { "en" }
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  let in_first = mkst_same(core, entries, first)
+  let kept = mkst_flush(core, first)
+  mkst_lang(core, other)
+  let swept = mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE key LIKE ?", [base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + first + "/%")])
+  mkst_must(swept == 0, "swept as the language moved: " + swept.to_string())
+  let in_other = mkst_same(core, entries, other)
+  mkst_must(in_other != in_first, "words of the other language")
+  mkst_must(mkst_flush(core, other) == kept, "kept again in the other language")
+  mkst_must(mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE key = ?", [base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + other + "/kept")]) == kept, "keyed of it")
+  mkst_must(ikb_many(core, entries).join("\n") == in_other && !core.workspace_marks.has_pending_marks_rows(), "read of its states")
+  // (a handle of the first language, the other's states standing (no sweep), read-only too: never read of them)
+  for ro in [false, true] {
+    core.db.set_read_only(ro)
+    let (many, each) = mkst_pair(core, entries, first)
+    mkst_must(many == each && many == in_first, "read-only " + ro.to_string() + ": words of its own language:\n" + many + "\n---\n" + in_first)
+    core.db.set_read_only(false)
+  }
+  mkst_must(mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE key = ?", [base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + other + "/kept")]) == kept, "nothing swept")
+  // (another language's states under this language's key: refused by what they say they are)
+  ikb_run(core, "UPDATE chat_row SET key = ? WHERE state IS NOT NULL", [base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + first + "/kept")])
+  for ro in [true, false] {
+    core.db.set_read_only(ro)
+    let (many, each) = mkst_pair(core, entries, first)
+    mkst_must(many == each && many == in_first, "mislabelled, read-only " + ro.to_string() + ": words of its own language")
+    core.db.set_read_only(false)
+  }
+  mkst_lang(core, first)
+  // (held of its record again, and kept over what was mislabelled)
+  let _ = mkst_same(core, entries, "writable " + first)
+  mkst_must(mkst_flush(core, first) == kept, "made again in its own language")
+  mkst_must(mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE state LIKE ?", [base_codec::json_str("%\"l\":\"" + other + "\"%")]) == 0, "none of the other's left")
+  mkst_must(ikb_many(core, entries).join("\n") == in_first && !core.workspace_marks.has_pending_marks_rows(), "read of its states")
+  s.dispose()
+}
+
+fn mkst_list(core : ClientCore, memo : views::RowsMemo) -> String {
+  let brief = views::StationBrief::{
+    address: pcs_address(1), id: pcs_address(1), name: "Station 1", emoji: None, icon: None, online: true, updating: false,
+    offline_text: None, reconnecting_text: None, running: 0,
+  }
+  match views::project_chats(core.db, OPS_WS, [brief], 9000L, memo, views::ViewerMarks::new("me@example.com"), window_limit=50, lang=core.lang) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("marks_kept_state_test: list: " + e.message)
+  }
+}
+
+/// Each row kept of station 1's chats: its id, key, words and items.
+fn mkst_listed(core : ClientCore) -> String {
+  let out : Array[String] = []
+  match core.db.all("SELECT id, key, whole, sent FROM chat_row WHERE station = ? AND whole <> '' ORDER BY id", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows { out.push(sql::col_text(r, 0) + " " + sql::col_text(r, 1) + " " + sql::col_text(r, 2) + " " + sql::col_text(r, 3)) }
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  out.join("\n")
+}
+
+test "chat_row.state beside a list's rows: either written first, neither takes the other's" {
+  for marks_first in [true, false] {
+    let rt = effect::Runtime::new()
+    let (core, s) = ikb_open(rt)
+    let keys = mkst_cases(core)
+    // (a station changing from here keeps no list's row: `project_chats`)
+    ikb_run(core, "DELETE FROM changing", [])
+    let entries = ikb_entries(keys)
+    let list_want = mkst_list(core, views::RowsMemo::new())
+    let marks_want = ikb_each(core, entries).join("\n")
+    let label = if marks_first { "marks first" } else { "list first" }
+    if marks_first {
+      mkst_must(mkst_same(core, entries, label) == marks_want, label + ": marks")
+      let _ = mkst_flush(core, label)
+      // (a row of chats kept read alone is no list's row)
+      let cold = views::RowsMemo::new()
+      mkst_must(mkst_list(core, cold) == list_want && cold.rows_reused == 0, label + ": a list reads none as its own")
+      cold.flush_listed(core.db)
+    } else {
+      let first = views::RowsMemo::new()
+      mkst_must(mkst_list(core, first) == list_want, label + ": list")
+      first.flush_listed(core.db)
+    }
+    let listed = mkst_listed(core)
+    mkst_must(listed.length() > 0, label + ": list rows kept")
+    if !marks_first {
+      mkst_must(mkst_same(core, entries, label) == marks_want, label + ": marks")
+      let _ = mkst_flush(core, label)
+    }
+    // (both kept on the same rows, each as it was made)
+    mkst_must(mkst_listed(core) == listed, label + ": the list's rows as they were: " + mkst_listed(core))
+    let both = mkst_int(core.db, "SELECT count(*) FROM chat_row WHERE station = ? AND whole <> '' AND state IS NOT NULL", [base_codec::json_str(pcs_address(1))])
+    mkst_must(both > 0, label + ": rows holding both")
+    let warm = views::RowsMemo::new()
+    mkst_must(mkst_list(core, warm) == list_want && warm.json_reads == 0 && warm.rows_reused > 0, label + ": the list of its rows alone")
+    mkst_must(ikb_many(core, entries).join("\n") == marks_want && !core.workspace_marks.has_pending_marks_rows(), label + ": the marks of their states alone")
+    // (a list written again keeps the states)
+    let states = mkst_states(core.db)
+    let again = views::RowsMemo::new()
+    let _ = mkst_list(core, again)
+    again.flush_listed(core.db)
+    mkst_must(mkst_states(core.db) == states, label + ": the states stand")
+    s.dispose()
+  }
+}
+
+test "chat_row.state: one that does not hold is read again of its record, never taken as none" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let lang = core.lang
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  let want = mkst_same(core, entries, "cold")
+  let _ = mkst_flush(core, "cold")
+  let st1 = base_codec::json_str(pcs_address(1))
+  let spoilt : Array[(String, String)] = [
+    ("c1", "{bad"),
+    ("x2", "{\"v\":2,\"l\":\"" + lang + "\",\"x\":1}"),
+    ("th-a", "{\"v\":1,\"l\":\"xx\",\"x\":1}"),
+    ("a-dup", "{\"v\":1,\"l\":\"" + lang + "\",\"s\":\"a-dup\",\"th\":\"14\",\"ct\":null,\"t\":\"\",\"w\":\"\",\"q\":null,\"a\":null}"),
+    ("muted", "{\"v\":1,\"l\":\"" + lang + "\",\"x\":2}"),
+    ("going", "[]"),
+  ]
+  for sp in spoilt {
+    ikb_run(core, "UPDATE chat_row SET state = ? WHERE station = ? AND id = ?", [base_codec::json_str(sp.1), st1, base_codec::json_str(sp.0)])
+  }
+  let from = s.ran.length()
+  mkst_must(ikb_many(core, entries).join("\n") == want, "the same items of their records")
+  mkst_must(ikb_count(s, from, store::sql_chat_by_key()) == spoilt.length(), "each read again by its key: " + ikb_count(s, from, store::sql_chat_by_key()).to_string())
+  mkst_must(core.workspace_marks.has_pending_marks_rows(), "held to be kept again")
+  let _ = mkst_flush(core, "mended")
+  for sp in spoilt {
+    mkst_must(mkst_state_of(core.db, sp.0) != sp.1, "kept anew: " + sp.0)
+  }
+  let from2 = s.ran.length()
+  mkst_must(ikb_many(core, entries).join("\n") == want && ikb_count(s, from2, store::sql_chat_by_key()) == 0 && !core.workspace_marks.has_pending_marks_rows(), "read of their states again")
+  s.dispose()
+}
+
+test "chat_row.state: a commit rolled back leaves none of what it wrote" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  let want = mkst_same(core, entries, "cold")
+  let _ = mkst_flush(core, "cold")
+  let kept_c1 = mkst_state_of(core.db, "c1")
+  let db = core.db
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  // (a write of the record in a deferred transaction, a read of it and its state kept in the same one)
+  let wrote = db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE chat SET json = json_set(json, '$.title', 'Inside') WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(pcs_address(1))])
+  })
+  mkst_must(wrote is sql::SqlResult::Ok(1) && db.has_soon_open(), "written, not committed")
+  mkst_must(ikb_has(ikb_many(core, entries), ikb_key(1, "c1"), "Inside"), "read inside the transaction")
+  let saved = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Int] { core.workspace_marks.flush_marks_rows(db) })
+  mkst_must(saved is sql::SqlResult::Ok(1) && mkst_state_of(db, "c1").contains("Inside"), "its state kept inside it")
+  s.fail_commits = 1
+  mkst_must(db.flush_soon() is sql::SqlResult::Err(_) && !db.has_soon_open(), "the commit failed")
+  mkst_must(mkst_state_of(db, "c1") == kept_c1, "the state as it was committed: " + mkst_state_of(db, "c1"))
+  mkst_must(mkst_int(db, "SELECT count(*) FROM chat_row WHERE instr(state, 'Inside') > 0") == 0, "none of it left")
+  let rolled = mkst_same(core, entries, "rolled back")
+  mkst_must(rolled == want, "rolled back, as before:\n" + rolled + "\n---\n" + want)
+  s.dispose()
+}
+
+test "chat_row.state: what was held of a write rolled back is never kept over the record as it is" {
+  let rt = effect::Runtime::new()
+  let (core, s) = ikb_open(rt)
+  let keys = mkst_cases(core)
+  let entries = ikb_entries(keys)
+  let want = mkst_same(core, entries, "cold")
+  let db = core.db
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let wrote = db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE chat SET json = json_set(json, '$.title', 'Zq7RolledBack') WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(pcs_address(1))])
+  })
+  mkst_must(wrote is sql::SqlResult::Ok(1) && db.has_soon_open(), "written, not committed")
+  mkst_must(ikb_has(ikb_many(core, entries), ikb_key(1, "c1"), "Zq7RolledBack") && core.workspace_marks.has_pending_marks_rows(), "held inside")
+  s.fail_commits = 1
+  mkst_must(db.flush_soon() is sql::SqlResult::Err(_) && !db.has_soon_open(), "rolled back")
+  let n = mkst_flush(core, "after")
+  mkst_must(mkst_int(db, "SELECT count(*) FROM chat_row WHERE instr(state, 'Zq7RolledBack') > 0") == 0, "none of what was rolled back kept: " + n.to_string())
+  let now = mkst_same(core, entries, "after")
+  mkst_must(now == want, "as before:\n" + now + "\n---\n" + want)
+  s.dispose()
+}

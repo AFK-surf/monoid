@@ -1135,14 +1135,18 @@ pub fn RemoteCtx::sync_of_k(
       self.state.syncs.set(id, run)
       self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
         let start_sync = fn() -> Unit {
+          let trace = SyncTrace::new(self.host.transport.wall_ms)
+          let work = trace.wrap(self.work_host())
+          let start = (self.host.transport.wall_ms)()
           (self.dirsync.sync_dir_k)(
-            self.work_host(),
+            work,
             station,
             workspace,
             session,
             key,
             dir,
             fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+              trace.finish(self, start, sex)
               match sex {
                 effect::Exit::Interrupted => {
                   let _ = run.result.succeed(base_codec::json_obj([

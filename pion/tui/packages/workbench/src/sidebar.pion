@@ -2,28 +2,32 @@ import "cellbuf"
 import "widgets"
 import "codec"
 import "richtext"
+import "tui_words"
 
 fn Workbench::chat_scope(self : Workbench) -> Array[(String, codec::Json)] {
   let params = [("scope", str(self.workspace))]
   if self.filter is Filter::Unread { params.push(("unread", bool(true))) }
   if self.filter is Filter::Mine { params.push(("mine", bool(true))) }
   if self.filter is Filter::Watching { params.push(("watching", bool(true))) }
-  if self.grouping is Grouping::Projects { params.push(("groupBy", str("project"))) }
+  if self.grouping is Grouping::Projects { params.push(("groupBy", str("arc"))) }
   if self.filter is Filter::Project && words(self.menu_row, "project") != "" {
     params.push(("project", field(self.menu_row, "project")))
   }
   params
 }
 
+/// The most tags a chat can have.
+let max_tags : Int = 3
+
 fn filter_name(filter : Filter) -> String {
   match filter {
-    Filter::All => "全部"
-    Filter::Mine => "我的"
-    Filter::Watching => "值守"
-    Filter::Unread => "未读"
-    Filter::Archived => "归档"
-    Filter::Project => "项目"
-    Filter::Board => "看板"
+    Filter::All => tui_words::tr("tui.ui.filter.all")
+    Filter::Mine => tui_words::tr("tui.ui.filter.mine")
+    Filter::Watching => tui_words::tr("tui.ui.filter.watching")
+    Filter::Unread => tui_words::tr("tui.ui.filter.unread")
+    Filter::Archived => tui_words::tr("tui.ui.filter.archived")
+    Filter::Project => tui_words::tr("tui.ui.filter.project")
+    Filter::Board => tui_words::tr("tui.ui.filter.board")
   }
 }
 
@@ -35,7 +39,7 @@ fn Workbench::filter_to(self : Workbench, filter : Filter) -> Array[Action] {
   self.filter = filter
   self.list_at = 0
   self.sidebar_rows = []
-  if filter is Filter::Board { self.layout.pane = widgets::Pane::Chat; self.chat_focus = false }
+  if filter is Filter::Board { self.layout.pane = widgets::Pane::Main; self.chat_focus = false }
   if filter is Filter::Project { self.grouping = Grouping::Projects }
   if filter is Filter::Archived { actions.push(sub("archive", archive)) }
   let next = self.chat_scope()
@@ -80,7 +84,7 @@ fn chat_mark(row : codec::Json) -> String {
 }
 
 fn mark_ink(mark : String, theme : widgets::Theme) -> Int {
-  match mark { "!" => theme.need_human_amber; "*" => theme.running_green; "o" | "•" => theme.accent; _ => theme.muted }
+  match mark { "!" => theme.warning_amber; "*" => theme.active_green; "o" | "•" => theme.accent; _ => theme.muted }
 }
 
 fn flatten(value : codec::Json, key : String) -> Array[codec::Json] {
@@ -138,15 +142,15 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
   let theme = self.theme
   screen.fill(area, widgets::style(theme.text, theme.panel, 0))
   let inner = area.inset(1, 0)
-  let grouping = match self.grouping { Grouping::Time => ""; Grouping::Projects => " · 项目"; Grouping::Stations => " · Station" }
-  widgets::label(screen, inner, 1, "对话  /  " + filter_name(self.filter) + grouping, widgets::style(theme.accent, theme.panel, 1))
+  let grouping = match self.grouping { Grouping::Time => ""; Grouping::Projects => " · " + tui_words::tr("tui.ui.filter.project"); Grouping::Stations => " · " + tui_words::tr("tui.ui.sidebar.groupStations") }
+  widgets::label(screen, inner, 1, tui_words::fill("tui.ui.sidebar.header", [("filter", filter_name(self.filter)), ("group", grouping)]), widgets::style(theme.accent, theme.panel, 1))
   let (_, rows_area) = inner.split_v(3)
   let rows = self.rows()
   self.sidebar_rows = rows
   self.list_at = widgets::clamp(self.list_at, 0, widgets::clamp(rows.length() - 1, 0, rows.length()))
   let mut start = widgets::clamp(self.list_at - rows_area.h / 2 + 1, 0, rows.length())
   if rows.length() == 0 {
-    widgets::label(screen, rows_area, 0, first(words(field(self.chats, "note"), "text"), "暂无对话"), widgets::style(theme.muted, theme.panel, 0))
+    widgets::label(screen, rows_area, 0, first(words(field(self.chats, "note"), "text"), tui_words::tr("tui.ui.sidebar.empty")), widgets::style(theme.muted, theme.panel, 0))
   }
   let mut y = 0
   let mut group = ""
@@ -154,7 +158,7 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
     let row = rows[start]
     let name = match self.grouping {
       Grouping::Time => ""
-      Grouping::Projects => first(words(row, "project"), "未分类")
+      Grouping::Projects => first(words(row, "project"), tui_words::tr("tui.ui.sidebar.noProject"))
       Grouping::Stations => first(words(row, "stationName"), words(row, "station"))
     }
     if name != "" && name != group && y + 1 < rows_area.h {
@@ -187,17 +191,17 @@ fn Workbench::draw_inspector(self : Workbench, screen : cellbuf::ScreenBuf, area
   let theme = self.theme
   screen.fill(area, widgets::style(theme.text, theme.panel, 0))
   let inner = cellbuf::Rect::new(area.x + 2, area.y, widgets::clamp(area.w - 3, 0, area.w), area.h)
-  widgets::label(screen, inner, 1, "会话详情", widgets::style(theme.accent, theme.panel, 1))
+  widgets::label(screen, inner, 1, tui_words::tr("tui.ui.cmd.inspector"), widgets::style(theme.accent, theme.panel, 1))
   let mut row = 3
   for agent in list(self.chat, "agents") {
     let session = field(agent, "session")
     widgets::label(screen, inner, row, first(words(session, "modelName"), first(words(session, "model"), words(session, "runtime"))), widgets::style(theme.text, theme.panel, 1))
     row = row + 1
-    widgets::label(screen, inner, row, words(session, "effort") + "  " + words(agent, "fastText"), widgets::style(theme.muted, theme.panel, 0))
+    widgets::label(screen, inner, row, effort_label(words(session, "effort")) + "  " + words(agent, "fastText"), widgets::style(theme.muted, theme.panel, 0))
     row = row + 2
   }
   if words(self.chat, "project") != "" {
-    widgets::label(screen, inner, row, "项目  " + words(self.chat, "project"), widgets::style(theme.muted, theme.panel, 0))
+    widgets::label(screen, inner, row, tui_words::fill("tui.ui.inspector.project", [("project", words(self.chat, "project"))]), widgets::style(theme.muted, theme.panel, 0))
     row = row + 1
   }
   for tag in list(self.chat, "tags") {
@@ -205,7 +209,7 @@ fn Workbench::draw_inspector(self : Workbench, screen : cellbuf::ScreenBuf, area
     row = row + 1
   }
   if list(self.chat, "agents").length() > 0 {
-    widgets::label(screen, inner, row + 1, "Ctrl+X h  执行历史", widgets::style(theme.accent, theme.panel, 0))
+    widgets::label(screen, inner, row + 1, tui_words::tr("tui.ui.inspector.historyHint"), widgets::style(theme.accent, theme.panel, 0))
   }
 }
 
@@ -216,7 +220,12 @@ fn Workbench::open_menu(self : Workbench, row : codec::Json) -> Unit {
 }
 
 fn Workbench::menu_options(self : Workbench) -> Array[String] {
-  ["重命名", if self.filter is Filter::Archived { "还原对话" } else { "归档对话" }, "设置项目", "设置标签"]
+  [
+    tui_words::tr("tui.ui.chat.rename"),
+    if self.filter is Filter::Archived { tui_words::tr("tui.ui.chat.unarchive") } else { tui_words::tr("tui.ui.chat.archive") },
+    tui_words::tr("tui.ui.chat.setProject"),
+    tui_words::tr("tui.ui.chat.setTags"),
+  ]
 }
 
 fn Workbench::confirm_menu(self : Workbench) -> Array[Action] {
@@ -224,13 +233,13 @@ fn Workbench::confirm_menu(self : Workbench) -> Array[Action] {
   match self.selection {
     0 => { self.overlay = Overlay::Edit("rename"); self.field.text = words(row, "title") }
     1 => { self.overlay = Overlay::Edit("archive"); self.result = words(row, "swipeAsk") }
-    2 => { self.overlay = Overlay::Edit("project"); self.field.text = words(row, "project"); self.field.placeholder = "项目名，留空清除" }
+    2 => { self.overlay = Overlay::Edit("project"); self.field.text = words(row, "project"); self.field.placeholder = tui_words::tr("tui.ui.edit.projectPlaceholder") }
     3 => {
       self.overlay = Overlay::Edit("tags")
       let tags = StringBuilder::new()
       for tag in list(row, "tags") { if tags.to_string() != "" { tags.write_string(", ") }; tags.write_string(richtext::string(tag)) }
       self.field.text = tags.to_string()
-      self.field.placeholder = "最多 3 个，用逗号分隔"
+      self.field.placeholder = tui_words::fill("tui.ui.edit.tagsPlaceholder", [("max", max_tags.to_string())])
     }
     _ => ()
   }
@@ -243,21 +252,24 @@ fn Workbench::finish_edit(self : Workbench, operation : String) -> Array[Action]
   let params = target.params()
   if operation == "archive" {
     let session = target.session
-    if session == "" { self.result = "此对话还没有可归档的会话。"; return [] }
+    if session == "" { self.result = tui_words::tr("tui.ui.edit.noSessionToArchive"); return [] }
     if target.thread > 0L { params.push(("session", str(session))) }
     params.push(("archived", bool(!(self.filter is Filter::Archived))))
   } else if operation == "rename" {
-    if value == "" { self.result = "请输入对话名称。"; return [] }
+    if value == "" { self.result = tui_words::tr("tui.ui.edit.nameRequired"); return [] }
     params.push(("title", str(value)))
   } else {
-    if target.thread <= 0L { self.result = "对话建立后可以分类。"; return [] }
+    if target.thread <= 0L { self.result = tui_words::tr("tui.ui.edit.classifyLater"); return [] }
     if operation == "project" { params.push(("project", if value == "" { codec::Json::Null } else { str(value) })) }
     else {
       let tags = []
-      for tag in value.split(",") {
+      let full_comma = "，" // non-ui: input separator
+      let ideographic_comma = "、" // non-ui: input separator
+      let separated = value.replace(full_comma, ",").replace(ideographic_comma, ",")
+      for tag in separated.split(",") {
         if tag.trim() != "" { tags.push(str(tag.trim())) }
       }
-      if tags.length() > 3 { self.result = "最多可设置 3 个标签。"; return [] }
+      if tags.length() > max_tags { self.result = tui_words::fill("tui.ui.edit.tooManyTags", [("max", max_tags.to_string())]); return [] }
       params.push(("tags", codec::Json::Array(tags)))
     }
   }

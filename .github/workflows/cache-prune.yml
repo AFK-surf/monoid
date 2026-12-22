@@ -1,13 +1,14 @@
 # The Actions caches a newer one of the same kind replaced, deleted (pion/app/scripts/platform/chk cache-prune,
 # pion/tools/apptools/packages/chk/src/cache_prune.pion): the build caches saved each commit, run or content otherwise fill the repository's 10 GB, and GitHub
 # then evicts what is read seldom and needed (WARP, the emulator's images, MoonBit; e.g. 12.15 GB eviction of
-# mbui-moon-build-app and mbui-mac-moon on 2026-11-17), which the jobs that need them fail without. Runs each quarter
-# hour (and manually) rather than on every workflow_run completion to avoid exhausting the installation REST API rate
-# limit during bursts.
+# the MoonBit app's two build caches on 2026-11-17), which the jobs that need them fail without. Runs every 5
+# minutes (and manually), so a burst of merges leaves fewer replaced caches between runs (about 40 more REST requests an
+# hour), rather than on every workflow_run completion to avoid exhausting the installation REST API rate limit during
+# bursts.
 name: cache-prune
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github/actions/apptools

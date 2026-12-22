@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "settings"
+import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -252,4 +254,114 @@ test "words sent from a chat left before they are looked for leave no timer and 
   if !(rk_reply_drawn().length() == 1) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:271: expected the next reply drawn once") }
   if looking() { panic("assertion failed at chat_reply_handover_wbtest.mbt:272: expected no timer left once looked for") }
   if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:273: 0 parked timers once looked for") }
+}
+
+///|
+/// The fixture's chat (s-c1) opened through a made-up core answering 10 ms after it is asked, as a real one does (not
+/// at once, inside the answer that tells the page what came), put by for another and woken from the stack's kept left,
+/// then scrolled a little off its foot: chat_body_node's keys, worked out anew as something comes, read whether the
+/// list follows its foot, so the list's rows laid out, which that same change has made due.
+fn rv_woken_off_foot() -> (ui::Tester, LsHeld) {
+  new_run()
+  sf::presenters_reset()
+  let held : LsHeld = LsHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
+  let base = sffixture::fixture("chat")
+  let inner : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let t = (base.topic_read)(name, params)
+    guard ls_mine(name, params) else { return t }
+    held.changes.get() |> ignore
+    if held.value is Option::None {
+      held.value = t.value
+    }
+    match held.value {
+      Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + held.version }
+      Option::None => t
+    }
+  }, call: fn(name, params, done) {
+    match name {
+      "chat.send" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(338.0, Option::None))]))))
+      _ => (base.call)(name, params, done)
+    }
+  } }
+  let src = sffixture::round_trip_again(inner, 10.0, delta_of=fn(name, params) { if ls_mine(name, params) { held.ops } else { Option::None } })
+  sfbase::open_chat(ls_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, begun=fn() {
+    sfbase::window_tall.v = 800.0
+  }, loc="src/sfapp/chat_reply_handover_wbtest_test.pion:1@stillfail")
+  t.run_for(long_rest_ms * 2.0)
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: ls_ref.station, session: "s-c2", title: "Other", station_name: ls_ref.station_name }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() { sfbase::open_chat(other) })
+  t.run_for(rv_switch_past_ms)
+  tree.event(t.time(), fn() { sfbase::open_chat(ls_ref) })
+  t.run_for(rv_switch_past_ms)
+  t.wheel(640.0, 400.0, -150.0)
+  t.run_for(rk_settle_extra_ms)
+  if collections::opt_unwrap(rk_chat_list()).at_foot { panic("woken off foot: expected the list scrolled off its foot") }
+  (t, held)
+}
+
+///|
+/// The seq after the last message of chat value `v`.
+fn rv_next_seq(v : Option[codec::Json]) -> Int {
+  let mut most = 0
+  for m in settings::items(v, "messages") {
+    let s = settings::number(Some(m), "seq").to_int()
+    if s > most {
+      most = s
+    }
+  }
+  most + 1
+}
+
+///|
+/// A put of message `seq` by a made-up person, Lin, with `text` and `more`, as the core sends it.
+fn rv_put_by_lin(seq : Int, text : String, more : Array[(String, codec::Json)]) -> codec::Json {
+  let m = sffixture::msg(seq, "person", sffixture::by_person("Lin"), text, "刚刚", collections::ordered_map_from_array(more))
+  codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", m)]))
+}
+
+///|
+test "words sent in a chat woken and scrolled off its foot come into its list at once and stay drawn" {
+  let (t, held) = rv_woken_off_foot()
+  let before_count = collections::opt_unwrap(rk_chat_list()).count
+  let seq = rv_next_seq(held.value)
+  let out0 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([rk_out1_json(codec::Json::Null)]))]))
+  let clear : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([]))]))
+  let put = rv_put_by_lin(seq, rk_reply, [("mine", codec::Json::True), ("said", codec::Json::True), ("outgoing", codec::Json::String("out-1"))])
+  // (no agent's line with it: the keys change by what was sent alone, nothing after changing them again)
+  rv_send(t)
+  t.frame()
+  let sent_count = collections::opt_unwrap(rk_chat_list()).count
+  if !(sent_count == before_count + 1) { panic("woken off foot: expected the words sent in the list at once, \{before_count} rows then \{sent_count}") }
+  t.run_for(20.0)
+  ls_change(held, [out0])
+  t.draw()
+  t.run_for(rv_message_after_ms)
+  ls_change(held, [put, clear])
+  t.draw()
+  t.run_for(ui::move_most_ms + rk_settle_extra_ms)
+  let kept_count = collections::opt_unwrap(rk_chat_list()).count
+  if !(kept_count == before_count + 1) { panic("woken off foot: expected the words sent in the list once kept, \{before_count} rows then \{kept_count}") }
+  let seen = rk_reply_drawn()
+  if !(seen.length() == 1) { panic("woken off foot: expected the words sent drawn once, got \{seen.length()}") }
+  if !(seen[0].alpha > 0.99 && seen[0].h > 10.0) { panic("woken off foot: expected the words sent at full alpha and height") }
+  t.run_for(rv_past_check_ms)
+}
+
+///|
+test "a message come in a chat woken and scrolled off its foot comes into its list and is drawn at its foot" {
+  let (t, held) = rv_woken_off_foot()
+  let before_count = collections::opt_unwrap(rk_chat_list()).count
+  let came = "你好测试"
+  ls_change(held, [rv_put_by_lin(rv_next_seq(held.value), came, [("said", codec::Json::True)])])
+  t.frame()
+  t.run_for(rk_settle_extra_ms)
+  let came_count = collections::opt_unwrap(rk_chat_list()).count
+  if !(came_count == before_count + 1) { panic("woken off foot: expected the message come in the list, \{before_count} rows then \{came_count}") }
+  t.wheel(640.0, 400.0, 500.0)
+  t.run_for(ui::move_most_ms + rk_settle_extra_ms)
+  let seen = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words.contains(came) && d.alpha > 0.99 && d.h > 10.0 })
+  if !(seen.length() == 1) { panic("woken off foot: expected the message come drawn at its foot, got \{seen.length()}") }
+  t.run_for(rv_past_check_ms)
 }

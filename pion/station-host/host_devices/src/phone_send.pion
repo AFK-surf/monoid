@@ -10,6 +10,7 @@ import "adb_wire_proto"
 import "host_runtime"
 import "net"
 import "sqlite_ffi"
+import "station_sys"
 
 extern "C" fn hd_tcp_connect_nb(host : Ptr, port : Int) -> Int
 extern "C" fn hd_tcp_connect_finish(fd : Int) -> Int
@@ -110,6 +111,7 @@ fn PhoneFetchFold::step_line(
   match reply.error {
     Some(err_msg) => {
       let at = match reply.at { Some(a) => a; None => self.last_at }
+      // non-ui: an older app's protocol error, matched on input
       let old = reply.at.is_none() && err_msg == "无法识别的通道"
       return Some(Err(PhoneFetchFailure::{ error: err_msg, at: at, size: self.staged.size, old: old }))
     }
@@ -164,9 +166,13 @@ fn sanitize_upload_basename(name : String) -> String {
 
 // Resolves `given` against `workspace_dir` if relative (`station/src/adb/send.ts:19`).
 pub fn resolve_send_source_path(workspace_dir : String, given : String) -> String {
-  if given.starts_with("/") {
+  resolve_send_source_path_for(station_sys::os_name() == "win32", workspace_dir, given)
+}
+
+fn resolve_send_source_path_for(is_win : Bool, workspace_dir : String, given : String) -> String {
+  if station_sys::is_abs_path_for(is_win, given) {
     given
-  } else if workspace_dir.ends_with("/") {
+  } else if workspace_dir.ends_with("/") || (is_win && workspace_dir.ends_with("\\")) {
     workspace_dir + given
   } else {
     workspace_dir + "/" + given

@@ -6,7 +6,9 @@
 
 import "base_codec"
 
-/// A field's type, as schema.ts writes it (`dsl.ts` `Ty`).
+/// A field's type, as schema.ts writes it (`dsl.ts` `Ty`). `Ref` and `Kind` are what `shapes_gen.pion` builds its
+/// shapes of: `Named` by the shape's id (`sh_name_id`) and `Prim` by its kind (`sh_kind_of`), the same type found with
+/// no name compared.
 pub enum SchTy {
   Prim(String)
   Named(String)
@@ -14,6 +16,8 @@ pub enum SchTy {
   Vec(SchTy)
   Map(SchTy)
   Tuple(Array[SchTy])
+  Ref(Int)
+  Kind(Int)
 }
 
 /// A struct's field: its wire name, its type, whether its type's default stands in for it, whether a none is left out.
@@ -22,6 +26,8 @@ pub struct SchField {
   ty : SchTy
   dflt : Bool
   skip_none : Bool
+  // Cache this once so an absent optional field costs no reference to its type on each page.
+  omit_missing : Bool
 }
 
 /// A shape: a struct (its fields, and whether every field has a default), a closed or open set of words (its words,
@@ -32,55 +38,111 @@ pub enum Shape {
   Tagged(String, String, Array[(String, SchTy)])
 }
 
-fn sh_prim(name : String) -> SchTy {
-  SchTy::Prim(name)
+/// A primitive's kind: 0 `Value`, 1 `String`, 2 `bool`, 3 `f64` / `f32`, then the integers with bounds (`conform.ts`
+/// `INTS`): 4 `i64`, 5 `i32`, 6 `u64`, 7 `u32`, 8 `u16`, 9 `u8`, 10 `usize`; 11 any other name (nothing fits it).
+fn sh_kind_of(name : String) -> Int {
+  match name {
+    "Value" => 0
+    "String" => 1
+    "bool" => 2
+    "f64" | "f32" => 3
+    "i64" => 4
+    "i32" => 5
+    "u64" => 6
+    "u32" => 7
+    "u16" => 8
+    "u8" => 9
+    "usize" => 10
+    _ => 11
+  }
 }
 
-fn sh_named(name : String) -> SchTy {
-  SchTy::Named(name)
+/// A shape's id: the FNV-1a hash of its name's bytes, its low 31 bits (`gen-pion-shapes.mjs` `shapeId` writes the same,
+/// and refuses two shapes of one id).
+pub fn sh_name_id(name : String) -> Int {
+  let mut h = 2166136261L
+  for i in 0..<name.length() {
+    h = ((h ^ name.code_unit_at(i).to_int64()) * 16777619L) & 4294967295L
+  }
+  (h & 2147483647L).to_int()
+}
+
+fn sh_prim(name : String) -> SchTy {
+  SchTy::Kind(sh_kind_of(name))
+}
+
+fn sh_ref(id : Int) -> SchTy {
+  SchTy::Ref(id)
 }
 
 fn sh_opt(t : SchTy) -> SchTy {
   SchTy::Opt(t)
 }
 
-fn sh_vec(t : SchTy) -> SchTy {
-  SchTy::Vec(t)
-}
-
-fn sh_map(t : SchTy) -> SchTy {
-  SchTy::Map(t)
-}
-
-fn sh_tuple(ts : Array[SchTy]) -> SchTy {
-  SchTy::Tuple(ts)
-}
-
 fn sh_field(name : String, ty : SchTy, dflt : Bool, skip_none : Bool) -> SchField {
-  SchField::{ name, ty, dflt, skip_none }
+  let omit_missing = skip_none && !dflt && ty is SchTy::Opt(_)
+  SchField::{ name, ty, dflt, skip_none, omit_missing }
 }
 
-/// What walking a value made: the value, a word of an open set not known (`Unknown`: what holds it is left out), or a
-/// value of the wrong type (`Wrong`).
-enum Walked {
-  Fits(base_codec::Json)
-  Unknown
-  Wrong
+/// The shape a `Ref` names. Every id in a `Ref` is one `shapes_gen.pion` wrote, of a shape it holds.
+fn sh_by_id(id : Int) -> Option[Shape] {
+  sh_find(id, "")
 }
 
-/// The integers' bounds, as `conform.ts` `INTS` has them.
-fn sh_ints(name : String) -> Option[(Double, Double)] {
-  let two63 = 9223372036854775808.0
-  let two64 = 18446744073709551616.0
-  match name {
-    "i64" => Some((-two63, two63))
-    "i32" => Some((-2147483648.0, 2147483647.0))
-    "u64" => Some((0.0, two64))
-    "u32" => Some((0.0, 4294967295.0))
-    "u16" => Some((0.0, 65535.0))
-    "u8" => Some((0.0, 255.0))
-    "usize" => Some((0.0, two64))
-    _ => None
+/// A walk of one value: whether it fits (`status` 0), holds a word of an open set this core does not know (1: what holds
+/// it is left out) or is of the wrong type (2), and whether a value of the wrong type is left out as an unknown word is
+/// (`tolerant`). Each step begins with `status` 0 and leaves it as its value turned out; where it is not 0, what the
+/// step answers is no value (`Json::Null`).
+struct ShCtx {
+  tolerant : Bool
+  mut status : Int
+}
+
+/// Whether a primitive of kind `k` is `v`.
+fn sh_kind_fits(v : base_codec::Json, k : Int) -> Bool {
+  if k == 0 {
+    return true
+  }
+  match v {
+    base_codec::Json::Str(_) => k == 1
+    base_codec::Json::Bool(_) => k == 2
+    base_codec::Json::Num(n, _) =>
+    if k == 3 {
+      true
+    } else if k >= 4 && k <= 10 {
+      n == n.floor() && n >= sh_kind_lo(k) && n <= sh_kind_hi(k)
+    } else {
+      false
+    }
+    _ => false
+  }
+}
+
+fn sh_kind_lo(k : Int) -> Double {
+  if k == 4 { -9223372036854775808.0 } else if k == 5 { -2147483648.0 } else { 0.0 }
+}
+
+fn sh_kind_hi(k : Int) -> Double {
+  match k {
+    4 => 9223372036854775808.0
+    5 => 2147483647.0
+    6 | 10 => 18446744073709551616.0
+    7 => 4294967295.0
+    8 => 65535.0
+    _ => 255.0
+  }
+}
+
+/// `defaultOf` of a primitive of kind `k`.
+fn sh_kind_default(k : Int) -> base_codec::Json {
+  if k == 1 {
+    base_codec::json_str("")
+  } else if k == 2 {
+    base_codec::json_bool(false)
+  } else if k >= 3 && k <= 10 {
+    base_codec::json_int(0)
+  } else {
+    base_codec::Json::Null
   }
 }
 
@@ -91,237 +153,318 @@ pub fn sch_default(ty : SchTy) -> base_codec::Json {
     SchTy::Vec(_) => base_codec::json_arr([])
     SchTy::Map(_) => base_codec::json_obj([])
     SchTy::Tuple(ts) => {
-      let out : Array[base_codec::Json] = []
+      let out : Array[base_codec::Json] = Array::with_capacity(ts.length())
       for i in 0..<ts.length() {
         out.push(sch_default(ts[i]))
       }
       base_codec::json_arr(out)
     }
-    SchTy::Prim(name) =>
-    match name {
-      "String" => base_codec::json_str("")
-      "bool" => base_codec::json_bool(false)
-      "Value" => base_codec::Json::Null
-      _ => if sh_ints(name).is_some() || name == "f64" || name == "f32" { base_codec::json_int(0) } else { base_codec::Json::Null }
-    }
-    SchTy::Named(name) =>
-    match shape_of(name) {
-      Some(Shape::Struct(fields, _)) => {
-        let out : Array[(String, base_codec::Json)] = []
-        for i in 0..<fields.length() {
-          let f = fields[i]
-          let d = sch_default(f.ty)
-          match d {
-            base_codec::Json::Null => if f.skip_none { continue }
-            _ => ()
-          }
-          out.push((f.name, d))
-        }
-        base_codec::json_obj(out)
-      }
-      Some(Shape::Words(values, dflt, _)) =>
-      match dflt {
-        Some(w) => base_codec::json_str(w)
-        None => if values.length() > 0 { base_codec::json_str(values[0]) } else { base_codec::Json::Null }
-      }
-      _ => base_codec::Json::Null
-    }
+    SchTy::Kind(k) => sh_kind_default(k)
+    SchTy::Prim(name) => sh_kind_default(sh_kind_of(name))
+    SchTy::Ref(id) => sh_shape_default(sh_by_id(id))
+    SchTy::Named(name) => sh_shape_default(shape_of(name))
   }
 }
 
-/// `walk`: `v` as type `ty` sends it.
-fn sh_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Walked {
+fn sh_shape_default(shape : Option[Shape]) -> base_codec::Json {
+  match shape {
+    Some(Shape::Struct(fields, _)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let f = fields[i]
+        let d = sch_default(f.ty)
+        if f.skip_none && d is base_codec::Json::Null {
+          continue
+        }
+        out.push((f.name, d))
+      }
+      base_codec::json_obj(out)
+    }
+    Some(Shape::Words(values, dflt, _)) =>
+    match dflt {
+      Some(w) => base_codec::json_str(w)
+      None => if values.length() > 0 { base_codec::json_str(values[0]) } else { base_codec::Json::Null }
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Of a field's walk that did not fit (`code`, `name`), and the first of those before it (`code0`, `name0`; `code0` 0:
+/// none), the one whose name sorts first: what the struct says (serde reads the fields as the object has them, its keys
+/// sorted). True where it is the new one.
+fn sh_first_failed(code0 : Int, name0 : String, name : String) -> Bool {
+  code0 == 0 || !(name0 < name)
+}
+
+/// `walk`: `v` as type `ty` sends it, `ctx.status` saying whether it fits (`ShCtx`). A value walked to itself is
+/// answered as the very value it was, nothing made of it.
+fn sh_walk(v : base_codec::Json, ty : SchTy, ctx : ShCtx) -> base_codec::Json {
   match ty {
+    SchTy::Kind(k) => sh_walk_kind(v, k, ctx)
+    SchTy::Ref(id) =>
+    match sh_by_id(id) {
+      Some(shape) => sh_walk_shape(v, shape, ctx)
+      None => sh_wrong(ctx)
+    }
     SchTy::Opt(inner) => {
       if v is base_codec::Json::Null {
-        return Walked::Fits(base_codec::Json::Null)
+        return v
       }
-      match sh_walk(v, inner, tolerant) {
-        Walked::Wrong if tolerant => return Walked::Fits(base_codec::Json::Null)
-        Walked::Unknown => return Walked::Fits(base_codec::Json::Null)
-        other => return other
+      let x = sh_walk(v, inner, ctx)
+      // (an unknown word, or a wrong value where it is tolerated, is none)
+      if ctx.status == 1 || (ctx.status == 2 && ctx.tolerant) {
+        ctx.status = 0
+        return base_codec::Json::Null
       }
+      x
     }
-    SchTy::Vec(inner) =>
-    match v {
-      base_codec::Json::Arr(xs) => {
-        let n = xs.length()
-        if n == 0 {
-          return Walked::Fits(v)
-        }
-        match inner {
-          SchTy::Prim("String") => {
-            let mut all_ok = true
-            for i in 0..<n {
-              if !(xs[i] is base_codec::Json::Str(_)) {
-                all_ok = false
-                break
-              }
-            }
-            if all_ok {
-              return Walked::Fits(v)
-            }
-          }
-          SchTy::Prim("f64") | SchTy::Prim("f32") => {
-            let mut all_ok = true
-            for i in 0..<n {
-              if !(xs[i] is base_codec::Json::Num(_, _)) {
-                all_ok = false
-                break
-              }
-            }
-            if all_ok {
-              return Walked::Fits(v)
-            }
-          }
-          _ => ()
-        }
-        // (made only from the first item that walks to other than itself: a list each of whose items does is itself)
-        let mut out : Option[Array[base_codec::Json]] = None
-        for i in 0..<n {
-          match sh_walk(xs[i], inner, tolerant) {
-            Walked::Fits(x) =>
-            match out {
-              Some(o) => o.push(x)
-              None =>
-              if !physical_equal(x, xs[i]) {
-                let o : Array[base_codec::Json] = Array::with_capacity(n)
-                for k in 0..<i {
-                  o.push(xs[k])
-                }
-                o.push(x)
-                out = Some(o)
-              }
-            }
-            Walked::Wrong if !tolerant => return Walked::Wrong
-            _ =>
-            if out is None {
-              let o : Array[base_codec::Json] = Array::with_capacity(n)
-              for k in 0..<i {
-                o.push(xs[k])
-              }
-              out = Some(o)
-            }
-          }
-        }
-        return match out {
-          Some(o) => Walked::Fits(base_codec::json_arr(o))
-          None => Walked::Fits(v)
-        }
-      }
-      _ => return Walked::Wrong
-    }
-    SchTy::Tuple(ts) =>
-    match v {
-      base_codec::Json::Arr(xs) => {
-        if xs.length() != ts.length() {
-          return Walked::Wrong
-        }
-        let out : Array[base_codec::Json] = Array::with_capacity(ts.length())
-        for i in 0..<ts.length() {
-          match sh_walk(xs[i], ts[i], tolerant) {
-            Walked::Fits(x) => out.push(x)
-            other => return other
-          }
-        }
-        return Walked::Fits(base_codec::json_arr(out))
-      }
-      _ => return Walked::Wrong
-    }
-    SchTy::Map(inner) =>
-    match v {
-      base_codec::Json::Obj(fs) => {
-        if fs.length() == 0 {
-          return Walked::Fits(v)
-        }
-        let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
-        for i in 0..<fs.length() {
-          let (k, x) = fs[i]
-          match sh_walk(x, inner, tolerant) {
-            Walked::Fits(y) => base_codec::json_obj_set(out, k, y)
-            Walked::Unknown => ()
-            Walked::Wrong if tolerant => ()
-            Walked::Wrong => return Walked::Wrong
-          }
-        }
-        return Walked::Fits(base_codec::json_obj(out))
-      }
-      _ => return Walked::Wrong
-    }
-    SchTy::Prim(name) => sh_walk_prim(v, name)
-    SchTy::Named(name) => sh_walk_named(v, name, tolerant)
-  }
-}
-
-fn sh_walk_prim(v : base_codec::Json, name : String) -> Walked {
-  match name {
-    "Value" => Walked::Fits(v)
-    "String" => match v { base_codec::Json::Str(_) => Walked::Fits(v); _ => Walked::Wrong }
-    "bool" => match v { base_codec::Json::Bool(_) => Walked::Fits(v); _ => Walked::Wrong }
-    "f64" | "f32" => match v { base_codec::Json::Num(_, _) => Walked::Fits(v); _ => Walked::Wrong }
-    "i64" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0 => Walked::Fits(v); _ => Walked::Wrong }
-    "u32" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= 0.0 && n <= 4294967295.0 => Walked::Fits(v); _ => Walked::Wrong }
-    _ =>
-    match sh_ints(name) {
-      Some((lo, hi)) =>
-      match v {
-        base_codec::Json::Num(n, _) if n == n.floor() && n >= lo && n <= hi => Walked::Fits(v)
-        _ => Walked::Wrong
-      }
-      None => Walked::Wrong
+    SchTy::Vec(inner) => sh_walk_vec(v, inner, ctx)
+    SchTy::Tuple(ts) => sh_walk_tuple(v, ts, ctx)
+    SchTy::Map(inner) => sh_walk_map(v, inner, ctx)
+    SchTy::Prim(name) => sh_walk_kind(v, sh_kind_of(name), ctx)
+    SchTy::Named(name) =>
+    match shape_of(name) {
+      Some(shape) => sh_walk_shape(v, shape, ctx)
+      None => sh_wrong(ctx)
     }
   }
 }
 
-fn sh_walk_named(v : base_codec::Json, name : String, tolerant : Bool) -> Walked {
-  match shape_of(name) {
-    None => Walked::Wrong
-    Some(Shape::Words(values, _, open)) =>
+fn sh_wrong(ctx : ShCtx) -> base_codec::Json {
+  ctx.status = 2
+  base_codec::Json::Null
+}
+
+fn sh_walk_kind(v : base_codec::Json, k : Int, ctx : ShCtx) -> base_codec::Json {
+  if sh_kind_fits(v, k) { v } else { sh_wrong(ctx) }
+}
+
+/// A list's items: an item of an unknown word (or a wrong one, where tolerated) is left out, a wrong one otherwise
+/// makes the list wrong. Made only from the first item that walks to other than itself.
+fn sh_walk_vec(v : base_codec::Json, inner : SchTy, ctx : ShCtx) -> base_codec::Json {
+  let xs = match v {
+    base_codec::Json::Arr(xs) => xs
+    _ => return sh_wrong(ctx)
+  }
+  let n = xs.length()
+  if n == 0 {
+    return v
+  }
+  // (a list of strings or numbers, each of which fits, as it is)
+  let k = match inner {
+    SchTy::Kind(k) => k
+    SchTy::Prim(name) => sh_kind_of(name)
+    _ => -1
+  }
+  if k == 1 || k == 3 {
+    let mut all_ok = true
+    for i in 0..<n {
+      if !sh_kind_fits(xs[i], k) {
+        all_ok = false
+        break
+      }
+    }
+    if all_ok {
+      return v
+    }
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let x = sh_walk(xs[i], inner, ctx)
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, xs[i]) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(x)
+            None => ()
+          }
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// A list's first `upto` items as they were, with room for `n`.
+fn sh_items_upto(xs : Array[base_codec::Json], upto : Int, n : Int) -> Array[base_codec::Json] {
+  let o : Array[base_codec::Json] = Array::with_capacity(n)
+  for k in 0..<upto {
+    o.push(xs[k])
+  }
+  o
+}
+
+/// A tuple's items, each of its own type: any that does not fit makes the tuple not fit, as it did not.
+fn sh_walk_tuple(v : base_codec::Json, ts : Array[SchTy], ctx : ShCtx) -> base_codec::Json {
+  let xs = match v {
+    base_codec::Json::Arr(xs) => xs
+    _ => return sh_wrong(ctx)
+  }
+  let n = ts.length()
+  if xs.length() != n {
+    return sh_wrong(ctx)
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let x = sh_walk(xs[i], ts[i], ctx)
+    if ctx.status != 0 {
+      return base_codec::Json::Null
+    }
+    match out {
+      Some(o) => o.push(x)
+      None =>
+      if !physical_equal(x, xs[i]) {
+        out = Some(sh_items_upto(xs, i, n))
+        match out {
+          Some(o) => o.push(x)
+          None => ()
+        }
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// A map's values: a value of an unknown word (or a wrong one, where tolerated) is left out, a wrong one otherwise makes
+/// the map wrong; a key again puts its value where the key first was. The map itself where each value walks to itself
+/// and no key comes again.
+fn sh_walk_map(v : base_codec::Json, inner : SchTy, ctx : ShCtx) -> base_codec::Json {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return sh_wrong(ctx)
+  }
+  let n = fs.length()
+  if n == 0 {
+    return v
+  }
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  for i in 0..<n {
+    let (k, x) = fs[i]
+    let y = sh_walk(x, inner, ctx)
+    if ctx.status != 0 {
+      if ctx.status == 2 && !ctx.tolerant {
+        return base_codec::Json::Null
+      }
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_fields_upto(fs, i, n))
+      }
+      continue
+    }
+    match out {
+      Some(o) => base_codec::json_obj_set(o, k, y)
+      None =>
+      if !physical_equal(y, x) || sh_key_before(fs, k, i) {
+        // (the keys before `i` each once and each walked to itself: as `json_obj_set` would have put them)
+        let o = sh_fields_upto(fs, i, n)
+        base_codec::json_obj_set(o, k, y)
+        out = Some(o)
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_obj(o)
+    None => v
+  }
+}
+
+/// Whether key `k` is one of `fs`'s first `upto`.
+fn sh_key_before(fs : Array[(String, base_codec::Json)], k : String, upto : Int) -> Bool {
+  for j in 0..<upto {
+    if fs[j].0 == k {
+      return true
+    }
+  }
+  false
+}
+
+/// An object's first `upto` fields as they were, with room for `n`.
+fn sh_fields_upto(fs : Array[(String, base_codec::Json)], upto : Int, n : Int) -> Array[(String, base_codec::Json)] {
+  let o : Array[(String, base_codec::Json)] = Array::with_capacity(n)
+  for q in 0..<upto {
+    o.push(fs[q])
+  }
+  o
+}
+
+fn sh_walk_shape(v : base_codec::Json, shape : Shape, ctx : ShCtx) -> base_codec::Json {
+  match shape {
+    Shape::Words(values, _, open) =>
     match v {
       base_codec::Json::Str(s) => {
         for i in 0..<values.length() {
           if values[i] == s {
-            return Walked::Fits(v)
+            return v
           }
         }
-        if open { Walked::Unknown } else { Walked::Wrong }
+        ctx.status = if open { 1 } else { 2 }
+        base_codec::Json::Null
       }
-      _ => Walked::Wrong
+      _ => sh_wrong(ctx)
     }
-    Some(Shape::Tagged(tag, content, variants)) =>
+    Shape::Tagged(tag, content, variants) => sh_walk_tagged(v, tag, content, variants, ctx)
+    Shape::Struct(fields, all_default) =>
     match v {
-      base_codec::Json::Obj(_) => {
-        let word = match base_codec::json_get(v, tag) {
-          Some(base_codec::Json::Str(s)) => s
-          _ => return Walked::Wrong
-        }
-        let mut found : Option[SchTy] = None
-        for i in 0..<variants.length() {
-          if variants[i].0 == word {
-            found = Some(variants[i].1)
-          }
-        }
-        let vty = match found {
-          Some(t) => t
-          None => return Walked::Wrong
-        }
-        let inner = match base_codec::json_get(v, content) {
-          Some(x) => x
-          None => return Walked::Wrong
-        }
-        match sh_walk(inner, vty, tolerant) {
-          Walked::Fits(x) => Walked::Fits(base_codec::json_obj([(tag, base_codec::json_str(word)), (content, x)]))
-          other => other
-        }
-      }
-      _ => Walked::Wrong
-    }
-    Some(Shape::Struct(fields, all_default)) =>
-    match v {
-      base_codec::Json::Obj(fs) => sh_walk_struct_of(v, fs, fields, all_default, tolerant)
-      _ => Walked::Wrong
+      base_codec::Json::Obj(fs) => sh_walk_struct_of(v, fs, fields, all_default, ctx)
+      _ => sh_wrong(ctx)
     }
   }
+}
+
+/// The variant's type a tagged union's word names (the last of that word), or none.
+fn sh_variant(variants : Array[(String, SchTy)], word : String) -> Option[SchTy] {
+  let mut found : Option[SchTy] = None
+  for i in 0..<variants.length() {
+    if variants[i].0 == word {
+      found = Some(variants[i].1)
+    }
+  }
+  found
+}
+
+/// A tagged union: `{ <tag>: word, <content>: value }`, the object itself where it is just that and its value walks to
+/// itself.
+fn sh_walk_tagged(v : base_codec::Json, tag : String, content : String, variants : Array[(String, SchTy)], ctx : ShCtx) -> base_codec::Json {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return sh_wrong(ctx)
+  }
+  let word = match base_codec::json_obj_get(fs, tag) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return sh_wrong(ctx)
+  }
+  let vty = match sh_variant(variants, word) {
+    Some(t) => t
+    None => return sh_wrong(ctx)
+  }
+  let inner = match base_codec::json_obj_get(fs, content) {
+    Some(x) => x
+    None => return sh_wrong(ctx)
+  }
+  let x = sh_walk(inner, vty, ctx)
+  if ctx.status != 0 {
+    return base_codec::Json::Null
+  }
+  if fs.length() == 2 && tag != content && fs[0].0 == tag && fs[1].0 == content && physical_equal(x, inner) {
+    return v
+  }
+  base_codec::json_obj([(tag, base_codec::json_str(word)), (content, x)])
 }
 
 /// Where in `fields` the field named `key` is (`-1`: none), looked for first from `guess` onward (the place after the
@@ -343,40 +486,46 @@ fn sh_field_at(fields : Array[SchField], key : String, guess : Int) -> Int {
   -1
 }
 
-/// A struct's fields out of object `fs`. serde reads the fields as the object has them, its keys sorted: a field there
-/// that does not fit, or holds a word not known, is said before one missing, and of several the one whose key sorts
-/// first. A key again reads as its first (`json_get`); a key the struct does not have is left out. Each field's value
-/// is found in one pass over the object and walked once (a shape's field names are unique: `gen-pion-shapes.mjs`).
-fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
-  sh_walk_struct_of(base_codec::Json::Obj(fs), fs, fields, all_default, tolerant)
+/// A struct's fields out of object `v` (its fields `fs`). serde reads the fields as the object has them, its keys
+/// sorted: a field there that does not fit, or holds a word not known, is said before one missing, and of several the
+/// one whose key sorts first. A key again reads as its first (`json_get`); a key the struct does not have is left out.
+/// Each field's value is walked once (a shape's field names are unique: `gen-pion-shapes.mjs`). `v` itself where the
+/// walk would make it again (its keys the struct's, once each, in its order, each value walked to itself, none left out
+/// or put in), nothing made of it.
+fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, ctx : ShCtx) -> base_codec::Json {
+  // (what the core sends, each object laid out in its shape's order: one pass over the fields beside the object's
+  // keys; where a key is not met in that pass, the object is not in order and the general walk answers instead)
+  let r = sh_walk_struct_ordered(v, fs, fields, all_default, ctx)
+  if ctx.status != 3 {
+    return r
+  }
+  ctx.status = 0
+  sh_walk_struct_any(fs, fields, all_default, ctx)
 }
 
-/// `sh_walk_struct` of `v`, the object `fs` is: `v` itself where the walk would make it again (its keys the struct's,
-/// once each, in its order, each value walked to itself, none left out or put in), nothing made of it.
-fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
-  match sh_walk_struct_ordered(v, fs, fields, all_default, tolerant) {
-    Some(w) => return w
-    None => ()
+/// `sh_walk_struct_of` of an object whose keys may be out of the struct's order, again or not the struct's.
+fn sh_walk_struct_any(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, ctx : ShCtx) -> base_codec::Json {
+  // (`limit`: past the last field there, so missing trailing fields need no room)
+  let mut limit = 0
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let j = sh_field_at(fields, fs[i].0, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if j + 1 > limit {
+      limit = j + 1
+    }
   }
   let nf = fields.length()
-  let mut same = true
-  let mut last = -1
-  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
-  for _ in 0..<nf {
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(limit)
+  for _ in 0..<limit {
     found.push(None)
   }
-  let mut guess = 0
+  guess = 0
   for i in 0..<fs.length() {
     let (k, x) = fs[i]
     let j = sh_field_at(fields, k, guess)
-    if j < 0 {
-      same = false
-      continue
-    }
-    if j <= last {
-      same = false
-    }
-    last = j
+    if j < 0 { continue }
     guess = j + 1
     if found[j].is_none() {
       found[j] = Some(x)
@@ -384,170 +533,165 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
   }
   // (every field there walked, in place; of those that do not fit, the one whose name sorts first is what the struct
   // says)
-  let mut failed : Option[(String, Walked)] = None
-  for j in 0..<nf {
+  let mut failed = 0
+  let mut failed_name = ""
+  for j in 0..<limit {
     match found[j] {
       None => ()
-      Some(x) =>
-      match sh_walk(x, fields[j].ty, tolerant) {
-        Walked::Fits(y) => {
+      Some(x) => {
+        let y = sh_walk(x, fields[j].ty, ctx)
+        if ctx.status == 0 {
           if !physical_equal(y, x) {
-            same = false
             found[j] = Some(y)
           }
-        }
-        other => {
+        } else {
           found[j] = None
-          let name = fields[j].name
-          match failed {
-            Some((first, _)) if first < name => ()
-            _ => failed = Some((name, other))
+          if sh_first_failed(failed, failed_name, fields[j].name) {
+            failed = ctx.status
+            failed_name = fields[j].name
           }
+          ctx.status = 0
         }
       }
     }
   }
-  match failed {
-    Some((_, other)) => return other
-    None => ()
+  if failed != 0 {
+    ctx.status = failed
+    return base_codec::Json::Null
   }
+  // Even past the last input field, a default, a null or a required field can change the result.
   let mut out_cap = 0
   for j in 0..<nf {
-    match found[j] {
-      Some(base_codec::Json::Null) => if !fields[j].skip_none { out_cap += 1 } else { same = false }
-      Some(_) => out_cap += 1
-      None => {
-        if !fields[j].skip_none {
-          out_cap += 1
-        }
-        // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
-        if fields[j].dflt || all_default || !fields[j].skip_none || !(fields[j].ty is SchTy::Opt(_)) {
-          same = false
-        }
+    if !fields[j].skip_none {
+      out_cap += 1
+    } else if j < limit {
+      match found[j] {
+        Some(base_codec::Json::Null) | None => ()
+        Some(_) => out_cap += 1
       }
     }
-  }
-  if same {
-    return Walked::Fits(v)
   }
   let out : Array[(String, base_codec::Json)] = Array::with_capacity(out_cap)
   for j in 0..<nf {
-    match found[j] {
+    match if j < limit { found[j] } else { None } {
       Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
       Some(y) => out.push((fields[j].name, y))
       None => {
-        if fields[j].skip_none && !fields[j].dflt && !all_default {
-          match fields[j].ty {
-            SchTy::Opt(_) => continue
-            _ => return Walked::Wrong
-          }
-        }
+        if fields[j].omit_missing && !all_default { continue }
         let value = if fields[j].dflt || all_default {
           sch_default(fields[j].ty)
         } else {
           match fields[j].ty {
             SchTy::Opt(_) => base_codec::Json::Null
-            _ => return Walked::Wrong
+            _ => return sh_wrong(ctx)
           }
         }
-        match value {
-          base_codec::Json::Null => if fields[j].skip_none { continue }
-          _ => ()
+        if fields[j].skip_none && value is base_codec::Json::Null {
+          continue
         }
         out.push((fields[j].name, value))
       }
     }
   }
-  Walked::Fits(base_codec::json_obj(out))
+  base_codec::json_obj(out)
 }
 
-/// `sh_walk_struct_of` where the object's keys are each a field of the struct, in the struct's order, once (what the
-/// core sends, as each shape lays it out): the same answer, of one pass over the fields beside the object's, nothing
-/// kept of each field found (the general walk's `found`) and nothing made while each walks to itself. None where the
-/// keys are otherwise (out of order, again, one no field has): the general walk's.
-fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Option[Walked] {
-  let mut last = -1
-  let mut guess = 0
-  for i in 0..<fs.length() {
-    let j = sh_field_at(fields, fs[i].0, guess)
-    if j <= last {
-      return None
-    }
-    last = j
-    guess = j + 1
-  }
+/// `sh_walk_struct_of` where the object's keys are each a field of the struct, in the struct's order, once: the same
+/// answer, of one pass over the fields beside the object's, nothing kept of each field found and nothing made while
+/// each walks to itself. Where a key is not met in that pass (out of order, again, or not the struct's), `ctx.status` is
+/// 3 and nothing it found stands: the general walk answers.
+fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, ctx : ShCtx) -> base_codec::Json {
   let nf = fields.length()
+  let nk = fs.length()
   // (what is made once one field does not walk to itself, the fields before it as they were; `p` the next of the
   // object's keys)
   let mut out : Option[Array[(String, base_codec::Json)]] = None
-  let mut failed : Option[(String, Walked)] = None
+  let mut failed = 0
+  let mut failed_name = ""
   let mut missing = false
   let mut p = 0
   for j in 0..<nf {
-    if p < fs.length() && fs[p].0 == fields[j].name {
-      let x = fs[p].1
-      match sh_walk(x, fields[j].ty, tolerant) {
-        Walked::Fits(y) => {
-          let left_out = fields[j].skip_none && y is base_codec::Json::Null
-          if out is None && (left_out || !physical_equal(y, x)) {
-            let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
-            out = Some(sh_out_upto(fs, p, cap))
-          }
-          match out {
-            Some(o) => if !left_out { o.push((fields[j].name, y)) }
-            None => ()
-          }
+    if p < nk && fs[p].0 == fields[j].name {
+      let y = sh_walk(fs[p].1, fields[j].ty, ctx)
+      if ctx.status == 0 {
+        let left_out = fields[j].skip_none && y is base_codec::Json::Null
+        // (once a field failed or is missing the walk refuses: nothing more is made)
+        if failed == 0 && !missing && out is None && (left_out || !physical_equal(y, fs[p].1)) {
+          out = Some(sh_out_upto(fs, p, nf - j))
         }
-        other =>
-        match failed {
-          Some((first, _)) if first < fields[j].name => ()
-          _ => failed = Some((fields[j].name, other))
+        match out {
+          Some(o) => if !left_out { o.push((fields[j].name, y)) }
+          None => ()
         }
+      } else {
+        if sh_first_failed(failed, failed_name, fields[j].name) {
+          failed = ctx.status
+          failed_name = fields[j].name
+        }
+        ctx.status = 0
       }
       p += 1
     } else {
       // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
-      if !fields[j].dflt && !all_default && fields[j].skip_none && fields[j].ty is SchTy::Opt(_) {
+      if fields[j].omit_missing && !all_default {
         continue
       }
-      if out is None {
-        let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
-        out = Some(sh_out_upto(fs, p, cap))
+      if failed != 0 || missing {
+        // (the walk refuses whatever else is absent: nothing more is made)
+        continue
       }
-      match out {
-        Some(o) =>
-        if fields[j].dflt || all_default {
-          let value = sch_default(fields[j].ty)
-          if !(fields[j].skip_none && value is base_codec::Json::Null) {
-            o.push((fields[j].name, value))
+      if fields[j].dflt || all_default {
+        let value = sch_default(fields[j].ty)
+        if !(fields[j].skip_none && value is base_codec::Json::Null) {
+          if out is None {
+            out = Some(sh_out_upto(fs, p, nf - j))
           }
-        } else {
-          match fields[j].ty {
-            SchTy::Opt(_) => if !fields[j].skip_none { o.push((fields[j].name, base_codec::Json::Null)) }
-            _ => missing = true
+          match out {
+            Some(o) => o.push((fields[j].name, value))
+            None => ()
           }
         }
-        None => ()
+      } else {
+        match fields[j].ty {
+          SchTy::Opt(_) =>
+          if !fields[j].skip_none {
+            if out is None {
+              out = Some(sh_out_upto(fs, p, nf - j))
+            }
+            match out {
+              Some(o) => o.push((fields[j].name, base_codec::Json::Null))
+              None => ()
+            }
+          }
+          _ => missing = true
+        }
       }
     }
   }
-  match failed {
-    Some((_, other)) => return Some(other)
-    None => ()
+  if p < nk {
+    ctx.status = 3
+    return base_codec::Json::Null
+  }
+  if failed != 0 {
+    ctx.status = failed
+    return base_codec::Json::Null
   }
   if missing {
-    return Some(Walked::Wrong)
+    return sh_wrong(ctx)
   }
   match out {
-    Some(o) => Some(Walked::Fits(base_codec::json_obj(o)))
-    None => Some(Walked::Fits(v))
+    Some(o) => base_codec::json_obj(o)
+    None => v
   }
 }
 
 /// What a struct's walk makes once a field does not walk to itself: the object's first `upto` keys as they were (each
-/// walked to itself), room for all `nf` of its fields.
-fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, nf : Int) -> Array[(String, base_codec::Json)] {
-  let o : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+/// walked to itself), with room for a few defaults. Optional fields already skipped will never be emitted:
+/// at most one key can still be added for each remaining field, including the current one.
+fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, remaining : Int) -> Array[(String, base_codec::Json)] {
+  let most = upto + remaining
+  let cap = if fs.length() + 4 < most { fs.length() + 4 } else { most }
+  let o : Array[(String, base_codec::Json)] = Array::with_capacity(cap)
   for q in 0..<upto {
     o.push(fs[q])
   }
@@ -557,17 +701,687 @@ fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, nf : Int) -> 
 /// `conformTy`: `value` through shape `ty`, or none where it does not fit (an unknown word with nothing to leave out
 /// does not fit either). Wire output can omit malformed optional values and collection items, like `onDrop`.
 pub fn conform_ty(ty : SchTy, value : base_codec::Json, tolerant : Bool = false) -> Option[base_codec::Json] {
-  match sh_walk(value, ty, tolerant) {
-    Walked::Fits(x) => Some(x)
-    _ => None
-  }
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = sh_walk(value, ty, ctx)
+  if ctx.status == 0 { Some(x) } else { None }
 }
 
 /// `asShaped`: `value` through struct `name`, an object, or none.
 pub fn as_shaped(name : String, value : base_codec::Json, tolerant : Bool = false) -> base_codec::Json {
-  match conform_ty(SchTy::Named(name), value, tolerant=tolerant) {
-    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-    _ => base_codec::Json::Null
+  let fs = match value {
+    base_codec::Json::Obj(fs) => fs
+    _ => return base_codec::Json::Null
+  }
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) => sh_walk_struct_of(value, fs, fields, all_default, ctx)
+    Some(Shape::Tagged(tag, content, variants)) => sh_walk_tagged(value, tag, content, variants, ctx)
+    _ => return base_codec::Json::Null
+  }
+  if ctx.status == 0 { x } else { base_codec::Json::Null }
+}
+
+/// `as_shaped(name, value, tolerant)` of a struct `name`, where `prev_shaped` is what it answered of `prev_raw`: a
+/// field kept as the very value it was then is taken as it was walked then, its walk not made again; `prev_shaped` itself
+/// where `value` is `prev_raw`. Anything else (another kind of shape, an object neither, a key there twice, a field
+/// failing) is `as_shaped`'s own answer, so it answers the same to the byte.
+pub fn as_shaped_struct_reuse(name : String, value : base_codec::Json, prev_raw : base_codec::Json, prev_shaped : base_codec::Json, tolerant : Bool = false) -> base_codec::Json {
+  let sfs = match prev_shaped {
+    base_codec::Json::Obj(sfs) => sfs
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  if physical_equal(value, prev_raw) {
+    return prev_shaped
+  }
+  let (fs, pfs) = match value {
+    base_codec::Json::Obj(fs) =>
+    match prev_raw {
+      base_codec::Json::Obj(pfs) => (fs, pfs)
+      _ => return as_shaped(name, value, tolerant=tolerant)
+    }
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  let (fields, all_default) = match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) => (fields, all_default)
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  let prior : Map[String, base_codec::Json] = Map::new()
+  for f in pfs {
+    if prior.contains(f.0) {
+      return as_shaped(name, value, tolerant=tolerant)
+    }
+    prior.set(f.0, f.1)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for f in fs {
+    if seen.contains(f.0) {
+      return as_shaped(name, value, tolerant=tolerant)
+    }
+    seen.set(f.0, true)
+  }
+  let walked : Map[String, base_codec::Json] = Map::new()
+  for f in sfs {
+    walked.set(f.0, f.1)
+  }
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = sh_walk_struct_reusing(fs, fields, all_default, prior, walked, ctx)
+  if ctx.status == 0 { x } else { as_shaped(name, value, tolerant=tolerant) }
+}
+
+// A capped page can lose rows at the other end. Probe once per vector, then verify each hit.
+fn sh_vec_window_shift(xs : Array[base_codec::Json], pxs : Array[base_codec::Json], delta : Int) -> Int {
+  let n = xs.length()
+  let pn = pxs.length()
+  if n < 2 || pn < 2 { return delta }
+  if physical_equal(xs[0], pxs[0]) { return 0 }
+  if physical_equal(xs[n - 1], pxs[pn - 1]) { return delta }
+  let p0 = pxs[0]
+  for j in 1..<n { if physical_equal(xs[j], p0) { return -j } }
+  let x0 = xs[0]
+  for j in 1..<pn { if physical_equal(x0, pxs[j]) { return j } }
+  let mid = pn / 2
+  for j in 0..<n { if physical_equal(xs[j], pxs[mid]) { return mid - j } }
+  delta
+}
+
+fn sh_vec_reuse_index(item : base_codec::Json, i : Int, delta : Int, win_shift : Int, pxs : Array[base_codec::Json]) -> Int {
+  let pn = pxs.length()
+  if i < pn && physical_equal(item, pxs[i]) {
+    return i
+  }
+  let d = i + delta
+  if d >= 0 && d < pn && d != i && physical_equal(item, pxs[d]) {
+    return d
+  }
+  if win_shift != 0 && win_shift != delta {
+    let w = i + win_shift
+    if w >= 0 && w < pn && physical_equal(item, pxs[w]) { return w }
+  }
+  if i > 0 && i - 1 < pn && physical_equal(item, pxs[i - 1]) {
+    return i - 1
+  }
+  if i + 1 < pn && physical_equal(item, pxs[i + 1]) {
+    return i + 1
+  }
+  -1
+}
+
+/// `sh_walk_vec` reusing previously walked items whose raw value is physically equal to an item in `pxs`
+/// (valid when `pxs.length() == wxs.length()`, so every prior item mapped 1:1 with `status == 0`).
+fn sh_walk_vec_reusing(
+  v : base_codec::Json,
+  xs : Array[base_codec::Json],
+  inner : SchTy,
+  pxs : Array[base_codec::Json],
+  wxs : Array[base_codec::Json],
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let n = xs.length()
+  if n == 0 {
+    return v
+  }
+  let delta = pxs.length() - n
+  let win_shift = sh_vec_window_shift(xs, pxs, delta)
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let item = xs[i]
+    let hit = sh_vec_reuse_index(item, i, delta, win_shift, pxs)
+    if hit >= 0 {
+      let reused = wxs[hit]
+      match out {
+        Some(o) => o.push(reused)
+        None =>
+        if !physical_equal(reused, item) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(reused)
+            None => ()
+          }
+        }
+      }
+      continue
+    }
+    let x = sh_walk(item, inner, ctx)
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, item) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(x)
+            None => ()
+          }
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// `sh_walk_struct_any` of an object whose keys are each there once, a field whose value is the very one `prior` holds
+/// of its key taken as `walked` holds it (none there: a none left out).
+fn sh_walk_struct_reusing(
+  fs : Array[(String, base_codec::Json)],
+  fields : Array[SchField],
+  all_default : Bool,
+  prior : Map[String, base_codec::Json],
+  walked : Map[String, base_codec::Json],
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let nf = fields.length()
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
+  for _ in 0..<nf {
+    found.push(None)
+  }
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    found[j] = Some(x)
+  }
+  let mut failed = 0
+  let mut failed_name = ""
+  for j in 0..<nf {
+    match found[j] {
+      None => ()
+      Some(x) => {
+        let y = match prior.get(fields[j].name) {
+          Some(px) => {
+            if physical_equal(px, x) {
+              found[j] = Some(walked.get(fields[j].name).unwrap_or(base_codec::Json::Null))
+              continue
+            }
+            let inner_ty = match fields[j].ty {
+              SchTy::Vec(inner) => Some(inner)
+              SchTy::Opt(SchTy::Vec(inner)) => Some(inner)
+              _ => None
+            }
+            match (inner_ty, x, px, walked.get(fields[j].name)) {
+              (Some(inner), base_codec::Json::Arr(xs), base_codec::Json::Arr(pxs), Some(base_codec::Json::Arr(wxs))) if pxs.length() == wxs.length() =>
+              sh_walk_vec_reusing(x, xs, inner, pxs, wxs, ctx)
+              _ => sh_walk(x, fields[j].ty, ctx)
+            }
+          }
+          None => sh_walk(x, fields[j].ty, ctx)
+        }
+        if ctx.status == 0 {
+          found[j] = Some(y)
+        } else {
+          found[j] = None
+          if sh_first_failed(failed, failed_name, fields[j].name) {
+            failed = ctx.status
+            failed_name = fields[j].name
+          }
+          ctx.status = 0
+        }
+      }
+    }
+  }
+  if failed != 0 {
+    ctx.status = failed
+    return base_codec::Json::Null
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  for j in 0..<nf {
+    match found[j] {
+      Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
+      Some(y) => out.push((fields[j].name, y))
+      None => {
+        if fields[j].omit_missing && !all_default { continue }
+        let value = if fields[j].dflt || all_default {
+          sch_default(fields[j].ty)
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => base_codec::Json::Null
+            _ => return sh_wrong(ctx)
+          }
+        }
+        if fields[j].skip_none && value is base_codec::Json::Null {
+          continue
+        }
+        out.push((fields[j].name, value))
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// Whether two types are the same as written (`Kind`s and `Ref`s by their number, the rest by their parts): a value of
+/// one walks as the other as it walks as itself.
+fn sh_ty_same(a : SchTy, b : SchTy) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match (a, b) {
+    (SchTy::Kind(x), SchTy::Kind(y)) => x == y
+    (SchTy::Ref(x), SchTy::Ref(y)) => x == y
+    (SchTy::Prim(x), SchTy::Prim(y)) => x == y
+    (SchTy::Named(x), SchTy::Named(y)) => x == y
+    (SchTy::Opt(x), SchTy::Opt(y)) => sh_ty_same(x, y)
+    (SchTy::Vec(x), SchTy::Vec(y)) => sh_ty_same(x, y)
+    (SchTy::Map(x), SchTy::Map(y)) => sh_ty_same(x, y)
+    (SchTy::Tuple(xs), SchTy::Tuple(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !sh_ty_same(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// `sh_walk(v, to, ctx)` of a `v` a walk as `from` made (it fits `from`, as a walk answers it): a walk of what fits
+/// makes it again, so where `from` is `to` it is `v` itself; a struct as another struct, an option or a list of one as
+/// an option or a list of the other, is made field by field so; anything else is walked.
+fn sh_project(v : base_codec::Json, from : SchTy, to : SchTy, ctx : ShCtx) -> base_codec::Json {
+  if sh_ty_same(from, to) {
+    return v
+  }
+  match (from, to) {
+    (SchTy::Opt(a), SchTy::Opt(b)) => {
+      if v is base_codec::Json::Null {
+        return v
+      }
+      let x = sh_project(v, a, b, ctx)
+      // (as `sh_walk` of an option)
+      if ctx.status == 1 || (ctx.status == 2 && ctx.tolerant) {
+        ctx.status = 0
+        return base_codec::Json::Null
+      }
+      x
+    }
+    (SchTy::Vec(a), SchTy::Vec(b)) => sh_project_vec(v, a, b, ctx)
+    (SchTy::Ref(a), SchTy::Ref(b)) =>
+    match (sh_by_id(a), sh_by_id(b), v) {
+      (Some(Shape::Struct(ff, _)), Some(Shape::Struct(tf, all_default)), base_codec::Json::Obj(fs)) => sh_project_struct(fs, ff, tf, all_default, ctx)
+      _ => sh_walk(v, to, ctx)
+    }
+    _ => sh_walk(v, to, ctx)
+  }
+}
+
+/// `sh_walk_vec` of a list a walk as a list of `from` made, each item made as `sh_project` makes it.
+fn sh_project_vec(v : base_codec::Json, from : SchTy, to : SchTy, ctx : ShCtx) -> base_codec::Json {
+  let xs = match v {
+    base_codec::Json::Arr(xs) => xs
+    _ => return sh_walk(v, SchTy::Vec(to), ctx)
+  }
+  let n = xs.length()
+  if n == 0 {
+    return v
+  }
+  // (a list of several structs: where each of `from`'s fields goes in `to` is found once)
+  let mut plan : Option[Array[Int]] = None
+  let mut ff : Array[SchField] = SH_NO_FIELDS
+  let mut tf : Array[SchField] = SH_NO_FIELDS
+  let mut all_default = false
+  if n >= 2 {
+    match (from, to) {
+      (SchTy::Ref(a), SchTy::Ref(b)) =>
+      match sh_by_id(a) {
+        Some(Shape::Struct(f1, _)) =>
+        match sh_by_id(b) {
+          Some(Shape::Struct(f2, ad)) => {
+            ff = f1
+            tf = f2
+            all_default = ad
+            plan = Some(sh_project_plan(f1, f2))
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let x = match plan {
+      Some(_) =>
+      match xs[i] {
+        base_codec::Json::Obj(fs) => sh_project_struct(fs, ff, tf, all_default, ctx, plan=plan)
+        _ => sh_walk(xs[i], to, ctx)
+      }
+      None => sh_project(xs[i], from, to, ctx)
+    }
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, xs[i]) {
+          let o = sh_items_upto(xs, i, n)
+          o.push(x)
+          out = Some(o)
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// No fields: where a list of structs has none to project through.
+let SH_NO_FIELDS : Array[SchField] = []
+
+/// Where each of `from`'s fields goes in `fields`, by its place in `from`: `-1` where `fields` has none of its name, else
+/// twice the place there, and one more where both are of the same type (what fits one is made again as the other).
+fn sh_project_plan(from : Array[SchField], fields : Array[SchField]) -> Array[Int] {
+  let plan : Array[Int] = Array::with_capacity(from.length())
+  let mut guess = 0
+  for fi in 0..<from.length() {
+    let j = sh_field_at(fields, from[fi].name, guess)
+    if j < 0 {
+      plan.push(-1)
+    } else {
+      guess = j + 1
+      plan.push(j * 2 + (if sh_ty_same(from[fi].ty, fields[j].ty) { 1 } else { 0 }))
+    }
+  }
+  plan
+}
+
+/// `sh_walk_struct_any` of the object `fs` a walk as the struct of `from` made (each key one of `from`'s, once, in its
+/// order) as the struct of `fields`: each field there made as `sh_project` makes it of its type in `from`, what is not
+/// there put in or refused as the walk does.
+fn sh_project_struct(fs : Array[(String, base_codec::Json)], from : Array[SchField], fields : Array[SchField], all_default : Bool, ctx : ShCtx, plan : Option[Array[Int]] = None) -> base_codec::Json {
+  let nf = fields.length()
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
+  for _ in 0..<nf {
+    found.push(None)
+  }
+  let mut failed = 0
+  let mut failed_name = ""
+  // (one pass over the object's keys, each found in `from` from where the last was: of `from`'s order, once each; a
+  // key of `fields` alone is walked, one of neither left out, a key again read as its first)
+  let mut gf = 0
+  let mut gj = 0
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let fi = sh_field_at(from, k, gf)
+    let mut j = -1
+    let mut same = false
+    if fi >= 0 {
+      gf = fi + 1
+      match plan {
+        Some(pl) => {
+          let e = pl[fi]
+          if e >= 0 {
+            j = e / 2
+            same = e % 2 == 1
+          }
+        }
+        None => {
+          j = sh_field_at(fields, k, gj)
+          same = j >= 0 && sh_ty_same(from[fi].ty, fields[j].ty)
+        }
+      }
+    } else {
+      j = sh_field_at(fields, k, gj)
+    }
+    if j < 0 || found[j] is Some(_) {
+      continue
+    }
+    gj = j + 1
+    let y = if same {
+      x
+    } else if fi >= 0 {
+      sh_project(x, from[fi].ty, fields[j].ty, ctx)
+    } else {
+      sh_walk(x, fields[j].ty, ctx)
+    }
+    if ctx.status == 0 {
+      found[j] = Some(y)
+    } else {
+      if sh_first_failed(failed, failed_name, fields[j].name) {
+        failed = ctx.status
+        failed_name = fields[j].name
+      }
+      ctx.status = 0
+    }
+  }
+  if failed != 0 {
+    ctx.status = failed
+    return base_codec::Json::Null
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  for j in 0..<nf {
+    match found[j] {
+      Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
+      Some(y) => out.push((fields[j].name, y))
+      None => {
+        if fields[j].omit_missing && !all_default { continue }
+        let value = if fields[j].dflt || all_default {
+          sch_default(fields[j].ty)
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => base_codec::Json::Null
+            _ => return sh_wrong(ctx)
+          }
+        }
+        if fields[j].skip_none && value is base_codec::Json::Null {
+          continue
+        }
+        out.push((fields[j].name, value))
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// `conform_ty(SchTy::Named(to_name), value)` of a `value` `as_shaped(from_name, …)` answered (an object, both
+/// structs): a field of the same type in both is kept as it is, nothing walked of it (a walk of what fits makes it
+/// again); any other value is walked.
+pub fn project_shaped(from_name : String, to_name : String, value : base_codec::Json) -> Option[base_codec::Json] {
+  match (shape_of(from_name), shape_of(to_name), value) {
+    (Some(Shape::Struct(from, _)), Some(Shape::Struct(fields, all_default)), base_codec::Json::Obj(fs)) => {
+      let ctx = ShCtx::{ tolerant: false, status: 0 }
+      let x = sh_project_struct(fs, from, fields, all_default, ctx)
+      if ctx.status == 0 { Some(x) } else { None }
+    }
+    _ => conform_ty(SchTy::Named(to_name), value)
+  }
+}
+
+/// Does not allocate conformed JSON tree; equivalent to `cj_is_obj(as_shaped(name, value, tolerant=tolerant))`.
+/// Returns: 0 = Fits, 1 = Unknown (open word omitted by enclosing Opt/Vec/Map), 2 = Wrong.
+fn sh_check(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Int {
+  match ty {
+    SchTy::Kind(k) => if sh_kind_fits(v, k) { 0 } else { 2 }
+    SchTy::Ref(id) =>
+    match sh_by_id(id) {
+      Some(shape) => sh_check_shape(v, shape, tolerant)
+      None => 2
+    }
+    SchTy::Opt(inner) => {
+      if v is base_codec::Json::Null { return 0 }
+      let r = sh_check(v, inner, tolerant)
+      if r == 1 || (r == 2 && tolerant) { 0 } else { r }
+    }
+    SchTy::Vec(inner) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        for i in 0..<xs.length() {
+          if sh_check(xs[i], inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Tuple(ts) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        if xs.length() != ts.length() { return 2 }
+        for i in 0..<ts.length() {
+          let r = sh_check(xs[i], ts[i], tolerant)
+          if r != 0 { return r }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Map(inner) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        for i in 0..<fs.length() {
+          if sh_check(fs[i].1, inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Prim(name) => if sh_kind_fits(v, sh_kind_of(name)) { 0 } else { 2 }
+    SchTy::Named(name) =>
+    match shape_of(name) {
+      Some(shape) => sh_check_shape(v, shape, tolerant)
+      None => 2
+    }
+  }
+}
+
+fn sh_check_shape(v : base_codec::Json, shape : Shape, tolerant : Bool) -> Int {
+  match shape {
+    Shape::Words(values, _, open) =>
+    match v {
+      base_codec::Json::Str(s) => {
+        for i in 0..<values.length() {
+          if values[i] == s { return 0 }
+        }
+        if open { 1 } else { 2 }
+      }
+      _ => 2
+    }
+    Shape::Tagged(tag, content, variants) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        let word = match base_codec::json_obj_get(fs, tag) {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return 2
+        }
+        let vty = match sh_variant(variants, word) {
+          Some(t) => t
+          None => return 2
+        }
+        match base_codec::json_obj_get(fs, content) {
+          Some(inner) => sh_check(inner, vty, tolerant)
+          None => 2
+        }
+      }
+      _ => 2
+    }
+    Shape::Struct(fields, all_default) =>
+    match v {
+      base_codec::Json::Obj(fs) => sh_check_struct(fs, fields, all_default, tolerant)
+      _ => 2
+    }
+  }
+}
+
+fn sh_check_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Int {
+  let nf = fields.length()
+  if nf > 64 {
+    return sh_check_struct_wide(fs, fields, all_default, tolerant)
+  }
+  // (the fields seen, a bit each)
+  let mut seen = 0L
+  let mut guess = 0
+  let mut failed_code = 0
+  let mut failed_name = ""
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    let bit = 1L << j
+    if (seen & bit) != 0L { continue }
+    seen = seen | bit
+    let r = sh_check(x, fields[j].ty, tolerant)
+    if r != 0 {
+      let fname = fields[j].name
+      if failed_code == 0 || fname < failed_name {
+        failed_code = r
+        failed_name = fname
+      }
+    }
+  }
+  if failed_code != 0 { return failed_code }
+  if !all_default {
+    for j in 0..<nf {
+      if (seen & (1L << j)) == 0L && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        return 2
+      }
+    }
+  }
+  0
+}
+
+/// `sh_check_struct` of a struct of more than 64 fields.
+fn sh_check_struct_wide(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Int {
+  let nf = fields.length()
+  let seen : Array[Bool] = Array::with_capacity(nf)
+  for _ in 0..<nf { seen.push(false) }
+  let mut guess = 0
+  let mut failed_code = 0
+  let mut failed_name = ""
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if seen[j] { continue }
+    seen[j] = true
+    let r = sh_check(x, fields[j].ty, tolerant)
+    if r != 0 {
+      let fname = fields[j].name
+      if failed_code == 0 || fname < failed_name {
+        failed_code = r
+        failed_name = fname
+      }
+    }
+  }
+  if failed_code != 0 { return failed_code }
+  if !all_default {
+    for j in 0..<nf {
+      if !seen[j] && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        return 2
+      }
+    }
+  }
+  0
+}
+
+/// Whether `value` conforms to object shape `name` (exact same boolean as `cj_is_obj(as_shaped(name, value, tolerant))`,
+/// without allocating the conformed JSON tree).
+pub fn conforms_shape(name : String, value : base_codec::Json, tolerant : Bool = false) -> Bool {
+  match shape_of(name) {
+    Some(Shape::Words(_, _, _)) | None => false
+    Some(shape) => sh_check_shape(value, shape, tolerant) == 0
   }
 }
 
@@ -598,4 +1412,63 @@ pub fn shape_field_names(name : String) -> Array[String] {
     }
     _ => []
   }
+}
+
+// A HistoryMemo owns immutable items. Keep the input alongside its conformed value:
+// a walk may drop fields or supply defaults, so the two need not be identical.
+struct HistoryShape {
+  source : Array[base_codec::Json]
+  items : Array[base_codec::Json]
+}
+
+fn HistoryShape::prior(self : HistoryShape, source : Array[base_codec::Json], i : Int) -> Option[base_codec::Json] {
+  if i < self.source.length() && physical_equal(self.source[i], source[i]) { return Some(self.items[i]) }
+  // Older entries prepended to this page.
+  let j = i + self.source.length() - source.length()
+  if j >= 0 && j < self.source.length() && physical_equal(self.source[j], source[i]) { return Some(self.items[j]) }
+  None
+}
+
+/// The shape the native history topic is walked as.
+let SH_HISTORY_VIEW : Shape = sh_held("HistoryView")
+
+/// Conform the native history topic. Walk the changing envelope with the original schema.
+/// Only successful, one-for-one item walks can be reused. A rejected or omitted element
+/// takes the normal vector path so the shape's own error and omission rules always apply.
+pub fn HistoryMemo::shaped_history(self : HistoryMemo, value : base_codec::Json) -> base_codec::Json {
+  let fs = match value { base_codec::Json::Obj(x) => x; _ => return base_codec::Json::Null }
+  if fs.length() == 0 || fs[0].0 != "items" { return as_shaped("HistoryView", value) }
+  for i in 1..<fs.length() {
+    if fs[i].0 == "items" { return as_shaped("HistoryView", value) }
+  }
+  let source = match fs[0].1 { base_codec::Json::Arr(xs) => xs; _ => return as_shaped("HistoryView", value) }
+  let inner = match SH_HISTORY_VIEW {
+    Shape::Struct(fields, _) if fields.length() > 0 && fields[0].name == "items" => match fields[0].ty {
+      SchTy::Vec(t) => t
+      _ => return as_shaped("HistoryView", value)
+    }
+    _ => return as_shaped("HistoryView", value)
+  }
+  let shell = as_shaped("HistoryView", cj_with(value, "items", base_codec::json_arr([])))
+  if shell is base_codec::Json::Null { return shell }
+  let prior = self.shaped
+  match prior {
+    Some(old) if physical_equal(old.source, source) => return cj_with(shell, "items", base_codec::json_arr(old.items))
+    _ => ()
+  }
+  let ctx = ShCtx::{ tolerant: false, status: 0 }
+  let items : Array[base_codec::Json] = Array::with_capacity(source.length())
+  for i in 0..<source.length() {
+    let kept = match prior { Some(old) => old.prior(source, i); None => None }
+    match kept {
+      Some(x) => items.push(x)
+      None => {
+        let x = sh_walk(source[i], inner, ctx)
+        if ctx.status != 0 { return as_shaped("HistoryView", value) }
+        items.push(x)
+      }
+    }
+  }
+  self.shaped = Some(HistoryShape::{ source, items })
+  cj_with(shell, "items", base_codec::json_arr(items))
 }

@@ -1,0 +1,11 @@
+test "renew keeps unsent bytes, ports and linked front" {
+  let s = fixture()
+  s.current = child(99, 14, empty_engine(), 0L, never)
+  s.current.pending = "partial"
+  s.current.outgoing = "unfinished\n"
+  s.current.linked = true
+  let v = parse(resume_state(s))
+  debug_assert(yes(v, "linkedFront") && num(v, "lock") == 10, "handoff")
+  debug_assert(decode_bytes(get(get(v, "node"), "outgoing")).unwrap_or("") == "unfinished\n", "outgoing")
+  debug_assert(decode_bytes(get(get(v, "node"), "pending")).unwrap_or("") == "partial", "pending")
+}

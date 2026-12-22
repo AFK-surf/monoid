@@ -1,0 +1,392 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "signals"
+
+// This device's own space on a desktop: the app used with no account, its chats this machine's station's, reached over
+// that station's local door (the core's local_space.pion, the host's station_own.h). The app says where the door is as
+// it starts and as that changes (`local.open`), and has a station made to run while the space is open and none does
+// (`local_station_act open`): the one here started, the app's own where there is none. Opened with nobody signed in;
+// beside an account only where the core kept it (it holds chats).
+//
+// The host says nothing of a door where no station can be made to run with what is here (a build that carries none, a
+// phone, a page): the app begins at its sign-in page there, as ever.
+
+/// How far the space is: not asked for yet, asked of the core, open, or none (signed in, or a host with none).
+
+#derive(Eq)
+enum LocalSpace {
+  Unasked
+  Asked
+  Open
+  Closed
+}
+
+/// The workspace this device's own chats are in (the core's sync::LOCAL_WORKSPACE).
+pub let local_workspace : String = "00000000000000000000000000"
+
+/// How many times in a row a station that ended as it started is started again before the person is asked.
+let local_starts_most : Int = 3
+
+// monoid-process-global: how far this device's own space is, one for every window
+let local_space_now : signals::Signal[LocalSpace] = signals::signal(LocalSpace::Unasked, same=fn(a, b) { a == b })
+
+/// The door last said to the core, and how many accounts were signed in then.
+// monoid-process-global: what the core was told, once a process
+let local_door_told : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
+
+/// The space said to the core to be left with no chat (once each time it comes to be).
+// monoid-process-global: what the core was told, once a process
+let local_emptied_told : signals::Ref[Bool] = signals::ref_new(false)
+
+/// The workspace left whose chats were asked back.
+// monoid-process-global: the one station this machine has, whichever window asks
+let local_left_told : signals::Ref[String] = signals::ref_new("")
+
+// monoid-process-global: starts of the machine's one station
+let local_starts : signals::Ref[Int] = signals::ref_new(0)
+
+/// The station here is up but says no door (one from before it had any): brought up to date once a run.
+// monoid-process-global: the machine's one station
+let local_updated : signals::Ref[Bool] = signals::ref_new(false)
+
+/// The station here stopped or taken away by the person, on its page: not started again by itself this run.
+// monoid-process-global: the machine's one station
+let local_held : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+pub fn local_space_is(workspace : String) -> Bool {
+  workspace == local_workspace
+}
+
+/// The run's own state put back (a test's, a new run's).
+pub fn local_space_reset() -> Unit {
+  local_door_told.v = Option::None
+  local_starts.v = 0
+  local_updated.v = false
+  local_emptied_told.v = false
+  local_left_told.v = ""
+  local_join_failed.set(false)
+  local_join_came.v = (false, false)
+  local_join_tries.set(0)
+  local_held.set(false)
+  // (last: what follows it may take its first step at once)
+  local_space_now.set(LocalSpace::Unasked)
+}
+
+fn local_door_said() -> String {
+  if settings::local_station_managed() { hostapi::app_said("local_door") } else { "" }
+}
+
+fn local_door_up(door : String) -> Bool {
+  door.contains("\"port\"")
+}
+
+/// Whether the space may still open though nobody is signed in: the app is starting, never signed out.
+pub fn local_space_waits() -> Bool {
+  match local_space_now.get() {
+    LocalSpace::Closed => false
+    LocalSpace::Asked | LocalSpace::Open => true
+    LocalSpace::Unasked => local_door_said() != ""
+  }
+}
+
+/// Who is signed in (this device's own space no account), and whether that space is among them.
+fn local_accounts(v : Option[codec::Json]) -> Option[(Int, Bool)] {
+  match v {
+    Some(codec::Json::Array(list)) => {
+      let mut real = 0
+      let mut own = false
+      for a in list { if settings::text(Some(a), "sub") == "local" { own = true } else { real += 1 } }
+      Some((real, own))
+    }
+    _ => None
+  }
+}
+
+/// Whether this device's own space is open, whoever is signed in beside it.
+pub fn local_space_opened() -> Bool {
+  local_space_now.untracked() == LocalSpace::Open
+}
+
+/// Whether this device's own space is all there is: nobody signed in beside it.
+pub fn local_space_alone(src : Source) -> Bool {
+  local_accounts(src.topic("accounts", ordered_none()).get().value) == Some((0, true))
+}
+
+fn ordered_none() -> collections::OrderedMap[String, codec::Json] { collections::ordered_map_new() }
+
+/// What the space goes by, read reactively: who is signed in, what the host says of the station here, how far it is.
+struct LocalSeen {
+  accounts : Option[(Int, Bool)]
+  station : String
+  space : LocalSpace
+  held : Bool
+  /// Open beside an account, with no chat left in it (its station's read, never one yet to say them).
+  emptied : Bool
+}
+
+impl Eq for LocalSeen {
+  fn equal(a : LocalSeen, b : LocalSeen) -> Bool {
+    a.accounts == b.accounts && a.station == b.station && a.space == b.space && a.held == b.held && a.emptied == b.emptied
+  }
+}
+
+pub fn local_space_seen(src : Source) -> LocalSeen {
+  let accounts = local_accounts(src.topic("accounts", ordered_none()).get().value)
+  LocalSeen::{
+    accounts,
+    emptied: match accounts {
+      Some((real, true)) if real > 0 && local_space_now.get() != LocalSpace::Closed =>
+      match chats_of(src, local_workspace, "all").0 { Some(v) => v.days.is_empty() && (match v.note { Some(n) => n.empty; None => false }); None => false }
+      _ => false
+    },
+    // (followed though no door is said yet: a slow first look says it later)
+    station: if settings::local_station_managed() { settings::local_station_said() } else { "" },
+    space: local_space_now.get(),
+    held: local_held.get(),
+  }
+}
+
+/// Whether the station here is the app's own (no service, no release of the installer's, not taken away here) and is in
+/// a workspace, or was: it runs while the app does, whatever is open here of this device's own space, or this computer
+/// would be away from that workspace each time the app is opened again.
+fn local_own_joined() -> Bool {
+  let s = settings::local_station_now()
+  settings::flag(s, "bundled") && !settings::flag(s, "installed") && !settings::flag(s, "uninstalled") &&
+  settings::field(s, "service") is Option::None && settings::field(s, "workspace") is Some(codec::Json::Object(_))
+}
+
+/// The workspace the app's own station was taken out of ("" none): one it is in none since, or one it says itself
+/// (`back` in its door: taken out of it, in another still).
+fn local_left_said() -> String {
+  let s = settings::local_station_now()
+  let said = match codec::parse_json(local_door_said()) { Ok(v) => settings::text(Some(v), "back"); Err(_) => "" }
+  if said != "" { return said }
+  let ws = settings::field(s, "workspace")
+  if settings::flag(s, "bundled") && settings::flag(ws, "removed") { settings::text(ws, "id") } else { "" }
+}
+
+/// One step of it, taken as anything it goes by changes.
+pub fn local_space_step(src : Source, seen : LocalSeen) -> Unit {
+  let (real, own) = match seen.accounts { Some(a) => a; None => return }
+  let door = local_door_said()
+  if door == "" {
+    if seen.space == LocalSpace::Unasked { local_space_now.set(LocalSpace::Closed) }
+    return
+  }
+  if seen.space == LocalSpace::Asked { return }
+  let up = local_door_up(door)
+  // (asked again as the door moves, and as the last account here signs out)
+  let at = if up { door } else { "" }
+  let again = match local_door_told.v {
+    None => true
+    Some((told, signed_in)) => if seen.space == LocalSpace::Open { told != at } else { signed_in > 0 && real == 0 }
+  }
+  // (its station out of the workspace it was in: that one's chats are this device's own again, station-host's
+  // local_given.pion; asked once, up or as it next comes up)
+  let left = local_left_said()
+  if left == "" { local_left_told.v = "" }
+  let back = up && left != "" && local_left_told.v != left
+  // (what is left of it once its chats were given away: none, let go of by the core as it is asked)
+  let emptied = seen.emptied && !local_emptied_told.v
+  local_emptied_told.v = seen.emptied
+  if again || emptied || back {
+    if back { local_left_told.v = left }
+    local_door_told.v = Some((at, real))
+    local_space_now.set(LocalSpace::Asked)
+    let said = if up { match codec::parse_json(door) { Ok(v) => v; Err(_) => codec::Json::Null } } else { codec::Json::Null }
+    (src.call)("local.open", settings::obj(if back { [("door", said), ("back", codec::Json::True)] } else { [("door", said)] }), fn(r) {
+      let open = match r { Ok(v) => settings::flag(Some(v), "open"); Err(_) => false }
+      local_space_now.set(if open { LocalSpace::Open } else { LocalSpace::Closed })
+    })
+    return
+  }
+  // (let go of as someone signed in before writing anything in it)
+  if seen.space == LocalSpace::Open && real > 0 && !own { local_space_now.set(LocalSpace::Closed) }
+  if (seen.space != LocalSpace::Open || (real > 0 && !own)) && !local_own_joined() { return }
+  if up {
+    local_starts.v = 0
+    return
+  }
+  let s = settings::local_station_now()
+  if seen.held || settings::text(s, "doing") != "" { return }
+  if settings::text(s, "runner") != "none" && settings::text(s, "runner") != "" {
+    if !local_updated.v {
+      local_updated.v = true
+      local_station_update()
+    }
+    return
+  }
+  let failed = settings::text(s, "failed")
+  if failed == "" || ((failed == "ended" || failed == "slow") && local_starts.v < local_starts_most) {
+    local_starts.v += 1
+    hostapi::app_tell("local_station_act", "open")
+  }
+}
+
+/// Why the station here does not run, once it is not tried again by itself: what the host said ("" none).
+pub fn local_space_failed() -> String {
+  let s = settings::local_station_now()
+  if local_space_now.get() != LocalSpace::Open || settings::text(s, "doing") != "" || settings::text(s, "door") != "" { return "" }
+  if local_held.get() { "stopped" } else { settings::text(s, "failed") }
+}
+
+/// 重试: tried again, as the person asks.
+pub fn local_space_retry() -> Unit {
+  local_starts.v = 0
+  local_updated.v = false
+  local_held.set(false)
+  hostapi::app_tell("local_station_act", "open")
+}
+
+/// The station here stopped or taken away by the person: left so, till they start it.
+pub fn local_space_hold(held : Bool) -> Unit {
+  local_held.set(held)
+}
+
+/// The folder a new chat of this device's own works in: the one picked (`Some("")` none), else the one worked in last.
+// monoid-process-global: the folder the next new chat works in, wherever it is begun
+let local_folder_picked : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+
+/// The folders of this machine worked in lately, the latest first, by what its agents' sessions say (`sessions`), with
+/// the one picked by hand before them.
+pub fn local_folders(sessions : Array[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match local_folder_picked.get() { Some(f) if f != "" => out.push(f); _ => () }
+  for s in sessions {
+    if settings::flag(Some(s), "own") { continue }
+    let f = settings::text(Some(s), "cwd")
+    if f != "" && !out.contains(f) { out.push(f) }
+    if out.length() >= 8 { break }
+  }
+  out
+}
+
+pub fn local_folder(sessions : Array[codec::Json]) -> String {
+  match local_folder_picked.get() {
+    Some(f) => f
+    None => collections::arr_get(local_folders(sessions), 0).unwrap_or("")
+  }
+}
+
+pub fn local_folder_pick(folder : String) -> Unit {
+  local_folder_picked.set(Some(folder))
+}
+
+/// A folder's own name, as it is shown.
+pub fn local_folder_name(folder : String) -> String {
+  let mut name = folder
+  for part in folder.replace("\\", "/").split("/") { if part != "" { name = part } }
+  name
+}
+
+/// 其他文件夹…: the system's panel asked for one, picked as it says it (its `local_folder` message).
+pub fn local_folder_ask() -> Unit {
+  hostapi::app_tell("local_station_act", "pick_folder")
+}
+
+/// The one workspace of the one account signed in, where this machine is to be joined to it: its person's alone (no
+/// colleague, no station yet) and this machine's station up and in none. Read of what is, never of what
+/// was asked: a try that failed (its station not up as the workspace was made, no network) is made again as its door
+/// moves, the app comes to the front again or opens next. One taken out of its workspace says so still (`workspace`, `removed`): never joined
+/// again by itself.
+pub struct LocalJoin {
+  account : Option[codec::Json]
+  workspace : String
+  door : String
+  tries : Int
+}
+
+impl Eq for LocalJoin {
+  fn equal(a : LocalJoin, b : LocalJoin) -> Bool { a.workspace == b.workspace && a.door == b.door && a.tries == b.tries }
+}
+
+pub fn local_join_due(src : Source) -> Option[LocalJoin] {
+  // (not before what is open here is known; a host with no door has no station of the app's to join)
+  if local_space_now.get() == LocalSpace::Unasked || local_door_said() == "" { return None }
+  let s = settings::local_station_now()
+  let up = settings::text(s, "door")
+  if up == "" || settings::field(s, "workspace") is Some(codec::Json::Object(_)) { return None }
+  let entries = match src.topic("workspaces", ordered_none()).get().value { Some(codec::Json::Array(xs)) => xs; _ => return None }
+  let mut found : Option[LocalJoin] = None
+  for e in entries {
+    let account = settings::field(Some(e), "account")
+    if settings::text(account, "sub") == "local" { continue }
+    let all = settings::items(Some(e), "workspaces")
+    if found is Some(_) || !settings::flag(Some(e), "loaded") || all.length() != 1 { return None }
+    let w = Some(all[0])
+    if settings::number(w, "members") != 1.0 || settings::number(w, "stations") != 0.0 { return None }
+    found = Some(LocalJoin::{ account, workspace: settings::text(w, "id"), door: up, tries: local_join_tries.get() })
+  }
+  // (nor one somebody was let into already, by email or by a link: they would read these chats, their person never asked.
+  // Not known, not joined)
+  let due = match found { Some(d) => d; None => return None }
+  match src.topic("workspace", collections::ordered_map_from_array([("workspace", settings::str(due.workspace))])).get().value {
+    Some(v) if settings::items(Some(v), "added").length() == 0 && settings::items(Some(v), "invitations").length() == 0 => found
+    _ => None
+  }
+}
+
+/// How many times joining was asked again, and whether the last try failed.
+// monoid-process-global: the one station this machine has, whichever window asks
+let local_join_tries : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+// monoid-process-global: the one station this machine has, whichever window asks
+let local_join_failed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+/// Whether the cloud can be asked now: no connection of this device's is said down. Looked at only once a try failed, and
+/// till this machine is in a workspace: the core's status is held by nothing else past the first page.
+pub fn local_join_reach(src : Source) -> Bool {
+  !local_join_failed.get() || settings::field(settings::local_station_now(), "workspace") is Some(codec::Json::Object(_)) || settings::text(src.topic("status", ordered_none()).get().value, "state") != "trouble"
+}
+
+/// Whether the installer is at work on this machine's station.
+pub fn local_join_doing() -> Bool { settings::text(settings::local_station_now(), "doing") != "" }
+
+// monoid-process-global: the one station this machine has, whichever window asks
+let local_join_came : signals::Ref[(Bool, Bool)] = signals::ref_new((false, false))
+
+/// The app come to the front again or its network back (`now`): a try that failed is made again, once for each time it
+/// came; one still under way then (`doing`) as it ends.
+pub fn local_join_again(now : Bool, doing : Bool) -> Unit {
+  let (was, due) = local_join_came.v
+  local_join_came.v = (now, now && (due || !was))
+  if !local_join_came.v.1 || doing || !local_join_failed.untracked() { return }
+  local_join_came.v = (now, false)
+  local_join_failed.set(false)
+  local_join_tries.set(local_join_tries.untracked() + 1)
+}
+
+/// This machine joined to `due`'s workspace, its own chats given to it first: the station keeps whose they are to be, and
+/// gives them as that workspace first asks it anything.
+pub fn local_join(src : Source, due : LocalJoin) -> Unit {
+  let door = match codec::parse_json(local_door_said()) { Ok(v) => Some(v); Err(_) => None }
+  let station = settings::text(door, "station")
+  if station == "" { return }
+  let sub = settings::text(due.account, "sub")
+  let join = fn() {
+    (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub)), ("alone", codec::Json::True), ("computer", settings::str(station))]), fn(r) {
+      match r {
+        Ok(v) => match settings::text(Some(v), "token") {
+          "" => local_join_failed.set(true)
+          token => {
+            // (till this machine is in it, nothing is due once it is: the joining itself may fail too)
+            local_join_failed.set(true)
+            hostapi::app_tell("local_station_act", "join " + local_install_ask(token, lock=settings::text(Some(v), "lock")))
+          }
+        }
+        // (somebody let in meanwhile on another device: this computer stays its person's alone, nothing for them to do)
+        Err(e) if settings::text(Some(e), "code") == "not_alone" => ()
+        Err(e) => { local_join_failed.set(true); toast_later(settings::error_text(e)) }
+      }
+    })
+  }
+  if local_accounts(signals::untracked(fn() { src.topic("accounts", ordered_none()).get().value })) is Some((_, true)) {
+    (src.call)("local.give", settings::obj([("station", settings::str(local_workspace + "/" + station)), ("workspace", settings::str(due.workspace)), ("email", settings::str(settings::text(due.account, "email"))), ("sub", settings::str(sub))]), fn(r) {
+      match r { Ok(_) => join(); Err(e) => { local_join_failed.set(true); toast_later(settings::error_text(e)) } }
+    })
+  } else {
+    join()
+  }
+}

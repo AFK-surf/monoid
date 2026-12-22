@@ -79,10 +79,12 @@ fn pt_free_if_nonnull(p : Ptr) -> Unit {
 
 // The shell a device tool's command is run by: Git's sh on Windows, found by the tool's environment, then the
 // station's (device/tools.ts `shellOf`); none found is the command's failure.
-fn tool_shell(w : World, env_keys : ImmArray[String], env_vals : ImmArray[String]) -> Result[String, String] {
+fn tool_shell(_w : World, env_keys : ImmArray[String], env_vals : ImmArray[String]) -> Result[String, String] {
   let given : Map[String, String] = Map::new()
   for i in 0..<env_keys.length() { given.set(env_keys[i], env_vals[i]) }
-  host_runtime::posix_shell(w, given, station_sys::os_name() == "win32")
+  host_runtime::posix_shell_with(given, station_sys::os_name() == "win32", station_sys::env_get, fn(path : String) -> Bool {
+    match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+  })
 }
 
 // `cmd` run by `sh -c` (`tool_shell`'s shell).

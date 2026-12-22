@@ -120,28 +120,12 @@ fn bytes_of(
   zstd : Bool,
   exact : Bool,
 ) -> Result[Option[Bytes], String] {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("path", base_codec::json_str(path)),
-    ("from", base_codec::json_num(from.to_double())),
-  ]
-  match length {
-    Some(n) => fields.push(("length", base_codec::json_num(n.to_double())))
-    None => ()
-  }
-  if zstd {
-    fields.push(("zstd", base_codec::json_bool(true)))
-  }
-  if exact {
-    fields.push(("exact", base_codec::json_bool(true)))
-  }
-  match client.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
-    Ok(base_codec::Json::Str(hex)) => {
-      match base_codec::hex_decode(hex) {
-        Some(b) => Ok(Some(b))
-        None => Err("invalid hex in fs.bytes response")
-      }
-    }
-    Ok(_) => Ok(None)
+  slice_result(client.read_bytes_slice(path, from, length, zstd, exact))
+}
+
+fn slice_result(answer : Result[Option[Bytes], builders_core::ShellError]) -> Result[Option[Bytes], String] {
+  match answer {
+    Ok(v) => Ok(v)
     Err(e) => Err(e.message)
   }
 }

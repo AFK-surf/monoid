@@ -1,0 +1,86 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rsm_value(free : String, count : String, state_text : String, progress : String, line : String, hidden : Int) -> base_codec::Json {
+  let s = base_codec::json_str
+  let item = base_codec::json_obj([
+    ("id", s("a")), ("label", s("A")), ("state", s("moving")), ("stateText", s(state_text)),
+    ("progress", base_codec::json_obj([("done", base_codec::json_int(1)), ("total", base_codec::json_int(4)), ("text", s(progress))])),
+    ("mark", s("m" + hidden.to_string())), ("markText", s("t" + hidden.to_string())), ("paused", base_codec::json_bool(hidden % 2 == 1)),
+  ])
+  let module = base_codec::json_obj([
+    ("id", s("chats")), ("count", s(count)), ("opens", base_codec::json_bool(true)),
+    ("done", base_codec::json_int(hidden)), ("total", base_codec::json_int(hidden + 10)), ("items", base_codec::json_arr([item])),
+  ])
+  base_codec::json_obj([
+    ("to", s("willow")), ("moving", base_codec::json_obj([("line", s(line))])),
+    ("targets", base_codec::json_arr([base_codec::json_obj([("station", s("willow")), ("name", s("Willow")), ("free", s(free))])])),
+    ("modules", base_codec::json_arr([module])),
+  ])
+}
+
+fn rsm_frames(whole : base_codec::Json) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 48L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(v)) => {
+        if !core_bus::typed_station_move_same(v, core_bus::typed_station_move_from_base(whole)) { panic("wrong move") }
+        out.write_string("typed")
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected stationMove frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: a station's move skips hidden changes and resets on subscription changes" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rsm_value("2 GB", "1 / 2", "S", "P", "L", 1)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "stationMove" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":48,\"subscribe\":{\"topic\":\"stationMove\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_WS1 + "/st\",\"to\":\"willow\",\"module\":\"chats\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "stationMove")
+    rsm_frames(v)
+  }
+  let n = fn() { sess.router_typed.views.length() }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rsm_frames(now[0]) != "typed" || n() != 1 { panic("first value: " + emitted_text()) }
+  if refresh(rsm_value("2 GB", "1 / 2", "S", "P", "L", 1)) != "" { panic("unchanged") }
+  if refresh(rsm_value("2 GB", "1 / 2", "S", "P", "L", 2)) != "" || n() != 1 { panic("hidden fields") }
+  if refresh(rsm_value("1 GB", "1 / 2", "S", "P", "L", 2)) != "typed" { panic("target free") }
+  if refresh(rsm_value("1 GB", "2 / 2", "S", "P", "L", 2)) != "typed" { panic("module count") }
+  if refresh(rsm_value("1 GB", "2 / 2", "T", "P", "L", 2)) != "typed" { panic("item stateText") }
+  if refresh(rsm_value("1 GB", "2 / 2", "T", "Q", "L", 2)) != "typed" { panic("item progress text") }
+  if refresh(rsm_value("1 GB", "2 / 2", "T", "Q", "M", 2)) != "typed" { panic("moving line") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rsm_value("1 GB", "2 / 2", "T", "Q", "M", 3)) != "whole" || n() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rsm_value("1 GB", "2 / 2", "T", "Q", "M", 4)) != "typed" || n() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":48,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if n() != 0 { panic("unsubscribe") }
+  ask()
+  if rsm_frames(now[0]) != "typed" || n() != 1 { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if n() != 0 { panic("switch db") }
+  if refresh(rsm_value("3 GB", "2 / 2", "T", "Q", "M", 4)) != "typed" || n() != 1 { panic("refill") }
+  core_bus::disable()
+  let _ = refresh(rsm_value("4 GB", "2 / 2", "T", "Q", "M", 4))
+  if emitted("\"targets\":[") != 1 || emitted("\"4 GB\"") < 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+}

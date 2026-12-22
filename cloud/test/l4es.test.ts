@@ -2,7 +2,12 @@
 // code with PKCE S256, RFC 7009 revocation), serverless stations made and deleted there, and Hub's wakes forwarded.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { macosBootCommand } from "../src/l4es.ts";
 import { harness, L4ES_CLIENT, type OutboundRequest } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 
@@ -45,6 +50,9 @@ function fakeL4es() {
     access: ACCESS,
     /** What L4ES answers a sandbox's or a volume's delete with. */
     deleted: 204,
+    /** The volume deletes L4ES refuses with 409 before it takes one: the sandbox's node not yet done ending it (L4ES
+     * answers the sandbox's delete at once and ends a placed one afterwards). */
+    volumeBusy: 0,
     /** Whether the token's member is still in the L4ES workspace (else its volumes are not listed to it either: 404). */
     member: true,
     create: { status: 201, body: JSON.stringify({ id: 34, name: "x", state: "pending" }) },
@@ -91,9 +99,14 @@ function fakeL4es() {
       return { status: 204 };
     }
     if (request.method === "POST" && url.pathname === "/api/workspaces/21/sandboxes") return { ...state.create, headers: { "content-type": "application/json" } };
+    if (request.method === "DELETE" && state.member && url.pathname.startsWith("/api/workspaces/21/volumes/") && state.volumeBusy > 0) {
+      state.volumeBusy--;
+      return json(409, { error: "The volume is attached to an active sandbox." });
+    }
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
+    if (request.method === "POST" && /^\/api\/workspaces\/21\/sandboxes\/[^/]+\/stop$/.test(url.pathname)) return json(200, { ok: true });
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
     return json(404, { error: "not found" });
   };
@@ -427,4 +440,318 @@ test("A cloud given no client at L4ES says so as a manager connects, asking L4ES
     assert.equal((await r.json() as { error: string }).error, "l4es_not_configured");
   }
   assert.deepEqual(l4es.calls, []);
+});
+
+test("A macOS serverless station runs L4ES's macOS image, its data on its own volume, and starts the station at boot", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, admin, root } = await setUp(h);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  const make = (body: object) => owner("POST", root + "/serverless-stations", body);
+  assert.equal((await make({ system: "windows" })).status, 400);
+
+  // No Monoid image is published, and none is asked for: the image is L4ES's own.
+  const made = await make({ system: "macos" });
+  assert.equal(made.status, 200);
+  const { managed } = await made.json() as { managed: { id: string; name: string } };
+  assert.deepEqual(managed, { id: managed.id, provider: "l4es", name: managed.name, size: "standard", system: "macos", created_at: h.now() });
+  assert.ok(!l4es.calls.some((c) => c.path.startsWith("/api/workspaces/21/images")));
+  const sent = JSON.parse(l4es.calls.at(-1)!.body) as { env: Record<string, string>; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
+  assert.deepEqual(sent, {
+    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
+    env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" },
+    secrets: { STILLFAIL_ENROLL_TOKEN: sent.secrets.STILLFAIL_ENROLL_TOKEN }, required_secrets: [], metadata: { monoid_workspace: (await (await owner("GET", root)).json() as { id: string }).id },
+  });
+  // L4ES refuses an env value with a ' , a backslash or a line break.
+  assert.doesNotMatch(sent.env.SBX_XNU_BOOT_COMMAND!, /['\\\r\n]/);
+  // The station's data is on that volume, which L4ES shares into macOS at /workspace.
+  assert.match(sent.env.SBX_XNU_BOOT_COMMAND!, /STILLFAIL_DATA=\/workspace\//);
+  const view = await (await owner("GET", root)).json() as { managed: { system?: string }[] };
+  assert.equal(view.managed[0]!.system, "macos");
+  const before = l4es.calls.length;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  // Deleting it deletes its volume at L4ES with its sandbox.
+  assert.deepEqual(l4es.calls.slice(before).filter((c) => c.method === "DELETE").map((c) => c.path), [
+    `/api/workspaces/21/sandboxes/monoid-${managed.id}?force=1`, `/api/workspaces/21/volumes/monoid-${managed.id}`,
+  ]);
+});
+
+/** An owner's workspace connected to L4ES, Hub configured, and a macOS serverless station made there and enrolled. */
+async function madeStation(h: Harness, l4es: ReturnType<typeof fakeL4es>) {
+  const { owner, admin, root } = await setUp(h);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  const made = await owner("POST", root + "/serverless-stations", { system: "macos" });
+  assert.equal(made.status, 200);
+  const { managed } = await made.json() as { managed: { id: string } };
+  const sent = JSON.parse(l4es.calls.filter((c) => c.method === "POST" && c.path === "/api/workspaces/21/sandboxes").at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } };
+  const station = await enrollStation(h, sent.secrets.STILLFAIL_ENROLL_TOKEN);
+  assert.equal(station.status, 200);
+  const view = async () => await (await owner("GET", root)).json() as { managed?: { id: string }[]; stations: { id: string }[] };
+  assert.ok((await view()).stations.some((s) => s.id === station.id));
+  return { owner, root, managed, station, view };
+}
+
+test("One delete removes a serverless station while L4ES still ends its sandbox", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, root, managed, station, view } = await madeStation(h, l4es);
+  // The sandbox's delete answered at once; its volume refused twice while the node ends the sandbox.
+  l4es.state.volumeBusy = 2;
+  const before = l4es.calls.length;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  const volume = `DELETE /api/workspaces/21/volumes/monoid-${managed.id}`;
+  assert.deepEqual(l4es.calls.slice(before).map((c) => `${c.method} ${c.path}`), [`DELETE /api/workspaces/21/sandboxes/monoid-${managed.id}?force=1`, volume, volume, volume]);
+  const after = await view();
+  assert.ok(!after.stations.some((s) => s.id === station.id));
+  assert.ok(!("managed" in after));
+});
+
+test("A serverless station's volume still busy past the wait keeps the station, for the person to delete again", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond }, l4esVolumeWaitMs: 1_500 });
+  t.after(() => h.close());
+  const { owner, root, managed, station, view } = await madeStation(h, l4es);
+  l4es.state.volumeBusy = 100;
+  const before = l4es.calls.length;
+  const refused = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(refused.status, 502);
+  assert.equal((await refused.json() as { error: string }).error, "l4es_unavailable");
+  // Waited 500 ms, then 1 s: three tries of the volume, then no more.
+  assert.equal(l4es.calls.slice(before).filter((c) => c.path === `/api/workspaces/21/volumes/monoid-${managed.id}`).length, 3);
+  assert.ok((await view()).stations.some((s) => s.id === station.id));
+  // L4ES done: the next delete removes it.
+  l4es.state.volumeBusy = 0;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  assert.ok(!(await view()).stations.some((s) => s.id === station.id));
+});
+
+/** The cron's minute, as Cloudflare runs it (a minute that only does what every minute does). */
+async function cronMinute(h: Harness) {
+  const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+  assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: new Date("2026-01-01T00:01:00Z") })).outcome, "ok");
+}
+
+/** A macOS serverless station made and not joined yet: what its workspace lists of it, and its enrollment. */
+async function startingStation(h: Harness, l4es: ReturnType<typeof fakeL4es>) {
+  const { owner, admin, root } = await setUp(h);
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  const make = async () => {
+    const r = await owner("POST", root + "/serverless-stations", { system: "macos" });
+    assert.equal(r.status, 200);
+    const token = (JSON.parse(l4es.calls.at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } }).secrets.STILLFAIL_ENROLL_TOKEN;
+    return { id: (await r.json() as { managed: { id: string } }).managed.id, token };
+  };
+  const listed = async () => {
+    const r = await owner("GET", root);
+    assert.equal(r.status, 200);
+    return (await r.json() as { managed?: { id: string; station?: string; failed?: true; failed_code?: string; failed_why?: string }[] }).managed ?? [];
+  };
+  const sandbox = (value: object) => {
+    l4es.state.sandbox = { status: 200, body: JSON.stringify(value) };
+  };
+  const reads = () => l4es.calls.filter((c) => c.method === "GET" && c.path.startsWith("/api/workspaces/21/sandboxes/")).length;
+  // (the records made `seconds` earlier rather than the clock put forward, which would sign the owner out)
+  const later = async (seconds: number) => (await h.object("DIRECTORY", "primary")).sqlRun("UPDATE managed_stations SET created_at = created_at - ?", seconds);
+  return { owner, root, make, listed, sandbox, reads, later };
+}
+
+test("A serverless station whose sandbox L4ES gave up on before it joined is failed, with why, and can be deleted", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, root, make, listed, sandbox, reads, later } = await startingStation(h, l4es);
+  const { id, token } = await make();
+
+  // L4ES still looks for a machine (it does for 20 minutes), then boots it: the station is starting.
+  for (const state of ["pending", "scheduled", "running"]) {
+    sandbox({ state, failure: null, last_stop_diagnostics: [] });
+    await later(360);
+    await cronMinute(h);
+    assert.deepEqual((await listed()).map((m) => [m.failed, m.failed_why]), [[undefined, undefined]], state);
+  }
+  // One read of it a minute, and L4ES not answering says nothing of it.
+  assert.equal(reads(), 3);
+  l4es.state.sandbox = { status: 500, body: "{}" };
+  await cronMinute(h);
+  assert.equal((await listed())[0]!.failed, undefined);
+
+  sandbox({ state: "stopped", lifecycle_revision: 1, failure: "no capacity", last_stop_diagnostics: [] });
+  await cronMinute(h);
+  assert.deepEqual((await listed()).map((m) => [m.failed, m.failed_code, m.failed_why]), [[true, "ended", "L4ES sandbox state stopped (rev 1); failure: no capacity"]]);
+  // Settled: L4ES is asked no more, its enrollment is no one's, and its manager deletes it there and here.
+  const before = reads();
+  await cronMinute(h);
+  assert.equal(reads(), before);
+  assert.equal((await enrollStation(h, token)).status, 404);
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${id}`)).status, 200);
+  assert.deepEqual(l4es.calls.slice(-2).map((c) => `${c.method} ${c.path}`), [`DELETE /api/workspaces/21/sandboxes/monoid-${id}?force=1`, `DELETE /api/workspaces/21/volumes/monoid-${id}`]);
+  assert.deepEqual(await listed(), []);
+});
+
+test("A serverless station that joined is not failed as its sandbox sleeps", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { make, listed, sandbox, reads, later } = await startingStation(h, l4es);
+  const station = await enrollStation(h, (await make()).token);
+  assert.equal(station.status, 200);
+  sandbox({ state: "stopped", failure: null, last_stop_diagnostics: [] });
+  await later(2 * 60 * 60);
+  await cronMinute(h);
+  assert.deepEqual((await listed()).map((m) => [m.station, m.failed]), [[station.id, undefined]]);
+  assert.equal(reads(), 0);
+});
+
+test("A serverless station whose sandbox is gone from L4ES, or that did not join while its enrollment lasted, is failed", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { make, listed, sandbox, later } = await startingStation(h, l4es);
+  await make();
+  // L4ES answers 404 also where the token's member left its workspace: that says nothing of the sandbox.
+  l4es.state.member = false;
+  await cronMinute(h);
+  assert.equal((await listed())[0]!.failed, undefined);
+  l4es.state.member = true;
+  await cronMinute(h);
+  assert.deepEqual((await listed()).map((m) => [m.failed_code, m.failed_why]), [["gone", undefined]]);
+
+  const { id } = await make();
+  const second = async () => (await listed()).find((m) => m.id === id)!;
+  sandbox({ state: "running", failure: null, last_stop_diagnostics: [] });
+  await later(59 * 60);
+  await cronMinute(h);
+  assert.equal((await second()).failed, undefined);
+  await later(60);
+  await cronMinute(h);
+  assert.equal((await second()).failed, true);
+  assert.equal((await second()).failed_code, "late");
+  // Its sandbox still runs and can bring no station any more: stopped once, unforced, its volume left to the delete.
+  const ends = () => l4es.calls.filter((c) => c.method === "DELETE" || c.path.endsWith("/stop") || c.path.includes("/stop?")).map((c) => `${c.method} ${c.path}`);
+  assert.deepEqual(ends(), [`POST /api/workspaces/21/sandboxes/monoid-${id}/stop`]);
+  await cronMinute(h);
+  assert.equal(ends().length, 1);
+  assert.equal((await second()).failed_why, "L4ES sandbox state running");
+});
+
+test("The cron's minute reads at most 16 starting serverless stations at L4ES, the rest the next minute", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { make, sandbox, later } = await startingStation(h, l4es);
+  await make();
+  // 20 of them in all, as if made the same way.
+  await (await h.object("DIRECTORY", "primary")).sqlRun(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 19)
+    INSERT INTO managed_stations (id, workspace, provider, name, size, external_id, created_by, created_at)
+    SELECT 'copy' || i, workspace, provider, name, size, external_id, created_by, created_at FROM managed_stations, n`);
+  sandbox({ state: "pending", failure: null, last_stop_diagnostics: [] });
+  const minute = async () => {
+    const before = l4es.calls.length;
+    await cronMinute(h);
+    return l4es.calls.slice(before).filter((c) => c.path.startsWith("/api/workspaces/21/sandboxes/")).map((c) => c.path);
+  };
+  const first = await minute();
+  assert.equal(first.length, 16);
+  await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+  const second = await minute();
+  assert.equal(second.length, 16);
+  assert.equal(new Set([...first, ...second]).size, 20);
+  // An hour on, all are settled within two minutes: nothing is read for ever.
+  await later(60 * 60);
+  await minute();
+  await minute();
+  assert.deepEqual(await minute(), []);
+});
+
+test("A macOS station's boot command enrolls once, starts the station, and ends with 0 only at its sleep", () => {
+  const dir = mkdtempSync(join(tmpdir(), "macos-boot-"));
+  const data = join(dir, "data");
+  const bin = join(dir, "bin");
+  const home = join(dir, "home");
+  const tmp = join(dir, "tmp");
+  mkdirSync(bin);
+  mkdirSync(tmp);
+  const log = join(dir, "log");
+  const failOnce = join(dir, "fail-once");
+  // A stand-in curl that hands out a stand-in installer: it notes its arguments and the enrollment it was given in a
+  // file (with the file's mode), and the file's path; fails while $FAIL_ONCE is there (and takes it away), or always
+  // with $FAIL_ALWAYS; joins when given an enrollment, and puts a station there that notes it started and the PATH it
+  // has, and ends with $STATION_EXIT.
+  writeFileSync(join(bin, "curl"), `#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cat > "$2" <<'SH'
+f="\${STILLFAIL_ENROLL_TOKEN_FILE:-}"
+tok=
+if [ -n "$f" ]; then tok="$(cat "$f") $(ls -l "$f" | cut -c1-10)"; echo "$f" >> "$LOG.files"; fi
+echo "install [$*] [$tok]" >> "$LOG"
+[ -n "\${FAIL_ALWAYS:-}" ] && exit 1
+[ -f "$FAIL_ONCE" ] && { rm "$FAIL_ONCE"; exit 2; }
+mkdir -p "$STILLFAIL_DATA/app/bin" "$STILLFAIL_DATA/mesh"
+[ -n "$tok" ] && echo "{}" > "$STILLFAIL_DATA/mesh/cloud.json"
+rm -f "$STILLFAIL_DATA/uninstalled"
+printf '#!/bin/sh\\necho "start $STILLFAIL_HUB_MODE \${STILLFAIL_ENROLL_TOKEN:-}" >> "$LOG"\\necho "$PATH" > "$LOG.path"\\nexit $STATION_EXIT\\n' > "$STILLFAIL_DATA/app/bin/stillfail"
+chmod +x "$STILLFAIL_DATA/app/bin/stillfail"
+SH
+`);
+  // A stand-in sleep, so that a wait before another try takes no time and is noted.
+  writeFileSync(join(bin, "sleep"), '#!/bin/sh\necho "sleep $*" >> "$LOG"\n');
+  for (const name of ["curl", "sleep"]) chmodSync(join(bin, name), 0o755);
+  const boot = (env: Record<string, string>, at = data) => spawnSync("sh", ["-c", macosBootCommand(at)], {
+    // (this machine's env left out: a STILLFAIL_* of its own would change what the command does)
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, LOG: log, FAIL_ONCE: failOnce, STILLFAIL_ORIGIN: "https://cloud.example.test", STATION_EXIT: "42", ...env } as unknown as NodeJS.ProcessEnv,
+  }).status;
+  const said = () => existsSync(log) ? readFileSync(log, "utf8").replace(/\n$/, "").split("\n") : [];
+  const files = () => existsSync(`${log}.files`) ? readFileSync(`${log}.files`, "utf8").replace(/\n$/, "").split("\n") : [];
+  try {
+    // Not joined and no enrollment: nothing is installed, and the command ends with 2.
+    assert.equal(boot({}), 2);
+    assert.deepEqual(said(), []);
+    // The first boot installs with the enrollment, given in a file only its owner reads, never as an argument (which
+    // `ps` shows anyone). An install that fails is tried again after 10 s, with the same enrollment. The station is
+    // started without it; sleep ends the command with 0.
+    writeFileSync(failOnce, "");
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-1" }), 0);
+    assert.deepEqual(said(), ["install [] [enroll-1 -rw-------]", "sleep 10", "install [] [enroll-1 -rw-------]", "start serverless "]);
+    // Each file is taken away after its try, and none was on the volume.
+    assert.equal(files().length, 2);
+    for (const f of files()) {
+      assert.ok(!existsSync(f), `${f} left behind`);
+      assert.ok(!f.startsWith(data), `${f} on the volume`);
+    }
+    // The station finds the agents in the home's ~/.local/bin and in Homebrew's directory, before L4ES's own PATH.
+    assert.equal(readFileSync(`${log}.path`, "utf8"), `${home}/.local/bin:/opt/homebrew/bin:${bin}:/usr/bin:/bin\n`);
+    // A later boot (the secret gone) starts what is there.
+    rmSync(log);
+    assert.equal(boot({}), 0);
+    assert.deepEqual(said(), ["start serverless "]);
+    // Joined, but its release gone: installed again without an enrollment, even with one in the env.
+    rmSync(join(data, "app"), { recursive: true });
+    rmSync(log);
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-2" }), 0);
+    assert.deepEqual(said(), ["install [] []", "start serverless "]);
+    // Uninstalled (`stillfail uninstall`: the release gone, the mark left): not installed again, and the command
+    // ends with 0, which powers the sandbox off.
+    rmSync(join(data, "app"), { recursive: true });
+    writeFileSync(join(data, "uninstalled"), "");
+    rmSync(log);
+    assert.equal(boot({}), 0);
+    assert.deepEqual(said(), []);
+    assert.ok(existsSync(join(data, "uninstalled")));
+    // An install that never goes through (an enrollment the cloud refused) is tried five times in all, then the
+    // command ends with 0, which powers the sandbox off: no try after it, and no station started.
+    rmSync(log, { force: true });
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "refused", FAIL_ALWAYS: "1" }, join(dir, "other")), 0);
+    const tried = "install [] [refused -rw-------]";
+    assert.deepEqual(said(), [tried, "sleep 10", tried, "sleep 10", tried, "sleep 10", tried, "sleep 10", tried]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

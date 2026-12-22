@@ -1,6 +1,6 @@
 // Farview's release (AFK-surf/farview-legacy's `tools/package.sh`: bin/host.exe, bin/agent.exe, lib/), got by a station
 // that has it nowhere else: where config.json names no directory of its own, a station on a system Farview is built
-// for takes the release this station's version names (FARVIEW_RELEASES: its commit, as apps/mbui/farview.pin pins the
+// for takes the release this station's version names (FARVIEW_RELEASES: its commit, as the MoonBit app's farview.pin pinned the
 // client the app draws its tabs with, and the SHA-256 of its tarball), downloaded the first time a chat's Farview is
 // started, its digest checked before anything of it is unpacked, and kept in the machine's cache of native parts,
 // which every station process and worktree shares. Farview is private (AFK-surf/farview-legacy): its releases are that
@@ -21,7 +21,7 @@ const run = promisify(execFile);
 export type FarviewRelease = { rev: string; sha256: string };
 
 /// The release a station of this version takes, by the system it runs on (`process.platform`-`process.arch`). Its
-/// commit is the one apps/mbui/farview.pin names, so a station's tabs speak the protocol the app's client does
+/// commit is the one the MoonBit app's farview.pin named, so a station's tabs speak the protocol the app's client does
 /// (test/farview-release.test.ts holds them together).
 export const FARVIEW_RELEASES: Readonly<Record<string, FarviewRelease>> = {
   "darwin-arm64": { rev: "29078d90f4351482fcd30a4afb4c7c545d8be37e", sha256: "6123f7df492a2d9d56729fa4defad4ac7930dc17e1aa4e3cd20ebf241cf53ab7" },

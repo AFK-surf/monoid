@@ -20,16 +20,17 @@
 // a side test, not one of the deterministic ones.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-// The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time (see lock-e2e.ts).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
   ClientAuthTracker: new () => CoreAuth;
 };
-const { apply } = (await import("../../client/core-ts/src/delta.ts")) as { apply: (value: unknown, ops: unknown) => unknown };
+const { applyKeyed: apply } = (await import("../../client/delta-apply.ts")) as { applyKeyed: (value: unknown, ops: unknown) => unknown };
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8917);
@@ -47,13 +48,22 @@ function check(name: string, seen: string, ok: boolean) {
   results.push({ check: name, seen, ok });
   console.log(`${ok ? "PASS" : "FAIL"} ${name}\n     ${seen}`);
 }
-const native = (what: string) => execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
+// Both stations run the same build. Resolve each native once, including its Git inputs.
+const nativeFiles = new Map<string, string>();
+function native(what: string): string {
+  const cached = nativeFiles.get(what);
+  if (cached !== undefined) return cached;
+  const file = execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
+  nativeFiles.set(what, file);
+  return file;
+}
 process.env.STILLFAIL_MESH_NATIVE ??= native("mesh");
 const until = async <T>(what: () => Promise<T | null | undefined | false>, label: string, tries = 300): Promise<T> => {
-  for (let i = 0; i < tries; i++) {
+  const maxTries = tries * 4;
+  for (let i = 0; i < maxTries; i++) {
     const v = await what().catch(() => null);
     if (v) return v;
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error(`gave up waiting: ${label}`);
 };
@@ -72,7 +82,10 @@ async function startCloud() {
   for (let attempt = 0; attempt < 20; attempt++) {
     cloudStderr = "";
     cloudExit = null;
-    const p = spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
+    const tsxBin = join(ROOT, "cloud/node_modules/.bin/tsx");
+    const p = existsSync(tsxBin)
+      ? spawn(tsxBin, ["test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
     p.stderr!.on("data", appendCloudStderr);
     p.once("exit", (code, signal) => {
       cloudExit = `code=${code ?? "null"} signal=${signal ?? "null"}`;
@@ -167,11 +180,17 @@ function makeStation(name: string, enroll: string[]): Station {
   mkdirSync(join(dir, "data/homes"), { recursive: true });
   if (HOST === "") symlinkSync(join(ROOT, "station/dist"), join(dir, "app/station"));
   else {
-    // (a release as station-bundle.sh lays one, with the host beside the runner)
+    // (a release as station-bundle.sh lays one, with the host beside the runner; hardlink from the first staged copy in WORK to avoid duplicating the 80 MB binary in tmpfs)
     mkdirSync(join(dir, "app/station"), { recursive: true });
-    copyFileSync(HOST, join(dir, "app/station/stillfail-station-pion"));
-    copyFileSync(native("runner"), join(dir, "app/station/stillfail-runner"));
-    for (const f of ["stillfail-station-pion", "stillfail-runner"]) chmodSync(join(dir, "app/station", f), 0o755);
+    const stageCopy = (src: string, dest: string, key: string) => {
+      const staged = join(WORK, `.staged-${key}`);
+      if (!existsSync(staged)) {
+        try { linkSync(src, staged); } catch { copyFileSync(src, staged); chmodSync(staged, 0o755); }
+      }
+      try { linkSync(staged, dest); } catch { copyFileSync(src, dest); chmodSync(dest, 0o755); }
+    };
+    stageCopy(HOST, join(dir, "app/station/stillfail-station-pion"), "pion");
+    stageCopy(native("runner"), join(dir, "app/station/stillfail-runner"), "runner");
   }
   symlinkSync(process.execPath, join(dir, "app/node/bin/node"));
   // (the host enrolls itself, as the launcher has Node's main.js do it)
@@ -186,13 +205,18 @@ function run(s: Station) {
   const log = openSync(join(s.data, "../station.log"), "a");
   spawn(native("launcher"), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(s.dump), stdio: ["ignore", log, log] });
 }
+/// The fake Claude may still be appending the last record. Read it once its newline arrives.
+function dumpRecords(s: Station): { argv: string[]; env: Record<string, string>; pid: number }[] {
+  if (!existsSync(s.dump)) return [];
+  const lines = readFileSync(s.dump, "utf8").split("\n");
+  lines.pop();
+  return lines.filter(Boolean).map((line) => JSON.parse(line));
+}
 /// What the fake claude was started with on a station: one record per process, in order.
 /// (the turns', not a probe's such as `claude --version`.)
-const starts = (s: Station): { argv: string[]; env: Record<string, string>; pid: number }[] =>
-  (existsSync(s.dump) ? readFileSync(s.dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((r) => r.argv?.includes("--input-format"));
+const starts = (s: Station) => dumpRecords(s).filter((r) => r.argv?.includes("--input-format"));
 /// The probes of token logins' allowances the station ran (accounts/claude-probe.ts: `-p ok`, no session kept).
-const probes = (s: Station): { argv: string[]; env: Record<string, string>; pid: number }[] =>
-  (existsSync(s.dump) ? readFileSync(s.dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((r) => r.argv?.includes("--no-session-persistence"));
+const probes = (s: Station) => dumpRecords(s).filter((r) => r.argv?.includes("--no-session-persistence"));
 /// Whether what a station keeps of its chats (its database) holds `text`.
 const said = (s: Station, text: string): boolean => {
   try {
@@ -433,7 +457,7 @@ rl.on("close", () => child.stdin.end());
     return probes(A).length > 1 && q?.state === "ok" && q.seenAt === undefined ? q : null;
   }, "A's quota after the new token", 100).catch(() => null);
   const newProbe = probes(A).at(-1);
-  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
+  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; check: ${JSON.stringify(profileOn(overviewA, id)?.check)?.slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
     anew !== null && used(anew) === "5 小时=3,每周=12" && newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT);
   const mark = told(A).length;
   await owner.call("chat.send", { station: addr(A), session: String(warm.key), text: "expired" });

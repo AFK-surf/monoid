@@ -33,9 +33,12 @@ fn machine_login_plan(w : World, machine_logins : Option[host_upkeep::MachineLog
 // in, out or to another account or tier in a terminal) is checked again, so its last check does not outlive the login it
 // was of. The first reading after start is the start's checks', but one telling a tier a profile checked well before
 // it lacks has it checked again. `said`: each runtime's reading as last told (none: none told yet).
-fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::Db, ml : host_upkeep::MachineLogins, said : Map[String,String]) -> Unit {
+fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::Db, ml : host_upkeep::MachineLogins, said : Map[String,String]) -> Bool {
   let logins = ml.overview_json(w)
-  let first = said.keys().length() == 0
+  let overview_sig = base_codec::json_stringify(base_codec::json_arr(logins))
+  let first = !said.contains("_overview") && said.length() == 0
+  let overview_changed = first || said.get("_overview") != Some(overview_sig)
+  said.set("_overview", overview_sig)
   let changed : Array[String] = []
   for runtime in ["claude", "codex"] {
     let mut now = "[]"
@@ -47,9 +50,9 @@ fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::
     if said.get(runtime) != Some(now) { changed.push(runtime) }
     said.set(runtime, now)
   }
-  if !first && changed.length() == 0 { return }
+  if !first && changed.length() == 0 { return overview_changed }
   let cfg = base_codec::json_obj(read_config_obj(w, self.data))
-  let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return }
+  let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return overview_changed }
   for p in ps {
     if !(prop(p, "machine") is Bool(true)) { continue }
     let id = field(p, "id")
@@ -64,6 +67,7 @@ fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::
       match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
     }
   }
+  overview_changed
 }
 
 // A profile just made on the machine's login is checked as one signed in (accounts/index.ts `machineProfile`).

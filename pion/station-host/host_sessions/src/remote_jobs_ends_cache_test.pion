@@ -1,0 +1,650 @@
+// The memory of job ends `RemoteJobsEndsDesk` keeps: ended jobs and live ones answered with no read and no lane job,
+// running and absent ones always read, and what was kept of a job dropped once its row is deleted or a notice added
+// to it (all of it once the store cannot name the jobs). And
+// `readops_core::jobs_ends` streaming its rows answering as the map-a-row read did, byte for byte.
+
+import "base_codec"
+import "host_runtime"
+import "readops_core"
+import "sql_db"
+import "station_jobs"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+fn rjc_job(id : String, state : station_jobs::JobState, ended_at : Option[Int64]) -> station_jobs::JobRecord {
+  station_jobs::JobRecord::{
+    id,
+    session: "s1",
+    name: "n",
+    command: "",
+    cwd: "",
+    port: None,
+    token: "tok-" + id,
+    state,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 100L,
+    ended_at,
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    next_restart_at: None,
+    stop_deadline_at: None,
+    notices: [],
+  }
+}
+
+struct RjcRig {
+  dir : String
+  db : sql_db::Db
+  jobs : station_jobs::JobManager
+  box : host_runtime::Mailbox[Request]
+  waits : WaitPool
+  desk : RemoteJobsEndsDesk
+}
+
+fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
+  let dir = station_sys::tmpdir() + "/sf-rjc-" + name + "-" + station_sys::random_hex(6).unwrap_or("test")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  // (full: the store as a station opens it, `job_ends` and `job_workload_ended` included; else the core tables alone)
+  let made = if full {
+    match station_store::init_schema(db) { Ok(_) => None; Err(e) => Some(e.message) }
+  } else {
+    match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => None; Err(e) => Some(e.message) }
+  }
+  match made {
+    None => ()
+    Some(e) => panic("schema: " + e)
+  }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r {
+    Ok(b) => b
+    Err(e) => panic("mailbox: " + e)
+  }
+  let waits = WaitPool::new(1, 4)
+  let desk = RemoteJobsEndsDesk::new()
+  desk.waits = Some(waits)
+  RjcRig::{ dir, db, jobs: abp_jobs(dir), box, waits, desk }
+}
+
+fn RjcRig::insert(self : RjcRig, id : String, state : String, ended_at : Option[Int64]) -> Unit {
+  match self.db.run(
+    "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES(?1,?2,'s1',?3,'n','','',100,?4,'')",
+    [
+      base_codec::json_str(id),
+      base_codec::json_str("tok-" + id),
+      base_codec::json_str(state),
+      match ended_at { Some(e) => sql_db::int64_to_json(e); None => base_codec::json_null() },
+    ],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("insert " + id + ": " + e.message)
+  }
+}
+
+// The job as JobManager holds it now (a first time loaded, after that changed in place).
+fn RjcRig::live(self : RjcRig, id : String, state : station_jobs::JobState, ended_at : Option[Int64]) -> Unit {
+  match self.jobs.get(id) {
+    Some(j) => {
+      j.state = state
+      j.ended_at = ended_at
+    }
+    None => {
+      let _ = self.jobs.load_from_store(rjc_job(id, state, ended_at))
+    }
+  }
+}
+
+// The lane job queued, taken as the pool's worker takes it (letting its place go).
+fn RjcRig::take_job(self : RjcRig) -> RemoteJobsEndsJob {
+  match self.waits.queue.try_recv() {
+    Ok(Some(Job::RemoteJobsEnds(j))) => {
+      let _ = self.waits.held.fetch_add(-1)
+      j
+    }
+    _ => panic("expected a RemoteJobsEnds job queued")
+  }
+}
+
+fn RjcRig::done(self : RjcRig) -> Unit {
+  self.desk.close()
+  let _ = self.db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
+}
+
+fn rjc_ids_json(ids : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for id in ids { out.push(base_codec::json_str(id)) }
+  base_codec::json_arr(out)
+}
+
+// Asks the desk as `#remote` does; gives the answer and how many ids the lane job read (-1: answered from memory with
+// no lane job). Counts the SQL the actor's connection ran meanwhile into `actor_sql`.
+fn RjcRig::ask(self : RjcRig, ids : Array[String], with_notices : Bool, actor_sql : Array[Int]) -> (base_codec::Json, Int) {
+  let mut replied : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
+  self.db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { actor_sql[0] += 1 }))
+  self.desk.start(
+    self.dir,
+    self.db,
+    self.jobs,
+    self.box,
+    [rjc_ids_json(ids), base_codec::json_bool(false), base_codec::json_bool(with_notices)],
+    fn(res) { replied = Some(res) },
+  )
+  self.db.set_query_observer(None)
+  match replied {
+    Some(Ok(v)) => {
+      debug_assert(!(self.waits.queue.try_recv() is Ok(Some(_))), "an answer from memory queues no lane job")
+      return (v, -1)
+    }
+    Some(Err(e)) => panic("jobsEnds failed: " + e.message)
+    None => ()
+  }
+  let job = self.take_job()
+  let n = job.ids.length()
+  job.run()
+  self.db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { actor_sql[0] += 1 }))
+  match self.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => self.desk.finish(self.jobs, req_id, res)
+    _ => panic("expected RemoteJobsEndsDone")
+  }
+  self.db.set_query_observer(None)
+  match replied {
+    Some(Ok(v)) => (v, n)
+    Some(Err(e)) => panic("jobsEnds failed: " + e.message)
+    None => panic("finish must reply")
+  }
+}
+
+// What a read with no memory answers (`remote_store_jobs_ends`, the store read and the live overlay).
+fn RjcRig::direct(self : RjcRig, ids : Array[String], with_notices : Bool) -> base_codec::Json {
+  match remote_store_jobs_ends(self.db, self.jobs, rjc_ids_json(ids), with_notices=with_notices) {
+    Ok(v) => v
+    Err(e) => panic("direct read: " + e)
+  }
+}
+
+// The same entries under the same ids (a map to its reader: `jobs_ends_map_k`), each entry byte for byte.
+fn rjc_same(got : base_codec::Json, want : base_codec::Json, what : String) -> Unit {
+  let (gp, wp) = match (got, want) {
+    (base_codec::Json::Obj(g), base_codec::Json::Obj(w)) => (g, w)
+    _ => panic(what + ": both must be objects")
+  }
+  debug_assert(gp.length() == wp.length(), what + ": " + gp.length().to_string() + " entries, want " + wp.length().to_string())
+  // Index once for large batches. Keep the first occurrence, as json_get does.
+  let entries : Map[String, base_codec::Json] = Map::new()
+  for field in gp {
+    if !entries.contains(field.0) { entries.set(field.0, field.1) }
+  }
+  for p in wp {
+    let g = match entries.get(p.0) {
+      Some(v) => base_codec::json_stringify(v)
+      None => panic(what + ": missing " + p.0)
+    }
+    let expected = base_codec::json_stringify(p.1)
+    debug_assert(g == expected, what + ": " + p.0 + " = " + g + ", want " + expected)
+  }
+}
+
+fn rjc_state(v : base_codec::Json, id : String) -> String {
+  match base_codec::json_get(v, id) {
+    Some(e) => match base_codec::json_get(e, "state") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    None => ""
+  }
+}
+
+fn rjc_notices(v : base_codec::Json, id : String) -> Int {
+  match base_codec::json_get(v, id) {
+    Some(e) => match base_codec::json_get(e, "notices") {
+      Some(base_codec::Json::Arr(ns)) => ns.length()
+      _ => -1
+    }
+    None => -1
+  }
+}
+
+fn rjc_ended_ids(n : Int) -> Array[String] {
+  let ids : Array[String] = []
+  for i in 0..<n { ids.push("j-end-" + i.to_string()) }
+  ids
+}
+
+test "remote_jobs_ends cache: ended jobs asked again are answered with 0 SQL and 0 lane jobs, same bytes as a read" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("hit")
+  let ids = rjc_ended_ids(20)
+  for i in 0..<20 {
+    rig.insert(ids[i], if i % 3 == 0 { "exited" } else if i % 3 == 1 { "stopped" } else { "failed" }, Some(1000L + i.to_int64()))
+    debug_assert(station_store::add_job_notice(rig.db, ids[i], 2000L, "note-" + i.to_string()).is_ok(), "notice")
+  }
+  for with_notices in [false, true] {
+    let sql = [0]
+    let (first, n1) = rig.ask(ids, with_notices, sql)
+    debug_assert(n1 == 20, "first ask reads all 20, read " + n1.to_string())
+    rjc_same(first, rig.direct(ids, with_notices), "first ask notices=" + with_notices.to_string())
+    let sql2 = [0]
+    let (again, n2) = rig.ask(ids, with_notices, sql2)
+    debug_assert(n2 == -1, "second ask queues no lane job, read " + n2.to_string())
+    debug_assert(sql2[0] == 0, "second ask runs 0 SQL on the actor, ran " + sql2[0].to_string())
+    rjc_same(again, rig.direct(ids, with_notices), "second ask notices=" + with_notices.to_string())
+    rjc_same(again, first, "memory answers what the first read did")
+    if with_notices { debug_assert(rjc_notices(again, ids[4]) == 1, "kept notices") }
+  }
+  rig.done()
+}
+
+test "remote_jobs_ends cache: a running job among kept ones alone is read, never kept, and kept once it ended" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("mixed")
+  let ids = rjc_ended_ids(19)
+  for id in ids { rig.insert(id, "exited", Some(500L)) }
+  rig.insert("j-run", "running", None)
+  let sql = [0]
+  let _ = rig.ask(ids, false, sql)
+  let all = ids.copy()
+  all.push("j-run")
+  let (v1, n1) = rig.ask(all, false, sql)
+  debug_assert(n1 == 1, "only the running job is read, read " + n1.to_string())
+  rjc_same(v1, rig.direct(all, false), "mixed ask")
+  let (_, n2) = rig.ask(all, false, sql)
+  debug_assert(n2 == 1, "a running job is never kept, read " + n2.to_string())
+  match rig.db.run("UPDATE jobs SET state = 'exited', ended_at = 900 WHERE id = 'j-run'", []) {
+    Ok(_) => ()
+    Err(e) => panic("end j-run: " + e.message)
+  }
+  let (v3, n3) = rig.ask(all, false, sql)
+  debug_assert(n3 == 1 && rjc_state(v3, "j-run") == "exited", "its end is read at once")
+  rjc_same(v3, rig.direct(all, false), "after its end")
+  let (_, n4) = rig.ask(all, false, sql)
+  debug_assert(n4 == -1, "kept once it ended, read " + n4.to_string())
+  rig.done()
+}
+
+test "remote_jobs_ends cache: live JobManager jobs answer with 0 SQL; with notices a running one is read until it ends" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("live")
+  rig.insert("j-live", "running", None)
+  debug_assert(station_store::add_job_notice(rig.db, "j-live", 10L, "started").is_ok(), "notice")
+  let _ = rig.jobs.load_from_store(rjc_job("j-live", station_jobs::JobState::Running, None))
+  let sql = [0]
+  let (v1, n1) = rig.ask(["j-live"], false, sql)
+  debug_assert(n1 == -1 && sql[0] == 0, "a live job is answered from JobManager with 0 SQL")
+  rjc_same(v1, rig.direct(["j-live"], false), "live")
+  rig.live("j-live", station_jobs::JobState::Stopping, None)
+  let (v2, _) = rig.ask(["j-live"], false, sql)
+  debug_assert(rjc_state(v2, "j-live") == "stopping", "the live state as it is now")
+  let (v3, n3) = rig.ask(["j-live"], true, sql)
+  debug_assert(n3 == 1 && rjc_notices(v3, "j-live") == 1, "with notices a running job is read")
+  debug_assert(station_store::add_job_notice(rig.db, "j-live", 20L, "progress").is_ok(), "notice 2")
+  let (v4, n4) = rig.ask(["j-live"], true, sql)
+  debug_assert(n4 == 1 && rjc_notices(v4, "j-live") == 2, "its new notice is read")
+  match rig.db.run("UPDATE jobs SET state = 'exited', ended_at = 77 WHERE id = 'j-live'", []) {
+    Ok(_) => ()
+    Err(e) => panic("end: " + e.message)
+  }
+  rig.live("j-live", station_jobs::JobState::Exited, Some(77L))
+  let (v5, n5) = rig.ask(["j-live"], true, sql)
+  debug_assert(n5 == 1 && rjc_state(v5, "j-live") == "exited", "read once more as it ended")
+  rjc_same(v5, rig.direct(["j-live"], true), "ended live")
+  let sql6 = [0]
+  let (v6, n6) = rig.ask(["j-live"], true, sql6)
+  debug_assert(n6 == -1 && sql6[0] == 0 && rjc_notices(v6, "j-live") == 2, "an ended job's notices are kept")
+  // Run again under the same id: never answered from what was kept.
+  rig.live("j-live", station_jobs::JobState::Running, None)
+  match rig.db.run("UPDATE jobs SET state = 'running', ended_at = NULL WHERE id = 'j-live'", []) {
+    Ok(_) => ()
+    Err(e) => panic("rerun: " + e.message)
+  }
+  let (v7, n7) = rig.ask(["j-live"], true, sql)
+  debug_assert(n7 == 1 && rjc_state(v7, "j-live") == "running", "a job running again is read")
+  // Ended again at another time, then let go by JobManager: its new end is read, never the one kept.
+  match rig.db.run("UPDATE jobs SET state = 'failed', ended_at = 88 WHERE id = 'j-live'", []) {
+    Ok(_) => ()
+    Err(e) => panic("end again: " + e.message)
+  }
+  rig.jobs.forget(["j-live"])
+  let (v8, n8) = rig.ask(["j-live"], false, sql)
+  debug_assert(n8 == 1 && rjc_state(v8, "j-live") == "failed", "its new end is read")
+  rjc_same(v8, rig.direct(["j-live"], false), "ended again")
+  rig.done()
+}
+
+test "remote_jobs_ends cache: an id the store lacks is kept as absent and invalidated on insert" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("absent")
+  let sql = [0]
+  let (v1, n1) = rig.ask(["j-late"], false, sql)
+  debug_assert(n1 == 1 && base_codec::json_get(v1, "j-late").is_none(), "absent")
+  rjc_same(v1, rig.direct(["j-late"], false), "first absent read")
+  let sql2 = [0]
+  let (v2, n2) = rig.ask(["j-late"], false, sql2)
+  debug_assert(n2 == -1 && sql2[0] == 0 && base_codec::json_get(v2, "j-late").is_none(), "absent id answered from memory with 0 SQL")
+  rjc_same(v2, rig.direct(["j-late"], false), "cached absent read")
+  rig.insert("j-late", "exited", Some(5L))
+  let (v3, n3) = rig.ask(["j-late"], false, sql)
+  debug_assert(n3 == 1 && rjc_state(v3, "j-late") == "exited", "read as soon as it is there")
+  rjc_same(v3, rig.direct(["j-late"], false), "after insert")
+  rig.done()
+}
+
+test "remote_jobs_ends cache: a pruned job row drops what was kept of it alone; a delete naming no job drops all" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("deleted")
+  let day = 86400000L
+  let now = 1800000000000L
+  let ids = rjc_ended_ids(20)
+  for id in ids { rig.insert(id, "exited", Some(now - 40L * day)) }
+  let sql = [0]
+  let _ = rig.ask(ids, false, sql)
+  let _ = rig.ask(ids, true, sql)
+  let (_, n0) = rig.ask(ids, false, sql)
+  debug_assert(n0 == -1, "kept")
+  let pruned = match station_store::prune_expired_jobs_step(rig.db, now, limit=3) {
+    Ok(n) => n
+    Err(e) => panic("prune: " + e.message)
+  }
+  debug_assert(pruned == 3, "pruned 3, got " + pruned.to_string())
+  let (v1, n1) = rig.ask(ids, false, sql)
+  debug_assert(n1 == 3, "only the 3 pruned read again after a prune, read " + n1.to_string())
+  debug_assert(base_codec::json_get(v1, ids[0]).is_none(), "a pruned job is gone")
+  rjc_same(v1, rig.direct(ids, false), "after prune ends")
+  let (v1n, n1n) = rig.ask(ids, true, sql)
+  debug_assert(n1n == -1, "pruned ids cached as absent so notices ask queues 0 lane jobs, read " + n1n.to_string())
+  debug_assert(base_codec::json_get(v1n, ids[0]).is_none(), "a pruned job is gone with notices")
+  rjc_same(v1n, rig.direct(ids, true), "after prune notices")
+  let (_, n2) = rig.ask(ids, false, sql)
+  debug_assert(n2 == -1, "all kept including the 3 pruned as absent: read " + n2.to_string())
+  match rig.db.run("DELETE FROM jobs WHERE id = ?1", [base_codec::json_str(ids[5])]) {
+    Ok(_) => ()
+    Err(e) => panic("delete: " + e.message)
+  }
+  station_store::note_jobs_deleted()
+  let (v3, n3) = rig.ask(ids, false, sql)
+  debug_assert(n3 == 17 && base_codec::json_get(v3, ids[5]).is_none(), "a delete naming no job drops terminal ends while keeping absent cache, read " + n3.to_string())
+  rig.done()
+}
+
+test "remote_jobs_ends cache: a read a delete or a notice overtook is answered but not kept" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("overtaken")
+  let ids = rjc_ended_ids(5)
+  for id in ids { rig.insert(id, "stopped", Some(9L)) }
+  let mut replied = false
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids)], fn(res) { replied = res.is_ok() })
+  let job = rig.take_job()
+  job.run()
+  station_store::note_jobs_deleted()
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("done")
+  }
+  debug_assert(replied, "answered")
+  let sql = [0]
+  let (_, n1) = rig.ask(ids, false, sql)
+  debug_assert(n1 == 5, "a read a delete overtook is not kept, read " + n1.to_string())
+  // A notice added while a read with notices is under way: its ends are kept, its notices not.
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids), base_codec::json_bool(false), base_codec::json_bool(true)], fn(_res) { () })
+  let job2 = rig.take_job()
+  job2.run()
+  debug_assert(station_store::add_job_notice(rig.db, ids[0], 30L, "oom killed").is_ok(), "late notice")
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("done 2")
+  }
+  let (v3, n3) = rig.ask(ids, true, sql)
+  debug_assert(n3 == 1 && rjc_notices(v3, ids[0]) == 1, "the late notice's job alone is read")
+  let (v4, n4) = rig.ask(ids, true, sql)
+  debug_assert(n4 == -1 && rjc_notices(v4, ids[0]) == 1, "kept with it")
+  debug_assert(station_store::add_job_notice(rig.db, ids[1], 40L, "after end").is_ok(), "notice after end")
+  let (v5, n5) = rig.ask(ids, true, sql)
+  debug_assert(n5 == 1 && rjc_notices(v5, ids[1]) == 1, "a notice added to an ended job drops its kept notices alone")
+  let (_, n6) = rig.ask(ids, false, sql)
+  debug_assert(n6 == -1, "ends stay kept across notices")
+  rig.done()
+}
+
+// The map-a-row read `readops_core::jobs_ends` made before it streamed (its rows, its order, its last end of an id).
+fn rjc_jobs_ends_by_maps(db : sql_db::Db, ids : Array[base_codec::Json], ready : Bool, with_notices : Bool) -> String {
+  let sql = if ready {
+    "SELECT id, state, ended_at FROM job_ends WHERE id IN (SELECT value FROM json_each(?1))"
+  } else {
+    "SELECT id, state, ended_at FROM jobs WHERE id IN (SELECT value FROM json_each(?1))"
+  }
+  let rows = match db.all(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]) {
+    Ok(r) => r
+    Err(e) => panic("rows: " + e.message)
+  }
+  let items : Array[(String, base_codec::Json, base_codec::Json)] = []
+  let at : Map[String, Int] = Map::new()
+  for row in rows {
+    let id = match row.get("id") {
+      Some(base_codec::Json::Str(id)) => id
+      _ => continue
+    }
+    let item = (id, row.get("state").unwrap_or(base_codec::json_null()), row.get("ended_at").unwrap_or(base_codec::json_null()))
+    match at.get(id) {
+      Some(k) => items[k] = item
+      None => {
+        at.set(id, items.length())
+        items.push(item)
+      }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  // The old IN query returns key order. Compare the same values in first-request order.
+  let emitted : Map[String, Bool] = Map::new()
+  for requested in ids {
+    let id = match requested { base_codec::Json::Str(s) => s; _ => continue }
+    if emitted.contains(id) { continue }
+    let it = match at.get(id) { Some(k) => items[k]; None => continue }
+    emitted.set(id, true)
+    let end = if with_notices {
+      let ns : Array[base_codec::Json] = []
+      match station_store::list_job_notices(db, it.0, newest=Some(20)) {
+        Ok(list) => {
+          for n in list { ns.push(base_codec::json_obj([("at", base_codec::json_int64(n.at)), ("text", base_codec::json_str(n.text))])) }
+        }
+        Err(e) => panic("notices: " + e.message)
+      }
+      base_codec::json_obj([("state", it.1), ("endedAt", it.2), ("notices", base_codec::json_arr(ns))])
+    } else {
+      base_codec::json_obj([("state", it.1), ("endedAt", it.2)])
+    }
+    out.push((it.0, end))
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, byte for byte" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("stream", full=false)
+  let empty = base_codec::json_obj([("ids", base_codec::json_arr([])), ("withNotices", base_codec::json_bool(true))])
+  match readops_core::jobs_ends(rig.db, empty) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == "{}", "empty batch")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  rig.insert("a", "exited", Some(10L))
+  rig.insert("b", "running", None)
+  rig.insert("c", "failed", Some(30L))
+  rig.insert("d", "stopped", None)
+  for i in 0..<3 { debug_assert(station_store::add_job_notice(rig.db, "a", 100L + i.to_int64(), "n" + i.to_string()).is_ok(), "notice") }
+  let ids = [
+    base_codec::json_str("c"),
+    base_codec::json_str("a"),
+    base_codec::json_str("a"),
+    base_codec::json_str("zz-missing"),
+    base_codec::json_str("b"),
+    base_codec::json_str("d"),
+    base_codec::json_int(7),
+  ]
+  // job_ends not made yet: read from jobs.
+  for with_notices in [false, true] {
+    let args = base_codec::json_obj([("ids", base_codec::json_arr(ids)), ("withNotices", base_codec::json_bool(with_notices))])
+    let got = match readops_core::jobs_ends(rig.db, args) {
+      Ok(v) => base_codec::json_stringify(v)
+      Err(e) => panic("jobs_ends: " + readops_core::read_error_message(e))
+    }
+    debug_assert(got == rjc_jobs_ends_by_maps(rig.db, ids, false, with_notices), "from jobs: " + got)
+  }
+  match station_store::install_job_ends(rig.db) {
+    Ok(_) => ()
+    Err(e) => panic("install_job_ends: " + e.message)
+  }
+  match rig.db.run("UPDATE job_ends SET ended_at = NULL WHERE id = 'c'", []) {
+    Ok(_) => ()
+    Err(e) => panic("null end: " + e.message)
+  }
+  for with_notices in [false, true] {
+    let args = base_codec::json_obj([("ids", base_codec::json_arr(ids)), ("withNotices", base_codec::json_bool(with_notices))])
+    let got = match readops_core::jobs_ends(rig.db, args) {
+      Ok(v) => base_codec::json_stringify(v)
+      Err(e) => panic("jobs_ends: " + readops_core::read_error_message(e))
+    }
+    debug_assert(got == rjc_jobs_ends_by_maps(rig.db, ids, true, with_notices), "from job_ends: " + got)
+    debug_assert(got.contains("\"c\":{\"state\":\"failed\",\"endedAt\":null"), "job_ends read: " + got)
+  }
+  match rig.db.run("UPDATE job_ends_meta SET complete = 0", []) {
+    Ok(_) => ()
+    Err(e) => panic("incomplete: " + e.message)
+  }
+  let args = base_codec::json_obj([("ids", base_codec::json_arr(ids))])
+  let got = match readops_core::jobs_ends(rig.db, args) {
+    Ok(v) => base_codec::json_stringify(v)
+    Err(e) => panic("jobs_ends: " + readops_core::read_error_message(e))
+  }
+  debug_assert(got == rjc_jobs_ends_by_maps(rig.db, ids, false, false), "complete = 0 reads jobs: " + got)
+  debug_assert(got.contains("\"c\":{\"state\":\"failed\",\"endedAt\":30}"), "from jobs again: " + got)
+  rig.done()
+}
+
+test "jobs_ends probes both primary keys directly and saves at least a quarter of the VM steps" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("plan")
+  let db = rig.db
+  let ids : Array[base_codec::Json] = []
+  for i in 0..<500 { ids.push(base_codec::json_str("j" + i.to_string())) }
+  let args = base_codec::json_obj([("ids", base_codec::json_arr(ids))])
+  let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  for hits in [0, 500] {
+    if hits > 0 {
+      match db.run("INSERT INTO job_ends SELECT value, 'exited', 1 FROM json_each(?1)", params) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+    }
+    let mut before = 0
+    db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { before = vm }))
+    match db.all("SELECT id, state, ended_at FROM job_ends WHERE id IN (SELECT value FROM json_each(?1))", params) {
+      Ok(rows) => debug_assert(rows.length() == hits, "old lookup count")
+      Err(e) => panic(e.message)
+    }
+    db.set_query_observer(None)
+    for ready in [false, true] {
+      match db.run("UPDATE job_ends_meta SET complete = ?1", [base_codec::json_int(if ready { 1 } else { 0 })]) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+      let mut lookup = ""
+      let mut after = 0
+      db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+        if sql.contains("json_each") {
+          lookup = sql
+          after = after + vm
+          if ready { debug_assert(rows == hits, "new lookup count") }
+        }
+      }))
+      match readops_core::jobs_ends(db, args) {
+        Ok(_) => ()
+        Err(e) => panic(readops_core::read_error_message(e))
+      }
+      db.set_query_observer(None)
+      let plan = match db.all("EXPLAIN QUERY PLAN " + lookup, params) {
+        Ok(rows) => rows
+        Err(e) => panic(e.message)
+      }
+      let expected = if ready { "SEARCH job_ends USING PRIMARY KEY (id=?)" } else { "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)" }
+      let mut found = false
+      for row in plan {
+        let detail = match row.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing detail") }
+        if detail.contains(expected) { found = true }
+        debug_assert(!detail.contains("LIST SUBQUERY") && !detail.contains("TEMP B-TREE") && !detail.contains("SCAN job"), detail)
+      }
+      debug_assert(found, expected)
+      if ready {
+        debug_assert(after > 0 && after * 4 <= before * 3, "VM steps: " + before.to_string() + " to " + after.to_string())
+      }
+    }
+  }
+  rig.done()
+}
+
+fn rjc_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut chunk = "y"
+  let mut left = n
+  while left > 0 {
+    if left % 2 == 1 { sb.write_string(chunk) }
+    left = left / 2
+    if left > 0 { chunk = chunk + chunk }
+  }
+  sb.to_string()
+}
+
+fn rjc_ended(text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("exited")),
+    ("endedAt", base_codec::json_int(5)),
+    ("notices", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(text))])])),
+  ])
+}
+
+// (an entry with one notice whose text is `n` bytes counts 32 + 16 + n)
+fn rjc_keep(desk : RemoteJobsEndsDesk, jobs : station_jobs::JobManager, id : String, text : String) -> Unit {
+  desk.settle_gens()
+  let w = JobsEndsWaiter::{ ids: [id], asked: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, added_gen: sql_db::capture_jobs_added_gen(), del_committing: false, reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
+  desk.keep_ended(jobs, w, base_codec::json_obj([(id, rjc_ended(text))]))
+}
+
+test "remote jobs ends cache: a notice's text counts its UTF-8 bytes" {
+  debug_assert(jobs_ends_notice_units(rjc_ended("abc")) == 32 + 16 + 3, "ASCII: a byte a letter")
+  // (中 is 3 bytes, 😀 4, é 2)
+  debug_assert(jobs_ends_notice_units(rjc_ended("\u{4E2D}")) == 32 + 16 + 3, "a CJK letter: 3")
+  debug_assert(jobs_ends_notice_units(rjc_ended("\u{1F600}")) == 32 + 16 + 4, "an emoji: 4")
+  debug_assert(jobs_ends_notice_units(rjc_ended("a\u{E9}\u{4E2D}\u{1F600}")) == 32 + 16 + 10, "mixed: 1 + 2 + 3 + 4")
+  debug_assert(jobs_ends_notice_units(base_codec::json_obj([("state", base_codec::json_str("exited"))])) == 32, "no notice: the entry alone")
+}
+
+test "remote jobs ends cache: kept again in its place at the full bound, the old counted no more; past it, cleared or not kept" (w : World) {
+  station_sys::set_world(w)
+  let r = rjc_rig("units-full")
+  let room = TERMINAL_NOTICE_UNITS_MOST - 48
+  rjc_keep(r.desk, r.jobs, "keep", "k")
+  let keep_units = 32 + 16 + 1
+  rjc_keep(r.desk, r.jobs, "a", rjc_text(room - keep_units - 100))
+  debug_assert(r.desk.notice_units == TERMINAL_NOTICE_UNITS_MOST - 100 && r.desk.terminal_notices.length() == 2, "near full: " + r.desk.notice_units.to_string())
+  // (the same id at exactly the bound: what it was before taken off first, so it fits)
+  rjc_keep(r.desk, r.jobs, "a", rjc_text(room - keep_units))
+  debug_assert(r.desk.notice_units == TERMINAL_NOTICE_UNITS_MOST && r.desk.terminal_notices.length() == 2 && r.desk.terminal_notices.contains("keep") && r.desk.terminal_notices.contains("a"), "full, kept in its place: " + r.desk.notice_units.to_string())
+  // (another past the bound: the rest cleared, it kept alone)
+  rjc_keep(r.desk, r.jobs, "b", "\u{4E2D}\u{1F600}")
+  debug_assert(r.desk.notice_units == 48 + 7 && r.desk.terminal_notices.length() == 1 && r.desk.terminal_notices.contains("b"), "cleared for it: " + r.desk.notice_units.to_string())
+  // (one alone past the bound: what was kept of it let go, nothing else)
+  rjc_keep(r.desk, r.jobs, "c", "x")
+  rjc_keep(r.desk, r.jobs, "b", rjc_text(room + 1))
+  debug_assert(r.desk.notice_units == 49 && r.desk.terminal_notices.length() == 1 && r.desk.terminal_notices.contains("c"), "too big alone: " + r.desk.notice_units.to_string())
+  r.done()
+}

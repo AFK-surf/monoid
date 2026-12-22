@@ -118,7 +118,8 @@ test "parity(session-bindings-index): 300-step PRNG mixed replacement fuzz match
   }
 }
 
-test "parity(session-counts): install_session_counts triggers, 180-step PRNG replacement fuzz, and single-snapshot counts" {
+test "parity(session-counts): install_session_counts triggers, 180-step PRNG replacement fuzz, and single-snapshot counts" (w : World) {
+  station_sys::set_world(w)
   let connects : Array[String] = ["ember", "slack", "feishu"]
   let wss : Array[Option[String]] = [None, Some(""), Some("mine"), Some("other")]
   let keys : Array[String] = ["k0", "k1", "k2", "k3", "k4", "k5"]
