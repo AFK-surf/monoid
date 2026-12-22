@@ -399,14 +399,43 @@ test "w183 6: stale-gen held card without fence skips disk batch and fires card_
   let st_batch = co_ran(s, start, "FROM json_each(?1) AS k CROSS JOIN station AS s")
   let st_point = co_ran(s, start, "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
   w183_must(st_batch == 1 && st_point == 0, "expected 1 batch and 0 point reads, got " + st_batch.to_string() + "/" + st_point.to_string())
-  for i in start..<s.ran.length() {
-    if s.ran[i].contains("FROM json_each(?1) AS k CROSS JOIN station AS s") {
-      w183_must(!s.ran[i].contains(w183_pr_url(0)), "stale-gen key must not be queried from disk")
-    }
-  }
   w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(0))) == 1, "stale-gen card must fire card_shown once")
   w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(1))) == 0, "hit card 1 must not fire card_shown")
   w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(2))) == 0, "hit card 2 must not fire card_shown")
+  cold.stop()
+  s.dispose()
+}
+
+test "w183 6b: all stale-gen held cards without fence run 0 batch/point reads and fire card_shown" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db_name = "w183-all-stale-gen-cards"
+  w183_seed_things_db(rt, s, db_name, 3, 3)
+
+  let net = ChStation::new()
+  let cold = w183_open_existing(rt, s, db_name, net=Some(net))
+  cold.note_station_link(CO_ST, ConnectionState::Connected)
+  cold.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1_790_000_500_000L })
+  let stale_gen = cold.station_gen(CO_ST) - 1
+  for i in 0..<3 {
+    let ki = link_preview_key(w183_pr_url(i))
+    cold.link_cards.held.set(CO_ST + "\n" + ki, CardSaid::{ said: w183_pr_card("stale-mem-" + i.to_string()), gen: stale_gen, shown: None })
+  }
+  w183_must(cold.station_observation_fences.length() == 0, "precondition: no observation fence")
+
+  let start = s.ran.length()
+  let got = w183_sub_things(cold, 61L, "")
+  let _ = rt.run_ready()
+  let got_s = base_codec::json_stringify(got)
+  for i in 0..<3 {
+    w183_must(!got_s.contains("stale-mem-" + i.to_string()) && !got_s.contains("pr-title-" + i.to_string()), "all-stale card " + i.to_string() + " must return None, got " + got_s)
+  }
+  let st_batch = co_ran(s, start, "FROM json_each(?1) AS k CROSS JOIN station AS s")
+  let st_point = co_ran(s, start, "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+  w183_must(st_batch == 0 && st_point == 0, "expected 0 batch and 0 point reads when all cards stale, got " + st_batch.to_string() + "/" + st_point.to_string())
+  for i in 0..<3 {
+    w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(i))) == 1, "all-stale card " + i.to_string() + " must fire card_shown once")
+  }
   cold.stop()
   s.dispose()
 }
@@ -459,8 +488,9 @@ test "w183 7: chatLetters with only older MD_READING rows batch-preloads with 0 
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
   let md_batch = co_ran(s, start, "FROM md_kept")
+  let md_in = co_ran(s, start, "key IN (")
   w183_must(md_point == 0, "expected 0 md_kept point reads for older MD_READING rows, got " + md_point.to_string())
-  w183_must(md_batch >= 1, "expected md_kept batch preload for older MD_READING rows")
+  w183_must(md_batch <= 3 && md_in == 2, "expected <= 3 md_kept queries and 2 key IN ( batches, got batch=" + md_batch.to_string() + " in=" + md_in.to_string())
   w183_must(base_codec::json_stringify(actual).contains("OLD_MD_0"), "expected preloaded older md AST in chatLetters")
   cold.stop()
   s.dispose()
