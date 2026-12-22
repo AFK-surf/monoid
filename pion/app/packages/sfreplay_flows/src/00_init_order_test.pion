@@ -132,7 +132,11 @@ let init_topic_bytes_known_test : Unit = {
     // The picker still sends one whole 1,271 B value, then two deltas. Whole values grew from 28,812 B to
     // 31,106 B with chats grouped by arc (+1,539 B), folders (+30 B) and stations' host metrics (+825 B).
     // Including envelopes takes 33 KB; again and unheld both remain zero.
-    ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0), ("settings-workspace-people", 38, 0, 0),
+    ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
+    // Recorded again on the Pion core, now that adding people sends the stations seen. 13 whole values came again,
+    // 6,296 B in all: workspace and workspaces, whole each time the mark is set or taken off (8, 5,508 B),
+    // doing for the adding and the setting (4, 365 B), and workspaceWays as the page opens (1, 423 B).
+    ("settings-workspace-people", 32, 13, 0),
     // Re-recorded on the Pion core. Larger prefs and grouped chats account for 4,839 extra bytes.
     // chatJobs and driveBrowse repeat four and three whole values. Downloads sends one 113-byte line, then deltas.
     ("share", 36, 10, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
@@ -227,6 +231,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("workspace", 2),
     ("workspaceMarks", 2),
     ("workspaces", 1),
+    ("workspaceWays", 1),
   ] {
     known.set(k.0, k.1)
   }
@@ -234,7 +239,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 }
 
 // origin: trace_switches_test.mbt:64:1:41:60
-let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 38), ("STILLFAIL_DEVICES", 38), ("STILLFAIL_STATION_ROWS", 38), ("STILLFAIL_HAVE_SAME", 38), ("STILLFAIL_OUTLINE", 38), ("STILLFAIL_CONNECT_ROWS", 38), ("STILLFAIL_KEEP_CHAT", 38), ("STILLFAIL_CHAT_ROW", 39), ("STILLFAIL_CHATS_WINDOW", 39), ("STILLFAIL_MARKS_ONE", 39), ("STILLFAIL_PROFILE_ROWS", 40), ("STILLFAIL_HOME_SAME", 40), ("STILLFAIL_SWITCH_AHEAD", 40), ("STILLFAIL_STATION_UPDATES", 40), ("STILLFAIL_STATION_MOVE", 40), ("STILLFAIL_STATION_WORKSPACES", 68), ("STILLFAIL_TERMINALS", 40), ("STILLFAIL_AGENT_RATES", 42), ("STILLFAIL_USAGE_WORKLOAD", 70), ("STILLFAIL_PASSWORDS_PLUGIN", 70), ("STILLFAIL_SWR_VIEWS", 40), ("STILLFAIL_OPEN_WHOLE", 40), ("STILLFAIL_PAGE_PICTURES", 40), ("STILLFAIL_START_PAGE", 40), ("STILLFAIL_TOPIC_POLICY", 69), ("STILLFAIL_HUB", 70), ("STILLFAIL_LOCK_LIVE", 70), ("STILLFAIL_PLACES_SEED", 70), ("STILLFAIL_COVERED_PARK", 70), ("STILLFAIL_HOME_DELTA", 70)])
+let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 37), ("STILLFAIL_DEVICES", 37), ("STILLFAIL_STATION_ROWS", 37), ("STILLFAIL_HAVE_SAME", 37), ("STILLFAIL_OUTLINE", 37), ("STILLFAIL_CONNECT_ROWS", 37), ("STILLFAIL_KEEP_CHAT", 37), ("STILLFAIL_CHAT_ROW", 38), ("STILLFAIL_CHATS_WINDOW", 38), ("STILLFAIL_MARKS_ONE", 38), ("STILLFAIL_PROFILE_ROWS", 39), ("STILLFAIL_HOME_SAME", 39), ("STILLFAIL_SWITCH_AHEAD", 39), ("STILLFAIL_STATION_UPDATES", 39), ("STILLFAIL_STATION_MOVE", 39), ("STILLFAIL_STATION_WORKSPACES", 67), ("STILLFAIL_TERMINALS", 39), ("STILLFAIL_AGENT_RATES", 41), ("STILLFAIL_USAGE_WORKLOAD", 69), ("STILLFAIL_PASSWORDS_PLUGIN", 69), ("STILLFAIL_SWR_VIEWS", 39), ("STILLFAIL_OPEN_WHOLE", 39), ("STILLFAIL_PAGE_PICTURES", 39), ("STILLFAIL_START_PAGE", 39), ("STILLFAIL_TOPIC_POLICY", 68), ("STILLFAIL_HUB", 69), ("STILLFAIL_LOCK_LIVE", 69), ("STILLFAIL_PLACES_SEED", 69), ("STILLFAIL_COVERED_PARK", 69), ("STILLFAIL_HOME_DELTA", 69)])
 
 // origin: wide_places_test.mbt:35:1:40:40
 let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":49,\"subscribe\":{\"topic\":\"stationUpdates\""]
