@@ -318,6 +318,7 @@ fn ClientCore::carry_opened_texts(self : ClientCore, skip_station : String, chat
 fn ClientCore::advance_untracked_chat_memos(
   self : ClientCore, st : String, named : Option[Array[RowTold]], db_span : (Int64, Int64),
   opened : (Int64, Int64, Array[(String, store::ChatNamed)]), observed : Option[(Int64, Int64)],
+  unread : Option[UnreadTold] = None, kept_told : Option[UnreadTold] = None, archived_keys : Array[String] = [],
 ) -> Unit {
   self.rows_memo.advance_overlays_over_chat_writes(self.db, st, db_span.0, db_span.1)
   let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
@@ -326,7 +327,26 @@ fn ClientCore::advance_untracked_chat_memos(
   self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none(), named_gen_before=opened.0, named_gen_after=opened.1, rewritten=if named.is_some() { opened.2 } else { [] })
   self.opened_pack.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
   self.workspace_marks.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=true)
-  match observed { Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0); None => () }
+  if observed is Some(gens) {
+    let arch_bad = fn(a : ArchivedTold) -> Bool { a.touched && (a.all || a.keys.length() == 0) }
+    let (src, del_arch) = match (unread, kept_told) {
+      (Some(u), _) if !arch_bad(u.archived) => (Some(u), if u.archived.touched { u.archived.keys } else { [] })
+      (None, Some(u)) if !u.archived.all && !arch_bad(u.archived) => (Some(u), archived_keys)
+      _ => (None, [])
+    }
+    let deleted : Map[String, Bool] = Map::new()
+    let (list_keys, list_drop_all) = match src {
+      Some(u) => {
+        let lk = opened_touched_keys(u.rows)
+        for row in u.rows { if row.after.is_none() { for arch in [0, 1] { deleted.set(opened_raw_key(st, row.id, arch), true) } } }
+        if u.archived.touched { for k in u.archived.keys { lk.set(k, true) } }
+        for k in del_arch { for arch in [0, 1] { deleted.set(opened_raw_key(st, k, arch), true) } }
+        (lk, false)
+      }
+      None => (keys, true)
+    }
+    self.advance_opened_lists(st, list_keys, list_drop_all, db_span, gens, db_span.1 - db_span.0, deleted~, drop_raw_station=list_drop_all)
+  }
 }
 
 /// A read changes only unread and tone. A legacy row can also lose its JSON unread field. Marks count unread and tone, so only the station’s marks expire.

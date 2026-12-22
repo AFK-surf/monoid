@@ -603,7 +603,10 @@ fn StationEvents::tell_untracked(
   let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
   self.untracked_opened = if known { opened_named } else { (-1L, -1L, []) }
   self.untracked_kept_told = None
-  if known && untracked_level == 2 && !archived.all && kept is Some(k) {
+  self.untracked_archived_keys = []
+  let arch_unbounded = archived.touched && (archived.all || archived.keys.length() == 0)
+  if known && untracked_level == 2 && !arch_unbounded && kept is Some(k) {
+    if archived.touched { self.untracked_archived_keys = archived.keys.copy() }
     for key in archived.keys { k.keys.push(key) }
     let merged = threads.unwrap_or(Map::new())
     for th in k.threads { merged.set(th, true) }
@@ -612,5 +615,6 @@ fn StationEvents::tell_untracked(
   }
   (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
   self.untracked_kept_told = None
+  self.untracked_archived_keys = []
   self.untracked_opened = (-1L, -1L, [])
 }

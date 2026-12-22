@@ -435,7 +435,7 @@ fn ClientCore::wire_station_hooks(
         // (the chats kept read in each inbox: of this station's, those the told rows and read threads name, or all of
         // them where its writes name none; the other stations' and workspaces' stand)
         let named = self.advance_kept_over_untracked(st, db_span, unread, events.untracked_kept_told)
-        self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed)
+        self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed, unread~, kept_told=events.untracked_kept_told, archived_keys=events.untracked_archived_keys)
       }
       None => ()
     }
