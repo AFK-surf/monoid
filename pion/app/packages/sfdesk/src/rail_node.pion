@@ -622,6 +622,16 @@ fn rail_blue_dot_node(ring : view::View) -> Unit {
 }
 
 ///|
+/// The legacy bell dot's tone for `bell_tone` (`home_bell_ground` parity): alert red, wait amber, done/longJobs blue.
+fn rail_bell_dot_tone(tone : String) -> sf::CountTone {
+  match tone {
+    "alert" => .CountRed
+    "wait" => .CountWarn
+    _ => .CountBlue
+  }
+}
+
+///|
 /// How far `rail_count_hung_node`'s ring (16pt tall: 12pt count badge + 2pt ring padding each side) reaches past `sq`'s
 /// top-right corner. Clamped to the rail's 6pt outer clearance (`rail_closed_ground_in`) so `side_node`'s opaque band
 /// (open/tape) and `dock_node`'s clipped edge (closed bar) never clip the badge in Comma look (6pt square corners) or
@@ -671,7 +681,7 @@ fn rail_count_hung_node(sq : view::View, at : () -> RailAt, tone : () -> String,
 
 ///|
 /// One place of the rail in `item`, where `at` says the rail is drawn: its icon (the stations' their glyph), what waits on
-/// it hung on its corner (a list's rows' mark while the sidebar is folded; 待处理's red dot); pressed, its page (the
+/// it hung on its corner (a list's rows' mark while the sidebar is folded; 待处理's tone-coloured dot); pressed, its page (the
 /// lit place pressed again: its sidebar folded or opened); right clicked, the rail's menu beside it; moved up or down by
 /// the hand to another place in the rail (a mouse's drag, a finger's after a long press); while the rail is changed,
 /// outlined, its − at its top left corner. Its tip,
@@ -753,9 +763,6 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   }
   let bell_tone_m : Option[signals::Computed[String]] = if place == "attention" {
     Some(signals::computed(fn(_) {
-      if !sfbase::inbox_on(src) {
-        return ""
-      }
       match ws() {
         Some(w) => bell_tone(src, w)
         Option::None => ""
@@ -767,6 +774,9 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   let bell_count_m : Option[signals::Computed[Int]] = match bell_tone_m {
     Some(tm) =>
     Some(signals::computed(fn(_) {
+      if !sfbase::inbox_on(src) {
+        return 0
+      }
       match tm.get() {
         "alert" => {
           let n = bell_count(src)
@@ -780,6 +790,15 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail"))
     Option::None => Option::None
+  }
+  match (bell_tone_m, bell_count_m) {
+    (Some(tm), Some(cm)) =>
+    item.owns(fn() {
+      cm.dispose()
+      tm.dispose()
+    })
+    |> ignore
+    _ => ()
   }
   // (远程's: how many are open now, its tabs and its windows of their own, remote_open_count: a blue count while
   // there are any, its agent's dot otherwise)
@@ -841,7 +860,21 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     k.sq.show(dot, fn(m) {
       m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-      rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?=under, glass?=glass)
+      match bell_tone_m {
+        Some(tm) =>
+        rail_hung_node(m, at, fn() { 1.0 }, fn(ring) {
+          ring.pick(at_once=true, fn() {
+            match tm.get() {
+              "alert" => "alert"
+              "wait" => "wait"
+              _ => "done"
+            }
+          }, fn(slot, t) {
+            sf::count_badge_node(slot, tone=rail_bell_dot_tone(t), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/rail_node.pion@stillfail")
+        }, under?=under, glass?=glass)
+        Option::None => rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?=under, glass?=glass)
+      }
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     if place == "attention" {
       k.sq.show(blue_dot, fn(m) {
@@ -860,6 +893,9 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     match (bell_tone_m, bell_count_m) {
       (Some(tm), Some(cm)) =>
       k.sq.show(fn() {
+        if !sfbase::inbox_on(src) {
+          return false
+        }
         let t = tm.get()
         (t == "alert" || t == "wait") && cm.get() > 0
       }, fn(m) {

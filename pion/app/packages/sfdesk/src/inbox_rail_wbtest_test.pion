@@ -263,3 +263,11 @@ test "inbox rail: 0-station workspace keeps a rail entry (stations, or chats whe
   if shown_chats != [(true, "chats")] { panic("expected chats fallback when org hides stations, got " + collections::arr_map(shown_chats, fn(e) { e.1 }).join(",")) }
   sfbase::reset()
 }
+
+///|
+test "inbox rail: legacy bell dot tone maps alert red, wait amber, done and longJobs blue" {
+  if rail_bell_dot_tone("alert") != .CountRed { panic("alert must map to CountRed") }
+  if rail_bell_dot_tone("wait") != .CountWarn { panic("wait must map to CountWarn") }
+  if rail_bell_dot_tone("done") != .CountBlue { panic("done must map to CountBlue") }
+  if rail_bell_dot_tone("") != .CountBlue { panic("empty tone (longJobs only) must map to CountBlue") }
+}
