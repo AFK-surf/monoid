@@ -488,6 +488,12 @@ pub fn feishu_begin_message(
   }
 }
 
+enum FeishuChatKind {
+  Unknown
+  Regular
+  Topic
+}
+
 pub fn feishu_begin_message_checked(
   w : World,
   data : String,
@@ -573,22 +579,30 @@ pub fn feishu_begin_message_checked(
     ("msg_type", base_codec::json_str(first_type)),
     ("content", base_codec::json_str(first_content)),
   ]))
-  let (chat_is_topic, chat_is_p2p) = if !direct {
+  let (chat_kind, chat_is_p2p) = if !direct {
     match http_request("GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(target), [("Authorization", "Bearer " + tok)], "", 15000) {
       Ok((cst, cbody, _)) if cst >= 200 && cst < 300 => match feishu_parse_chat_info_ok(cbody) {
         Some(info) => {
-          let mode = j_str(info, "chat_mode")
-          let is_topic = feishu_chat_is_topic(info)
-          if require_chat_info && mode == "" && !is_topic {
-            return Err(FeishuBeginBeforePost("Feishu chat info lookup returned empty chat_mode"))
+          if feishu_chat_is_topic(info) {
+            (FeishuChatKind::Topic, false)
+          } else {
+            let mode = j_str(info, "chat_mode")
+            if mode == "" {
+              if require_chat_info {
+                return Err(FeishuBeginBeforePost("Feishu chat info lookup returned empty chat_mode"))
+              } else {
+                (FeishuChatKind::Unknown, false)
+              }
+            } else {
+              (FeishuChatKind::Regular, mode == "p2p")
+            }
           }
-          (is_topic, mode == "p2p")
         }
-        None => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
+        None => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (FeishuChatKind::Unknown, false) }
       }
-      _ => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
+      _ => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (FeishuChatKind::Unknown, false) }
     }
-  } else { (false, false) }
+  } else { (FeishuChatKind::Unknown, false) }
   let (st, resp, _) = match http_request("POST", post_url, hdrs, body, 15000) {
     Ok(r) => r
     Err(_) => return Err(FeishuBeginUnknown("Feishu post failed"))
@@ -652,8 +666,11 @@ pub fn feishu_begin_message_checked(
       (root, false)
     }
   } else {
-    let mut topic = if chat_is_topic { j_str(d, "thread_id") } else { "" }
-    if chat_is_topic && topic == "" {
+    let mut topic = match chat_kind {
+      FeishuChatKind::Regular => ""
+      FeishuChatKind::Topic | FeishuChatKind::Unknown => j_str(d, "thread_id")
+    }
+    if chat_kind is FeishuChatKind::Topic && topic == "" {
       let (gst, gresp, _) = match http_request("GET", base + "/open-apis/im/v1/messages/" + url_encode_form_part(msg_id), [("Authorization", "Bearer " + tok)], "", 15000) {
         Ok(r) => r
         Err(_) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, "Feishu message lookup failed"))
@@ -665,7 +682,7 @@ pub fn feishu_begin_message_checked(
       let items = base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items").unwrap_or(base_codec::json_arr([]))
       match items { Arr(xs) if xs.length() > 0 => topic = j_str(xs[0], "thread_id"); _ => () }
     }
-    if chat_is_topic && topic == "" {
+    if chat_kind is FeishuChatKind::Topic && topic == "" {
       return Err(FeishuBeginAfterPost(chat_id, "", msg_id, "feishu topic post returned no thread_id"))
     }
     if topic != "" {

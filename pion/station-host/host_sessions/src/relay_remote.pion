@@ -514,11 +514,126 @@ fn relay_drain_places_queue(
   true
 }
 
+let RELAY_READ_POOL_WORKERS : Int = 4
+let RELAY_READ_POOL_QUEUE : Int = 32
+
+/// One local connect `places` (+ optional Slack `open`) read job submitted to `RelayReadPool`.
+struct RelayReadTask {
+  idx : Int
+  vid : String
+  vkind : String
+  ventry_raw : String
+  groups : host_connects::GroupBridge
+  want_open : Bool
+  deadline : Int64
+  stop : host_runtime::CancelToken
+  cancel : Option[host_runtime::CancelToken]
+  local_hook : Option[Channel[(Int, String, Int64, Channel[(Bool, Option[Result[String, String]])])]]
+  reply : Channel[(Int, Bool, Option[Result[String, String]])]
+}
+
+/// Fixed-size worker pool (4 workers, bounded queue cap 32) for local connect relay reads so
+/// concurrent `GET /threads/:id/relay` requests never spawn unbounded threads.
+struct RelayReadPool {
+  queue : host_runtime::BoundedChan[RelayReadTask]
+}
+
+fn RelayReadPool::new() -> RelayReadPool {
+  RelayReadPool::{ queue: host_runtime::BoundedChan::new(RELAY_READ_POOL_QUEUE) }
+}
+
+fn RelayReadPool::submit(self : RelayReadPool, task : RelayReadTask) -> Bool {
+  self.queue.try_send(task)
+}
+
+fn RelayReadPool::start(self : RelayReadPool, w : World, s : Scope, stop : host_runtime::CancelToken) -> Unit {
+  let q = self.queue
+  for _ in 0..<RELAY_READ_POOL_WORKERS {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        match q.recv_timeout(50L) {
+          Ok(Some(task)) => run_relay_read_task(w, task)
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+  }
+}
+
+fn run_relay_read_task(w : World, task : RelayReadTask) -> Unit {
+  let is_cancelled = fn() -> Bool {
+    host_runtime::cancelled(task.stop) || match task.cancel { Some(c) => host_runtime::cancelled(c); None => false }
+  }
+  if is_cancelled() {
+    let _ = task.reply.send((task.idx, false, Some(Err("station stopping"))))
+    if task.want_open { let _ = task.reply.send((task.idx, true, None)) }
+    return
+  }
+  let rem_ms = (task.deadline - clock_monotonic_us() + 999L) / 1000L
+  if rem_ms <= 0L {
+    let _ = task.reply.send((task.idx, false, Some(Err("remote connect places timed out"))))
+    if task.want_open { let _ = task.reply.send((task.idx, true, None)) }
+    return
+  }
+  match task.local_hook {
+    Some(h) => {
+      let resp_ch : Channel[(Bool, Option[Result[String, String]])] = Channel::new(2)
+      if !h.send((task.idx, task.vid, rem_ms, resp_ch)) {
+        let _ = task.reply.send((task.idx, false, Some(Err("local hook closed"))))
+        if task.want_open { let _ = task.reply.send((task.idx, true, None)) }
+        return
+      }
+      let mut sent_places = false
+      let mut sent_open = false
+      while !sent_places || (task.want_open && !sent_open) {
+        match resp_ch.recv() {
+          Some((is_open, res)) => {
+            if is_open { sent_open = true } else { sent_places = true }
+            let _ = task.reply.send((task.idx, is_open, res))
+          }
+          None => break
+        }
+      }
+      if !sent_places { let _ = task.reply.send((task.idx, false, Some(Err("local hook closed")))) }
+      if task.want_open && !sent_open { let _ = task.reply.send((task.idx, true, None)) }
+    }
+    None => {
+      let entry = match base_codec::json_parse(task.ventry_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      let v = RelayVia::{ id: task.vid, kind: task.vkind, entry: entry, route: RelayRoute::Local, remote_error: "" }
+      let pl = relay_places_of(w, task.groups, v, stop=Some(task.stop), deadline_us=task.deadline, cancel=task.cancel)
+      let pl_str = match pl {
+        Ok(xs) => Ok(base_codec::json_stringify(base_codec::json_arr(xs)))
+        Err(e) => Err(e)
+      }
+      // Deliver `places` immediately so a slow or hanging Slack `open` fetch can never drop already-received `places`.
+      let _ = task.reply.send((task.idx, false, Some(pl_str)))
+      if task.want_open {
+        let op_opt : Option[Result[String, String]] = match pl {
+          Ok(_) if v.kind == "slack" && slack_token_has_scope(field(v.own(), "botToken"), "channels:join") && !is_cancelled() => {
+            let rem2 = (task.deadline - clock_monotonic_us() + 999L) / 1000L
+            if rem2 > 0L {
+              Some(match relay_open_places(w, v, stop=Some(task.stop), deadline_us=task.deadline, cancel=task.cancel) {
+                Ok(oxs) => Ok(base_codec::json_stringify(base_codec::json_arr(oxs)))
+                Err(e) => Err(e)
+              })
+            } else {
+              None
+            }
+          }
+          _ => None
+        }
+        let _ = task.reply.send((task.idx, true, op_opt))
+      }
+    }
+  }
+}
+
 /// Fetches places (and optional Slack `open` places for local connects) for all candidate connects
 /// with zero-thread async fan-out for peer/Hub RPCs capped at `RELAY_READ_CONCURRENCY` (4) in-flight
-/// requests into one shared `ReplyQueue`, and bounded concurrent `scope` workers (<= 4, zero `spawn`
-/// when there are no local connects) for local connects under the same deadline and cancel token so a
-/// slow local connect or slow remote peer never starves healthy connects or local Slack `joins`/`open`.
+/// requests into one shared `ReplyQueue`, and fixed-pool `RelayReadPool` submission (zero per-request
+/// `spawn`) for local connects under the same deadline and cancel token. Local `places` and optional
+/// Slack `open` are delivered as separate messages so an `open` timeout never drops `places`.
 fn relay_places_collect_async(
   w : World,
   groups : host_connects::GroupBridge,
@@ -530,8 +645,9 @@ fn relay_places_collect_async(
   timeout_ms~ : Int64 = RELAY_READ_TIMEOUT_MS,
   cancel~ : Option[host_runtime::CancelToken] = None,
   dispatch_remote~ : Option[(Int, RelayVia, host_mesh::Reply) -> Result[Bool, String]] = None,
-  local_hook~ : Option[Channel[(Int, String, Int64, Channel[(Result[String, String], Option[Result[String, String]])])]] = None,
+  local_hook~ : Option[Channel[(Int, String, Int64, Channel[(Bool, Option[Result[String, String]])])]] = None,
   open_out~ : Option[Array[Option[Result[Array[base_codec::Json], String]]]] = None,
+  read_pool~ : Option[RelayReadPool] = None,
 ) -> Array[Result[Array[base_codec::Json], String]] {
   let n = vias.length()
   if n == 0 { return [] }
@@ -609,15 +725,89 @@ fn relay_places_collect_async(
   // 1. Dispatch initial window of remote/Hub `places` RPCs (at most RELAY_READ_CONCURRENCY in flight).
   refill_remote()
   let want_open_flag = open_out.is_some()
-  if local_idxs.length() == 0 {
-    // Zero-spawn path when there are no local connects.
-    while pending.length() > 0 {
-      if !relay_drain_places_queue(queue, pending, out) { break }
-      refill_remote()
-      if pending.length() == 0 || is_cancelled() { break }
-      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-      if rem_ms <= 0L { break }
-      let step = if rem_ms > 50L { 50L } else { rem_ms }
+  let parse_places_res = fn(r : Result[String, String]) -> Result[Array[base_codec::Json], String] {
+    match r {
+      Ok(raw) => match base_codec::json_parse(raw) {
+        Ok(Arr(xs)) => Ok(xs)
+        _ => Err("local connect places returned invalid list")
+      }
+      Err(e) => Err(e)
+    }
+  }
+  let local_cap = if local_idxs.length() > 0 { local_idxs.length() * (if want_open_flag { 2 } else { 1 }) } else { 1 }
+  let local_ch : Channel[(Int, Bool, Option[Result[String, String]])] = Channel::new(local_cap)
+  let local_places_pending : Map[Int, Bool] = Map::new()
+  let local_open_pending : Map[Int, Bool] = Map::new()
+  for idx in local_idxs {
+    let v = vias[idx]
+    let task = RelayReadTask::{
+      idx: idx,
+      vid: v.id,
+      vkind: v.kind,
+      ventry_raw: base_codec::json_stringify(v.entry),
+      groups: groups,
+      want_open: want_open_flag,
+      deadline: deadline,
+      stop: stop,
+      cancel: cancel,
+      local_hook: local_hook,
+      reply: local_ch,
+    }
+    match read_pool {
+      Some(pool) => {
+        if pool.submit(task) {
+          local_places_pending.set(idx, true)
+          if want_open_flag { local_open_pending.set(idx, true) }
+        } else {
+          out[idx] = Err("station busy: too many relay reads")
+        }
+      }
+      None => {
+        local_places_pending.set(idx, true)
+        if want_open_flag { local_open_pending.set(idx, true) }
+        run_relay_read_task(w, task)
+      }
+    }
+  }
+  let record_local = fn(idx : Int, is_open : Bool, res_opt : Option[Result[String, String]]) -> Unit {
+    if !is_open {
+      if local_places_pending.contains(idx) {
+        let _ = local_places_pending.remove(idx)
+        out[idx] = match res_opt {
+          Some(pl_raw) => parse_places_res(pl_raw)
+          None => Err("local connect places returned invalid list")
+        }
+      }
+    } else if local_open_pending.contains(idx) {
+      let _ = local_open_pending.remove(idx)
+      match open_out {
+        Some(arr) => {
+          arr[idx] = match res_opt {
+            Some(oraw) => Some(parse_places_res(oraw))
+            None => None
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  let drain_local = fn() -> Unit {
+    while local_places_pending.length() > 0 || local_open_pending.length() > 0 {
+      match local_ch.try_recv() {
+        Ok(Some((idx, is_open, res_opt))) => record_local(idx, is_open, res_opt)
+        _ => break
+      }
+    }
+  }
+  while pending.length() > 0 || local_places_pending.length() > 0 || local_open_pending.length() > 0 {
+    drain_local()
+    let _ = relay_drain_places_queue(queue, pending, out)
+    refill_remote()
+    if (pending.length() == 0 && local_places_pending.length() == 0 && local_open_pending.length() == 0) || is_cancelled() { break }
+    let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem_ms <= 0L { break }
+    let step = if rem_ms > 20L { 20L } else { rem_ms }
+    if pending.length() > 0 {
       match queue.recv_timeout(step) {
         Ok(Some(r)) => {
           let idx = r.token.to_int()
@@ -632,164 +822,24 @@ fn relay_places_collect_async(
             }
           }
         }
-        Ok(None) => break
-        Err(_) => ()
+        _ => ()
       }
-      refill_remote()
-    }
-    let _ = relay_drain_places_queue(queue, pending, out)
-  } else {
-    // Bounded concurrent local workers (<= RELAY_READ_CONCURRENCY) inside `scope`: each local connect
-    // runs independently with the shared `deadline` and `cancel` (and fetches Slack `open` places in
-    // its own worker without waiting for slow peers), while the main thread continuously drains both
-    // `local_ch` and `ReplyQueue` and refills remote slots 5..N.
-    let parse_places_res = fn(r : Result[String, String]) -> Result[Array[base_codec::Json], String] {
-      match r {
-        Ok(raw) => match base_codec::json_parse(raw) {
-          Ok(Arr(xs)) => Ok(xs)
-          _ => Err("local connect places returned invalid list")
-        }
-        Err(e) => Err(e)
+    } else {
+      match local_ch.recv_timeout(step) {
+        Ok(Some((idx, is_open, res_opt))) => record_local(idx, is_open, res_opt)
+        _ => ()
       }
     }
-    let work_ch : Channel[(Int, String, String, String)] = Channel::new(local_idxs.length())
-    let local_pending : Map[Int, Bool] = Map::new()
-    for idx in local_idxs {
-      let v = vias[idx]
-      local_pending.set(idx, true)
-      let _ = work_ch.send((idx, v.id, v.kind, base_codec::json_stringify(v.entry)))
-    }
-    work_ch.close()
-    let local_ch : Channel[(Int, Result[String, String], Option[Result[String, String]])] = Channel::new(local_idxs.length())
-    let worker_cnt = if local_idxs.length() < RELAY_READ_CONCURRENCY { local_idxs.length() } else { RELAY_READ_CONCURRENCY }
-    let record_local = fn(idx : Int, pl_raw : Result[String, String], op_raw : Option[Result[String, String]]) -> Unit {
-      if local_pending.contains(idx) {
-        let _ = local_pending.remove(idx)
-        out[idx] = parse_places_res(pl_raw)
-        match open_out {
-          Some(arr) => {
-            arr[idx] = match op_raw {
-              Some(oraw) => Some(parse_places_res(oraw))
-              None => None
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    let drain_local = fn() -> Unit {
-      while local_pending.length() > 0 {
-        match local_ch.try_recv() {
-          Ok(Some((idx, pl_raw, op_raw))) => record_local(idx, pl_raw, op_raw)
-          _ => break
-        }
-      }
-    }
-    scope(w, fn(s : Scope) -> Unit {
-      for _ in 0..<worker_cnt {
-        spawn(s, fn() -> Unit {
-          let worker_cancelled = fn() -> Bool {
-            host_runtime::cancelled(stop) || match cancel { Some(c) => host_runtime::cancelled(c); None => false }
-          }
-          while true {
-            match work_ch.recv() {
-              Some((idx, vid, vkind, ventry_raw)) => {
-                let (pl_res, op_res) = if worker_cancelled() {
-                  (Err("station stopping"), None)
-                } else {
-                  let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-                  if rem_ms <= 0L {
-                    (Err("remote connect places timed out"), None)
-                  } else {
-                    match local_hook {
-                      Some(h) => {
-                        let resp_ch : Channel[(Result[String, String], Option[Result[String, String]])] = Channel::new(1)
-                        if h.send((idx, vid, rem_ms, resp_ch)) {
-                          match resp_ch.recv() {
-                            Some(pair) => pair
-                            None => (Err("local hook closed"), None)
-                          }
-                        } else {
-                          (Err("local hook closed"), None)
-                        }
-                      }
-                      None => {
-                        let entry = match base_codec::json_parse(ventry_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
-                        let v = RelayVia::{ id: vid, kind: vkind, entry: entry, route: RelayRoute::Local, remote_error: "" }
-                        let pl = relay_places_of(w, groups, v, stop=Some(stop), deadline_us=deadline, cancel=cancel)
-                        let pl_str = match pl {
-                          Ok(xs) => Ok(base_codec::json_stringify(base_codec::json_arr(xs)))
-                          Err(e) => Err(e)
-                        }
-                        let op_str : Option[Result[String, String]] = match pl {
-                          Ok(_) if want_open_flag && v.kind == "slack" && slack_token_has_scope(field(v.own(), "botToken"), "channels:join") && !worker_cancelled() => {
-                            let rem2 = (deadline - clock_monotonic_us() + 999L) / 1000L
-                            if rem2 > 0L {
-                              Some(match relay_open_places(w, v, stop=Some(stop), deadline_us=deadline, cancel=cancel) {
-                                Ok(oxs) => Ok(base_codec::json_stringify(base_codec::json_arr(oxs)))
-                                Err(e) => Err(e)
-                              })
-                            } else {
-                              None
-                            }
-                          }
-                          _ => None
-                        }
-                        (pl_str, op_str)
-                      }
-                    }
-                  }
-                }
-                let _ = local_ch.send((idx, pl_res, op_res))
-              }
-              None => break
-            }
-          }
-        })
-      }
-      while pending.length() > 0 || local_pending.length() > 0 {
-        drain_local()
-        let _ = relay_drain_places_queue(queue, pending, out)
-        refill_remote()
-        if (pending.length() == 0 && local_pending.length() == 0) || is_cancelled() { break }
-        let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-        if rem_ms <= 0L { break }
-        let step = if rem_ms > 20L { 20L } else { rem_ms }
-        if pending.length() > 0 {
-          match queue.recv_timeout(step) {
-            Ok(Some(r)) => {
-              let idx = r.token.to_int()
-              if pending.contains(idx) {
-                let _ = pending.remove(idx)
-                out[idx] = match r.result {
-                  Ok(a) => match prop(a.json(), "result") {
-                    Arr(xs) => Ok(xs)
-                    _ => Err("remote connect places returned invalid list")
-                  }
-                  Err(e) => Err(e)
-                }
-              }
-            }
-            _ => ()
-          }
-        } else {
-          match local_ch.recv_timeout(step) {
-            Ok(Some((idx, pl_raw, op_raw))) => record_local(idx, pl_raw, op_raw)
-            _ => ()
-          }
-        }
-        drain_local()
-        refill_remote()
-      }
-      drain_local()
-      let _ = relay_drain_places_queue(queue, pending, out)
-      let reason = if is_cancelled() { "station stopping" } else { "remote connect places timed out" }
-      for idx in local_pending.keys() {
-        out[idx] = Err(reason)
-      }
-    })
+    drain_local()
+    refill_remote()
   }
+  drain_local()
+  let _ = relay_drain_places_queue(queue, pending, out)
   let reason = if is_cancelled() { "station stopping" } else { "remote connect places timed out" }
+  // Only slots that still have not delivered `places` are marked failed; slots waiting only on `open` keep `Ok(places)`.
+  for idx in local_places_pending.keys() {
+    out[idx] = Err(reason)
+  }
   for idx in pending.keys() {
     out[idx] = Err(reason)
   }

@@ -73,15 +73,20 @@ fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia,
     }
     "group" => {
       if cancelled() { return Err("HTTP request cancelled") }
-      let rem = rem_ms()
-      if rem <= 0L { return Err("the group connect did not answer") }
+      if rem_ms() <= 0L { return Err("the group connect did not answer") }
       let reply : Channel[Result[String,String]] = Channel::new(1)
-      if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Places(reply)) { return Err("the group connect is not connected") }
-      let wait_ms = if rem < 15000L { rem } else { 15000L }
-      match reply.recv_timeout(wait_ms) {
-        Ok(Some(Ok(text))) => match base_codec::json_parse(text) { Ok(Arr(xs)) => { for x in xs { out.push(x) } }; _ => () }
-        Ok(Some(Err(e))) => return Err(e)
-        _ => return Err("the group connect did not answer")
+      if !groups.try_send_outbound(v.id,host_connects::GroupOutboundCmd::Places(reply)) { return Err("connect_refused: group connect busy or not connected") }
+      while true {
+        if cancelled() { return Err("HTTP request cancelled") }
+        let rem = rem_ms()
+        if rem <= 0L { return Err("the group connect did not answer") }
+        let step = if rem > 50L { 50L } else { rem }
+        match reply.recv_timeout(step) {
+          Ok(Some(Ok(text))) => { match base_codec::json_parse(text) { Ok(Arr(xs)) => { for x in xs { out.push(x) } }; _ => () }; break }
+          Ok(Some(Err(e))) => return Err(e)
+          Ok(None) => return Err("the group connect did not answer")
+          Err(_) => ()
+        }
       }
     }
     _ => {
@@ -255,14 +260,19 @@ fn relay_user_of(w : World, v : RelayVia, email : String, stop : Option[host_run
 }
 
 // A Slack bot's workspace address (auth.test `url`), what its threads' links are made of.
-fn slack_home(w : World, v : RelayVia, stop : Option[host_runtime::CancelToken] = None) -> String { match slack_web(w,"auth.test",field(v.own(),"botToken"),[],stop=stop) { Ok(a) => field(a,"url"); Err(_) => "" } }
+fn slack_home(w : World, v : RelayVia, stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> String {
+  match slack_web(w,"auth.test",field(v.own(),"botToken"),[],stop=stop,deadline_us~,cancel~) { Ok(a) => field(a,"url"); Err(_) => "" }
+}
 
 // The thread's link where the platform has one (`permalink`).
-fn relay_permalink(w : World, v : RelayVia, channel : String, ts : String, stop : Option[host_runtime::CancelToken] = None) -> Option[String] {
+fn relay_permalink(w : World, v : RelayVia, channel : String, ts : String, stop : Option[host_runtime::CancelToken] = None, prefetched_home~ : Option[String] = None) -> Option[String] {
   match v.kind {
     "slack" => {
       let raw_url = match v.route {
-        Local => slack_home(w,v,stop=stop)
+        Local => match prefetched_home {
+          Some(u) => u
+          None => slack_home(w,v,stop=stop)
+        }
         Peer(_) | Hub(_) => field(prop(v.entry,"identity"),"url")
       }
       let url = station_common::trim_trailing_slashes(raw_url)
@@ -304,6 +314,18 @@ fn relay_join(w : World, v : RelayVia, channel : String, stop : Option[host_runt
   Ok(())
 }
 
+/// Whether a Slack API error on the first post attempt is a definite pre-send/business refusal.
+fn is_slack_definite_refusal_err(err : String) -> Bool {
+  let low = station_common::ascii_lower(err)
+  low.contains("invalid_auth") ||
+  low.contains("account_inactive") ||
+  low.contains("token_revoked") ||
+  low.contains("missing_scope") ||
+  low.contains("not_in_channel") ||
+  low.contains("channel_not_found") ||
+  low.contains("is_archived")
+}
+
 // `message` posted as a reply in thread (`channel`, `thread_ts`) ("": a new message, its thread's root); its ts.
 fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, message : String, stop : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
   let mut root = thread_ts
@@ -312,13 +334,23 @@ fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, 
     if part == "" { continue }
     let params : Array[(String,String)] = [("channel",channel),("text",part),("blocks",base_codec::json_stringify(base_codec::json_arr(station_connects::slack_markdown_blocks(part)))),("unfurl_links","false")]
     if root != "" { params.push(("thread_ts",root)) }
-    let posted = slack_web(w,"chat.postMessage",field(v.own(),"botToken"),params,stop=stop)?
+    let posted = match slack_web(w,"chat.postMessage",field(v.own(),"botToken"),params,stop=stop) {
+      Ok(p) => p
+      Err(e) => {
+        if first != "" { return Err(encode_relay_route_failed_err(channel,root,first,e)) }
+        if is_slack_definite_refusal_err(e) { return Err("connect_refused: " + e) }
+        return Err(e)
+      }
+    }
     let ts = field(posted,"ts")
-    if ts == "" { return Err("Slack post returned no ts") }
+    if ts == "" {
+      if first != "" { return Err(encode_relay_route_failed_err(channel,root,first,"Slack post returned no ts")) }
+      return Err("Slack post returned no ts")
+    }
     if root == "" { root = ts }
     if first == "" { first = ts }
   }
-  if first == "" { Err("nothing to post") } else { Ok(first) }
+  if first == "" { Err("connect_refused: nothing to post") } else { Ok(first) }
 }
 
 // Resolve the root message id of a Feishu topic (`omt_…`) from feishu-threads.json or Feishu's message list API.

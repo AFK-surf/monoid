@@ -416,12 +416,20 @@ fn execute_connect_call(
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
       let res = match (w_opt, entry.kind) {
-        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt) {
+        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt, partial_route_err=true) {
           Ok((ts, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, target, ts, last_ts, last_text)
             Ok((target, ts, if card_ts != "" { card_ts } else { ts }, true))
           }
-          Err(e) => Err(e)
+          Err(e) => {
+            match decode_relay_route_failed_err(e) {
+              Some((rch, rtts, _rts, _rerr)) if prop(request, "routed") is Bool(true) && peer != "self" && peer != here && connect_is_routed(entry) && rch != "" && rtts != "" => {
+                let _ = record_connect_call_route(data, here, local, rch, rtts, peer, false)
+              }
+              _ => ()
+            }
+            Err(e)
+          }
         }
         (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base, require_chat_info=(prop(request, "routed") is Bool(true))) {
           Ok(v) => Ok(v)

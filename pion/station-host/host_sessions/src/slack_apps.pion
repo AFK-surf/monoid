@@ -101,31 +101,34 @@ fn slack_token_has_scope(token : String, want_scope : String) -> Bool {
   has
 }
 
-fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int, cancel~ : Option[host_runtime::CancelToken] = None) -> Bool {
-  let is_cancelled = fn() -> Bool {
-    (match stop { Some(tok) => host_runtime::cancelled(tok); None => false }) ||
-    (match cancel { Some(tok) => host_runtime::cancelled(tok); None => false })
-  }
-  if is_cancelled() { return false }
-  if ms <= 0 { return true }
+fn merge_cancel(stop : Option[host_runtime::CancelToken], cancel : Option[host_runtime::CancelToken]) -> Option[host_runtime::CancelToken] {
   match (stop, cancel) {
-    (Some(_), Some(_)) => {
-      let mut rem = ms
-      while rem > 0 {
-        if is_cancelled() { return false }
-        let step = if rem > 50 { 50 } else { rem }
-        sleep_ms(w, step)
-        rem = rem - step
-      }
-      !is_cancelled()
+    (Some(s), Some(c)) => Some(host_runtime::CancelToken::any(s, c))
+    (Some(s), None) => Some(s)
+    (None, Some(c)) => Some(c)
+    (None, None) => None
+  }
+}
+
+fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int, cancel~ : Option[host_runtime::CancelToken] = None) -> Bool {
+  match merge_cancel(stop, cancel) {
+    Some(tok) => {
+      if host_runtime::cancelled(tok) { return false }
+      if ms <= 0 { return true }
+      host_sleep_cancellable(w, tok, ms)
     }
-    (Some(tok), None) => host_sleep_cancellable(w, tok, ms)
-    (None, Some(tok)) => host_sleep_cancellable(w, tok, ms)
-    (None, None) => {
-      sleep_ms(w, ms)
+    None => {
+      if ms > 0 { sleep_ms(w, ms) }
       true
     }
   }
+}
+
+/// Returns `true` if a 429 backoff of `wait_ms` fits within `deadline_us` (or no deadline is set).
+fn slack_429_deadline_ok(wait_ms : Int, now_us : Int64, deadline_us : Int64) -> Bool {
+  if deadline_us <= 0L { return true }
+  let rem = (deadline_us - now_us + 999L) / 1000L
+  wait_ms.to_int64() < rem
 }
 
 /// Evaluates one HTTP 429 retry decision with cancellable backoff (returns `Ok(true)` to retry,
@@ -145,14 +148,10 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let url = host_connects::slack_base_url(w) + "/" + method
   let body = parts.join("&")
-  let is_cancelled = fn() -> Bool {
-    (match stop { Some(tok) => host_runtime::cancelled(tok); None => false }) ||
-    (match cancel { Some(tok) => host_runtime::cancelled(tok); None => false })
-  }
-  let http_cancel = match cancel { Some(c) => Some(c); None => stop }
+  let eff_cancel = merge_cancel(stop, cancel)
   let mut tries = 0
   while true {
-    if is_cancelled() { return Err("HTTP request cancelled") }
+    match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
     let req_timeout = if deadline_us > 0L {
       let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
       if rem <= 0L { return Err("slack " + method + ": timed out") }
@@ -160,26 +159,24 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
     } else {
       30000
     }
-    let (status,text,head) = match http_cancel {
+    let (status,text,head) = match eff_cancel {
       Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,req_timeout)?
       None => host_connects::http_request_head("POST",url,headers,body,req_timeout)?
     }
-    if is_cancelled() { return Err("HTTP request cancelled") }
     slack_record_scopes(token,head)
     if status == 429 {
       if deadline_us > 0L {
         if tries < SLACK_TRIES {
           let wait_ms = slack_retry_after_ms(head)
-          let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
-          if wait_ms.to_int64() >= rem {
+          if !slack_429_deadline_ok(wait_ms, clock_monotonic_us(), deadline_us) {
             return Err("slack " + method + ": rate limited past deadline")
           }
-          if !slack_sleep_cancellable(w, stop, wait_ms, cancel~) { return Err("HTTP request cancelled") }
+          if !slack_sleep_cancellable(w, eff_cancel, wait_ms) { return Err("HTTP request cancelled") }
           tries = tries + 1
           continue
         }
       } else {
-        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, stop, ms, cancel~) })?
+        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, eff_cancel, ms) })?
         if should_retry { tries = tries + 1; continue }
       }
     }

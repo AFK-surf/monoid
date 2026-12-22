@@ -156,6 +156,13 @@ fn relay_shown(v : RelayVia, preferred : String) -> Array[(String,base_codec::Js
   [("id",base_codec::json_str(v.id)),("kind",base_codec::json_str(v.kind)),("name",base_codec::json_str(name)),("team",match team { Str(s) if s != "" => team; _ => base_codec::json_null() }),("botImage",or_null(field(own,"botImage"))),("teamId",or_null(team_id)),("preferred",base_codec::json_bool(v.id == preferred))]
 }
 
+fn relay_read_cancel(job : MemberConnects) -> host_runtime::CancelToken {
+  match job.cancel {
+    Some(c) => host_runtime::CancelToken::any(job.stop, c)
+    None => job.stop
+  }
+}
+
 // GET /threads/:id/relay: each connect's places, those relayed to before first (the latest first), then by name.
 fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> Result[Answered,Refusal] {
   let db = relay_store(job.data)?
@@ -167,11 +174,12 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
   }
   let c = match chat { Ok(c) => c; Err(e) => { db.close(); return Err(e) } }
   let cfg = base_codec::json_obj(read_config_obj(w,job.data))
-  let vias = relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,job.stop,job.plane)
+  let read_cancel = relay_read_cancel(job)
+  let vias = relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,read_cancel,job.plane)
   let preferred = relay_preferred(c,vias)
   let here = field(remote_connects_here(job.data),"station")
   let open_fetched : Array[Option[Result[Array[base_codec::Json],String]]] = []
-  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel,open_out=Some(open_fetched))
+  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel,open_out=Some(open_fetched),read_pool=Some(job.relay_read_pool))
   let out : Array[base_codec::Json] = []
   for i in 0..<vias.length() {
     let v = vias[i]
@@ -316,7 +324,8 @@ fn relay_vias(w : World, job : MemberConnects, asker : Asker, id : String, filte
   db.close()
   let c = chat?
   let cfg = base_codec::json_obj(read_config_obj(w,job.data))
-  Ok((c,relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,job.stop,job.plane,filter_id~,filter_kind~)))
+  let read_cancel = relay_read_cancel(job)
+  Ok((c,relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,read_cancel,job.plane,filter_id~,filter_kind~)))
 }
 
 fn pick_refused(asker : Asker, input : base_codec::Json) -> Option[Refusal] {
@@ -549,13 +558,28 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
   }
   let kind_of = field(place,"kind")
+  // Pre-fetch local Slack workspace URL before posting externally (bounded 2s deadline + cancel) so
+  // zero network calls occur between receiving the target `ts` and `RelayCommitTarget`.
+  let prefetched_home : Option[String] = if !v.route.is_remote() && v.kind == "slack" {
+    let u = field(prop(v.own(),"team"),"url")
+    if u != "" {
+      Some(u)
+    } else {
+      let home_dl = clock_monotonic_us() + 2000000L
+      Some(slack_home(w,v,stop=Some(job.stop),deadline_us=home_dl,cancel=job.cancel))
+    }
+  } else {
+    None
+  }
   let (th_channel,th_ts,begun_ts) = if existing != "" {
     match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop)) {
       Ok(ts) => (channel,existing,ts)
       Err(e) => {
         release_claim()
-        if is_relay_definite_refusal_err(e) { return Err(fail(e)) }
-        return Err(RelayPostFail::RelayOutcomeUnknown(e))
+        match decode_relay_route_failed_err(e) {
+          Some((ch,tts,ts,err)) => return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,err))
+          None => if is_relay_definite_refusal_err(e) { return Err(fail(e)) } else { return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
+        }
       }
     }
   } else if v.route.is_remote() {
@@ -593,7 +617,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   }
   let kept_code = if said == "" { opening_code } else { station_ops::notice_code("station.relay.opening",args=[("who",base_codec::json_str(who)),("chat",from)],rest_at=utf16_len(head) + 2) }
   let to = th_channel + "/" + th_ts
-  let link = relay_permalink(w,v,th_channel,th_ts,stop=Some(job.stop))
+  let link = relay_permalink(w,v,th_channel,th_ts,stop=Some(job.stop),prefetched_home=prefetched_home)
   let place_name = if kind_of == "channel" { "#" + field(place,"name") } else { field(place,"name") }
   let name = if existing != "" { station_ops::notice_code("station.relay.threadIn",args=[("place",base_codec::json_str(place_name))]) } else { base_codec::json_str(place_name) }
   let place_arg = match link { Some(l) => station_ops::notice_code("station.relay.linked",args=[("label",name),("link",base_codec::json_str(l))]); None => name }
@@ -619,20 +643,13 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,"the station is stopping"))
   }
   wake()
-  let tid = match commit_ch.recv_timeout(15000L) {
-    Ok(Some(Ok(id))) => id
-    Ok(Some(Err(e))) => return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,e))
-    _ => {
-      let aborted = commit_gate.with_lock(fn(st) {
-        if st[0] == 0 { st[0] = 1; true } else { false }
-      })
-      if aborted {
-        release_claim()
-        return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,"local relay commit timed out"))
-      } else {
-        return Err(RelayPostFail::RelayLocalCommitUnconfirmed(rwrite,"local relay commit timed out while actor was committing"))
-      }
+  let tid = match relay_commit_wait_outcome(commit_ch,commit_gate,15000L) {
+    Ok(id) => id
+    Err((false,e)) => {
+      release_claim()
+      return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,e))
     }
+    Err((true,e)) => return Err(RelayPostFail::RelayLocalCommitUnconfirmed(rwrite,e))
   }
   // 2. Only after the target association is durably committed, post the back-link notice in the origin chat.
   let (from_posted,from_ts,origin_post_error) = if job.is_cancelled() {
@@ -671,6 +688,30 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     }
   }
   Ok(relay_post_response_json(tid,rwrite,origin_post_error,origin_record_error,origin_record_unconfirmed~))
+}
+
+// Waits for the sessions actor's `RelayCommitTarget` reply and arbitrates the timeout gate:
+// returns `Err((false, e))` when the commit definitely failed or was aborted before the actor entered,
+// or `Err((true, e))` when the actor had already entered commit (`gate == 2`, unconfirmed -> 504).
+fn relay_commit_wait_outcome(
+  commit_ch : Channel[Result[Int64,String]],
+  commit_gate : Mutex[Array[Int]],
+  timeout_ms : Int64,
+) -> Result[Int64,(Bool,String)] {
+  match commit_ch.recv_timeout(timeout_ms) {
+    Ok(Some(Ok(id))) => Ok(id)
+    Ok(Some(Err(e))) => Err((false,e))
+    _ => {
+      let aborted = commit_gate.with_lock(fn(st) {
+        if st[0] == 0 { st[0] = 1; true } else { false }
+      })
+      if aborted {
+        Err((false,"local relay commit timed out"))
+      } else {
+        Err((true,"local relay commit timed out while actor was committing"))
+      }
+    }
+  }
 }
 
 fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : String, origin_record_error : String, origin_record_unconfirmed~ : Bool = false) -> base_codec::Json {
