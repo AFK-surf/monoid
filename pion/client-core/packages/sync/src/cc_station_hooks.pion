@@ -417,7 +417,7 @@ fn ClientCore::wire_station_hooks(
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
-    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named)
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop)
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
@@ -479,10 +479,12 @@ fn ClientCore::wire_station_hooks(
     local_outbox.rollback_staged_pending()
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String], commit : RowCommit) -> Unit {
+    let marks_noop = events.woke.committed_marks_noop
+    events.woke.committed_marks_noop = false
     let known = told.take(ids)
     let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
     let drawn_seq = self.drawn_named_seq.n
-    self.workspace_marks_changed(st, ids)
+    if marks_noop && known.is_some() { self.workspace_marks_changed_unmarked(st, ids) } else { self.workspace_marks_changed(st, ids) }
     if self.folder_scopes.contains(choose_scope_of(st)) {
       self.push_subs_where(fn(t : protocol::Topic) { t.name == "folder" && topic_text(t,"scope") == choose_scope_of(st) })
     }

@@ -361,6 +361,7 @@ fn ClientCore::opened_chats_committed(
   archived : ArchivedTold,
   span : (Int64, Int64),
   opened_named : Option[(Int64, Int64, Array[(String, store::ChatNamed)])] = None,
+  marks_noop : Bool = false,
 ) -> Unit {
   self.inbox_memo.advance_kept_over_chat_writes(self.db, station, rows, archived, span.0, span.1)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, station, span.0, span.1)
@@ -384,7 +385,7 @@ fn ClientCore::opened_chats_committed(
     self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, named_gen_before=before, named_gen_after=after, rewritten~)
   }
   self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
-  self.workspace_marks.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
+  self.workspace_marks.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all, marks_noop=marks_noop)
   // tell_row folds a delete and reinsert into one row. Restoring a split list writes chat_opened, so raw_current fails.
   for row in rows {
     if row.after.is_none() {

@@ -60,21 +60,59 @@ pub fn MarksMemo::has_pending_marks_rows(self : MarksMemo) -> Bool {
 
 /// Writes of `chat` from `gen_before` to `gen_after` of the named stations, carried over what is held to be
 /// kept (`store::MarksRowPending::advance_over_chat_writes`) and over every other station kept as counts that stood at
-/// `gen_before` with no write lost since. Only live writes invalidate the station's own counts.
+/// `gen_before` with no write lost since. Only live writes that may affect marks invalidate the station's own counts.
 pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
-  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = []) -> Unit {
-  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~)
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
+  marks_noop : Bool = false) -> Unit {
+  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~, marks_noop~)
   if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
   let losses = db.soon_rollback_count()
+  let station_noop = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   for addr in self.stations.keys() {
-    if (addr == station || extra_stations.contains(addr)) && !archived_only { continue }
+    let same_station = addr == station
+    if (same_station || extra_stations.contains(addr)) && !archived_only && !(same_station && station_noop) { continue }
     match self.stations.get(addr) {
       Some(st) => match st.sum_snapshot {
-        Some(snap) => if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+        Some(snap) => {
+          if same_station && !archived_only && station_noop {
+            let mut hit = false
+            for k in touched_keys.keys() {
+              if st.rows.contains(k) { hit = true; break }
+            }
+            if hit { continue }
+          }
+          if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+        }
         None => ()
       }
       None => ()
     }
+  }
+}
+
+/// Like `changed`, but for committed live chat updates verified not to touch any mark
+/// (`archived = 0`, existing row with `OLD.tone IS NULL && OLD.asks = 0` and `NEW.tone IS NULL && NEW.asks = 0`).
+/// Keeps `self.stations[station]` intact when none of `keys` appears in `st.rows`, while still marking
+/// `unsent_chats_by_station` dirty so failed-outbox metadata refreshes on the next read.
+pub fn MarksMemo::changed_unmarked(self : MarksMemo, station : String, keys : Array[String]) -> Unit {
+  if keys.length() == 0 {
+    self.changed(station, keys)
+    return
+  }
+  match self.stations.get(station) {
+    Some(st) => {
+      for key in keys {
+        if st.rows.contains(key) {
+          self.changed(station, keys)
+          return
+        }
+      }
+    }
+    None => ()
+  }
+  match self.unsent_chats_by_station.get(station) {
+    Some(u) => { for key in keys { u.dirty_ids.set(key, true) } }
+    None => ()
   }
 }
 

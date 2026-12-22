@@ -404,7 +404,7 @@ fn b6m_marks_at(count : Int) -> Unit {
   reads.clear()
   c.snapshot([input("unmarked", "Unmarked edit", false)])
   b6a_must(refresh().length() == 0, n + ": nothing told of an unmarked row")
-  b6a_must(reads.length() == 1 && reads[0].1.length() == 0, n + ": an unmarked change reads no marked row")
+  b6a_must(reads.length() == 0, n + ": an unmarked change reads no marked row")
   reads.clear()
   prefs(b6a_q("{'badgeKinds':{'done':false}}"))
   let mark = d.ran.length()

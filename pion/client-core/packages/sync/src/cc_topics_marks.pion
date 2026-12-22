@@ -60,6 +60,11 @@ pub fn ClientCore::workspace_marks_changed(self : ClientCore, station : String, 
   self.workspace_marks.changed(station, keys)
 }
 
+/// Committed live chat updates verified not to touch any mark.
+pub fn ClientCore::workspace_marks_changed_unmarked(self : ClientCore, station : String, keys : Array[String]) -> Unit {
+  self.workspace_marks.changed_unmarked(station, keys)
+}
+
 /// Confirmed server entry sequence from `CoreEvent::OutboxResolved` for `workspaceMarks` `local.answered` parity.
 pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int, seq : Int) -> Unit {
   self.workspace_marks.outbox_resolved(station, thread, seq)
