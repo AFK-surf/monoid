@@ -37,7 +37,7 @@ let MANIFEST : String =
 #|      }
 #|    ]
 #|  },
-#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 4, "maxConcurrentOps": 4 }
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 12, "maxConcurrentOps": 4 }
 #|}
 
 fn ck(cond : Bool, msg : String) -> Unit {
@@ -132,6 +132,9 @@ test "connect_discord: MESSAGE_CREATE filters bots/config, emits human messages,
   // Bot message ignored
   ck(hh.server_frame(1L, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"content\":\"echo\",\"author\":{\"id\":\"999\",\"bot\":true}}}").is_done(), "bot msg")
   ck(hh.messages.length() == 0, "bot ignored")
+  // Webhook message without author.bot ignored
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"webhook_id\":\"888777\",\"content\":\"hook\",\"author\":{\"id\":\"999\"}}}").is_done(), "webhook msg")
+  ck(hh.messages.length() == 0, "webhook ignored")
   // Disallowed channel ignored
   ck(hh.server_frame(1L, "{\"op\":0,\"s\":3,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"9999999999\",\"guild_id\":\"5550001\",\"content\":\"hi\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "other ch")
   ck(hh.messages.length() == 0, "disallowed channel ignored")
@@ -141,8 +144,11 @@ test "connect_discord: MESSAGE_CREATE filters bots/config, emits human messages,
   ck(hh.messages[0].author == "plugin:monoid.connect.discord:111222", "author")
   ck(hh.messages[0].thread == "plugin:monoid.connect.discord:thread:1234567890", "thread")
   ck(hh.messages[0].text == "hello\nhttps://cdn.discordapp.com/a.png", "content + attachment")
+  // Traversal token in INTERACTION_CREATE is rejected cleanly without policy violation
+  let bad_ix = "{\"op\":0,\"s\":5,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888999\",\"token\":\"..\",\"type\":3,\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
+  ck(hh.server_frame(1L, bad_ix).is_done() && hh.messages.length() == 1 && hh.sent.length() == 0, "bad interaction token rejected")
   // Button INTERACTION_CREATE emits choice and acks interaction callback
-  let ix = "{\"op\":0,\"s\":5,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888999\",\"token\":\"tok_abc-123.xyz\",\"type\":3,\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:Approve\"}}}"
+  let ix = "{\"op\":0,\"s\":6,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888999\",\"token\":\"tok_abc-123.xyz\",\"type\":3,\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
   let io = hh.server_frame(1L, ix)
   ck(io.is_done(), "interaction: " + io.error_code() + " v=" + (if hh.violations.length() > 0 { hh.violations[0] } else { "" }))
   ck(hh.messages.length() == 2 && hh.messages[1].text == "Approve", "button choice emitted")
@@ -178,23 +184,79 @@ test "connect_discord: OP_CONNECT_POST sends REST messages with Bot token, chunk
     }
   }
   ck(has_auth, "Bot token injected on REST")
-  ck(req.body.index_of("\"custom_id\":\"sf:Deploy\"") >= 0 && req.body.index_of("\"style\":1") >= 0, "recommended primary button")
-  ck(req.body.index_of("\"custom_id\":\"sf:Cancel\"") >= 0 && req.body.index_of("\"style\":2") >= 0, "secondary button")
+  ck(req.body.index_of("\"custom_id\":\"sf:0:Deploy\"") >= 0 && req.body.index_of("\"style\":1") >= 0, "recommended primary button")
+  ck(req.body.index_of("\"custom_id\":\"sf:1:Cancel\"") >= 0 && req.body.index_of("\"style\":2") >= 0, "secondary button")
   // Invalid channel snowflake rejected before any HTTP call
   let bad = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("../admin")), ("text", proto::js("x"))]))]))
   ck(bad.error_code() == "invalid_channel" && hh.sent.length() == 1, "bad channel refused")
-  // Long message (> 1900 bytes) is split into multiple chunks
+  // Long message (> 8000 bytes -> 5 sequential chunks) succeeds in order without concurrency violations
   let sb = StringBuilder::new()
-  for _ in 0..<250 {
-    sb.write_string("0123456789")
+  for i in 0..<5 {
+    sb.write_string("CHUNK_" + i.to_string() + "_")
+    for _ in 0..<180 {
+      sb.write_string("0123456789")
+    }
+    sb.write_string("\n")
   }
   let p2 = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js(sb.to_string()))]))]))
-  ck(p2.is_done() && hh.sent.length() == 3, "2500-byte message split into 2 REST posts")
+  ck(p2.is_done(), "5-chunk post ok")
+  ck(hh.sent.length() == 6, "5 sequential REST posts added")
+  for i in 0..<5 {
+    ck(hh.sent[1 + i].body.index_of("CHUNK_" + i.to_string() + "_") >= 0, "chunk " + i.to_string() + " delivered in order")
+  }
+  // Option labels sharing the first 97 bytes still produce distinct custom_ids
+  let pfx = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let dup_card = proto::obj([
+    ("type", proto::js("options")),
+    ("options", proto::Json::Arr([
+      proto::obj([("label", proto::js(pfx + "_1"))]),
+      proto::obj([("label", proto::js(pfx + "_2"))]),
+    ])),
+  ])
+  let p3 = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js("pick")), ("card", dup_card)]))]))
+  ck(p3.is_done(), "long-prefix card posted")
+  ck(hh.sent[6].body.index_of("\"custom_id\":\"sf:0:") >= 0 && hh.sent[6].body.index_of("\"custom_id\":\"sf:1:") >= 0, "distinct indexed custom_ids")
   // REST error status surfaces as discord_http error
   let hh_err = new_harness()
   hh_err.route("POST", "https://discord.com/api/v10/channels/1234567890/messages", 429, "{\"message\":\"rate limited\"}")
   let pe = hh_err.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js("hi"))]))]))
   ck(pe.error_code() == "discord_http", "HTTP 429 fails with discord_http")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord: stale heartbeat timers after RECONNECT are ignored without duplicating loops" {
+  let hh = new_harness()
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  // t=0: conn 1 HELLO arms heartbeat for t=30_000
+  ck(hh.server_frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 1")
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":10,\"t\":\"READY\",\"d\":{\"session_id\":\"s1\",\"user\":{\"id\":\"999\"}}}").is_done(), "ready 1")
+  // t=10_000: Op 7 RECONNECT closes conn 1 and schedules redial for t=15_000 (conn 1 timer at t=30_000 stays queued)
+  let _ = hh.advance(10000L)
+  ck(hh.server_frame(1L, "{\"op\":7,\"d\":null}").is_done(), "reconnect at t=10s")
+  ck(hh.open_conns().length() == 0, "conn 1 closed")
+  // t=15_000: redial opens conn 2; HELLO arms conn 2 heartbeat for t=45_000
+  let _ = hh.advance(REDIAL_MS)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 2L, "conn 2 opened")
+  ck(hh.server_frame(2L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 2")
+  ck(sent_on(hh, 2L).length() == 1, "only RESUME sent on conn 2")
+  // t=30_000: conn 1's stale timer fires -> must be ignored (no heartbeat sent, no extra timer armed)
+  let _ = hh.advance(15000L)
+  ck(sent_on(hh, 2L).length() == 1, "stale timer did not send heartbeat on conn 2")
+  ck(hh.open_conns().length() == 1 && hh.pending_timers() == 1, "only conn 2 heartbeat timer remains")
+  // t=45_000: conn 2's real heartbeat fires once
+  let _ = hh.advance(15000L)
+  ck(sent_on(hh, 2L).length() == 2 && sent_on(hh, 2L)[1] == "{\"op\":1,\"d\":10}", "conn 2 heartbeat fired once")
+  ck(hh.pending_timers() == 1, "still exactly one pending timer")
+  // ACK, advance 28_000 (t=73_000, 2s before conn 2's heartbeat at t=75_000), then Op 7 RECONNECT
+  ck(hh.server_frame(2L, "{\"op\":11,\"d\":null}").is_done(), "ack 2")
+  let _ = hh.advance(28000L)
+  ck(hh.server_frame(2L, "{\"op\":7,\"d\":null}").is_done(), "reconnect 2s before old heartbeat")
+  // Advance 2_000 (t=75_000): stale heartbeat timer fires while conns == [] -> must NOT redial early
+  let _ = hh.advance(2000L)
+  ck(hh.open_conns().length() == 0 && hh.pending_timers() == 1, "stale timer did not redial early")
+  // Advance remaining 3_000 (t=78_000): real redial timer opens conn 3
+  let _ = hh.advance(3000L)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 3L && hh.pending_timers() == 0, "conn 3 opened on schedule")
   ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
 }
 

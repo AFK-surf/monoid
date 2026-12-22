@@ -27,8 +27,9 @@ pub let MAX_CHUNKS : Int = 10
 
 let KEY_SEQ : String = "discord:seq"
 let KEY_SESSION : String = "discord:session_id"
-let KEY_HB_MS : String = "discord:hb_ms"
+let KEY_HB : String = "discord:hb"
 let KEY_HB_ACK : String = "discord:hb_ack"
+let KEY_REDIAL_DUE : String = "discord:redial_due"
 
 fn is_snowflake(s : String) -> Bool {
   let n = s.length()
@@ -46,7 +47,7 @@ fn is_snowflake(s : String) -> Bool {
 
 fn is_safe_token(s : String) -> Bool {
   let n = s.length()
-  if n == 0 || n > 512 {
+  if n == 0 || n > 512 || s == "." || s == ".." || s.index_of("..") >= 0 {
     return false
   }
   for i in 0..<n {
@@ -215,6 +216,7 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
   }
   let rows : Array[proto::Json] = []
   let mut row : Array[proto::Json] = []
+  let mut idx = 0
   for item in opts {
     let label = proto::jstr_or(item, "label", "")
     if label.length() == 0 {
@@ -222,7 +224,8 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
     }
     let rec = jbool_or(item, "recommended", false)
     let btn_label = utf8_prefix(label, 80)
-    let custom_id = utf8_prefix("sf:" + label, 100)
+    let custom_id = utf8_prefix("sf:" + idx.to_string() + ":" + label, 100)
+    idx = idx + 1
     row.push(proto::obj([
       ("type", proto::ji(2L)),
       ("style", proto::ji(if rec { 1L } else { 2L })),
@@ -243,9 +246,41 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
   rows
 }
 
+fn encode_hb(conn : Int64, due : Int64, ms : Int64) -> String {
+  proto::json_text(proto::obj([
+    ("conn", proto::ji(conn)),
+    ("due", proto::ji(due)),
+    ("ms", proto::ji(ms)),
+  ]))
+}
+
+fn parse_hb(raw : String) -> Option[(Int64, Int64, Int64)] {
+  match proto::parse_json(raw) {
+    Ok(j) => {
+      let conn = proto::jint_or(j, "conn", -1L)
+      let due = proto::jint_or(j, "due", -1L)
+      let ms = clamp_heartbeat_ms(proto::jint_or(j, "ms", DEFAULT_HEARTBEAT_MS))
+      if conn >= 0L && due >= 0L {
+        Some((conn, due, ms))
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+fn schedule_redial(fx : sdk::Effects, now_ms : Int64) -> Unit {
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_put(KEY_REDIAL_DUE, (now_ms + REDIAL_MS).to_string())
+  let _ = fx.timer(REDIAL_MS)
+}
+
 fn dial() -> proto::InvokeResult {
   let fx = sdk::effects()
   let _ = fx.ws_connect(GATEWAY_URL, "")
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_del(KEY_REDIAL_DUE)
   fx.then("open")
 }
 
@@ -259,7 +294,27 @@ fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
   for c in ctx.ws_conns() {
     let _ = fx.ws_close(c)
   }
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_del(KEY_REDIAL_DUE)
   fx.finish()
+}
+
+fn post_step(url : String, payloads : Array[proto::Json], idx : Int) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  let _ = fx.post_json(url, payloads[idx], "bot_token")
+  let next = idx + 1
+  if next >= payloads.length() {
+    return fx.then("post")
+  }
+  let rest : Array[proto::Json] = []
+  for i in next..<payloads.length() {
+    rest.push(payloads[i])
+  }
+  let state = proto::json_text(proto::obj([
+    ("url", proto::js(url)),
+    ("rest", proto::Json::Arr(rest)),
+  ]))
+  fx.then("post_seq:" + state)
 }
 
 fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -278,7 +333,7 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let url = REST_BASE + "/channels/" + channel + "/messages"
   let chunks = if text.length() > 0 { split_chunks(text, MAX_CHUNK_BYTES) } else { [""] }
-  let fx = sdk::effects()
+  let payloads : Array[proto::Json] = []
   let last = chunks.length() - 1
   for i, chunk in chunks {
     let fields : Array[(String, proto::Json)] = []
@@ -288,9 +343,9 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
     if i == last && components.length() > 0 {
       fields.push(("components", proto::Json::Arr(components)))
     }
-    let _ = fx.post_json(url, proto::obj(fields), "bot_token")
+    payloads.push(proto::obj(fields))
   }
-  fx.then("post")
+  post_step(url, payloads, 0)
 }
 
 fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
@@ -307,6 +362,9 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
 }
 
 fn handle_message_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Unit {
+  if proto::jstr_or(d, "webhook_id", "").length() > 0 {
+    return
+  }
   let author = match proto::jget(d, "author") {
     Some(a) => a
     None => return
@@ -384,7 +442,13 @@ fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects)
   if comp_type == 2L {
     let cid = proto::jstr_or(data, "custom_id", "")
     if cid.starts_with("sf:") {
-      choice = cid.slice(3, cid.length())
+      let rest = cid.slice(3, cid.length())
+      let colon = rest.index_of(":")
+      if colon > 0 && is_snowflake(rest.slice(0, colon)) {
+        choice = rest.slice(colon + 1, rest.length())
+      } else {
+        choice = rest
+      }
     }
   } else if comp_type == 3L {
     let vals = proto::jarr(data, "values")
@@ -423,10 +487,12 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
       Some(d) => clamp_heartbeat_ms(proto::jint_or(d, "heartbeat_interval", DEFAULT_HEARTBEAT_MS))
       None => DEFAULT_HEARTBEAT_MS
     }
+    let due = ctx.now_ms + hb_ms
     let fx = sdk::effects()
     let _ = fx.kv_get(KEY_SESSION)
     let _ = fx.kv_get(KEY_SEQ)
-    let _ = fx.kv_put(KEY_HB_MS, hb_ms.to_string())
+    let _ = fx.kv_del(KEY_REDIAL_DUE)
+    let _ = fx.kv_put(KEY_HB, encode_hb(conn, due, hb_ms))
     let _ = fx.kv_put(KEY_HB_ACK, "1")
     let _ = fx.timer(hb_ms)
     return fx.then("hello:" + conn.to_string())
@@ -447,7 +513,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
     // RECONNECT: keep session_id + seq so next HELLO sends RESUME.
     let fx = sdk::effects()
     let _ = fx.ws_close(conn)
-    let _ = fx.timer(REDIAL_MS)
+    schedule_redial(fx, ctx.now_ms)
     return fx.finish()
   }
   if op == 9L {
@@ -462,7 +528,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
       let _ = fx.kv_del(KEY_SEQ)
     }
     let _ = fx.ws_close(conn)
-    let _ = fx.timer(REDIAL_MS)
+    schedule_redial(fx, ctx.now_ms)
     return fx.finish()
   }
   if op == 0L {
@@ -498,15 +564,31 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
   sdk::done(proto::Json::Null)
 }
 
+fn check_http_results(results : Array[proto::AsyncResult]) -> Option[(String, String)] {
+  for r in results {
+    match r {
+      proto::AsyncResult::HttpResponse(_, status, _, body) =>
+      if status < 200 || status >= 300 {
+        return Some(("discord_http", "HTTP " + status.to_string() + ": " + utf8_prefix(body, 200)))
+      }
+      proto::AsyncResult::Failed(_, code, msg) => return Some((code, msg))
+      _ => ()
+    }
+  }
+  None
+}
+
 fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
   ignore(id)
   let conns = ctx.ws_conns()
   if conns.length() == 0 {
-    return dial()
+    let fx = sdk::effects()
+    let _ = fx.kv_get(KEY_REDIAL_DUE)
+    return fx.then("redial_tick")
   }
   let fx = sdk::effects()
   let _ = fx.kv_get(KEY_SEQ)
-  let _ = fx.kv_get(KEY_HB_MS)
+  let _ = fx.kv_get(KEY_HB)
   let _ = fx.kv_get(KEY_HB_ACK)
   fx.then("hb_tick:" + conns[0].to_string())
 }
@@ -517,26 +599,45 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       Some(_) => return sdk::done(proto::Json::Null)
       None => {
         let fx = sdk::effects()
-        let _ = fx.timer(REDIAL_MS)
+        schedule_redial(fx, ctx.now_ms)
         return fx.finish()
       }
+    }
+  }
+  if state == "redial_tick" {
+    let due = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => parse_i64_nonneg(s)
+      _ => None
+    }
+    match due {
+      Some(t) if ctx.now_ms >= t => return dial()
+      _ => return sdk::done(proto::Json::Null)
     }
   }
   if state == "ack_ix" {
     return sdk::done(proto::Json::Null)
   }
   if state == "post" {
-    for r in results {
-      match r {
-        proto::AsyncResult::HttpResponse(_, status, _, body) =>
-        if status < 200 || status >= 300 {
-          return sdk::fail("discord_http", "HTTP " + status.to_string() + ": " + utf8_prefix(body, 200))
-        }
-        proto::AsyncResult::Failed(_, code, msg) => return sdk::fail(code, msg)
-        _ => ()
-      }
+    match check_http_results(results) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => return sdk::done(proto::Json::Null)
     }
-    return sdk::done(proto::Json::Null)
+  }
+  if state.starts_with("post_seq:") {
+    match check_http_results(results) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    let j = match proto::parse_json(state.slice(9, state.length())) {
+      Ok(v) => v
+      Err(_) => return sdk::fail("bad_state", "post_seq")
+    }
+    let url = proto::jstr_or(j, "url", "")
+    let rest = proto::jarr(j, "rest")
+    if url.length() == 0 || rest.length() == 0 {
+      return sdk::done(proto::Json::Null)
+    }
+    return post_step(url, rest, 0)
   }
   if state.starts_with("hello:") {
     let conn = match parse_i64_nonneg(state.slice(6, state.length())) {
@@ -581,13 +682,16 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       Some(Some(s)) => parse_i64_nonneg(s)
       _ => None
     }
-    let hb_ms = match sdk::kv_result(results, 2L) {
-      Some(Some(s)) =>
-      match parse_i64_nonneg(s) {
-        Some(v) => clamp_heartbeat_ms(v)
-        None => DEFAULT_HEARTBEAT_MS
+    let (hb_conn, hb_due, hb_ms) = match sdk::kv_result(results, 2L) {
+      Some(Some(raw)) =>
+      match parse_hb(raw) {
+        Some(v) => v
+        None => return sdk::done(proto::Json::Null)
       }
-      _ => DEFAULT_HEARTBEAT_MS
+      _ => return sdk::done(proto::Json::Null)
+    }
+    if hb_conn != conn || ctx.now_ms < hb_due {
+      return sdk::done(proto::Json::Null)
     }
     let acked = match sdk::kv_result(results, 3L) {
       Some(Some(s)) => s != "0"
@@ -597,10 +701,12 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     if !acked {
       // Missed HEARTBEAT_ACK: close zombie socket and schedule reconnect.
       let _ = fx.ws_close(conn)
-      let _ = fx.timer(REDIAL_MS)
+      schedule_redial(fx, ctx.now_ms)
       return fx.finish()
     }
+    let next_due = ctx.now_ms + hb_ms
     let _ = fx.kv_put(KEY_HB_ACK, "0")
+    let _ = fx.kv_put(KEY_HB, encode_hb(conn, next_due, hb_ms))
     let _ = fx.ws_send(conn, build_heartbeat_payload(seq))
     let _ = fx.timer(hb_ms)
     return fx.finish()
