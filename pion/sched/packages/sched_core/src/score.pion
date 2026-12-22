@@ -2,8 +2,9 @@
 ///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
 ///| `PreferNoSchedule` taints, fair share) and, added batch by batch after (`hook_scores`), any plugin scores, every part
 ///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then
-///| account profile id (bytewise); a rule with `strictScorerOrder` ranks them by its scorers' own unrounded keys one
-///| after another instead (`candidate_cmp_ordered`), its score shown as ever.
+///| account profile id (bytewise); a `turn_account_route` using default scorers breaks remaining ties before ids by
+///| fewer `globalActiveSessions` (known before unknown). A rule with `strictScorerOrder` ranks them by its scorers' own
+///| unrounded keys one after another instead (`candidate_cmp_ordered`), its score shown as ever.
 
 import "form"
 
@@ -405,18 +406,96 @@ fn ids_cmp(x : Candidate, y : Candidate) -> Int {
   }
 }
 
+///| Fewer reported `globalActiveSessions` first, known before unknown; 0 when equal or both unset.
+fn active_sessions_cmp(x : Candidate, y : Candidate) -> Int {
+  match (x.account, y.account) {
+    (Some(a), Some(b)) =>
+    if a.has_global_active && b.has_global_active {
+      if a.global_active < b.global_active {
+        -1
+      } else if a.global_active > b.global_active {
+        1
+      } else {
+        0
+      }
+    } else if a.has_global_active != b.has_global_active {
+      if a.has_global_active { -1 } else { 1 }
+    } else {
+      0
+    }
+    _ => 0
+  }
+}
+
+fn candidate_cmp_active(x : Candidate, y : Candidate) -> Int {
+  if x.score > y.score {
+    return -1
+  }
+  if x.score < y.score {
+    return 1
+  }
+  let l = active_sessions_cmp(x, y)
+  if l != 0 {
+    return l
+  }
+  ids_cmp(x, y)
+}
+
+fn candidate_cmp_strict_active(x : Candidate, y : Candidate) -> Int {
+  let m = metered_cmp(x, y)
+  if m != 0 {
+    return m
+  }
+  candidate_cmp_active(x, y)
+}
+
+fn candidate_cmp_ordered_active(x : Candidate, y : Candidate, metered : Bool) -> Int {
+  if metered {
+    let m = metered_cmp(x, y)
+    if m != 0 {
+      return m
+    }
+  }
+  if x.penalty != y.penalty {
+    return if x.penalty < y.penalty { -1 } else { 1 }
+  }
+  let n = if x.rank_keys.length() < y.rank_keys.length() { x.rank_keys.length() } else { y.rank_keys.length() }
+  let mut i = 0
+  while i < n {
+    if x.rank_keys[i] != y.rank_keys[i] {
+      return if x.rank_keys[i] > y.rank_keys[i] { -1 } else { 1 }
+    }
+    i = i + 1
+  }
+  if x.plugin_points != y.plugin_points {
+    return if x.plugin_points > y.plugin_points { -1 } else { 1 }
+  }
+  let l = active_sessions_cmp(x, y)
+  if l != 0 {
+    return l
+  }
+  ids_cmp(x, y)
+}
+
 ///| `ordered`: the rule ranks by its scorers' keys (`strictScorerOrder`, `candidate_cmp_ordered`).
-pub fn rank(cs : Array[Candidate], strict : Bool, ordered : Bool = false) -> Unit {
+///| `tie_active`: break remaining score/priority ties before ids by fewer `globalActiveSessions`.
+pub fn rank(cs : Array[Candidate], strict : Bool, ordered : Bool = false, tie_active : Bool = false) -> Unit {
   if ordered {
-    stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered(x, y, strict) })
+    if tie_active {
+      stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered_active(x, y, strict) })
+    } else {
+      stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered(x, y, strict) })
+    }
+  } else if tie_active {
+    stable_sort(cs, if strict { candidate_cmp_strict_active } else { candidate_cmp_active })
   } else {
     stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
   }
 }
 
 ///| Ranks and keeps the best `most`: what a decision holds while it scores stays bounded however many pairs there are.
-pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool, ordered : Bool = false) -> Array[Candidate] {
-  rank(cs, strict, ordered=ordered)
+pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool, ordered : Bool = false, tie_active : Bool = false) -> Array[Candidate] {
+  rank(cs, strict, ordered=ordered, tie_active=tie_active)
   if cs.length() <= most {
     return cs
   }

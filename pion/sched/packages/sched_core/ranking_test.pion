@@ -104,3 +104,39 @@ test "station order is local to each chat placement or account route" {
   sched_must(path_str(route, "decision.selected.keptCurrent") == "true", form::json_stringify(route))
   sched_must(path_str(route, "trace.scored.0.breakdown.station_order") == "5.3333", "the kept account uses this request's order")
 }
+
+test "turn_account_route default scorers break ties by fewer globalActiveSessions" {
+  let world = "{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4}],\"accounts\":[" +
+  "{\"id\":\"acct-a\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":3,\"paceWeight\":0.7}}," +
+  "{\"id\":\"acct-b\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":1,\"paceWeight\":0.7}}]}"
+  let base_req = "\"request\":{\"kind\":\"turn_account_route\",\"stationId\":\"edge-east-1\",\"runtime\":\"claude\",\"reason\":\"repick\"}"
+  let builtin = decide_json(parse("{\"policy\":{\"version\":1},\"world\":" + world + "," + base_req + "}"))
+  sched_must(path_str(builtin, "decision.selected.accountId") == "acct-b", form::json_stringify(builtin))
+  let ordered = decide_json(parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"r\",\"strictScorerOrder\":true}]},\"world\":" + world + "," + base_req + "}"))
+  sched_must(path_str(ordered, "decision.selected.accountId") == "acct-b", form::json_stringify(ordered))
+  let explicit = decide_json(parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"r\",\"scorers\":[{\"name\":\"quota_urgency_pace\",\"weight\":40}]}]},\"world\":" + world + "," + base_req + "}"))
+  sched_must(path_str(explicit, "decision.selected.accountId") == "acct-a", "explicit scorers keep id tie-break: " + form::json_stringify(explicit))
+  let keep = decide_json(parse("{\"policy\":{\"version\":1},\"world\":" + world + ",\"request\":{\"kind\":\"turn_account_route\",\"stationId\":\"edge-east-1\",\"runtime\":\"claude\",\"currentAccountId\":\"acct-a\",\"reason\":\"normal\"}}"))
+  sched_must(path_str(keep, "decision.selected.accountId") == "acct-a" && path_str(keep, "decision.selected.keptCurrent") == "true", "current account stays put")
+  let higher_pace = decide_json(parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4}],\"accounts\":[" +
+    "{\"id\":\"acct-a\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":5,\"paceWeight\":0.9}}," +
+    "{\"id\":\"acct-b\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":0,\"paceWeight\":0.7}}]}," +
+    base_req + "}",
+  ))
+  sched_must(path_str(higher_pace, "decision.selected.accountId") == "acct-a", "higher score still beats fewer active sessions")
+  let known_vs_unknown = decide_json(parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4}],\"accounts\":[" +
+    "{\"id\":\"acct-a\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"paceWeight\":0.7}}," +
+    "{\"id\":\"acct-b\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":2,\"paceWeight\":0.7}}]}," +
+    base_req + "}",
+  ))
+  sched_must(path_str(known_vs_unknown, "decision.selected.accountId") == "acct-b", "known active sessions rank before unknown")
+  let equal_load = decide_json(parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4}],\"accounts\":[" +
+    "{\"id\":\"acct-b\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":2,\"paceWeight\":0.7}}," +
+    "{\"id\":\"acct-a\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":2,\"paceWeight\":0.7}}]}," +
+    base_req + "}",
+  ))
+  sched_must(path_str(equal_load, "decision.selected.accountId") == "acct-a", "equal active sessions fall back to id order")
+}

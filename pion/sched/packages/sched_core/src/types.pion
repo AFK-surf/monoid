@@ -532,6 +532,7 @@ pub struct Account {
   quota_exhausted : Bool
   quota_unavailable : Bool
   global_active : Double
+  has_global_active : Bool
   max_concurrent : Double
   host_reachable : Bool
   host_last_seen_ms : Double
@@ -571,6 +572,10 @@ pub fn account_of(v : form::Json) -> Account {
     quota_exhausted: jbool(h, "quotaExhausted", false),
     quota_unavailable: jbool(h, "quotaUnavailable", false),
     global_active: jnum(h, "globalActiveSessions", 0.0),
+    has_global_active: match jget(h, "globalActiveSessions") {
+      Some(form::Json::Num(n)) => is_finite(n)
+      _ => false
+    },
     max_concurrent: jnum(h, "maxConcurrentSessions", 0.0),
     host_reachable: jbool(h, "hostReachable", true),
     host_last_seen_ms: jnum(h, "hostLastSeenMs", -1.0),
@@ -1016,6 +1021,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         quota_exhausted: a.quota_exhausted,
         quota_unavailable: a.quota_unavailable,
         global_active: a.global_active,
+        has_global_active: a.has_global_active,
         max_concurrent: a.max_concurrent,
         host_reachable: a.host_reachable,
         host_last_seen_ms: a.host_last_seen_ms,
