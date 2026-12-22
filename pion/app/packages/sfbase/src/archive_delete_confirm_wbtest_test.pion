@@ -105,17 +105,22 @@ test "archive_delete_confirm: loading disables delete; preview choices forward k
   let kept_label = sf::t("web-pages.archive.cascade.kept", args=[("n", "2")])
   if t.rect_of(with_label) is Option::None { panic("withSubchats choice shown") }
   if t.rect_of(kept_label) is Option::None { panic("kept warning shown") }
-  // (verify vertical spacing: facts card -> choices group and choices group -> kept warning do not collapse)
+  // (no contradictory deleteText while keptByPreview keeps the main chat)
+  if t.rect_of(sf::t("web-pages.archive.deleteText")) is Some(_) {
+    panic("contradictory deleteText must not appear when main chat will be kept")
+  }
+  // (verify vertical spacing: target line -> choices group and choices group -> kept note do not collapse)
   let facts_r = match t.rect_of("整理上个月的发票") { Some(r) => r; Option::None => panic("facts title rect") }
   let with_r = match t.rect_of(with_label) { Some(r) => r; Option::None => panic("withSubchats rect") }
   let only_r = match t.rect_of(sf::t("web-pages.archive.cascade.onlyMainNote")) { Some(r) => r; Option::None => panic("onlyMainNote rect") }
   let kept_r = match t.rect_of(kept_label) { Some(r) => r; Option::None => panic("kept warning rect") }
-  if !(with_r.1 - (facts_r.1 + facts_r.3) >= 34.0) {
-    panic("expected S3 breathing room between facts card and choices group: facts_bot=\{facts_r.1 + facts_r.3} with_top=\{with_r.1}")
+  if !(with_r.1 - (facts_r.1 + facts_r.3) >= 20.0) {
+    panic("expected S3 breathing room between target line and choices group: facts_bot=\{facts_r.1 + facts_r.3} with_top=\{with_r.1}")
   }
-  if !(kept_r.1 - (only_r.1 + only_r.3) >= 20.0) {
-    panic("expected S2 breathing room between choices group and kept warning: only_bot=\{only_r.1 + only_r.3} kept_top=\{kept_r.1}")
+  if !(kept_r.1 - (only_r.1 + only_r.3) >= 24.0) {
+    panic("expected S3 breathing room between choices group and kept note: only_bot=\{only_r.1 + only_r.3} kept_top=\{kept_r.1}")
   }
+  if !(t.contrast_faults() == []) { panic("archive delete confirm contrast faults") }
   // (default selection sends cascade: true + targets + keptByPreview: true)
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()
@@ -134,6 +139,7 @@ test "archive_delete_confirm: loading disables delete; preview choices forward k
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if t.rect_of(kept_label) is Some(_) { panic("kept warning must hide when onlyMain is selected") }
+  if t.rect_of(sf::t("web-pages.archive.deleteText")) is Option::None { panic("deleteText must show when onlyMain is selected") }
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()
   if ran.length() != 2 { panic("onlyMain delete ran") }
@@ -181,6 +187,6 @@ test "archive_delete_confirm: English singular n=1 renders 1 sub-chat without pl
   t.run_for(ui::move_most_ms)
   if t.rect_of("Delete it with its 1 sub-chat") is Option::None { panic("English singular withSubchats") }
   if t.rect_of("1 on another station, 1 running (stopped first), 1 not archived") is Option::None { panic("English singular notes") }
-  if t.rect_of("1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.") is Option::None { panic("English singular kept") }
+  if t.rect_of("1 other sub-chat can't be deleted, so the main chat will be kept. The rest will be deleted permanently.") is Option::None { panic("English singular kept") }
   sf::set_language(Some("zh"))
 }
