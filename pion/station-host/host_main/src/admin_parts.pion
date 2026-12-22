@@ -281,7 +281,7 @@ fn register_admin_parts(
     }
     let home = parts_home_ws(w, data)
     let viewer = host_upkeep::UpkeepViewer::{ workspace: home, home: true, scopes: ["write"], email: "", lang: "", manage: true }
-    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false }
+    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false, typing_seq: 0 }
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
@@ -327,7 +327,8 @@ fn register_admin_parts(
       let offset = match base_codec::json_get(opts, "offset") { Some(Num(d, _)) => d.to_int(); _ => 0 }
       let archived = station_common::json_bool_field(opts, "archived")
       let viewer = host_upkeep::UpkeepViewer::{ workspace: ws, home: is_home, scopes: scopes.to_imm(), email: "", lang: "", manage: false }
-      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again }
+      let typing_seq = host_upkeep::next_db_search_seq()
+      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again, typing_seq: typing_seq }
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
   }))

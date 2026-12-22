@@ -153,10 +153,20 @@ pub fn search_bounded_threads_sql(first : Bool) -> String {
 }
 
 /// The candidate scan of a window's short threads (`size` marks), newest first while bounded (`desc`).
-pub fn search_candidates_sql(words : Array[String], size : Int, edited : Bool, desc : Bool, said~ : Bool = false) -> String {
+pub fn search_candidates_sql(
+  words : Array[String],
+  size : Int,
+  edited : Bool,
+  desc : Bool,
+  said~ : Bool = false,
+  edits_index~ : Bool = true,
+) -> String {
   let marks : Array[String] = []
-  for _ in 0..<size { marks.push("?") }
-  message_scan(words, host_shim::join_strings(marks, ", "), size, edited, desc~, said~).sql
+  let numbered = edited && edits_index
+  for i in 0..<size {
+    marks.push(if numbered { "?" + (i + 1).to_string() } else { "?" })
+  }
+  message_scan(words, host_shim::join_strings(marks, ", "), size, edited, desc~, said~, edits_index~).sql
 }
 
 /// The candidate scan of one page of a long thread (`thread_message_scan`).
@@ -575,17 +585,55 @@ fn job_scan(words : Array[String], first : Bool) -> SearchFilter {
 }
 
 /// `desc`: a bounded search takes the newest threads and their newest messages first.
-fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool, desc~ : Bool = false, said~ : Bool = false) -> SearchFilter {
-  message_scan_filter(search_filter(words, false, size + 1), marks, edited, desc, said)
+fn message_scan(
+  words : Array[String],
+  marks : String,
+  size : Int,
+  edited : Bool,
+  desc~ : Bool = false,
+  said~ : Bool = false,
+  edits_index~ : Bool = true,
+) -> SearchFilter {
+  let end_mark = if edited && edits_index { "?" + (size + 1).to_string() } else { "?" }
+  message_scan_filter(search_filter(words, false, size + 1), marks, edited, desc, said, edits_index~, end_mark~)
 }
 
-fn message_scan_filter(filter : SearchFilter, marks : String, edited : Bool, desc : Bool, said : Bool) -> SearchFilter {
+fn message_scan_filter(
+  filter : SearchFilter,
+  marks : String,
+  edited : Bool,
+  desc : Bool,
+  said : Bool,
+  edits_index~ : Bool = false,
+  end_mark~ : String = "?",
+) -> SearchFilter {
+  let order = if desc { " ORDER BY thread DESC, n DESC LIMIT " } else { " ORDER BY thread, n LIMIT " }
+  if edited && edits_index {
+    if filter.sql == "" { return filter }
+    let plain_filter = filter.sql.replace(", 2, text, attachments)", ", 2, m.text, m.attachments)")
+    let edited_filter = filter.sql.replace(", 2, text, attachments)", ", 2, e.text, e.attachments)")
+    // Split unedited and edited messages so SQLite filters unedited rows before checking `entries_edits` and walks
+    // `entries_edits (thread, target, n)` in output order without materializing a CTE or sorting with a temp B-tree.
+    // Neither `NOT EXISTS` bounds `x.n`, so edits made after `end_mark` targeting `<= end_mark` match `merged`.
+    let sql = "SELECT m.n AS n, m.author_kind, m.author, m.text, m.attachments, m.agent_identity, m.at AS created_at, m.thread AS thread" +
+    " FROM entries m WHERE m.thread IN (" + marks + ") AND m.n <= " + end_mark + " AND m.kind = 'message'" +
+    " AND " + plain_filter +
+    " AND NOT EXISTS (SELECT 1 FROM entries x INDEXED BY entries_edits WHERE x.thread = m.thread AND x.target = m.n)" +
+    " UNION ALL" +
+    " SELECT e.target AS n, m.author_kind, m.author, e.text, e.attachments, m.agent_identity, m.at AS created_at, e.thread AS thread" +
+    " FROM entries e INDEXED BY entries_edits" +
+    " CROSS JOIN entries m ON m.thread = e.thread AND m.n = e.target AND m.kind = 'message'" +
+    " WHERE e.thread IN (" + marks + ") AND e.target IS NOT NULL AND e.target <= " + end_mark +
+    " AND NOT EXISTS (SELECT 1 FROM entries x INDEXED BY entries_edits WHERE x.thread = e.thread AND x.target = e.target AND x.n > e.n)" +
+    " AND " + edited_filter +
+    order + (SEARCH_BATCH + 1).to_string()
+    return SearchFilter::{ sql: sql, args: filter.args }
+  }
   let source = if edited { "created_at, thread FROM merged WHERE " } else if said {
     "at, thread FROM entries INDEXED BY entries_said WHERE kind = 'message' AND letter IS NULL AND "
   } else { "at, thread FROM entries WHERE kind = 'message' AND " }
-  let order = if desc { " ORDER BY thread DESC, n DESC LIMIT " } else { " ORDER BY thread, n LIMIT " }
   SearchFilter::{sql: "SELECT n, author_kind, author, text, attachments, agent_identity, " + source +
-    "thread IN (" + marks + ") AND n <= ? AND " + filter.sql + order + (SEARCH_BATCH + 1).to_string(), args: filter.args}
+    "thread IN (" + marks + ") AND n <= " + end_mark + " AND " + filter.sql + order + (SEARCH_BATCH + 1).to_string(), args: filter.args}
 }
 
 /// The candidate scan of one page of a thread's messages. A bounded search (`desc`) reads pages newest first, each
