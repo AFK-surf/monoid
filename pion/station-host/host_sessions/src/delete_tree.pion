@@ -490,7 +490,7 @@ fn wake_cascade_usage_wait(owner : TurnOwner, key : String) -> Unit {
         st.usage_flushed.set(key, true)
       }
     })
-    if owner.box.send(Request::CascadeDeleteStep(op_id)) { wake() }
+    owner.rooms.schedule_cascade_step(op_id)
   }
 }
 
