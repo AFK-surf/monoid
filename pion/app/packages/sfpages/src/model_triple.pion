@@ -1302,35 +1302,16 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
     cs
   }
-  let speed_now = fn() {
-    let speed = settings::text(settings::field(v(), "draft"), "speed")
-    if speed != "" {
-      speed
-    } else {
-      match settings::field(settings::field(v(), "draft"), "fast") {
-        Some(codec::Json::True) => "fast"
-        Some(codec::Json::False) => "standard"
-        _ => if settings::flag(v(), "fastPlan") { "fast" } else { "standard" }
-      }
-    }
-  }
-  let pick_speed = fn(k : String) {
-    if k == "ultrafast" {
-      pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("speed", codec::Json::String(k))]; collections::ordered_map_from_array(pairs) }))
-    } else {
-      pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("fast", (if (k == "fast") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
-    }
-  }
   let all_contexts = fn() -> Array[(String, String)] {
     collections::arr_map(settings::items(v(), "contexts"), fn(o) { (settings::text(Some(o), "id"), settings::text(Some(o), "text")) })
   }
-  let context_now = fn() { settings::text(v(), "contextNow") }
-  let pick_context = fn(k : String) {
-    pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(pairs) }))
+  // (what else it runs with, a line each under how hard it thinks beside what opened it: how fast, how much context, which
+  // sidekick, how it is shown; triple_run_chips's "column". What it runs on stays at the foot beside who runs it)
+  let run_lines = fn() {
+    let p = v()
+    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 })
   }
-  let has_params = fn() { !all_efforts().is_empty() || has_speed() || !all_contexts().is_empty() }
-  // (more than a few: one row saying the one picked, the rest in a menu beside it, triple_choice_menu_node)
-  let contexts_folded = fn() { all_contexts().length() > triple_contexts_flat }
+  let has_params = fn() { !all_efforts().is_empty() || has_speed() || (!sheet && run_lines() > 0) || (sheet && !all_contexts().is_empty()) }
   let search_step = fn(delta : Int) {
     guard signals::untracked(searching) else { return }
     let n = signals::untracked(listed).length()
@@ -2170,17 +2151,25 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         w = sf::dmax(w, sf::node_words_w(e.1, size, weight=500) + padding + check_room)
       }
     }
-    if has_speed() {
-      w = sf::dmax(w, sf::node_words_w(h_speed, size, weight=600) + padding)
-      for s in all_speeds() {
-        let ic = if s.0 == "standard" { 0.0 } else { 14.0 + ui::Space::px(.S1_5) }
-        w = sf::dmax(w, sf::node_words_w(s.1, size, weight=500) + padding + ic + check_room)
+    if run_lines() > 0 {
+      // (a line each: its name, the one picked at its end, the chevron after it)
+      let p = v()
+      let line = fn(head : String, values : Array[String]) {
+        let mut most = 0.0
+        for x in values { most = sf::dmax(most, sf::node_words_w(x, size, weight=500)) }
+        sf::node_words_w(head, size) + ui::Space::px(.S4) + most + ui::Space::px(.S1_5) + triple_pick_chevron + padding
       }
-    }
-    if !all_contexts().is_empty() {
-      w = sf::dmax(w, sf::node_words_w(h_context, size, weight=600) + padding)
-      for c in all_contexts() {
-        w = sf::dmax(w, sf::node_words_w(c.1, size, weight=500) + padding + check_room)
+      if has_speed() {
+        w = sf::dmax(w, line(h_speed, collections::arr_map(all_speeds(), fn(x) { x.1 })) + 14.0 + ui::Space::px(.S1_5))
+      }
+      if !all_contexts().is_empty() {
+        w = sf::dmax(w, line(h_context, collections::arr_map(all_contexts(), fn(c) { c.1 })))
+      }
+      if !settings::items(p, "sidekicks").is_empty() {
+        w = sf::dmax(w, line(sf::t("web-main.model.sidekick"), collections::arr_map(settings::items(p, "sidekicks"), fn(k) { settings::text(Some(k), "text") })))
+      }
+      if settings::flag(p, "claudeModeAvailable") {
+        w = sf::dmax(w, line(sf::t("web-main.model.claudeMode"), ["Print", "TUI"]))
       }
     }
     w.ceil()
@@ -2309,7 +2298,16 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
           // (never short of the panel: where its foot, or a level it was at, holds it wider, the models take the rest
           // rather than an empty strip beside the parameters, 2026-12-22 「右边为啥空了一块」)
-          .max_width(.By(fn() { Some(if browsing_makers() { room_w() } else { sf::dmax(beside_w(), under_w.get()) }) }), loc="src/sfpages/model_triple.pion@stillfail")
+          .max_width(.By(fn() {
+            Some(if browsing_makers() {
+              room_w()
+            } else {
+              // (room for a row with the widest name on one line beside how it runs, where the window has it)
+              let params = param_w()
+              let need = row_least() + (if params > 0.0 { params + ui::Space::px(.S2) } else { 0.0 })
+              sf::dmax(sf::dmax(beside_w(), sf::dmin(room_w(), need)), under_w.get())
+            })
+          }), loc="src/sfpages/model_triple.pion@stillfail")
           // Size all three columns together before any of their contents have to wrap.
           .width(.By(fn() {
             if !browsing_makers() {
@@ -2367,8 +2365,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             // (its sections end to end: the room round each line its box's own, as far over it as under it)
             let param_cap = fn() {
               let scale = col.words_scale()
-              let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + (if contexts_folded() { 1 } else { all_contexts().length() })
-              let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
+              let rows = all_efforts().length() + run_lines()
+              let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if run_lines() > 0 { 1 } else { 0 })
               let line = sf::theme().t.ui_line
               let row_pad = 2.0 * ui::Space::px(.S1)
               let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
@@ -2382,25 +2380,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                   triple_choices_node(sec, h_effort, all_efforts, effort_now, pick_effort)
                 })
               }, loc="src/sfpages/model_triple.pion@stillfail")
-              sc.show(at_once=true, has_speed, fn(sec) {
-                param_section(sec, h_speed, fn() { all_efforts().is_empty() }, fn(sec) {
-                  triple_choices_node(sec, h_speed, all_speeds, speed_now, pick_speed, icon_of=fn(w) { if w == "Fast" || w == "Ultrafast" { "zap" } else { "" } }, tip_of=fn(w) {
-                    match w {
-                      "Fast" => sf::t("web-main.model.fastNote")
-                      "Ultrafast" => sf::t("web-main.model.ultrafastNote")
-                      _ => ""
-                    }
-                  }, tips?=tips)
-                })
-              }, loc="src/sfpages/model_triple.pion@stillfail")
-              sc.show(at_once=true, fn() { !all_contexts().is_empty() }, fn(sec) {
-                param_section(sec, h_context, fn() { all_efforts().is_empty() && !has_speed() }, fn(sec) {
-                  if contexts_folded() {
-                    triple_choice_menu_node(sec, h_context, all_contexts, context_now, pick_context)
-                  } else {
-                    triple_choices_node(sec, h_context, all_contexts, context_now, pick_context)
-                  }
-                })
+              // (what else it runs with, a line each saying its name and the one picked, under a line of its own)
+              sc.show(at_once=true, fn() { run_lines() > 0 }, fn(sec) {
+                sec.show(at_once=true, fn() { !all_efforts().is_empty() }, fn(d) {
+                  sf::style_node(d, fn() { triple_param_rule() }, loc="src/sfpages/model_triple.pion@stillfail")
+                  d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                }, loc="src/sfpages/model_triple.pion@stillfail")
+                sec.box(fn(lines) {
+                  sf::style_node(lines, fn() { triple_effort_column() }, loc="src/sfpages/model_triple.pion@stillfail")
+                  lines.padding(.Is((triple_rule_side, 0.0, sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                  triple_run_chips(lines, src, station, of, contents, close, saved, at, part="column")
+                }, loc="src/sfpages/model_triple.pion@stillfail")
+                |> ignore
               }, loc="src/sfpages/model_triple.pion@stillfail")
             }, loc="src/sfpages/model_triple.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
@@ -2550,9 +2541,11 @@ fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, ha
 /// mark before it; `maker`: a model maker's mark before it), a chevron; `press` given the capsule itself as it is
 /// pressed (what it opens beside it). All of them one part in one place (2026-11-10: two of them rows with a chevron
 /// under the models, three of them words at the foot with none, read as what it says rather than what is pressed).
-fn triple_chip_node(parent : view::View, head : String, words : () -> String, press : (view::View) -> Unit, mark? : () -> String, maker? : () -> String, look? : () -> ui::TextStyle, option_count? : () -> Int, words_min_w? : (view::View) -> Double, line? : Bool, only? : () -> Bool, chevron? : String) -> view::View {
+fn triple_chip_node(parent : view::View, head : String, words : () -> String, press : (view::View) -> Unit, mark? : () -> String, maker? : () -> String, look? : () -> ui::TextStyle, option_count? : () -> Int, words_min_w? : (view::View) -> Double, line? : Bool, only? : () -> Bool, chevron? : String, column? : Bool) -> view::View {
   let chevron = match chevron { Some(v) => v, None => "chevron-down" }
-  let line = match line { Some(v) => v, None => false }
+  // (`column`: a line in the column of how it runs beside the models, as high and as far in as its other rows)
+  let column = match column { Some(v) => v, None => false }
+  let line = match line { Some(v) => v, None => false } || column
   // (`only`: there is no other to pick, said and not pressed)
   let only = match only { Some(v) => v, None => fn() { false } }
   let mark = match mark { Some(v) => v, None => fn() { "" } }
@@ -2563,7 +2556,7 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
     if option_count is Some(count) {
       sf::menu_drag_button(b, count=count) |> ignore
     }
-    sf::style_node(b, fn() { if line { triple_run_line() } else { triple_who(hot=sf::lit_node(b)) } }, in_row=!line, loc="src/sfpages/model_triple.pion@stillfail")
+    sf::style_node(b, fn() { if column { triple_option_look().then(ui::css("w=Full gap=S4")) } else if line { triple_run_line() } else { triple_who(hot=sf::lit_node(b)) } }, in_row=!line, loc="src/sfpages/model_triple.pion@stillfail")
     if line { sf::hover_ground_node(b, lit=Some(fn() { !only() && sf::lit_node(b) })) }
     if !line && sf::comma_look_now() {
       b.shadow(.By(sf::comma_shadow_xs), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -2676,10 +2669,14 @@ fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Un
 ///|
 /// What goes with the model besides how hard it thinks, each a control in node `row` (who runs it, what on, which
 /// sidekick, how fast, how much context): capsules at the panel's foot beside what opened it, a row each in a sheet's
-/// 运行设置.
-fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, close : () -> Unit, saved : String, at : String) -> Unit {
+/// 运行设置. Beside what opened it, `part` says which of them: "foot", who runs it and what on at the foot; "column", the
+/// rest a line each under how hard it thinks, so the foot never holds the panel wider than its columns.
+fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, close : () -> Unit, saved : String, at : String, part? : String) -> Unit {
+  let part = match part { Some(v) => v, None => "" }
   let v = fn() { contents.pick_now(src, station, of) }
   let sheet = !contents.small
+  let column = !sheet && part == "column"
+  let line = sheet || column
   // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
   let accounts = fn(from : sf::Anchor) { triple_accounts_open(src, station, of, contents, from) }
   let who_part = fn() {
@@ -2691,7 +2688,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       } else {
         row
       }
-      let who = triple_chip_node(line=sheet, host, sf::t("web-main.model.account"), fn() {
+      let who = triple_chip_node(line=sheet, column=column, host, sf::t("web-main.model.account"), fn() {
         match settings::text(v(), "who") {
           w if w != "" && w != every => if sheet { triple_diag_words(w, 8) } else { w }
           _ => if sheet { triple_every_account(v()) } else { every }
@@ -2716,7 +2713,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     // which sidekick runs with the model on Devin Fusion: its name and the one picked; pressed, a level of
     // `副模型 × 思考深度` (triple_sidekick_node)
     row.show(fn() { !settings::items(v(), "sidekicks").is_empty() }, fn(x) {
-      if sheet { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+      if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let head = sf::t("web-main.model.sidekick")
       let now = fn() { settings::text(v(), "sidekickNow") }
       let picked = fn() {
@@ -2729,7 +2726,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
         }
         None
       }
-      triple_chip_node(line=sheet, x, head, fn() {
+      triple_chip_node(line=sheet, column=column, x, head, fn() {
         match picked() {
           Some(sk) => settings::text(Some(sk), "text")
           None => sf::t("web-main.model.sidekickNone")
@@ -2755,11 +2752,11 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   }
   let mode_part = fn() {
     row.show(fn() { settings::flag(v(), "claudeModeAvailable") }, fn(x) {
-      if sheet { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+      if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let head = sf::t("web-main.model.claudeMode")
       let now = fn() { if settings::flag(settings::field(v(), "draft"), "tui") { "TUI" } else { "Print" } }
-      triple_chip_node(line=sheet, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
-        if sheet {
+      triple_chip_node(line=sheet, column=column, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
+        if line {
           0.0
         } else {
           b.words_redone() |> ignore
@@ -2778,16 +2775,16 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
-  if !sheet { who_part() }
-  row.show(fn() { !sheet && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
+  if !sheet && !column { who_part() }
+  row.show(fn() { !sheet && !column && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
   // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
   // 位置吧」): its name and the one picked; pressed, the runtimes in a pick
-  row.show(fn() { sheet || (!settings::flag(v(), "runtimeFixed") && settings::items(v(), "runtimes").length() > 1) }, fn(x) {
-    if sheet { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+  row.show(fn() { sheet || (!column && !settings::flag(v(), "runtimeFixed") && settings::items(v(), "runtimes").length() > 1) }, fn(x) {
+    if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
     let head = sf::t("web-main.model.runtime")
     let now = fn() { settings::text(settings::field(v(), "draft"), "runtime") }
-    triple_chip_node(line=sheet, only=fn() { settings::flag(v(), "runtimeFixed") || settings::items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { settings::items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, words_min_w=fn(b) {
-      if sheet {
+    triple_chip_node(line=sheet, column=column, only=fn() { settings::flag(v(), "runtimeFixed") || settings::items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { settings::items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, words_min_w=fn(b) {
+      if line {
         0.0
       } else {
         b.words_redone() |> ignore
@@ -2827,9 +2824,9 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     })
     |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
-  if !sheet { side_part() }
-  // how fast it runs: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
-  row.show(fn() { sheet }, fn(x) {
+  if column { side_part() }
+  // how fast it runs: a line in a sheet's 运行设置, and in the column beside the models where it can run faster
+  row.show(fn() { sheet || (column && settings::flag(v(), "fastAvailable")) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
     let head = sf::t("web-main.model.speed")
     let choices = fn() {
@@ -2855,7 +2852,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
         }
       }
     }
-    triple_chip_node(line=sheet, only=fn() { !settings::flag(v(), "fastAvailable") }, x, head, option_count=fn() { choices().length() }, fn() {
+    triple_chip_node(line=sheet, column=column, only=fn() { !settings::flag(v(), "fastAvailable") }, x, head, option_count=fn() { choices().length() }, fn() {
       if !settings::flag(v(), "fastAvailable") { return sf::t("web-main.model.standard") }
       let cs = choices()
       let cur = now()
@@ -2876,14 +2873,14 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     })
     |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
-  if !sheet { mode_part() }
+  if column { mode_part() }
   // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
-  row.show(fn() { sheet }, fn(x) {
+  row.show(fn() { sheet || (column && !settings::items(v(), "contexts").is_empty()) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
     let head = sf::t("web-main.model.context")
     let choices = fn() { collections::arr_map(settings::items(v(), "contexts"), fn(o) { sf::choice(settings::text(Some(o), "id"), settings::text(Some(o), "text")) }) }
     let now = fn() { settings::text(v(), "contextNow") }
-    triple_chip_node(line=sheet, only=fn() { choices().length() < 2 }, x, head, option_count=fn() { choices().length() }, fn() {
+    triple_chip_node(line=sheet, column=column, only=fn() { choices().length() < 2 }, x, head, option_count=fn() { choices().length() }, fn() {
       let cs = choices()
       let cur = now()
       for let mut i = 0; i < cs.length(); i = i + 1 {
@@ -3144,7 +3141,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       if station.ends_with("/hub") {
         row.laid_nowhere(.By(fn() { !triple_hub_chips(v(), sheet) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }
-      triple_run_chips(row, src, station, of, contents, close, saved, at)
+      triple_run_chips(row, src, station, of, contents, close, saved, at, part="foot")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore }
     // where the model picked is another station's, borrowing it, asked first
@@ -3841,42 +3838,6 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
         Option::None => ()
       }
     }
-  }, loc="src/sfpages/model_triple.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// Many choices of a rarely changed setting (how much context) in node `parent`, called `label`: one row saying the one
-/// picked, its chevron pointing where the rest open, a menu of all of them beside it at a press, so the column of how it
-/// runs is never taller than the panel and never scrolls under its other choices (2026-12-22 「右边为啥空了一块」).
-fn triple_choice_menu_node(parent : view::View, label : String, choices : () -> Array[(String, String)], now : () -> String, pick : (String) -> Unit) -> Unit {
-  let said = fn() {
-    let k = now()
-    let mut w = ""
-    for c in choices() {
-      if c.0 == k {
-        w = c.1
-        break
-      }
-    }
-    w
-  }
-  sf::action_box_node(parent, fn() { label + " " + said() }, fn(n) {
-    let k = signals::untracked(now)
-    let items = collections::arr_map(signals::untracked(choices), fn(c) { Some(sf::menu_item_of(c.1, fn() { pick(c.0) }, chosen=c.0 == k)) })
-    sf::menu(items, from=.Node(n), title=label, side=.Right, along=.Start)
-  }, fn(b) {
-    sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.pion@stillfail")
-    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    sf::hover_ground_node(b, extra=fn() { true }, lit=Some(fn() { sf::lit_node(b) }))
-    motion::press_feel(b, hovers=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    sf::words_node(b, said, fn() { triple_picked }, loc="src/sfpages/model_triple.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    b.box(fn(e) {
-      sf::style_node(e, fn() { triple_end() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
-      e.basis(.Is(Option::None), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      sf::icon_node(e, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    }, loc="src/sfpages/model_triple.pion@stillfail")
-    |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
   |> ignore
 }
