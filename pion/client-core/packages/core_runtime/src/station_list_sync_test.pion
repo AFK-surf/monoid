@@ -321,3 +321,45 @@ test "post-write reread: removeStation retries once on transient 503 and stays b
   rgn_settle(h, sess)
   sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "retry failure does not loop")
 }
+
+test "station_removed self-heals stale cached full station with per-workspace cooldown" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-known"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "clean after initial setup")
+
+  // Stations already in rigs or absent from cached stations do not trigger a refresh.
+  note_station_removed(sess, IT_WS1, "rig-known")
+  note_station_removed(sess, IT_WS1, "st-absent")
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "rig or absent station triggers no workspace GET")
+
+  // A station still listed in cached stations triggers one refresh and deduplicates while in flight.
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "station_removed triggers one workspace GET")
+
+  // A lagging reply keeping IT_ST1 in stations stays throttled until the cooldown window elapses.
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-known"])
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int() - 1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "cooldown suppresses repeat workspace GET")
+
+  // After cooldown, another station_removed refreshes again and converges when IT_ST1 moves to rigs.
+  h.rt.advance(1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "refresh allowed after cooldown window")
+  sls_answer_ws_rigs(h, IT_WS1, [], ["rig-known", IT_ST1])
+
+  // Once IT_ST1 is only in rigs, even after cooldown elapses, no extra GET is issued.
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int())
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "converged rig station triggers no further GET")
+}

@@ -48,7 +48,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
       return
     }
     mesh_accept::AcceptAction::Serve(tag, _) => {
-      if tag == "member" { self.storms_watch(handle,id,now); self.member_accepted(handle,id); return }
+      if tag == "member" { self.storms_watch(handle,id,now); self.member_accepted(handle,id,secs=secs); return }
       if tag == "enroll" { self.storms_watch(handle,id,now); self.enroll_accepted(handle,id,now); return }
       if tag == "tools" { self.storms_watch(handle,id,now); self.tools_alpn_accepted(handle,id,now); return }
       let is_peer_http = tag == "peer_http"

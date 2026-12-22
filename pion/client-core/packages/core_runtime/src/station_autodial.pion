@@ -580,8 +580,7 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
 
 let HUB_MISSING_STATION_COOLDOWN_MS : Int64 = 15000L
 
-/// Whether `station` is present in the cached workspace view's `stations` or `rigs` list.
-fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : String) -> Bool {
+fn cached_workspace_has_station_in(sess : RuntimeSession, ws : String, station : String, include_rigs : Bool) -> Bool {
   guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return false }
   let has_in = fn(field : String) -> Bool {
     guard base_codec::json_get(view, field) is Some(base_codec::Json::Arr(items)) else { return false }
@@ -590,7 +589,12 @@ fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : St
     }
     false
   }
-  has_in("stations") || has_in("rigs")
+  has_in("stations") || (include_rigs && has_in("rigs"))
+}
+
+/// Whether `station` is present in the cached workspace view's `stations` or `rigs` list.
+fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : String) -> Bool {
+  cached_workspace_has_station_in(sess, ws, station, true)
 }
 
 /// Self-heal Hub WS vs cached workspace roster split-brain: when Hub reports an online station not in the
@@ -614,6 +618,31 @@ fn note_hub_online_station(sess : RuntimeSession, ws : String, station : String)
     return
   }
   sess.hub_missing_station_refresh_at.set(key, now)
+  read_workspace_view(sess, ws)
+}
+
+/// Self-heal a stale full-station roster when a station closes a member link with `station_removed`
+/// (for example after switching to tasks-only while `/v1/events` missed the update): trigger a
+/// per-workspace cooldown-throttled `/v1/workspaces/<ws>` read if `station` is still in cached `stations`.
+fn note_station_removed(sess : RuntimeSession, ws : String, station : String) -> Unit {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+    return
+  }
+  if !cached_workspace_has_station_in(sess, ws, station, false) {
+    return
+  }
+  if needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+    return
+  }
+  if workspace_view_read_out(sess, ws) {
+    return
+  }
+  let key = sess.session_gen.to_string() + "|" + ws
+  let now = sess.core.rt.now()
+  if sess.station_removed_refresh_at.get(key) is Some(last) && now >= last && now - last < HUB_MISSING_STATION_COOLDOWN_MS {
+    return
+  }
+  sess.station_removed_refresh_at.set(key, now)
   read_workspace_view(sess, ws)
 }
 
