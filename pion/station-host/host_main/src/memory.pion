@@ -18,6 +18,15 @@ fn trim_process_idle(w : World) -> Unit {
   let _ = os::trim_c_allocator(w)
 }
 
+// This process's resident set and OS footprint (macOS phys_footprint / Windows PrivateUsage; 0 on Linux, where
+// /proc/self/status gives RssAnon). Returns (0L, 0L) when unavailable.
+fn host_memory_bytes(w : World) -> (Int64, Int64) {
+  match os::process_memory(w) {
+    Ok(m) => (m.rss_bytes, if station_sys::os_name() == "linux" { 0L } else { m.footprint_bytes })
+    Err(_) => (0L, 0L)
+  }
+}
+
 // This process's resident set; 0 where it cannot be read.
 fn host_rss_bytes(w : World) -> Int64 {
   match os::process_memory(w) {
@@ -103,7 +112,7 @@ fn sample_self_memory_once(
   governor : host_upkeep::SelfMemoryGovernor,
   updates : host_upkeep::UpdatesDoor,
 ) -> (Int64, Int64, String) {
-  let host_rss = host_rss_bytes(w)
+  let (host_rss, host_footprint) = host_memory_bytes(w)
   let exp_pid = exporter.pid.load()
   let table = host_upkeep::read_process_table(w, token)
   let child_pids : Array[Int] = if exp_pid > 0 { [exp_pid] } else { [] }
@@ -131,7 +140,7 @@ fn sample_self_memory_once(
   let verdict = governor.sample(
     clock_now_ms(w),
     total,
-    host_upkeep::SelfMemUsage::{ rss: host_rss, heap_used: 0L, external: 0L, array_buffers: 0L },
+    host_upkeep::SelfMemUsage::{ rss: host_rss, footprint: host_footprint, heap_used: 0L, external: 0L, array_buffers: 0L },
     children,
     front_bytes,
     level,
@@ -149,8 +158,9 @@ fn sample_self_memory_once(
     },
   )
   // An observation window is given up as soon as the build it watches is past what it may take.
-  if soak_breaker_tripped(verdict, host_rss, total) { unfreeze_soak_on_memory(w, data, updates) }
-  (host_rss + children.bytes, children.bytes, level)
+  let host_mem_bytes = host_upkeep::effective_host_bytes(host_rss, host_footprint)
+  if soak_breaker_tripped(verdict, host_mem_bytes, total) { unfreeze_soak_on_memory(w, data, updates) }
+  (host_mem_bytes + children.bytes, children.bytes, level)
 }
 
 /// One trend line of what the station holds now (memory_trend.pion), after the cadence's trim.
@@ -160,10 +170,7 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
   let threads = if status_threads > 0 { status_threads } else { host_thread_count() }
   let sq = sqlite_memory_now()
   // One read for both: Linux's footprint (RssAnon) is said as rss_anon above, its phys_footprint 0.
-  let (rss, phys_footprint) = match os::process_memory(w) {
-    Ok(m) => (m.rss_bytes, if station_sys::os_name() == "linux" { 0L } else { m.footprint_bytes })
-    Err(_) => (0L, 0L)
-  }
+  let (rss, phys_footprint) = host_memory_bytes(w)
   let (loop_lag_samples, loop_lag_over_50ms, loop_lag_max_ms) = match monitor {
     Some(m) => m.drain_trend_loop_lag()
     None => (0, 0, 0L)
