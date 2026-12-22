@@ -130,7 +130,16 @@ pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, St
 
 /// The `connects` topic's value (`ConnectsView`), its times in words: the scope's connects, every station's up, all or
 /// the viewer's (`mine`).
-pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String], member_index : views::Members, mine : Bool, c : PresentClock) -> base_codec::Json {
+pub fn connects_view(
+  stations : Array[ConnectsStation],
+  me_email : Option[String],
+  member_index : views::Members,
+  mine : Bool,
+  c : PresentClock,
+  hub_waiting : Bool = false,
+  hub_failing : Option[String] = None,
+  hub_has_items : Bool = false,
+) -> base_codec::Json {
   let items : Array[base_codec::Json] = []
   let waiting : Array[String] = []
   let failing : Array[(String, String, String)] = []
@@ -138,7 +147,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
   let mut no_profile = stations.length() > 0
   // (the platforms each station up offers a new connect on, by its address: those whose overview is read alone, offering
   // other than Slack's and Feishu's; of its kept part's `platforms`, else of the overview itself)
-  let platforms : Array[(String, base_codec::Json)] = []
+  let platforms = ObjBuilder::new()
   for s in stations {
     match s.overview {
       // (`profiled`: none known of one that is not an object)
@@ -180,7 +189,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
           _ => false
         }
         if !plain {
-          base_codec::json_obj_set(platforms, s.station, offered)
+          platforms.set(s.station, offered)
         }
         for connect in cj_arr(o, "connects") {
           match cv_connect_shown(connect, me_email, member_index, mine, c.lang) {
@@ -191,6 +200,13 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
       }
     }
   }
+  if hub_waiting {
+    waiting.push("Monoid Hub")
+  }
+  match hub_failing {
+    Some(m) => failing.push(("hub", "Monoid Hub", m))
+    None => ()
+  }
   let me = match me_email {
     Some(e) => base_codec::json_obj([("id", base_codec::json_str(e)), ("email", base_codec::json_str(e))])
     None => base_codec::json_obj([("id", base_codec::Json::Null), ("email", base_codec::Json::Null)])
@@ -198,10 +214,10 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
   let value = base_codec::json_obj([
     ("me", me),
     ("items", base_codec::json_arr(items)),
-    ("wait", cv_wait_note(waiting, failing, items.length() == 0, c.lang)),
+    ("wait", cv_wait_note(waiting, failing, items.length() == 0 && !hub_has_items, c.lang)),
     ("slackApps", base_codec::json_arr(apps)),
     ("noProfile", base_codec::json_bool(no_profile)),
-    ("stationPlatforms", base_codec::json_obj(platforms)),
+    ("stationPlatforms", platforms.build()),
   ])
   match conform_ty(SchTy::Named("ConnectsView"), present_times(value, c)) {
     Some(v) => v

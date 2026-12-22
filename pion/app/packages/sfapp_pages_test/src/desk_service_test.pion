@@ -1,11 +1,12 @@
+import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "sf"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
 import "sfdesk"
+import "sfpages"
 import "sffixture"
 import "signals"
 import "ui"
@@ -88,9 +89,160 @@ test "desk: a visualization opened aside is a tab beside its chat, served from h
   t.frame()
   let (x, _) = collections::opt_unwrap(t.find_last("release.html"))
   if !(x > 800.0) { panic("assertion failed at desk_service_test.mbt:76: its name beside the chat: \{dmath::format_double_shortest(x)}") }
+  let site = service_site_id("file:s-c1\nwork/s-c1/release.html")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(site_reloads(t, site) == 1, "Cmd+R reloads the visualization")
   sfapptest::side_change(r, "close", Some(tab))
   t.frame()
   if !(sfapptest::side_now(r) == ([], "")) { panic("assert_eq failed at desk_service_test.mbt:79") }
+}
+
+///|
+/// NativeView::reload sends control 7. Site views have no fake browser history.
+fn site_reloads(t : ui::Tester, site : Int) -> Int {
+  collections::arr_filter(t.views(), fn(v) { v == "control \{site} 7 0" }).length()
+}
+
+///|
+test "desk: Cmd+R reloads a service from its page, address and chat until its tab closes" {
+  let t = wpt_side_desk(60.0)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let address = sfbase::service_page_for("ws1/st1", "j-web").address
+  wpt_check(!sfpages::web_shown_here(), "a service is not an open web page")
+  for action in ["web.address", "web.find", "web.close", "nav.back", "nav.forward"] {
+    wpt_check(!sfpages::web_act(action), "service must ignore " + action)
+  }
+  collections::opt_unwrap(ui::view_tree()).focus_to(Option::None) |> ignore
+  wpt_check(!ui::field_has_focus(), "no field focused")
+  let reload = fn() { t.key(ui::key_of_char('r'), mods=ui::mod_cmd) }
+  reload()
+  wpt_check(site_reloads(t, site) == 1, "page")
+  address.focus()
+  t.frame()
+  wpt_check(address.focused(), "address focused")
+  reload()
+  wpt_check(site_reloads(t, site) == 2, "address")
+  let composer = collections::opt_unwrap(collections::arr_iter(t.all(.TextField)).find_first(fn(f) { f.label != sf::t("web-main.preview.path") }))
+  t.tap(composer.rect.0 + 20.0, composer.rect.1 + composer.rect.3 / 2.0)
+  t.frame()
+  wpt_check(ui::field_has_focus() && !address.focused(), "composer focused")
+  reload()
+  wpt_check(site_reloads(t, site) == 3, "composer")
+  sfapptest::side_change(wpt_chat, "close", Some("service:j-web"))
+  wpt_settle(t)
+  reload()
+  wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 3, "closed tab")
+}
+
+///|
+test "desk: a detached service and the main browser reload only in their own windows" {
+  for platform in [0, 3, 5] {
+    let mods = if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    let reload = fn() { t.key(ui::key_of_char('r'), mods=mods) }
+    reload()
+    wpt_check(site_reloads(t, site) == 1, "service tab")
+    wpt_window(t)
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    wpt_check(!sfpages::web_act("web.reload"), "service left the main window")
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    let _ = wpt_tab_took()
+    let browser = wpt_view_id()
+    wpt_check(sfpages::web_shown_here(), "main browser")
+    t.in_window(wid, fn() {
+      wpt_check(!sfpages::web_shown_here(), "no browser in the service window")
+      reload()
+    })
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 2 && t.browser_reloads(browser) == 0, "service window")
+    t.in_window(wid, fn() { sfbase::service_page_for("ws1/st1", "j-web").address.focus() })
+    wpt_settle(t)
+    t.in_window(wid, fn() {
+      wpt_check(sfbase::service_page_for("ws1/st1", "j-web").address.focused(), "detached address focused")
+      reload()
+    })
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 3 && t.browser_reloads(browser) == 0, "detached address")
+    reload()
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 3 && t.browser_reloads(browser) == 1, "main window")
+  }
+}
+
+///|
+test "desk: an open browser covers the service in the chat underneath" {
+  for platform in [0, 3] {
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    sfbase::app.nav.push(.WebPage(sfbase::web_page_new_at(wpt_url, "acct-a")))
+    wpt_settle(t)
+    wpt_took()
+    let browser = wpt_view_id()
+    wpt_check(service_site_id("j-web") == site, "the service stays open underneath")
+    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), "browser still covers the chat")
+    t.key(ui::key_of_char('r'), mods=if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl })
+    wpt_settle(t)
+    wpt_check(t.browser_reloads(browser) == 1 && site_reloads(t, site) == 0, "only the browser reloads")
+  }
+}
+
+///|
+test "desk: only the service in the full-window tab can reload" {
+  let t = wpt_side_desk(60.0)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let md = collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "说明.md" })).0
+  let tab = sfbase::view_tab_key(wpt_chat.station, wpt_chat.session, md, Option::None, false)
+  sfbase::tab_full_open(wpt_chat, tab, lone=true)
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full_is(wpt_chat.station, wpt_chat.session, tab), "the document covers the service")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 0, "document blocks service reload")
+  sfbase::tab_full_open(wpt_chat, "service:j-web")
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full_is(wpt_chat.station, wpt_chat.session, "service:j-web"), "the service fills the window")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(site_reloads(t, site) == 1, "full-window service reloads once")
+}
+
+///|
+test "desk: a full-window screen blocks reload of a service in the chat underneath" {
+  for platform in [0, 3] {
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    sfbase::app.nav.push(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "", until_gone: false }))
+    wpt_settle(t)
+    wpt_check(sfbase::app.nav.top() is .Screen(_) && service_site_id("j-web") == site, "screen covers the service")
+    t.key(ui::key_of_char('r'), mods=if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl })
+    wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 0, "covered service declines reload")
+  }
+}
+
+///|
+test "desk: the browser host keeps reload even when the service address has focus" {
+  let t = wpt_side_desk(60.0, platform=4)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let address = sfbase::service_page_for("ws1/st1", "j-web").address
+  address.focus()
+  t.frame()
+  wpt_check(address.focused(), "browser host address focused")
+  wpt_check(!sfpages::web_act("web.reload") && !ui::view_action("web.reload"), "no window or field handler")
+  t.key(ui::key_of_char('r'), mods=ui::mod_ctrl)
+  wpt_check(site_reloads(t, site) == 0, "host keeps reload")
 }
 
 ///|
@@ -137,7 +289,7 @@ test "desk: a web service beside its chat goes over the whole window by the pane
   if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed at desk_service_test.mbt:123: its bar once, over the whole window") }
   if !(t.all(.Button, label=sf::t("web-main.preview.moveBeside")).length() == 1) { panic("assert_eq failed at desk_service_test.mbt:124: 移到侧边") }
   for f in t.audit() {
-    halt::println(("audit full: \{f}").to_string())
+    ui::log(("audit full: \{f}").to_string())
   }
   // (the pointer off the bar's keys: a tip shown takes Escape first)
   t.move_to(700.0, 500.0)
@@ -172,7 +324,7 @@ test "desk: a web service or a visualization asked opens over the whole window a
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) { panic("assertion failed at desk_service_test.mbt:160: the chat's page") }
-  if !(sfapptest::side_now(r) == ([tab], tab)) { panic("assert_eq failed at desk_service_test.mbt:161") }
+  if !(sfapptest::side_now(r) == ([], "")) { panic("assert_eq failed at desk_service_test.mbt:161: over the whole window alone, never in the panel's tabs") }
   match sfbase::tab_full.get() {
     Option::Some(f) => { if !(f.tab == tab) { panic("assert_eq failed at desk_service_test.mbt:163: its tab over the whole window") } }
     Option::None => { panic("abort: fail at desk_service_test.mbt:164: not over the whole window") }
@@ -207,9 +359,36 @@ test "desk: a web service or a visualization asked opens over the whole window a
 }
 
 ///|
-test "desk: a service up pressed in 任务 beside the chat opens its own tab in front (JobsTab)" {
+test "desk: viz_open_side and viz_open(full=false) open HTML visualization in side panel without full-window" {
   sfapp::new_run()
-  let src = sffixture::fixture("chat-jobs-side")
+  let src = sffixture::fixture("chat-viz")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.pion:214@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tab = sfdesk::file_tab("s-c1", "work/s-c1/release.html", "release.html")
+  // Without Cmd/Ctrl held, viz_open_side(..., false) (used by panel-open) opens in the side panel rather than full-window.
+  sfbase::viz_open_side("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html", "", false)
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) { panic("assertion failed: chat stays on top") }
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: viz_open_side(full=false) must not open full-window") }
+  if !(sfapptest::side_now(r) == ([tab], tab)) { panic("assert_eq failed: viz_open_side(full=false) opens tab in side panel") }
+  // viz_open(..., full=false) also stays in the side panel without full-window.
+  sfbase::viz_open("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1", full=false)
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: viz_open(full=false) must not open full-window") }
+  if !(sfapptest::side_now(r) == ([tab], tab)) { panic("assert_eq failed: viz_open(full=false) keeps tab in side panel") }
+}
+
+///|
+test "desk: a service up pressed in 任务 beside the chat opens over the whole window alone, the panel left as it was; with ⌘ held, its own tab in front (JobsTab)" {
+  sfapp::new_run()
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-jobs-side"), said)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:201:11-201:101@stillfail")
@@ -218,9 +397,32 @@ test "desk: a service up pressed in 任务 beside the chat opens its own tab in 
   if !(sfapptest::side_now(r) == (["jobs"], "jobs")) { panic("assert_eq failed at desk_service_test.mbt:204") }
   let (x, y) = collections::opt_unwrap(t.find_last("web"))
   if !(x > 800.0) { panic("assertion failed at desk_service_test.mbt:206: its row beside the chat: \{dmath::format_double_shortest(x)}") }
+  said.clear()
+  // pressed: over the whole window alone, the panel's tabs as they were
   t.tap(x, y)
   t.frame()
   t.frame()
+  t.run_for(ui::move_most_ms)
+  match sfbase::tab_full.get() {
+    Some(f) => if !(f.tab == "service:j-web" && sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone: \{f.tab}") }
+    Option::None => panic("abort: not over the whole window")
+  }
+  if !(sfapptest::side_now(r) == (["jobs"], "jobs")) { panic("assert_eq failed: the panel's tabs as they were, no service:j-web in them") }
+  if !(said_count(said, "chat.tabs.open") == 0 && said_count(said, "chat.tabs.close") == 0) { panic("assert_eq failed: the panel's tabs never asked of the core") }
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(sfapptest::side_now(r) == (["jobs"], "jobs")) { panic("assert_eq failed: the panel still 任务 alone") }
+  if !(said_count(said, "chat.tabs.open") == 0 && said_count(said, "chat.tabs.close") == 0) { panic("assert_eq failed: closed, the panel's tabs never asked of the core") }
+  // with ⌘ held: its own tab in front, beside
+  let (x, y) = collections::opt_unwrap(t.find_last("web"))
+  t.hold_mods(ui::mod_cmd)
+  t.tap(x, y)
+  t.hold_mods(0)
+  t.frame()
+  t.frame()
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: ⌘: beside") }
   let (tabs, front) = sfapptest::side_now(r)
   if !(front == "service:j-web") { panic("assert_eq failed at desk_service_test.mbt:211") }
   if !(tabs.contains("jobs") && tabs.contains("service:j-web")) { panic("assertion failed at desk_service_test.mbt:212: \{repr_array(collections::arr_map(tabs, fn(e) { utf16::debug_quote(e) }))}") }
@@ -472,54 +674,42 @@ test "desk: a web service in a window of its own on a Mac and on Windows, its bu
 }
 
 ///|
-test "desk: closing a lone fullscreen visualization while chat.tabs.close is in flight never spawns a second site view or leaks service_pages" {
+test "desk: a visualization over the whole window alone, the panel closed: the panel's tabs never asked of the core nor drawn, and closed it leaves no site view or service page" {
   sfapp::new_run()
-  let base = sffixture::fixture("chat-viz")
-  let pending_closes : Array[() -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    if name == "chat.tabs.close" {
-      pending_closes.push(fn() { (base.call)(name, params, done) })
-    } else {
-      (base.call)(name, params, done)
-    }
-  } }
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-viz"), said)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:487:11-487:101@stillfail")
   t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: the panel closed to begin with") }
   let tab = sfdesk::file_tab("s-c1", "work/s-c1/release.html", "release.html")
   let svc_key = sfbase::service_key("ws1/st1", "file:s-c1\nwork/s-c1/release.html")
+  said.clear()
   sfbase::open_page(.PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"))
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::Some(_)) { panic("assertion failed at desk_service_test.mbt:495: opened fullscreen") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: never in the panel's tabs") }
   if !(collections::ordered_map_contains_mapkey(sfbase::service_pages, svc_key)) { panic("assertion failed at desk_service_test.mbt:496: page open") }
   let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
   let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:499: one site view opened") }
   if !(site_closes() == 0) { panic("assert_eq failed at desk_service_test.mbt:500: none closed yet") }
-  // Close fullscreen while chat.tabs.close has not answered yet: side_now still has the tab for these frames.
   t.back()
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at desk_service_test.mbt:506: fullscreen layer gone") }
-  if !(pending_closes.length() == 1) { panic("assert_eq failed at desk_service_test.mbt:507: chat.tabs.close still in flight") }
-  if !(sfdesk::side_now(src, r) == ([tab], tab)) { panic("assert_eq failed at desk_service_test.mbt:508: stale side_now still holds tab before core answers") }
+  if !(said_count(said, "chat.tabs.open") == 0) { panic("assert_eq failed: chat.tabs.open never asked: \{said_count(said, "chat.tabs.open")}") }
+  if !(said_count(said, "chat.tabs.close") == 0) { panic("assert_eq failed: chat.tabs.close never asked: \{said_count(said, "chat.tabs.close")}") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed at desk_service_test.mbt:508: the panel's tabs none all along") }
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:509: no ghost second site view mounted in hidden side panel") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
   if !(site_closes() == 1) { panic("assert_eq failed at desk_service_test.mbt:510: first site view closed") }
   if !(!collections::ordered_map_contains_mapkey(sfbase::service_pages, svc_key)) { panic("assertion failed at desk_service_test.mbt:511: service_pages cleaned up without leaking") }
-  // Core answers chat.tabs.close later: still no second view, no leak.
-  for run in pending_closes {
-    run()
-  }
-  pending_closes.clear()
-  t.frame()
-  t.run_for(ui::move_most_ms)
-  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed at desk_service_test.mbt:519: core removed the tab") }
-  if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:520: still one site view opened") }
-  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:521: still clean") }
   // Reopening the same visualization beside the chat works cleanly.
   t.hold_mods(ui::mod_cmd)
   sfbase::open_page(.PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"))
@@ -564,6 +754,8 @@ test "desk: closing a fullscreen service tab via side_change while chat.tabs.clo
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at desk_service_test.mbt:566: fullscreen closed") }
   if !(pending_closes.length() == 1) { panic("assert_eq failed at desk_service_test.mbt:567: chat.tabs.close pending") }
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:568: no ghost site view before core reply") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
   if !(site_closes() == 1) { panic("assert_eq failed at desk_service_test.mbt:569: first site view closed") }
   if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:570: page released") }
   // Deliver chat.tabs.close: panel slides out with side_leaving, still no ghost view.
@@ -624,6 +816,8 @@ test "desk: replacing a lone fullscreen service with another tab closes the serv
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:628: replaced lone service page closed") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
   if !(site_closes() == 1) { panic("assert_eq failed at desk_service_test.mbt:629: replaced lone service native view closed") }
   if !(sfdesk::side_now(src, r) == (["jobs"], "jobs")) { panic("assert_eq failed at desk_service_test.mbt:630: replaced lone tab dropped from panel") }
   // Closing the non-lone fullscreen jobs tab returns it to the panel cleanly.
@@ -636,23 +830,17 @@ test "desk: replacing a lone fullscreen service with another tab closes the serv
 }
 
 ///|
-test "desk: closing a lone fullscreen service opened from 任务 immediately never leaves a ghost view" {
+test "desk: closing a lone fullscreen service opened from 任务 leaves the panel as it was and never a ghost view" {
   sfapp::new_run()
-  let base = sffixture::fixture("chat-jobs-side")
-  let pending_closes : Array[() -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    if name == "chat.tabs.close" {
-      pending_closes.push(fn() { (base.call)(name, params, done) })
-    } else {
-      (base.call)(name, params, done)
-    }
-  } }
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-jobs-side"), said)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:657:11-657:101@stillfail")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::side_now(src, r) == (["jobs"], "jobs")) { panic("assert_eq failed at desk_service_test.mbt:660") }
+  said.clear()
   let (x, y) = collections::opt_unwrap(t.find_last("web"))
   t.tap(x, y)
   t.frame()
@@ -662,6 +850,7 @@ test "desk: closing a lone fullscreen service opened from 任务 immediately nev
   let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
   let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
   if !(sfbase::tab_full.get() is Option::Some(_)) { panic("assertion failed at desk_service_test.mbt:669: opened fullscreen from jobs tab") }
+  if !(sfdesk::side_now(src, r) == (["jobs"], "jobs")) { panic("assert_eq failed: service:j-web never put in the panel") }
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:670: one site view opened") }
   if !(sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:671: page open") }
   t.back()
@@ -669,16 +858,631 @@ test "desk: closing a lone fullscreen service opened from 任务 immediately nev
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at desk_service_test.mbt:676: fullscreen closed") }
+  if !(said_count(said, "chat.tabs.open") == 0 && said_count(said, "chat.tabs.close") == 0) { panic("assert_eq failed: the panel's tabs never asked of the core") }
+  if !(sfdesk::side_now(src, r) == (["jobs"], "jobs")) { panic("assert_eq failed at desk_service_test.mbt:686: back on jobs tab alone") }
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:677: no ghost second site view") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
   if !(site_closes() == 1) { panic("assert_eq failed at desk_service_test.mbt:678: site view closed") }
   if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:679: service_pages cleaned up") }
-  for run in pending_closes {
-    run()
-  }
-  pending_closes.clear()
+}
+
+///|
+test "desk: a web service asked with the panel closed opens over the whole window alone: the panel's tabs never asked of the core nor drawn, closed it leaves no site view or service page" {
+  sfapp::new_run()
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-info"), said)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:700:11-700:101@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: the panel closed to begin with") }
+  said.clear()
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
-  if !(sfdesk::side_now(src, r) == (["jobs"], "jobs")) { panic("assert_eq failed at desk_service_test.mbt:686: back on jobs tab alone") }
-  if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:687: still one open") }
-  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed at desk_service_test.mbt:688: still clean") }
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) { panic("assertion failed: the chat's page") }
+  if !(sfbase::tab_full.get() is Option::Some(_) && sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: never in the panel's tabs") }
+  if !(site_opens() == 1) { panic("assert_eq failed: one site view: \{site_opens()}") }
+  t.back()
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(said_count(said, "chat.tabs.open") == 0 && said_count(said, "chat.tabs.close") == 0) { panic("assert_eq failed: the panel's tabs never asked of the core") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: the panel's tabs none after") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
+  if !(site_opens() == 1 && site_closes() == 1) { panic("assert_eq failed: its site view closed, never a second: \{site_opens()} \{site_closes()}") }
+  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed: service_pages cleaned up") }
+}
+
+///|
+test "desk: a web service over the whole window alone put beside by 移到侧边 opens its tab then, the same page and site view handed over" {
+  sfapp::new_run()
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-info"), said)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:740:11-740:101@stillfail")
+  t.run_for(ui::move_most_ms)
+  said.clear()
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  let site = service_site_id("j-web")
+  if !(said_count(said, "chat.tabs.open") == 0) { panic("assert_eq failed: not in the panel yet") }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: 移到侧边: off the whole window") }
+  if !(said_count(said, "chat.tabs.open") == 1) { panic("assert_eq failed: its tab opened in the panel then: \{said_count(said, "chat.tabs.open")}") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: in the panel") }
+  if !(service_site_id("j-web") == site) { panic("assert_eq failed: the same site view") }
+  if !(site_opens() == 1 && site_closes() == 0) { panic("assert_eq failed: handed over, never closed: \{site_opens()} \{site_closes()}") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: a web service over the whole window alone sent to a window of its own asks no chat.tabs.close; that window closed lets its page and site view go" {
+  sfapp::new_run()
+  let said : Array[String] = []
+  let src = calls_noted(sffixture::fixture("chat-info"), said)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:770:11-770:101@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.run_for(ui::move_most_ms)
+  said.clear()
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  let site = service_site_id("j-web")
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside().length() == 1) { panic("assert_eq failed: a window of its own") }
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: off the whole window") }
+  if !(said_count(said, "chat.tabs.close") == 0 && said_count(said, "chat.tabs.open") == 0) { panic("assert_eq failed: the panel's tabs never asked of the core") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: the panel's tabs none") }
+  if !(sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page the window's") }
+  if !(!t.views().contains("close \{site}")) { panic("assertion failed: its site view kept") }
+  let wid = t.windows_beside()[0].0
+  t.close_window_beside(wid)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside() == []) { panic("assert_eq failed: the window closed") }
+  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page let go of") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
+  if !(t.views().contains("close \{site}")) { panic("assertion failed: its site view closed") }
+}
+
+///|
+/// `base` with its `chat.tabs.open` held in `held` till the test lets it go, as `how` says: "ok" the core does it and
+/// answers, "err" it is refused, "answer" answered alone (its tabs not changed yet), "snapshot" the core's tabs
+/// changed alone (the answer never coming).
+fn open_held(base : sfbase::Source, held : Array[(String) -> Unit]) -> sfbase::Source {
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.tabs.open" {
+      held.push(fn(how) {
+        match how {
+          "ok" => (base.call)(name, params, done)
+          "answer" => done(Ok(codec::Json::Null))
+          "snapshot" => (base.call)(name, params, fn(_) { })
+          _ => done(Err(codec::Json::String("refused")))
+        }
+      })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+/// A Tester on `src` (chat-info's) with ws1/st1's web service j-web over the whole window alone, as a press asks it.
+fn lone_service(src : sfbase::Source, loc : String) -> ui::Tester {
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc=loc)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  t
+}
+
+///|
+test "desk: 移到侧边 of a web service over the whole window alone keeps it there till the core has put it in the panel, then hands over the same site view" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:820:11-820:101@stillfail")
+  let site = service_site_id("j-web")
+  let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  for _ in 0..<3 {
+    t.frame()
+  }
+  if !(held.length() == 1) { panic("assert_eq failed: chat.tabs.open asked once: \{held.length()}") }
+  if !(sfbase::tab_full_is(r.station, r.session, "service:j-web")) { panic("assertion failed: still over the whole window while the core has not answered") }
+  if !(site_opens() == 1 && site_closes() == 0) { panic("assert_eq failed: its site view kept meanwhile: \{site_opens()} \{site_closes()}") }
+  // pressed again meanwhile: asked no second time
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  if !(held.length() == 1) { panic("assert_eq failed: never asked twice") }
+  for go in held {
+    go("ok")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: off the whole window once the panel has it") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: in the panel") }
+  if !(service_site_id("j-web") == site) { panic("assert_eq failed: the same site view") }
+  if !(site_opens() == 1 && site_closes() == 0) { panic("assert_eq failed: handed over, never closed: \{site_opens()} \{site_closes()}") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: 移到侧边 refused by the core leaves the web service over the whole window alone, closed after as ever" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:860:11-860:101@stillfail")
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  for go in held {
+    go("err")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_is(r.station, r.session, "service:j-web") && sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone") }
+  if !(sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page live") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: nothing in the panel") }
+  // its 移到侧边 there to press again
+  if !(t.all(.Button, label=sf::t("web-main.preview.moveBeside")).length() == 1) { panic("assert_eq failed: 移到侧边 still there") }
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page let go of") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
+  if !(site_closes() == 1) { panic("assert_eq failed: its site view closed: \{site_closes()}") }
+}
+
+///|
+test "desk: 移到侧边 waiting, the web service closed and opened over the whole window again: the core's late open never takes the new one, and closed after, the panel has the tab whole" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:890:11-890:101@stillfail")
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone again") }
+  let site2 = service_site_id("j-web")
+  for go in held {
+    go("ok")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_is(r.station, r.session, "service:j-web")) { panic("assertion failed: the new one still over the whole window") }
+  if !(service_site_id("j-web") == site2) { panic("assert_eq failed: its site view kept") }
+  if !(!t.views().contains("close \{site2}")) { panic("assertion failed: its site view never closed") }
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: the panel keeps the tab the core opened") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: the tab drawn whole beside the chat, never blank") }
+  if !(service_site_id("j-web") == site2) { panic("assert_eq failed: the same site view handed to the panel") }
+}
+
+///|
+test "desk: 移到侧边 answered before the core's tabs say it, the layer closed between: the tab come after drawn whole; closed and refused: nothing left" {
+  // (answered, back, the core's tabs after)
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:930:11-930:101@stillfail")
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  let go = held[0]
+  go("answer")
+  t.back()
+  t.frame()
+  go("snapshot")
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: the tab the core opened in the panel") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: drawn whole, never a blank tab") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+  // (back, then refused)
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:955:11-955:101@stillfail")
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  t.back()
+  t.frame()
+  for go in held {
+    go("err")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: nothing in the panel") }
+  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page let go of") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
+  if !(site_closes() == 1) { panic("assert_eq failed: its site view closed: \{site_closes()}") }
+}
+
+///|
+test "desk: 移到侧边 answered but left out of the core's tabs (a job ended): pressed again it asks again, and back answers" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:980:11-980:101@stillfail")
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  for go in held {
+    go("answer")
+  }
+  held.clear()
+  t.frame()
+  t.frame()
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone") }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  if !(held.length() == 1) { panic("assert_eq failed: 移到侧边 asks again: \{held.length()}") }
+  held.clear()
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back answers") }
+  if !(sfdesk::side_now(src, r) == ([], "")) { panic("assert_eq failed: nothing in the panel") }
+}
+
+///|
+test "desk: 移到侧边 refused leaves the panel's front as it was: a page of the open web in front stays there" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1005:11-1005:101@stillfail")
+  t.run_for(ui::move_most_ms)
+  let owner = sfbase::workspace_owner_of("ws1")
+  sfbase::workspace_owner_set("ws1", owner)
+  let at = sfbase::web_page_new_at("https://example.com/", owner)
+  sfdesk::web_page_beside(src, r, "https://example.com/", owner, at.epoch) |> ignore
+  t.frame()
+  let at2 = sfbase::web_page_new_at("https://example.org/", owner)
+  sfdesk::web_page_beside(src, r, "https://example.org/", owner, at2.epoch) |> ignore
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let before = sfdesk::side_now(src, r)
+  if !(before.0.length() >= 2) { panic("assertion failed: two pages of the open web beside the chat: \{before.0.length()}") }
+  if !(before.1 == before.0[before.0.length() - 1] && !before.1.starts_with("service:")) { panic("assertion failed: the second page of the open web in front: \{before.1}") }
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  if !(sfdesk::side_now(src, r) == before) { panic("assert_eq failed: the panel as it was while it waits") }
+  for go in held {
+    go("err")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r) == before) { panic("assert_eq failed: refused, the panel's front as it was") }
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone") }
+}
+
+///|
+test "desk: 移到侧边 answered two frames before the core's tabs say it: the layer waits, then hands the same site view over" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:1040:11-1040:101@stillfail")
+  let site = service_site_id("j-web")
+  let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  let go = held[0]
+  held.clear()
+  go("answer")
+  t.frame()
+  t.frame()
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone, waiting") }
+  go("snapshot")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: handed over once the core's tabs say it") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: in the panel") }
+  if !(service_site_id("j-web") == site) { panic("assert_eq failed: the same site view") }
+  if !(site_opens() == 1 && site_closes() == 0) { panic("assert_eq failed: handed over, never closed: \{site_opens()} \{site_closes()}") }
+}
+
+///|
+/// `mode`'s chat with windows of its own opening in this run, ws1/st1's web service j-web over the whole window alone,
+/// its 移到侧边 pressed and held (`held`), then sent to a window of its own, the core's open let through after: the
+/// Tester and that window's id.
+fn beside_then_window(src : sfbase::Source, held : Array[(String) -> Unit], loc : String) -> (ui::Tester, Int) {
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc=loc)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside().length() == 1) { panic("assert_eq failed: a window of its own") }
+  for go in held {
+    go("ok")
+  }
+  held.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: the core's tabs say it") }
+  (t, t.windows_beside()[0].0)
+}
+
+///|
+/// How many of the service's bars (its 刷新) window `wid` draws.
+fn bars_in(t : ui::Tester, wid : Int) -> Int {
+  let n = signals::ref_new(0)
+  t.in_window(wid, fn() { n.v = t.all(.Button, label="刷新").length() })
+  n.v
+}
+
+///|
+test "desk: 移到侧边 waiting, the web service sent to a window of its own, the core's tabs saying it after: the panel shows nothing of it while the window has it; that window closed, the panel draws it whole" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-info"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let (t, wid) = beside_then_window(src, held, "src/sfapp_pages_test/desk_service_test.mbt:1070:11-1070:101@stillfail")
+  // (the window draws it; the panel here none of it, not opened blank)
+  if !(bars_in(t, wid) == 1) { panic("assert_eq failed: its bar in its window") }
+  if !(t.all(.Button, label="刷新").length() == 0) { panic("assert_eq failed: none of its bar here") }
+  if !(t.query(.Button, label=sf::t("web-main.preview.fullWindow")) is Option::None) { panic("assertion failed: no panel here, its 全屏 none") }
+  t.close_window_beside(wid)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside() == []) { panic("assert_eq failed: the window closed") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: still in the panel") }
+  if !(sfbase::service_pages.contains(sfbase::service_key("ws1/st1", "j-web"))) { panic("assertion failed: its page the panel's") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: drawn whole beside the chat, never blank") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: 任务 beside the chat, the web service over the whole window sent beside then to a window of its own: 任务 still drawn here meanwhile, the service in front after the window closes" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat-jobs-side"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let (t, wid) = beside_then_window(src, held, "src/sfapp_pages_test/desk_service_test.mbt:1100:11-1100:101@stillfail")
+  if !(bars_in(t, wid) == 1) { panic("assert_eq failed: its bar in its window") }
+  if !(t.all(.Button, label="刷新").length() == 0) { panic("assert_eq failed: none of its bar here") }
+  if !(t.find("定时与监控") is Some(_)) { panic("assertion failed: 任务 drawn in the panel meanwhile, never blank") }
+  t.close_window_beside(wid)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: in the panel") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: the service drawn beside the chat") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: a web service beside its chat sent to a window of its own, the core refusing its close there: that window closed, the panel draws it whole, never blank" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-info")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.tabs.close" {
+      done(Err(codec::Json::String("refused")))
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1130:11-1130:101@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r) == (["service:j-web"], "service:j-web")) { panic("assert_eq failed: beside the chat") }
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside().length() == 1) { panic("assert_eq failed: a window of its own") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: the core refused its close") }
+  if !(t.all(.Button, label="刷新").length() == 0) { panic("assert_eq failed: none of its bar here while the window has it") }
+  let wid = t.windows_beside()[0].0
+  t.close_window_beside(wid)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.windows_beside() == []) { panic("assert_eq failed: the window closed") }
+  if !(sfbase::service_pages.contains(sfbase::service_key("ws1/st1", "j-web"))) { panic("assertion failed: its page the panel's") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: drawn whole beside the chat, never blank") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: a picture over the whole window alone, 移到侧边 answered, closed, the core's tabs saying it after: its tab in the panel reads it again, never blank" {
+  sfapp::new_run()
+  let held : Array[(String) -> Unit] = []
+  let src = open_held(sffixture::fixture("chat"), held)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1110:11-1110:101@stillfail")
+  t.run_for(ui::move_most_ms)
+  let mut file : Option[sfbase::Attachment] = Option::None
+  for f in sffixture::preview_files() {
+    if f.0.name == "界面草图.png" {
+      file = Some(f.0)
+    }
+  }
+  sfbase::open_preview("ws1/st1", "s-c1", collections::opt_unwrap(file), full=true)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: over the whole window alone") }
+  let tab = match sfbase::tab_full.get() { Some(f) => f.tab, None => "" }
+  t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+  t.frame()
+  let go = held[0]
+  held.clear()
+  go("answer")
+  t.back()
+  t.frame()
+  go("snapshot")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(sfdesk::side_now(src, r).0.contains(tab)) { panic("assertion failed: its tab the core opened in the panel") }
+  if !(sfbase::tab_viewer_held(sfdesk::tabs_key(r), tab)) { panic("assertion failed: its viewer read again, never left let go of") }
+}
+
+///|
+test "desk: a web service over the whole window alone, the same tab come live in the panel meanwhile: closed over the whole window, the panel keeps it and draws it" {
+  sfapp::new_run()
+  let src = sffixture::fixture("chat-info")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:920:11-920:101@stillfail")
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  // (as a change raced it there: the core's tabs alone told)
+  sfdesk::side_ask(src, r, "open", Some("service:j-web"))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: live in the panel") }
+  t.back()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: back: closed") }
+  if !(sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: still in the panel") }
+  if !(sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page the panel's") }
+  if !(t.all(.Button, label="刷新").length() == 1) { panic("assert_eq failed: its bar drawn beside the chat, never left blank") }
+  if !(t.holes().length() > 0) { panic("assertion failed: its page drawn beside the chat") }
+}
+
+///|
+test "desk: on the tape (中屏), a web service beside 任务 sent to a window of its own, its close in flight, the panel's tabs changed meanwhile, the window closed first: its page and site view let go once" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-jobs-side")
+  let pending : Array[() -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.tabs.close" {
+      pending.push(fn() { (base.call)(name, params, done) })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=900.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1200:11-1200:101@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let svc_key = sfbase::service_key("ws1/st1", "j-web")
+  let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
+  sfdesk::side_change(src, r, "open", Some("service:j-web"))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, r).0.contains("jobs") && sfdesk::side_now(src, r).0.contains("service:j-web")) { panic("assertion failed: 任务 and the service beside the chat") }
+  if !(site_opens() == 1) { panic("assert_eq failed: its site view drawn on the tape: \{site_opens()}") }
+  if !(sfdesk::tab_window_open(src, r, "service:j-web")) { panic("assertion failed: sent to a window of its own") }
+  t.run_for(ui::move_most_ms)
+  if !(pending.length() == 1) { panic("assert_eq failed: its close in flight: \{pending.length()}") }
+  // (the panel's tabs changed meanwhile: 任务 brought to the front)
+  sfdesk::side_change(src, r, "front", Some("jobs"))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  t.close_window_beside(wid)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  for go in pending {
+    go()
+  }
+  pending.clear()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(!sfbase::service_pages.contains(svc_key)) { panic("assertion failed: its page let go of") }
+  // (kept a while in case it is opened again, service_keep.pion: let go of now, its view is closed, once)
+  sfbase::service_kept_clear()
+  if !(site_opens() == 1 && site_closes() == 1) { panic("assert_eq failed: its one site view closed once: \{site_opens()} \{site_closes()}") }
+}
+
+///|
+/// `base` with every call it is asked noted in `said` by its name.
+fn calls_noted(base : sfbase::Source, said : Array[String]) -> sfbase::Source {
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    said.push(name)
+    (base.call)(name, params, done)
+  } }
+}
+
+///|
+/// How many of `said` are `name`.
+fn said_count(said : Array[String], name : String) -> Int {
+  collections::arr_filter(said, fn(s) { s == name }).length()
 }

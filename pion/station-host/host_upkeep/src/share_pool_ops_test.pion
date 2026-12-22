@@ -1,0 +1,78 @@
+import "base_codec"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+test "parse_pool_config validates logins[], login/logins mutual exclusion, and profile_ops" {
+  // login + logins together rejected with exact message
+  let both = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"login\":{\"id\":\"a\",\"action\":\"run\",\"runtime\":\"claude\"},\"logins\":[{\"id\":\"b\",\"action\":\"run\",\"runtime\":\"codex\"}]}")
+  match both { Err(e) => debug_assert(e == "give login or logins, not both", "wrong err: " + e); Ok(_) => panic("both login and logins should fail") }
+
+  // duplicate id in logins rejected
+  let dup = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":[{\"id\":\"x\",\"action\":\"run\",\"runtime\":\"claude\"},{\"id\":\"x\",\"action\":\"cancel\"}]}")
+  debug_assert(dup is Err(_), "duplicate id in logins rejected")
+
+  // 9 items in logins rejected (> POOL_LOGIN_DIRECTIVES_MOST = 8)
+  let mut nine = "["
+  for i in 0..<9 {
+    if i > 0 { nine = nine + "," }
+    nine = nine + "{\"id\":\"l_" + i.to_string() + "\",\"action\":\"run\",\"runtime\":\"claude\"}"
+  }
+  nine = nine + "]"
+  let too_many = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":" + nine + "}")
+  debug_assert(too_many is Err(_), "9 logins rejected")
+
+  // valid logins[] accepted
+  let ok_logins = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":[{\"id\":\"l1\",\"action\":\"run\",\"runtime\":\"claude\"},{\"id\":\"l2\",\"action\":\"cancel\"}]}")
+  debug_assert(ok_logins is Ok(_), "valid logins[] accepted")
+
+  // profile_ops rejected on non-pool role
+  let non_pool_ops = parse_pool_config("{\"revision\":1,\"role\":\"none\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"New\"}]}")
+  debug_assert(non_pool_ops is Err(_), "profile_ops rejected off pool role")
+
+  // profile_ops requires name or enabled, and trimmed name non-empty
+  let empty_op = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\"}]}")
+  debug_assert(empty_op is Err(_), "empty profile_op rejected")
+  let blank_name = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"   \"}]}")
+  debug_assert(blank_name is Err(_), "blank trimmed name rejected")
+
+  // valid profile_ops trimmed and accepted
+  let ok_ops = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"  Trimmed  \",\"enabled\":false}]}")
+  match ok_ops {
+    Ok(cfg) => {
+      let ops = pool_array(cfg, "profile_ops")
+      debug_assert(ops.length() == 1 && jstr(ops[0], "name") == "Trimmed" && jget(ops[0], "enabled") is Bool(false), "trimmed op")
+    }
+    Err(e) => panic("valid profile_ops failed: " + e)
+  }
+}
+
+test "record_applied_profile_ops only updates self.pool and queue after write_pool succeeds" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/pool-ops-persist-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root), "temp root")
+  let sh = sp_sharing(root)
+  let q = ShareEventQueue::new()
+  sh.lending.events = Some(q)
+  let cfg = match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[]}") { Ok(c) => c; Err(e) => panic(e) }
+  match sh.put_pool_config(None, cfg) { Ok(_) => (); Err(e) => panic(e) }
+
+  // Block pool.json write by replacing pool.json with a non-empty directory
+  let pool_path = root + "/share/pool.json"
+  let _ = (station_jobs::sys_fs().remove_file)(pool_path)
+  debug_assert(station_sys::mkdir_p(pool_path + "/blocker"), "block pool.json")
+  sh.record_applied_profile_ops(None, ["op_fail_write"])
+  debug_assert(!pool_applied_ops_of(sh.pool).contains("op_fail_write"), "self.pool unchanged on write failure")
+  debug_assert(!q.applied_profile_ops().contains("op_fail_write"), "queue unchanged on write failure")
+  let st_fail = sh.pool_state(None)
+  debug_assert(!base_codec::json_stringify(jget(st_fail, "applied_profile_ops")).contains("op_fail_write"), "state omits unpersisted op")
+
+  // Unblock and retry -> persisted to pool.json, self.pool, queue, and state
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool_path)
+  sh.record_applied_profile_ops(None, ["op_fail_write"])
+  debug_assert(pool_applied_ops_of(sh.pool).contains("op_fail_write"), "self.pool updated once persisted")
+  debug_assert(q.applied_profile_ops().contains("op_fail_write"), "queue updated once persisted")
+  let st_ok = sh.pool_state(None)
+  debug_assert(base_codec::json_stringify(jget(st_ok, "applied_profile_ops")).contains("op_fail_write"), "state reports persisted op")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

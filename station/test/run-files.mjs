@@ -1,40 +1,77 @@
 // Node's --test CLI sorts positional files; run() keeps the slice's longest-first order.
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
-for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
-if (!process.env.STILLFAIL_TEST_TMP) {
-  const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
-  process.env.STILLFAIL_TEST_TMP = own;
-  process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
-  process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
-}
+// Worker mode: run one isolated file or a batch of pure small files in-process (`isolation: "none"`),
+// streaming spec output and writing per-file durations to the timing file for the parent's `[timing]` report.
+if (process.argv[2] === "--batch") {
+  const timingFile = process.argv[3];
+  const files = process.argv.slice(4);
+  const fileMs = new Map();
+  const record = (event) => {
+    const entry = files.length === 1 ? files[0] : (event.entryFile ?? event.file);
+    if (event.nesting !== 0 || typeof entry !== "string") return;
+    const ms = event.details?.duration_ms;
+    if (typeof ms !== "number" || !Number.isFinite(ms)) return;
+    const rel = (entry.startsWith("/") ? relative(process.cwd(), entry) : entry).replaceAll("\\", "/");
+    fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
+  };
+  const stream = run({ files, isolation: "none", concurrency: false, timeout: 600000 });
+  stream.on("test:pass", record);
+  stream.on("test:fail", (event) => { record(event); process.exitCode = 1; });
+  stream.on("error", (error) => { console.error(error); process.exitCode = 1; });
+  const out = stream.compose(spec);
+  out.on("end", () => {
+    if (timingFile) {
+      try { writeFileSync(timingFile, JSON.stringify([...fileMs])); } catch {}
+    }
+  });
+  out.pipe(process.stdout);
+} else {
+  function makeTestTmp() {
+    if (process.env.STILLFAIL_TEST_TMP_BASE) return mkdtempSync(join(process.env.STILLFAIL_TEST_TMP_BASE, "sft-"));
+    if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
+    // On Linux, prefer /dev/shm (tmpfs) when >= 1.5 GiB is free and executable to avoid ext4 fsync stalls in SQLite/git tests.
+    if (process.platform === "linux") {
+      try {
+        const st = statfsSync("/dev/shm");
+        if (Number(st.bavail) * Number(st.bsize) >= 1.5 * 1024 ** 3) {
+          const dir = mkdtempSync("/dev/shm/sft-");
+          const probe = join(dir, "exec-probe");
+          try {
+            writeFileSync(probe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+            const r = spawnSync(probe, [], { stdio: "ignore" });
+            rmSync(probe, { force: true });
+            if (!r.error && r.status === 0) return dir;
+          } catch {}
+          rmSync(dir, { recursive: true, force: true });
+        }
+      } catch {}
+    }
+    return mkdtempSync("/tmp/sft-");
+  }
 
-const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
-  ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
-  : true;
-const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000, execArgv: ["--import", "./test/setup-env.mjs"] });
-// Each file's seconds (its top-level tests' durations summed), as client/core-ts/test/run-files.mjs counts them: in CI
-// (scripts/check.sh keeps a passed step's `[timing]` lines) the slice's long files, and those scripts/station-slice.sh
-// deals at a weight off by more than twice what they took (or at its default 2 for one of 5 s or more), so the table
-// is seen going stale on every run rather than found out when a slice runs out of time. It only reports.
-const fileMs = new Map();
-const record = (event) => {
-  if (event.nesting !== 0 || typeof event.file !== "string") return;
-  const ms = event.details?.duration_ms;
-  if (typeof ms !== "number" || !Number.isFinite(ms)) return;
-  const rel = relative(process.cwd(), event.file).replaceAll("\\", "/");
-  fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
-};
-stream.on("test:pass", record);
-stream.on("test:fail", (event) => { record(event); process.exitCode = 1; });
-stream.on("error", (error) => { console.error(error); process.exitCode = 1; });
-const out = stream.compose(spec);
-out.on("end", () => {
-  if (process.env.GITHUB_ACTIONS !== "true" && process.env.STILLFAIL_TEST_TIMING !== "1") return;
+  for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
+  if (!process.env.STILLFAIL_TEST_TMP) {
+    const own = makeTestTmp();
+    process.env.STILLFAIL_TEST_TMP = own;
+    process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
+    process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
+  }
+
+  // Node's compile cache for the run, beside the scratch (tmpfs) and gone with it: each file's process strips and compiles
+  // only what no process before it did (the store, the hub, setup-env: most of a short file's start), where each began
+  // from the source before. A module changed during the run is compiled again (Node keys it by its text).
+  if (!process.env.NODE_COMPILE_CACHE) {
+    const cache = makeTestTmp();
+    process.env.NODE_COMPILE_CACHE = cache;
+    process.on("exit", () => rmSync(cache, { recursive: true, force: true, maxRetries: 3 }));
+  }
+
   const listed = new Map();
   let coreWeighted = new Set();
   try {
@@ -42,23 +79,148 @@ out.on("end", () => {
     for (const m of table.matchAll(/(test\/[\w.-]+):(\d+)/g)) listed.set(m[1], Number(m[2]));
     coreWeighted = new Set((table.match(/^core_weighted="([^"]*)"/m)?.[1] ?? "").split(/\s+/).filter(Boolean));
   } catch {}
-  const rows = [...fileMs].map(([f, ms]) => [f, ms / 1000]).sort((a, b) => b[1] - a[1]);
-  const slice = process.env.STATION_SLICE || process.env.STILLFAIL_STATION_SHARD || "all";
-  const sum = Math.round(rows.reduce((a, [, s]) => a + s, 0));
-  const long = rows.filter(([, s]) => s >= 5);
-  process.stdout.write(`[timing] station ${slice}: ${rows.length} files, sum=${sum}s, >=5s (${long.length}):\n`);
-  for (let i = 0; i < long.length; i += 8) {
-    process.stdout.write(`[timing]   ${long.slice(i, i + 8).map(([f, s]) => `${f}:${Math.round(s)}`).join(" ")}\n`);
+
+  // Conservative static safety filter for pooling pure small test files into shared worker processes.
+  // Any file that registers top-level hooks, mutates process/env/global state, spawns processes/workers/servers,
+  // or delegates test registration to a shared helper stays in its own isolated OS process.
+  const UNSAFE_FOR_POOL = [
+    /(?<!\.)\b(before|after|beforeEach|afterEach)\s*\(/,
+    /process\.env\b[^;\n]*=|delete\s+process\.env|Object\.assign\(\s*process\.env/,
+    /process\.(chdir|exit|on|once|umask|stdout|stderr|stdin|kill|argv|cwd|setMaxListeners)\b/,
+    /node:child_process|spawnSync|execFileSync|execSync|\bspawn\(|\bexecFile\(/,
+    /node:worker_threads|LOCK_FORK_WORKERS/,
+    /left-running|STILLFAIL_TEST_FILE|store-template|setup-env/,
+    /\b(setStationLang|stationLang\s*\(|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b|console\.|ConfigFile\b)/,
+    /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
+    /createServer|node:net|node:http|node:dgram|memoryMesh/,
+    /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes)\.ts["']/,
+    /read\/pool\.ts|read\/mb-reader\.ts|readersOf|pionBinary|readerSkip|\bnew\s+Readers\b|\bnew\s+Jobs\b/,
+  ];
+  const REGISTERS_OWN_TESTS = /\b(test|it|describe)\s*\(/;
+
+  function isPoolSafe(file) {
+    const rel = file.replaceAll("\\", "/");
+    if (listed.has(rel) || coreWeighted.has(rel)) return false;
+    let src;
+    try { src = readFileSync(file, "utf8"); } catch { return false; }
+    if (!REGISTERS_OWN_TESTS.test(src)) return false;
+    for (const re of UNSAFE_FOR_POOL) if (re.test(src)) return false;
+    return true;
   }
-  // Off both ways: a listed file that took more than twice or less than half its weight, whatever it took; an unlisted
-  // one (dealt at 2) that took 5 s or more. The model files dealt at core-seconds are left out (their wall is not that).
-  const stale = rows.filter(([f, s]) => {
-    if (coreWeighted.has(f)) return false;
-    const w = listed.get(f);
-    return w === undefined ? s >= 5 : s > 2 * w || s < w / 2;
-  });
-  if (stale.length) {
-    process.stdout.write(`[timing] station-slice.sh off by more than 2x (took / dealt at): ${stale.map(([f, s]) => `${f}:${Math.round(s)}/${listed.get(f) ?? 2}`).join(" ")}\n`);
+
+  function printTiming(fileMs) {
+    if (process.env.GITHUB_ACTIONS !== "true" && process.env.STILLFAIL_TEST_TIMING !== "1") return;
+    const rows = [...fileMs].map(([f, ms]) => [f, ms / 1000]).sort((a, b) => b[1] - a[1]);
+    const slice = process.env.STATION_SLICE || process.env.STILLFAIL_STATION_SHARD || "all";
+    const sum = Math.round(rows.reduce((a, [, s]) => a + s, 0));
+    const long = rows.filter(([, s]) => s >= 5);
+    process.stdout.write(`[timing] station ${slice}: ${rows.length} files, sum=${sum}s, >=5s (${long.length}):\n`);
+    for (let i = 0; i < long.length; i += 8) {
+      process.stdout.write(`[timing]   ${long.slice(i, i + 8).map(([f, s]) => `${f}:${Math.round(s)}`).join(" ")}\n`);
+    }
+    // Off both ways: a listed file that took more than twice or less than half its weight, whatever it took; an unlisted
+    // one (dealt at 2) that took 5 s or more. The model files dealt at core-seconds are left out (their wall is not that).
+    const stale = rows.filter(([f, s]) => {
+      if (coreWeighted.has(f)) return false;
+      const w = listed.get(f);
+      return w === undefined ? s >= 5 : s > 2 * w || s < w / 2;
+    });
+    if (stale.length) {
+      process.stdout.write(`[timing] station-slice.sh off by more than 2x (took / dealt at): ${stale.map(([f, s]) => `${f}:${Math.round(s)}/${listed.get(f) ?? 2}`).join(" ")}\n`);
+    }
   }
-});
-out.pipe(process.stdout);
+
+  const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
+    ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
+    : true;
+  const files = process.argv.slice(2);
+  const isolated = [];
+  const poolable = [];
+  if (process.env.STILLFAIL_TEST_ISOLATE === "1" || files.length <= 4) {
+    isolated.push(...files);
+  } else {
+    for (const f of files) {
+      if (isPoolSafe(f)) poolable.push(f);
+      else isolated.push(f);
+    }
+  }
+
+  if (poolable.length < 4) {
+    const stream = run({ files, concurrency, timeout: 600000, execArgv: ["--import", "./test/setup-env.mjs"] });
+    const fileMs = new Map();
+    const record = (event) => {
+      // A helper can register tests for several files. Node reports the call site in file and the file we ran in entryFile.
+      const entry = event.entryFile ?? event.file;
+      if (event.nesting !== 0 || typeof entry !== "string") return;
+      const ms = event.details?.duration_ms;
+      if (typeof ms !== "number" || !Number.isFinite(ms)) return;
+      const rel = relative(process.cwd(), entry).replaceAll("\\", "/");
+      fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
+    };
+    stream.on("test:pass", record);
+    stream.on("test:fail", (event) => { record(event); process.exitCode = 1; });
+    stream.on("error", (error) => { console.error(error); process.exitCode = 1; });
+    const out = stream.compose(spec);
+    out.on("end", () => printTiming(fileMs));
+    out.pipe(process.stdout);
+  } else {
+    const jobs = Math.max(1, concurrency === true ? Math.max(1, availableParallelism() - 1) : concurrency);
+    const batchSize = Math.min(12, Math.max(4, Math.ceil(poolable.length / (jobs * 2))));
+    const queue = isolated.map((f) => [f]);
+    for (let i = 0; i < poolable.length; i += batchSize) queue.push(poolable.slice(i, i + batchSize));
+
+    const fileMs = new Map();
+    const active = new Set();
+    let nextIdx = 0;
+    let running = 0;
+    let seq = 0;
+    let stopping = false;
+
+    for (const sig of ["SIGINT", "SIGTERM", "SIGUSR2"]) {
+      process.on(sig, () => {
+        if (sig !== "SIGUSR2") {
+          stopping = true;
+          process.exitCode = 1;
+        }
+        for (const child of active) {
+          try { child.kill(sig); } catch {}
+        }
+      });
+    }
+
+    const launch = () => {
+      while (!stopping && running < jobs && nextIdx < queue.length) {
+        const batch = queue[nextIdx++];
+        const timingFile = join(process.env.STILLFAIL_TEST_TMP, `timing-${++seq}.json`);
+        running++;
+        const child = spawn(
+          process.execPath,
+          ["--import", "./test/setup-env.mjs", "./test/run-files.mjs", "--batch", timingFile, ...batch],
+          { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, STILLFAIL_TEST_BATCH: "1" } },
+        );
+        active.add(child);
+        let settled = false;
+        const finish = (failed) => {
+          if (settled) return;
+          settled = true;
+          active.delete(child);
+          running--;
+          if (failed) process.exitCode = 1;
+          try {
+            const entries = JSON.parse(readFileSync(timingFile, "utf8"));
+            for (const [f, ms] of entries) fileMs.set(f, (fileMs.get(f) ?? 0) + ms);
+          } catch {}
+          try { rmSync(timingFile, { force: true }); } catch {}
+          if (!stopping && nextIdx < queue.length) launch();
+          else if (running === 0) printTiming(fileMs);
+        };
+        child.on("error", (err) => {
+          console.error(err);
+          finish(true);
+        });
+        child.on("close", (code, signal) => finish(code !== 0 || signal !== null));
+      }
+    };
+    launch();
+  }
+}

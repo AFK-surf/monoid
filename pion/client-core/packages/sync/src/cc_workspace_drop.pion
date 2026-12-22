@@ -4,18 +4,20 @@ import "base_codec"
 import "outbox"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 fn ClientCore::collect_attached_stations_for_workspace(self : ClientCore, ws : String) -> Array[String] {
   let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
   if self.events.workspace == ws && self.station.length() > 0 {
-    push_unique_str_cc(out, self.station)
+    push_unique_str(out, seen, self.station)
   }
   let eks = self.extra_events.keys()
   for i in 0..<eks.length() {
     let st = eks[i]
     match self.extra_events.get(st) {
-      Some(ev) => if ev.workspace == ws { push_unique_str_cc(out, st) }
+      Some(ev) => if ev.workspace == ws { push_unique_str(out, seen, st) }
       None => ()
     }
   }
@@ -24,29 +26,104 @@ fn ClientCore::collect_attached_stations_for_workspace(self : ClientCore, ws : S
 
 fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Array[String] {
   let stations = self.membership.stations_to_purge(ws, db=Some(self.db))
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<stations.length() {
+    seen.set(stations[i], true)
+  }
   let attached = self.collect_attached_stations_for_workspace(ws)
   for i in 0..<attached.length() {
     let st = attached[i]
     if st.contains("/") {
       if st.starts_with(ws + "/") {
-        push_unique_str_cc(stations, st)
+        push_unique_str(stations, seen, st)
       }
     } else if self.membership.is_bare_station_exclusive_to(ws, st) {
-      push_unique_str_cc(stations, st)
+      push_unique_str(stations, seen, st)
     }
     match resolve_station_for_workspace(ws, st) {
-      Ok(canon) => if canon.starts_with(ws + "/") { push_unique_str_cc(stations, canon) }
+      Ok(canon) => if canon.starts_with(ws + "/") { push_unique_str(stations, seen, canon) }
       Err(_) => ()
     }
   }
   stations
 }
 
+fn key_matches_station_colon(k : String, station_set : Map[String, Bool], colon_prefixes : Array[String]) -> Bool {
+  let idx = k.index_of(":")
+  if idx >= 0 && station_set.contains(k.slice(0, idx)) {
+    return true
+  }
+  for i in 0..<colon_prefixes.length() {
+    if k.starts_with(colon_prefixes[i]) {
+      return true
+    }
+  }
+  false
+}
+
+fn key_matches_station_window(k : String, station_set : Map[String, Bool], colon_win_prefixes : Array[String]) -> Bool {
+  let idx = k.index_of(":")
+  if idx >= 0 && idx + 3 <= k.length() {
+    let tag = k.slice(idx, idx + 3)
+    if (tag == ":t:" || tag == ":s:") && station_set.contains(k.slice(0, idx)) {
+      return true
+    }
+  }
+  for i in 0..<colon_win_prefixes.length() {
+    if k.starts_with(colon_win_prefixes[i]) {
+      return true
+    }
+  }
+  false
+}
+
+fn key_matches_station_soh(k : String, station_set : Map[String, Bool], soh_prefixes : Array[String]) -> Bool {
+  let idx = k.index_of("\u{01}")
+  if idx >= 0 && station_set.contains(k.slice(0, idx)) {
+    return true
+  }
+  for i in 0..<soh_prefixes.length() {
+    if k.starts_with(soh_prefixes[i]) {
+      return true
+    }
+  }
+  false
+}
+
+fn purge_map_by_station_colon[V](m : Map[String, V], station_set : Map[String, Bool], colon_prefixes : Array[String]) -> Unit {
+  let ks = m.keys()
+  for i in 0..<ks.length() {
+    if key_matches_station_colon(ks[i], station_set, colon_prefixes) {
+      m.remove(ks[i])
+    }
+  }
+}
+
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  let station_set : Map[String, Bool] = Map::new()
+  let colon_prefixes : Array[String] = []
+  let colon_win_prefixes : Array[String] = []
+  let soh_prefixes : Array[String] = []
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    if !station_set.contains(st) {
+      station_set.set(st, true)
+      if st.contains(":") {
+        colon_prefixes.push(st + ":")
+        colon_win_prefixes.push(st + ":t:")
+        colon_win_prefixes.push(st + ":s:")
+      }
+      if st.contains("\u{01}") {
+        soh_prefixes.push(st + "\u{01}")
+      }
+    }
+  }
+  self.drop_workspace_workloads(ws, stations)
+  self.drop_workspace_recaps(ws, stations)
   self.membership.workspace_event_base.remove(ws)
-  self.archive_forget_where(fn(st) { stations.contains(st) || choose_scope_of(st) == ws })
+  self.archive_forget_where(fn(st) { station_set.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {
     if self.archives_unconfirmed.get(st) == Some(ws) { self.archives_unconfirmed.remove(st) }
   }
@@ -54,11 +131,13 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (what was kept of its pages let go of, a new chat's: `cc_new_chat_retained.pion`)
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
+  self.chat_gpus_kept.forget(ws, stations=stations)
   self.pc.forget_parsed(ws)
+  self.pc.made.remove(ws)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
-  let of_ws = fn(st : String) -> Bool { stations.contains(st) || choose_scope_of(st) == ws }
+  let of_ws = fn(st : String) -> Bool { station_set.contains(st) || choose_scope_of(st) == ws }
   for st in self.station_contacts.keys() {
     if of_ws(st) { self.drop_station_contact(st) }
   }
@@ -81,18 +160,13 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     if of_ws(st) { self.chat_rows_moved.remove(st) }
   }
   self.forget_drawn_workspace(ws)
+  // (what every page found of its stations' moves, links and files let go of with it, whatever its rows say after)
+  self.moved_cache.clear()
+  self.linked_meta_asks.kept.clear()
+  self.file_kept_cache.clear()
   self.opened_kept_forget_workspace(ws, stations)
-  self.forget_chat_pages(ws + "/")
-  let kept_scopes : Array[(String, ChatsChangedScope)] = []
-  for pair in self.pending_chats_changed_scopes {
-    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
-      kept_scopes.push(pair)
-    }
-  }
-  self.pending_chats_changed_scopes.clear()
-  for pair in kept_scopes {
-    self.pending_chats_changed_scopes.push(pair)
-  }
+  self.opened_pack.forget(ws, stations)
+  self.forget_chat_pages_for_stations(ws + "/", station_set, soh_prefixes)
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
       self.pending_drawn_pages_by_station.remove(k)
@@ -119,7 +193,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.lock_writes.reads.remove(ws)
   self.lock_writes.said_read.remove(ws)
   self.limited_drop_workspace(ws)
-  self.lock_writes.delivering.remove(ws)
   // (what is held open for the page on its stations let go of at once)
   self.open_calls_boundary()
   self.classify_drop_stations(stations)
@@ -127,6 +200,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.search_drop_workspace(ws)
+  self.puts_let_go(self.drop_project_lanes(Some(ws)))
   self.projects_info.remove(ws)
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)
@@ -141,11 +215,18 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
   self.cc_drop_workspace(ws, stations)
   self.station_usage.drop_workspace(ws, stations)
+  // (its stations' `/usage` places let go of, out or waiting: the places free go to those after them)
+  let prefix = ws + "/"
+  self.station_usage.places.forget_where(fn(k : String) -> Bool {
+    (ws.length() > 0 && k.starts_with(prefix)) || station_set.contains(k)
+  })
+  self.usage_pump()
   self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
+  // The workspace drop transaction deletes the overview tags for all its stations.
   if self.events.workspace == ws {
     self.events.stop()
-    self.events.reset_state()
+    self.events.reset_state(clear_disk=false)
     let off = core_offline_transport()
     self.events.set_transport(off)
     self.sync.bump_epoch()
@@ -162,7 +243,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       match self.extra_events.get(st) {
         Some(ev) => {
           ev.stop()
-          ev.reset_state()
+          ev.reset_state(clear_disk=false)
           ev.dispose()
         }
         None => ()
@@ -183,47 +264,38 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     self.local_outbox.clear_station(st)
     self.composers.clear_station(st)
     self.marks_let_go(st)
-    let spref = st + ":"
-    let rks = self.viewer_marks.reads.keys()
-    for k in 0..<rks.length() { if rks[k].starts_with(spref) { self.viewer_marks.reads.remove(rks[k]) } }
-    let pks = self.viewer_marks.pins.keys()
-    for k in 0..<pks.length() { if pks[k].starts_with(spref) { self.viewer_marks.pins.remove(pks[k]) } }
-    let kks = self.viewer_marks.kept.keys()
-    for k in 0..<kks.length() { if kks[k].starts_with(spref) { self.viewer_marks.kept.remove(kks[k]) } }
-    let hks = self.viewer_marks.hidden.keys()
-    for k in 0..<hks.length() { if hks[k].starts_with(spref) { self.viewer_marks.hidden.remove(hks[k]) } }
-    let mks = self.viewer_marks.muted.keys()
-    for k in 0..<mks.length() { if mks[k].starts_with(spref) { self.viewer_marks.muted.remove(mks[k]) } }
-    let dks = self.viewer_marks.dismissed.keys()
-    for k in 0..<dks.length() { if dks[k].starts_with(spref) { self.viewer_marks.dismissed.remove(dks[k]) } }
-    let qks = self.viewer_marks.quoted_threads.keys()
-    for k in 0..<qks.length() { if qks[k].starts_with(spref) { self.viewer_marks.quoted_threads.remove(qks[k]) } }
-    let w_t = st + ":t:"
-    let w_s = st + ":s:"
-    self.forget_chat_pages(st + "\u{01}")
+  }
+  if station_set.length() > 0 {
+    purge_map_by_station_colon(self.viewer_marks.reads, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.pins, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.kept, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.hidden, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.muted, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.mentioned, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.dismissed, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.quoted_threads, station_set, colon_prefixes)
     let cwks = self.chat_windows.keys()
     for k in 0..<cwks.length() {
-      if cwks[k].starts_with(w_t) || cwks[k].starts_with(w_s) {
+      if key_matches_station_window(cwks[k], station_set, colon_win_prefixes) {
         self.chat_windows.remove(cwks[k])
       }
     }
-    let cp_pref = st + "\u{01}"
-    let cpks = self.chat_places.keys()
+    let cpks = self.chat_places.seen.keys()
     for k in 0..<cpks.length() {
-      if cpks[k].starts_with(cp_pref) {
-        self.chat_places.remove(cpks[k])
+      if key_matches_station_soh(cpks[k], station_set, soh_prefixes) {
+        self.chat_places.seen.remove(cpks[k])
       }
     }
   }
   self.rows_memo = views::RowsMemo::new()
-  self.pending_dirty_rows.clear()
+  self.clear_dirty_rows()
   self.downloads_drop_workspace(stations)
   self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)
   self.memberships.drop_workspace(ws, stations)
   let lks = self.station_links.keys()
   for i in 0..<lks.length() {
-    if lks[i].starts_with(ws + "/") || stations.contains(lks[i]) {
+    if lks[i].starts_with(prefix) || station_set.contains(lks[i]) {
       self.station_links.remove(lks[i])
     }
   }
@@ -292,12 +364,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     if meta.ws == ws {
       return false
     }
-    if meta.station.length() > 0 {
-      for i in 0..<stations.length() {
-        if stations[i] == meta.station {
-          return false
-        }
-      }
+    if meta.station.length() > 0 && station_set.contains(meta.station) {
+      return false
     }
     true
   })
@@ -314,6 +382,8 @@ fn ClientCore::drop_workspace_locked(
   emit_boundary : Bool = true,
 ) -> Result[Array[String], String] {
   let stations = self.collect_stations_to_purge(ws)
+  // (what was found of its kept rows is let go of with it, whichever way it is dropped)
+  self.ws_inventory_clean.remove(ws)
   let snap = self.membership.snapshot_for_tx()
   let op_gen = self.membership.latch_purge(ws, stations)
 
@@ -339,8 +409,22 @@ fn ClientCore::drop_workspace_locked(
   let _ = self.membership.complete_purge(ws, op_gen)
   let has_bound_sub = self.membership.effective_sub().length() > 0
 
+  // (a workspace's records' reads begun before it went take nothing of their answers, every other workspace's
+  // taken as ever: cc_ws_records.pion)
+  self.ws_records_ws_gone(ws)
+  let tx_auth_epoch = if !self.auth.has_auth_epoch_bumper() {
+    self.auth.allocate_tx_auth_epoch()
+  } else {
+    0L
+  }
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
+      match drop_opened_packs(b, ws, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     match run_drop_plan_in_burst(b, plan) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -356,10 +440,19 @@ fn ClientCore::drop_workspace_locked(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     sql::SqlResult::Ok(())
   })
   match tx_res {
-    sql::SqlResult::Ok(_) => Ok(stations)
+    sql::SqlResult::Ok(_) => {
+      self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      Ok(stations)
+    }
     sql::SqlResult::Err(e) => {
       // Roll back bindings & completed_purge_gen while keeping `revoked[ws]` + `pending_purges[ws]` latched!
       self.membership.restore_from_snapshot(snap)

@@ -58,6 +58,12 @@ fn ClientCore::screen_item_now(self : ClientCore, r : ScreenRun) -> Option[base_
   self.screen_confirmed_item(r.st, r.p.screen)
 }
 
+/// Whether a view waits for its screen to come back once it goes: a host's Android screen (an emulator or a phone, its
+/// id the same as it returns), not a preview of one (its card asks again). A closed tab is gone for good.
+fn screen_returns(p : ScreenViewParams) -> Bool {
+  p.screen.starts_with("android:") && !p.ask.peek
+}
+
 /// The station's screens read; `k` told its status, only while this view stands as it was.
 fn ClientCore::screen_read(self : ClientCore, r : ScreenRun, k : (Int) -> Unit) -> Unit {
   let my = r.turn[0]
@@ -254,13 +260,22 @@ fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex
   }
   match tap {
     None => self.screen_read_stream(r, s, mesh::Tapped::NotTapped)
-    Some(t) =>
-    t(c.id, p.cursor_updates, fn(tapped : mesh::Tapped) -> Unit {
-      if s.done || c.over || my != r.turn[0] {
-        return
-      }
-      self.screen_read_stream(r, s, tapped)
-    })
+    Some(t) => {
+      let tapping = self.rt.fork_quiet_named("screen:tap", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        if s.done || c.over || my != r.turn[0] {
+          fk(effect::Exit::Succeeded(()))
+          return
+        }
+        t(c.id, p.cursor_updates, fn(tapped : mesh::Tapped) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          if s.done || c.over || my != r.turn[0] {
+            return
+          }
+          self.screen_read_stream(r, s, tapped)
+        })
+      })
+      s.readers.push(fn() -> Unit { tapping.interrupt() })
+    }
   }
 }
 
@@ -401,7 +416,14 @@ fn ClientCore::screen_run(self : ClientCore, r : ScreenRun, o : ScreenOutcome) -
     ScreenOutcome::Denied => (r.mark_denied)()
     ScreenOutcome::Outdated => (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
     // Its screen gone (a tab closed) is over for good, as one no longer listed: nothing to open again.
-    ScreenOutcome::Ended(words, gone) => (r.finish)(if gone { "gone" } else { "ended" }, words.unwrap_or(i18n::tr(lang, "core-views.screen.ended")))
+    ScreenOutcome::Ended(words, gone) => {
+      let said = words.unwrap_or(i18n::tr(lang, "core-views.screen.ended"))
+      if gone {
+        self.screen_went(r, said)
+      } else {
+        (r.finish)("ended", said)
+      }
+    }
     ScreenOutcome::Failed(f) =>
     match screen_verdict(lang, f, self.screen_outdated_now(r)) {
       Some((phase, message)) => {
@@ -413,7 +435,11 @@ fn ClientCore::screen_run(self : ClientCore, r : ScreenRun, o : ScreenOutcome) -
           }
           _ => ()
         }
-        (r.finish)(phase, message)
+        if phase == "gone" {
+          self.screen_went(r, message)
+        } else {
+          (r.finish)(phase, message)
+        }
       }
       None => self.screen_retry(r, Some(match f { DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message; DuplexOpen::Open(_) => "" }))
     }
@@ -423,6 +449,111 @@ fn ClientCore::screen_run(self : ClientCore, r : ScreenRun, o : ScreenOutcome) -
       }
       self.screen_retry(r, None)
     }
+  }
+}
+
+/// Its screen said gone, or listed no more. A screen that returns is waited for (`away`) once the list has it no more;
+/// one still listed (said before its list changed, or by a station from before that says it too soon) is opened again
+/// as a dropped one is, as many times at most. A list left owed by a stream opened again says neither: read first. Any
+/// other screen is over.
+fn ClientCore::screen_went(self : ClientCore, r : ScreenRun, words : String) -> Unit {
+  if !screen_returns(r.p) {
+    (r.finish)("gone", words)
+    return
+  }
+  if self.screen_list_current(r) {
+    self.screen_judge(r)
+    return
+  }
+  // (its stream gone: the picture is not live while the list is read)
+  if base_codec::json_obj_get(r.state, "phase") is Some(base_codec::Json::Str("live")) {
+    run_set(r, "phase", base_codec::json_str("reconnecting"))
+    run_set(r, "message", base_codec::json_str(i18n::tr(r.lang, "core-views.screen.reconnecting")))
+    if !(r.tell)() {
+      return
+    }
+  }
+  self.screen_read(r, fn(_status : Int) -> Unit {
+    if self.screen_list_current(r) {
+      self.screen_judge(r)
+    } else {
+      self.screen_run(r, ScreenOutcome::Dropped(false))
+    }
+  })
+}
+
+/// Said in this authorization and not left owed since.
+fn ClientCore::screen_list_current(self : ClientCore, r : ScreenRun) -> Bool {
+  self.screen_confirmed(r) && self.screens.owed.get(screens_key("screens", r.st)).is_none()
+}
+
+fn ClientCore::screen_unlisted(self : ClientCore, r : ScreenRun) -> Bool {
+  self.screen_confirmed(r) && !self.screen_outdated_now(r) && self.screen_item_now(r).is_none()
+}
+
+/// `screen_went` by a current list.
+fn ClientCore::screen_judge(self : ClientCore, r : ScreenRun) -> Unit {
+  if self.screen_unlisted(r) {
+    self.screen_away(r)
+  } else {
+    self.screen_run(r, ScreenOutcome::Dropped(false))
+  }
+}
+
+/// The device gone: its stream let go of and the view kept open, unanswered, till the station lists it again.
+fn ClientCore::screen_away(self : ClientCore, r : ScreenRun) -> Unit {
+  (r.let_go)()
+  r.ready = None
+  r.relisted[0] = false
+  r.away = true
+  run_set(r, "phase", base_codec::json_str("away"))
+  run_set(r, "message", base_codec::json_str(i18n::tr(r.lang, "core-views.screen.away")))
+  obj_del(r.state, "cursor")
+  let _ = (r.tell)()
+}
+
+/// The station's list changed while the view waits for its device: opened once it is listed, as a view opened now but
+/// for what its person chose (another emulator may have its port).
+fn ClientCore::screen_back(self : ClientCore, r : ScreenRun) -> Unit {
+  if self.screen_item_now(r).is_none() {
+    return
+  }
+  screen_forget(r)
+  if !(r.tell)() {
+    return
+  }
+  self.screen_attempt(r)
+}
+
+/// All said of the screen before and of the view on it forgotten. Kept: the call's params, and what its person chose
+/// (控制 or 只看, 画质 and the size asked, the sound and microphone).
+fn screen_forget(r : ScreenRun) -> Unit {
+  r.away = false
+  r.misses = 0
+  r.on_it[0] = None
+  r.driving[0] = None
+  r.on_views[0] = None
+  r.display_scale[0] = None
+  r.display_size[0] = None
+  r.can_open_url[0] = None
+  r.looking[0] = (None, 0, 0)
+  match r.chosen {
+    Some(on) => {
+      r.auto[0] = false
+      r.wanted[0] = on && r.may
+    }
+    None => {
+      r.auto[0] = r.p.auto
+      r.wanted[0] = r.p.ask.control && r.may
+    }
+  }
+  // (an ask to take over was of the screen before)
+  let b = r.bounds[0].copy()
+  b.taken = r.p.ask.taken
+  r.bounds[0] = b
+  r.state.clear()
+  for field in screen_state_fresh(r.may) {
+    r.state.push(field)
   }
 }
 
@@ -468,7 +599,7 @@ fn ClientCore::screen_after_opening(self : ClientCore, r : ScreenRun) -> Unit {
   if self.screen_confirmed(r) {
     match self.screen_item_now(r) {
       None => {
-        (r.finish)("gone", i18n::tr(lang, "core-views.screen.gone"))
+        self.screen_went(r, i18n::tr(lang, "core-views.screen.gone"))
         return
       }
       Some(cur) =>
@@ -661,6 +792,10 @@ fn ClientCore::screen_frame_came(
           }
         }
       }
+    }
+    StationFrame::Preview(request, window, id, data) => {
+      let preview = base_codec::json_obj([("request", base_codec::json_int64(request)), ("window", base_codec::json_bool(window)), ("id", base_codec::json_int64(id))])
+      let _ = self.open_call_progress(c, base_codec::json_obj([("preview", preview)]), bytes=Some(data))
     }
     StationFrame::CursorImage(shape, w, h, hx, hy, data) => {
       let _ = self.open_call_progress(c, base_codec::json_obj([("cursorImage", base_codec::json_obj([("shape", base_codec::json_str(shape)), ("w", base_codec::json_int(w)), ("h", base_codec::json_int(h)), ("hx", base_codec::json_int(hx)), ("hy", base_codec::json_int(hy))]))]), bytes=Some(data))

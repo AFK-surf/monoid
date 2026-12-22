@@ -25,13 +25,12 @@ fn ClientCore::publish_preview(self : ClientCore, params : base_codec::Json) -> 
   if !self.can_read_station(st) {
     return Err(self.gate_err())
   }
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Err(ClientCore::pending_confirm_err())
   }
   let held : Array[base_codec::Json] = []
-  let max = match store::log_span(self.db, "entry", st, th) {
-    sql::SqlResult::Ok((count, max)) => if count > 0 { max } else { -1 }
+  let max = match store::log_max_n(self.db, "entry", st, th) {
+    sql::SqlResult::Ok(max) => max
     sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
   let rows = if max < 0 { [] } else {
@@ -51,17 +50,38 @@ fn ClientCore::publish_preview(self : ClientCore, params : base_codec::Json) -> 
     _ => base_codec::json_obj([])
   }
   let mark = i18n::tr(self.lang, "station.publish.hidden")
-  let whole = present::held_preview_of(held, views::chat_title_of(thread, self.lang), mark)
-  let answer = match p.get("turn") {
-    Some(base_codec::Json::Num(n, _)) => present::turn_shown(whole, n)
-    _ => whole
-  }
+  let turn = match p.get("turn") { Some(base_codec::Json::Num(n, _)) => Some(n); _ => None }
+  let answer = present::held_preview_of(held, views::chat_title_of(thread, self.lang), mark, turn=turn)
   let members = match self.lock_workspace_view(present::choose_scope_of(st)) {
     Some(v) => match base_codec::json_get(v, "members") { Some(base_codec::Json::Arr(ms)) => ms; _ => [] }
     None => []
   }
   let list = self.publish_listed(st, th, present::preview_list_entries(answer))
-  Ok(present::preview_shown(answer, self.station_clock(), members, list))
+  let md_of = self.publish_markdown(st, th, list)
+  Ok(present::preview_shown(answer, self.station_clock(), members, list, origin=self.cloud_origin, md_of=Some(md_of)))
+}
+
+// The list outlives tree cache eviction. A queued refresh means it may contain
+// an older grammar's tree, so use only exact in-memory trees or parse anew.
+fn ClientCore::publish_markdown(self : ClientCore, st : String, th : Int, list : Array[base_codec::Json]) -> (String) -> base_codec::Json {
+  let provisional = self.md_ahead.counts.get(chat_page_key(st, th)).unwrap_or(0) > 0
+  let drawn : Map[String, base_codec::Json] = Map::new()
+  if !provisional {
+    for m in list {
+      if present::cj_string(m, "authorKind") != Some("agent") { continue }
+      if present::cj_string(m, "text") is Some(t) && t.length() > 0 {
+        if base_codec::json_get(m, "md") is Some(md) && md is base_codec::Json::Arr(_) { drawn.set(t, md) }
+      }
+    }
+  }
+  let trees = self.md_store_for(st).trees()
+  let origin = self.cloud_origin
+  fn(text : String) -> base_codec::Json {
+    if text.length() == 0 { return base_codec::json_arr([]) }
+    if !provisional && drawn.get(text) is Some(md) { return md }
+    let tree = match trees.peek(text) { Some(t) => t; None => views::parse_md_ast(text) }
+    views::md_for_origin(tree, origin)
+  }
 }
 
 /// `views.ts` `listed`: chat `th`'s messages as its page draws them, of `entries` as its station reads them.

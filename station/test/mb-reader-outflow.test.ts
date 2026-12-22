@@ -13,10 +13,11 @@ import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { pageLetterStep } from "./reference/backfill/page-letter-index.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads a chat's messages for the Router as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a chat's messages for the Router as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-outflow-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [

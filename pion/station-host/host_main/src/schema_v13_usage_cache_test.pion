@@ -1,0 +1,91 @@
+// `open_schema_db` on a v13 store whose `usage_cache_dirty` holds its session alone (a make from before #12844):
+// upgraded in place when unlocked, never blocked or failed by a hot handover's write lock, and opened again as is.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let V13UC_OLD_DIRTY : String = "DROP TRIGGER IF EXISTS usage_cache_dirty_replace;\nDROP TRIGGER IF EXISTS usage_cache_dirty_add;\nDROP TRIGGER IF EXISTS usage_cache_dirty_chg;\nDROP TRIGGER IF EXISTS usage_cache_dirty_del;\nDROP TABLE IF EXISTS usage_cache_dirty;\nCREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;\nCREATE TRIGGER usage_cache_dirty_replace BEFORE INSERT ON usage BEGIN\n  INSERT OR IGNORE INTO usage_cache_dirty (session) SELECT o.session FROM usage o\n    WHERE o.id = NEW.id AND o.subagent = 0 AND (o.session IS NOT NEW.session OR NEW.subagent <> 0);\nEND;\nCREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;\nCREATE TRIGGER usage_cache_dirty_chg AFTER UPDATE OF id, at, session, profile, runtime, model, subagent, fast, context, calls, input, cache_read, cache_write, cache_write_long ON usage\n  WHEN OLD.subagent = 0 OR NEW.subagent = 0 BEGIN\n  INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (OLD.session);\n  INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session);\nEND;\nCREATE TRIGGER usage_cache_dirty_del AFTER DELETE ON usage WHEN OLD.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (OLD.session); END;"
+
+fn v13uc_seed(path : String) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
+  debug_assert(db.exec(V13UC_OLD_DIRTY).is_ok(), "one-column usage_cache_dirty and its triggers")
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "v13")
+  db.close()
+}
+
+fn v13uc_cols(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM pragma_table_info('usage_cache_dirty') WHERE name IN ('since_at', 'rev')", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int64(); _ => -1L }
+    Ok(None) => -1L
+    Err(e) => panic(e.message)
+  }
+}
+
+fn v13uc_note_of(db : sql_db::Db, session : String) -> (Int64, Int64) {
+  match db.first("SELECT since_at, rev FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let since = match sql_db::row_val(r, "since_at") { Num(v, _) => v.to_int64(); _ => -1L }
+      let rev = match sql_db::row_val(r, "rev") { Num(v, _) => v.to_int64(); _ => -1L }
+      (since, rev)
+    }
+    Ok(None) => (-2L, -2L)
+    Err(e) => panic(e.message)
+  }
+}
+
+fn v13uc_add_call(db : sql_db::Db, id : String, session : String, at : Int64) -> Unit {
+  match db.run(
+    "INSERT INTO usage(id,at,session,thread,person,profile,runtime,model,subagent,fast,input,cache_read,cache_write,cache_write_long,output,calls,rollup_counted) VALUES(?1,?2,?3,NULL,'a@x','cc','claude','opus',0,0,10,0,0,0,2,1,0)",
+    [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+fn v13uc_cleanup(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty when unlocked and never blocks a hot handover" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  let t0 = 1795860000000L
+
+  // Case 1: cold start, nothing holds the store.
+  let path1 = station_sys::tmpdir() + "/sf-v13-usage-cache-cold-" + ts + ".sqlite"
+  v13uc_seed(path1)
+  debug_assert(open_schema_db(path1, t0).is_ok(), "open_schema_db on an old v13 store")
+  let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13uc_cols(db1) == 2L, "since_at and rev added at open")
+  v13uc_add_call(db1, "c1", "s1", t0 + 1000L)
+  let (since1, rev1) = v13uc_note_of(db1, "s1")
+  debug_assert(since1 == t0 + 1000L && rev1 == 1L, "new call noted with since_at and rev 1 (" + since1.to_string() + ", " + rev1.to_string() + ")")
+  db1.close()
+  debug_assert(open_schema_db(path1, t0).is_ok(), "open_schema_db again on the upgraded store")
+  v13uc_cleanup(path1)
+
+  // Case 2: a former writer holds BEGIN IMMEDIATE across the open.
+  let path2 = station_sys::tmpdir() + "/sf-v13-usage-cache-hot-" + ts + ".sqlite"
+  v13uc_seed(path2)
+  let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
+  debug_assert(open_schema_db(path2, t0, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db neither blocks nor fails under the write lock")
+  debug_assert(v13uc_cols(lock2) == 0L, "nothing upgraded while the lock is held")
+  let _ = lock2.exec("ROLLBACK")
+  lock2.close()
+  debug_assert(open_schema_db(path2, t0).is_ok(), "open_schema_db after the lock is let go")
+  let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13uc_cols(db2) == 2L, "since_at and rev added once unlocked")
+  v13uc_add_call(db2, "c2", "s2", t0 + 2000L)
+  let (since2, rev2) = v13uc_note_of(db2, "s2")
+  debug_assert(since2 == t0 + 2000L && rev2 == 1L, "new call noted with since_at and rev 1 after the hot open")
+  db2.close()
+  v13uc_cleanup(path2)
+}

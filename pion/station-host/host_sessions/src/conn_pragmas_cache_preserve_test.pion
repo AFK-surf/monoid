@@ -1,0 +1,145 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+// Opening a background connection must preserve the answers kept by readers on other connections.
+
+fn cpp_gens() -> (Int, Int, Int, Int, Int, Int, Int, Int) {
+  (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen(), sql_db::opened_view_write_gen(), sql_db::usage_15m_hist_gen())
+}
+
+// The live projects and tags as text, to be compared.
+fn cpp_live(db : sql_db::Db, now_ms : Int64) -> String {
+  match owned_live_project_and_tag_counts_at(db, "", "w1", now_ms) {
+    Ok((projects, tags)) => {
+      let parts : Array[String] = []
+      for p in projects { parts.push("p:" + p.0 + "=" + p.1.to_string()) }
+      for t in tags { parts.push("t:" + t.0 + "=" + t.1.to_string()) }
+      parts.join(",")
+    }
+    Err(e) => panic("live projects: " + e.message)
+  }
+}
+
+// The connections the station opens in the background, each as it does: every one set up and let go.
+fn cpp_background(w : World, dir : String, round : Int) -> Unit {
+  let path = dir + "/stillfail.db"
+  match round % 4 {
+    0 => match job_upkeep_reader(path) { Ok(d) => d.close(); Err(e) => panic("job upkeep reader: " + e) }
+    1 => match archive_reader(dir) { Some(d) => d.close(); None => panic("archive reader") }
+    2 => match wal_checkpoint_db(w, path, host_runtime::CancelToken::new()) { Some(d) => d.close(); None => panic("wal checkpoint db") }
+    _ => {
+      let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+        Ok(d) => d
+        Err(e) => panic("upkeep patrol connection: " + e.message)
+      }
+      match host_upkeep::wal_checkpoint_if_over_cap(raw, dir, cap=0L, temp_busy_ms=100) {
+        Ok(_) => ()
+        Err(e) => panic("wal upkeep: " + e)
+      }
+      raw.close()
+    }
+  }
+}
+
+test "conn_pragmas: background connections' settings let no kept answer go, a PRAGMA through exec lets them all go" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("cpp-keep")
+  let writer = rcc_store(dir)
+  rcc_prime(w, dir)
+  let rc = CommaReadCache::new()
+  let reads = rcc_attach(dir)
+  let first = rcc_peer(w, rc, reads, dir, RCC_NOW, RCC_NOW)
+  debug_assert(first.chats.length() == 3, "the three chats")
+  let projects = cpp_live(reads, RCC_NOW)
+  let checked = reads.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Bool, sql_db::SqlError] {
+    if !reads.has_schema("table", "threads")? { return Ok(false) }
+    let mark = reads.meter_mark()
+    reads.set_journal_size_limit(67108864L)?
+    reads.set_writer_wal_pragmas()?
+    if !reads.has_schema("table", "threads")? { return Ok(false) }
+    let (ran, whole) = reads.ran_since(mark)
+    Ok(whole && ran.length() == 0)
+  })
+  debug_assert(checked is Ok(true), "schema stays checked inside the snapshot")
+  let gens = cpp_gens()
+  // (ten reads, each after a background connection set up as it is in production)
+  for round in 0..<10 {
+    cpp_background(w, dir, round)
+    debug_assert(cpp_gens() == gens, "round " + round.to_string() + ": no shared write generation moved")
+    let mark = reads.meter_mark()
+    let again = rcc_peer(w, rc, reads, dir, RCC_NOW, RCC_NOW)
+    let live = cpp_live(reads, RCC_NOW)
+    let ran = rcc_reader_ran(reads, mark)
+    debug_assert(ran.length() == 0, "round " + round.to_string() + ": nothing read again: " + ran.join(" | "))
+    debug_assert(rcc_rows_text(again) == rcc_rows_text(first), "round " + round.to_string() + ": the same answer")
+    debug_assert(live == projects, "round " + round.to_string() + ": the same live projects")
+  }
+  // (negative control: a setting through `Db::exec`, taken as a write to every table)
+  let old = rcc_attach(dir)
+  debug_assert(old.exec("PRAGMA query_only = ON") is Ok(_), "query_only through exec")
+  old.close()
+  let (c0, p0, m0, t0, j0, s0, o0, u0) = gens
+  // (the live projects', the opened chats view's and past usage groups' move before and after the commit that may change
+  // them)
+  debug_assert(cpp_gens() == (c0 + 1, p0 + 2, m0 + 1, t0 + 1, j0 + 1, s0 + 1, o0 + 2, u0 + 2), "exec moved every shared write generation")
+  let mark = reads.meter_mark()
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, RCC_NOW)
+  let _ = owned_live_project_and_tag_counts_at(reads, "", "w1", RCC_NOW)
+  debug_assert(rcc_reader_ran(reads, mark).length() > 0, "after exec the answers are read again")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+fn cpp_setting(db : sql_db::Db, name : String) -> Int {
+  match db.first("PRAGMA " + name, []) {
+    Ok(Some(row)) => sql_db::row_int(row, name)
+    _ => panic(name)
+  }
+}
+
+test "conn_pragmas: connection setup preserves table and shared generations" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let told : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { told.push(sql) }))
+  let gens = cpp_gens()
+  let table = db.table_generation("threads")
+  debug_assert(db.set_store_open_pragmas(-1, 1, 0, -1) is Err(_), "negative wait")
+  debug_assert(db.set_store_open_pragmas(0, 0, 0, -1) is Err(_), "empty cache")
+  debug_assert(db.set_store_open_pragmas(0, 1, -1, -1) is Err(_), "negative checkpoint")
+  debug_assert(db.set_store_open_pragmas(0, 1, 0, -2) is Err(_), "invalid limit")
+  debug_assert(db.set_offline_export_pragmas(0) is Err(_) && db.set_offline_export_pragmas(-1) is Err(_), "invalid export cache")
+  debug_assert(db.set_journal_size_limit(-2L) is Err(_), "invalid limit")
+  debug_assert(db.set_store_open_pragmas(0, 1024, 0, -1) is Ok(_), "store")
+  debug_assert(db.set_writer_wal_pragmas() is Ok(_), "writer")
+  debug_assert(db.set_journal_size_limit(-1L) is Ok(_), "no limit")
+  debug_assert(db.set_journal_size_limit(12345L) is Ok(_), "limit")
+  debug_assert(db.set_offline_export_pragmas(2048) is Ok(_), "export")
+  db.set_query_observer(None)
+  debug_assert(told == [
+    "PRAGMA busy_timeout = 0; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -1024; PRAGMA wal_autocheckpoint = 0; PRAGMA journal_size_limit = -1;",
+    sql_db::WRITER_WAL_PRAGMAS, "PRAGMA journal_size_limit = -1", "PRAGMA journal_size_limit = 12345",
+    "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -2048; PRAGMA temp_store = FILE;",
+  ], "only valid settings observed")
+  debug_assert(cpp_gens() == gens && db.table_generation("threads") == table, "settings preserved generations")
+  debug_assert(cpp_setting(db, "synchronous") == 0 && cpp_setting(db, "cache_size") == -2048 && cpp_setting(db, "temp_store") == 1, "export settings")
+  debug_assert(cpp_setting(db, "journal_size_limit") == 12345 && cpp_setting(db, "wal_autocheckpoint") == 10000, "writer settings")
+  told.clear()
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { told.push(sql) }))
+  debug_assert(db.set_synchronous_normal() is Ok(_), "normal")
+  db.set_query_observer(None)
+  debug_assert(told == ["PRAGMA synchronous = NORMAL"] && cpp_setting(db, "synchronous") == 1, "observed normal")
+  debug_assert(cpp_gens() == gens && db.table_generation("threads") == table, "normal preserved generations")
+  told.clear()
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { told.push(sql) }))
+  debug_assert(db.set_synchronous_full() is Ok(_), "full")
+  db.set_query_observer(None)
+  debug_assert(told == ["PRAGMA synchronous = FULL"] && cpp_setting(db, "synchronous") == 2, "observed full")
+  debug_assert(cpp_gens() == gens && db.table_generation("threads") == table, "full preserved generations")
+  debug_assert(match db.first("PRAGMA journal_mode", []) { Ok(Some(r)) => sql_db::row_val(r, "journal_mode") is Str("off"); _ => false }, "offline journal")
+  db.close()
+}

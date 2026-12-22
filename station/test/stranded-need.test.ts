@@ -11,10 +11,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("a need whose card closed asks with the agent's latest message", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("a need whose card closed asks with the agent's latest message", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "stranded-need-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

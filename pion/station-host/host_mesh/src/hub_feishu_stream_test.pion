@@ -1,0 +1,153 @@
+// Regression tests for Hub connector streaming extensions (FB-205 / FB-207 / FB-212):
+// - HubConnectorBody::Raw multi-chunk streaming (> HUB_CHUNK_MAX) with Win flow control & FIN
+// - HubConnectorBody::EmptyData 0-byte multipart framing (ConnectorOpen fin=false + empty Data fin=true)
+// - Streamed feishuJson response (> 32 KiB) reassembly across multiple Data frames
+
+import "base_codec"
+import "host_runtime"
+import "station_mesh"
+import "station_sys"
+
+fn hub_stream_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string(unit) }
+  sb.to_string()
+}
+
+fn hub_stream_decode_sent(p : Plane) -> Array[station_mesh::HubFrame] {
+  let out : Array[station_mesh::HubFrame] = []
+  for item in p.hub.outbox {
+    match item {
+      HubBinary(bytes) => {
+        match station_mesh::hub_frame_decode(bytes) {
+          Ok(frame) => out.push(frame)
+          Err(e) => panic("failed to decode outbound hub frame: " + e)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+test "hub-feishu-stream: Raw body streams in <=32 KiB chunks with Win credit and EmptyData sends fin=false open then empty Data FIN" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  p.hub.announced = ["w1"]
+  p.hub.machine.welcomed = true
+  p.hub.machine.connectors = true
+  p.hub.machine.streams = true
+  let stop = host_runtime::CancelToken::new()
+
+  // 1. Raw body > HUB_CHUNK_MAX (70,000 bytes => 32768 + 32768 + 4464)
+  let payload = hub_stream_repeat("abcdefghij", 7000)
+  let q1 = ReplyQueue::new(1)
+  let r1 = Reply::{ queue: q1, token: 0L, wake: 0L }
+  let id1 = p.hub.connector_next
+  let req1 = base_codec::json_obj([("method", base_codec::json_str("api"))])
+  p.hub_connector_open("w1", "fs-hub", req1, HubConnectorBody::Raw(payload), stop, r1, 10L, 1L)
+
+  // If HUB_WINDOW < 70000, grant credit until upload finishes.
+  if p.hub.connector_streams[id1].sent < 70000 {
+    p.hub_connector_frame(station_mesh::HubFrame::{ id: id1, flags: 0, payload: station_mesh::HubPayload::Win(65536L) }, 11L, 1L)
+  }
+  debug_assert(p.hub.connector_streams[id1].sent == 70000, "all 70000 raw bytes sent")
+  debug_assert(p.hub.connector_streams[id1].send_body.is_none(), "send_body cleared after FIN")
+
+  let frames1 = hub_stream_decode_sent(p)
+  let mut saw_open = false
+  let mut data_chunks = 0
+  let mut last_fin = false
+  let reassembled : Array[Bytes] = []
+  for f in frames1 {
+    if f.id != id1 { continue }
+    match f.payload {
+      ConnectorOpen(_, _, _) => {
+        saw_open = true
+        debug_assert(f.flags == 0, "Raw open frame must have fin=false")
+      }
+      Data(b) => {
+        data_chunks += 1
+        debug_assert(b.length() > 0 && b.length() <= station_mesh::HUB_CHUNK_MAX, "chunk within HUB_CHUNK_MAX")
+        reassembled.push(b)
+        last_fin = f.flags == station_mesh::HUB_FIN
+      }
+      _ => ()
+    }
+  }
+  debug_assert(saw_open && data_chunks == 3 && last_fin, "expected open + 3 Data chunks ending with FIN")
+  let joined = station_common::bytes_concat_all(reassembled).to_string()
+  debug_assert(joined == payload, "reassembled raw body matches exact 70000-byte payload")
+
+  // Simulate streamed feishuJson response (> 32 KiB) across 2 Data frames.
+  let big_json = "{\"code\":0,\"data\":{\"text\":\"" + hub_stream_repeat("x", 40000) + "\"}}"
+  let big_bytes = big_json.to_bytes()
+  let mid = 22000
+  p.hub_connector_frame(
+    station_mesh::HubFrame::{
+      id: id1,
+      flags: 0,
+      payload: station_mesh::HubPayload::ConnectorRes(base_codec::json_obj([("feishuJson", base_codec::json_bool(true))]), Bytes::new(0)),
+    },
+    12L,
+    1L,
+  )
+  p.hub_connector_frame(
+    station_mesh::HubFrame::{ id: id1, flags: 0, payload: station_mesh::HubPayload::Data(big_bytes.slice(0, mid)) },
+    13L,
+    1L,
+  )
+  p.hub_connector_frame(
+    station_mesh::HubFrame::{ id: id1, flags: station_mesh::HUB_FIN, payload: station_mesh::HubPayload::Data(big_bytes.slice(mid, big_bytes.length())) },
+    14L,
+    1L,
+  )
+  let ans1 = match wait_peer_reply(stop, q1, 1000L) {
+    Ok(a) => a
+    Err(e) => panic("expected streamed feishuJson answer: " + e)
+  }
+  let is_feishu_json = match base_codec::json_get(ans1.json(), "feishuJson") {
+    Some(Bool(true)) => true
+    _ => false
+  }
+  debug_assert(is_feishu_json, "meta has feishuJson=true")
+  debug_assert(ans1.raw == Some(big_json), "streamed feishuJson raw bytes reassembled losslessly")
+
+  // 2. EmptyData (0-byte multipart): ConnectorOpen fin=false + single empty Data(<<>>, fin=true)
+  let q2 = ReplyQueue::new(1)
+  let r2 = Reply::{ queue: q2, token: 0L, wake: 0L }
+  let id2 = p.hub.connector_next
+  p.hub_connector_open("w1", "fs-hub", req1, HubConnectorBody::EmptyData, stop, r2, 20L, 1L)
+  let frames2 = hub_stream_decode_sent(p)
+  let mut open2_fin = -1
+  let mut empty_data_count = 0
+  let mut empty_data_fin = false
+  for f in frames2 {
+    if f.id != id2 { continue }
+    match f.payload {
+      ConnectorOpen(_, _, _) => open2_fin = f.flags
+      Data(b) => {
+        empty_data_count += 1
+        debug_assert(b.length() == 0, "EmptyData frame must have 0 bytes")
+        empty_data_fin = f.flags == station_mesh::HUB_FIN
+      }
+      _ => ()
+    }
+  }
+  debug_assert(open2_fin == 0, "EmptyData ConnectorOpen must have fin=false")
+  debug_assert(empty_data_count == 1 && empty_data_fin, "EmptyData must emit single empty Data frame with FIN")
+  p.hub_connector_frame(
+    station_mesh::HubFrame::{
+      id: id2,
+      flags: station_mesh::HUB_FIN,
+      payload: station_mesh::HubPayload::ConnectorRes(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), Bytes::new(0)),
+    },
+    21L,
+    1L,
+  )
+  let ans2 = match wait_peer_reply(stop, q2, 1000L) {
+    Ok(a) => a
+    Err(e) => panic("expected EmptyData answer: " + e)
+  }
+  debug_assert(base_codec::json_get(ans2.json(), "answer") is Some(Obj(_)), "EmptyData stream completed cleanly")
+}

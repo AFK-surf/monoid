@@ -1,0 +1,21 @@
+import "host_http"
+
+test "a closed HTTP reply channel fails the request" {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  ch.close()
+  debug_assert(rig_http_reply(ch).is_err(), "a missing reply cannot stand in for an HTTP response")
+}
+
+test "a stale question requires the specific MCP error on HTTP 200" {
+  let body = "{\"result\":{\"isError\":true,\"content\":[{\"text\":\"that question is no longer pending\"}]}}"
+  debug_assert(question_rejected(host_http::Reply::{ status: 200, body: body }), "expected rejection")
+  debug_assert(!question_rejected(host_http::Reply::{ status: 599, body: body }), "transport failure")
+  debug_assert(!question_rejected(host_http::Reply::{
+    status: 200,
+    body: "{\"result\":{\"isError\":false,\"content\":[{\"text\":\"that question is no longer pending\"}]}}"
+  }), "successful reply")
+  debug_assert(!question_rejected(host_http::Reply::{
+    status: 200,
+    body: "{\"result\":{\"isError\":true,\"content\":[{\"text\":\"unexpected error\"}]}}"
+  }), "unrelated error")
+}

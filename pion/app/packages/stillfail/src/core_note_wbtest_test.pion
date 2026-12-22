@@ -116,3 +116,54 @@ test "a topic's value receive_said takes between frames names its steps in the h
     panic("only this message's steps: \{said}")
   }
 }
+
+///|
+test "a deferred topic's slow effect names the worst part of the frame that runs the timer" {
+  let now = signals::ref_new(1000.0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::set_work_clock(Some(fn() { now.v }))
+  core::serve(fn(_) { }, clock=fn() { now.v }) |> ignore
+  let t = ui::Tester::tree(
+    fn(root) { root.box(fn(b) { b.words(view::Live::Is("chat")) |> ignore }) |> ignore },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+    },
+  )
+  sfcore::listen(([], [], []))
+  core::set_drag_flush_scheduler(Some(fn(ms, run) { ui::runtime().after(ms, run, who="core: drag flush") }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", None)
+  let sub = core::subscribe("chats")
+  let send = fn(n : Int) {
+    core::receive("{\"id\":\{sub.id},\"value\":{\"n\":\{n}},\"conn\":7,\"authGen\":2}", None)
+  }
+  send(1)
+  let stop = signals::effect(fn() {
+    if sub.followed().version == 2 { now.v = now.v + 66.0 }
+  }, loc="src/stillfail/core_note_wbtest_test.pion:effects@stillfail")
+  core::set_wire_moving()
+  send(2)
+  core::clear_wire_moving()
+  let queued = core::has_drag_deferred() && sub.version == 1
+  t.frame()
+  let drained = !core::has_drag_deferred() && sub.version == 2
+  now.v = now.v + 50.0
+  t.app_state(false, false)
+  stop()
+  core::unsubscribe(sub)
+  core::set_drag_flush_scheduler(None)
+  core::note_names_to(None)
+  ui::hang_summary_told(None)
+  ui::set_work_clock(None)
+  core::serve_end()
+  t.dispose()
+
+  if !queued || !drained { panic("expected the frame timer to drain the deferred topic") }
+  guard got.v is Some(summary) else { panic("expected a frame summary") }
+  guard summary.worst_frame_why() is Some(why) else { panic("expected worst_frame_why") }
+  guard summary.json() is codec::Json::Object(o) else { panic("expected summary JSON") }
+  guard collections::ordered_map_get_mapkey(o, "worst_note") is Some(codec::Json::String(note)) else { panic("expected worst_note") }
+  if why.note != "core drag flush effects" || note != why.note || (why.note_ms - 66.0).abs() > 0.01 {
+    panic("expected 66 ms of drag effects, got \{why.note} (\{why.note_ms} ms), JSON \{note}")
+  }
+}

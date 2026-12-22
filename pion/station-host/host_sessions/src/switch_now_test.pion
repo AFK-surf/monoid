@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 
@@ -5,7 +6,8 @@ fn switch_run_of(model : String) -> base_codec::Json {
   base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str(model)), ("effort", base_codec::json_null()), ("speed", base_codec::json_null()), ("fast", base_codec::json_null()), ("context", base_codec::json_null())])
 }
 
-test "a person's change of a chat's run while a turn runs stops that turn, kept to go on on the new run" {
+test "a person's change of a chat's run while a turn runs stops that turn, kept to go on on the new run" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("switch-now"))
   let key = "chat:c1"
@@ -26,22 +28,25 @@ test "a person's change of a chat's run while a turn runs stops that turn, kept 
   db.close()
 }
 
-test "a change of speed counts as model-speed.ts reads it, and a compaction under way is left to finish" {
+test "a change of speed counts as model-speed.ts reads it, and a compaction under way is left to finish" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("switch-now-speed"))
   let key = "chat:c1"
-  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-c',?1,'compact',100)", [base_codec::json_str(key)]).is_ok(), "compact turn")
   let fast_off = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt")), ("speed", base_codec::json_null()), ("fast", base_codec::json_bool(false))])
   let standard = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt")), ("speed", base_codec::json_str("standard")), ("fast", base_codec::json_bool(false))])
   debug_assert(chosen_speed(fast_off) == chosen_speed(standard), "Fast off is standard")
   let stop_tok = host_runtime::CancelToken::new()
-  owner.active.set(key, waiting_run("t-c", stop_tok))
+  // (a compaction keeps no turn: what it is its run says)
+  owner.active.set(key, Running::{ ..waiting_run("t-c", stop_tok), compact: true })
   debug_assert(!switch_now(db, owner, key, switch_run_of("a"), switch_run_of("b")), "a compaction is not stopped")
+  debug_assert(db.first("SELECT 1 FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) is Ok(None), "no turn kept for it")
   debug_assert(!host_runtime::cancelled(stop_tok) && !owner.switching.contains(key), "it goes on")
   db.close()
 }
 
-test "a person's stop after a change of the run lets the change go" {
+test "a person's stop after a change of the run lets the change go" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("switch-now-stop")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -55,4 +60,139 @@ test "a person's stop after a change of the run lets the change go" {
   debug_assert(!owner.switching.contains(key), "nothing taken up again after it")
   debug_assert(owner.stopping.get(key) == Some("t-1"), "it ends as stopped")
   engine.close()
+}
+
+// A model change and a terminal event can cross, both here and as the station hands the turn on.
+fn switch_end_case(mode : String, handing : Bool) -> Unit {
+  let dir = scratch("switch-end-" + mode)
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  let turn = "t-1"
+  let input = RunnerInput::{ ..warm_input("thread-a"), key: key, turn: turn }
+  let run = Running::{ ..waiting_run(turn, input.stop), thread_id: 5L, input: input.inbox }
+  owner.active.set(key, run)
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-1','chat:c1',5,'input',100)").is_ok(), "turn")
+  if mode != "undeclared" {
+    debug_assert(db.exec("UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id='t-1'").is_ok(), "declared")
+  }
+  let inherited = mode == "sent" || mode == "pending"
+  if inherited {
+    let switching : Map[String,String] = Map::new()
+    switching.set(key, turn)
+    resume_handed_switching(owner, switching)
+  } else {
+    debug_assert(switch_now(db, owner, key, switch_run_of("a"), switch_run_of("b")), "switch")
+  }
+  if mode == "stop" {
+    debug_assert(stop_session_at(db, owner, key, waiting_jobs(dir), 200L, fn() -> Result[Unit,(Int,String)] { Ok(()) }).is_ok(), "stop overrides switch")
+  }
+  let box = input.sessions
+  let interrupt = mode == "stop" || mode == "interrupted" || mode == "cancelled"
+  if mode == "declared" || mode == "undeclared" {
+    debug_assert(box.send(Request::Ended(key, turn, None, TurnFailKind::Other)), "natural end")
+  } else if mode != "open" {
+    let state = arh_codex_state(input)
+    let followed = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(handover_codex_request(input), "")] }
+    if inherited { codex_restore_interrupt(followed.interrupts, turn, input.stop, false, true, mode == "pending") }
+    let status = if mode == "interrupted" { "interrupted" } else { "completed" }
+    let lines : Array[String] = []
+    if interrupt { lines.push("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\"}}}") }
+    lines.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\",\"status\":\"" + status + "\"}}}")
+    let script = ScriptedIo::new(lines, fn(_ : String) -> Option[String] { None })
+    let _ = codex_actor_loop_on(script.io(), arh_account(), state, None, followed)
+    debug_assert(state.turns.length() == 0, "driver delivered the terminal event")
+    if interrupt {
+      debug_assert(script.given.length() == 1 && script.given[0].contains("turn/interrupt"), "one interrupt")
+    } else {
+      debug_assert(script.given.length() == 0, "no extra interrupt")
+    }
+  }
+  let resume = mode == "undeclared" || mode == "interrupted" || mode == "open"
+  let stopped = mode == "stop"
+  if handing {
+    let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 300L })
+    debug_assert(!handed.contains(key), "no live runner")
+    debug_assert(hr_running_flag(db, key) == (if resume { 1 } else { 0 }), "only unfinished work left running: " + mode)
+    let mut resumed = 0
+    adopt_cut_off_turns_with(engine, db, wt_test_owner(dir), handed, true, 400L,
+      fn(_ : String, _ : String, _ : Int64) -> Unit { resumed += 1 },
+      fn(_ : String, _ : String) -> Unit { panic("unexpected cut off") },
+      fn(msg : String) -> Unit { panic(msg) })
+    debug_assert(resumed == (if resume { 1 } else { 0 }), "successor resumes only unfinished work: " + mode)
+  } else {
+    let mut finished = false
+    let mut go_on = false
+    if interrupt {
+      match box.try_recv() {
+        Ok(Some(LiveEvent(k, payload))) => {
+          let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(e) => panic(e) }
+          let ev = prop(parsed, "event")
+          debug_assert(k == key && field(parsed, "type") == "step" && field(ev, "kind") == "phase" && field(ev, "phase") == "requesting", "turn/started emits requesting phase live event before Ended: " + payload)
+        }
+        _ => panic("expected requesting phase LiveEvent from turn/started: " + mode)
+      }
+    }
+    match box.try_recv() {
+      Ok(Some(Ended(k, t, error, kind))) => {
+        debug_assert(k == key && t == turn, "the same turn")
+        debug_assert(error == (if mode == "interrupted" { Some("agent stopped") } else { None }), "server outcome: " + mode)
+        let _ = actor_handle_ended_with(None, None, engine, db, owner, k, t, error, dir, 300L, 300L, fail_kind=kind,
+          on_finished=fn() -> Unit { finished = true },
+          on_stopping=fn(_ : Running) -> Unit {
+            go_on = owner.switching.get(key) == Some(turn)
+            let _ = owner.switching.remove(key)
+            debug_assert(finish_stopped_with(None, engine, db, dir, key, turn, 300L, say=!go_on).is_ok(), "finish stopped")
+        })
+      }
+      _ => panic("missing terminal event")
+    }
+    debug_assert(go_on == resume && finished == (!resume && !stopped), "finish or go on exactly once: " + mode)
+  }
+  debug_assert(!owner.active.contains(key) && !owner.switching.contains(key) && !owner.stopping.contains(key), "old turn settled")
+  debug_assert(hr_running_flag(db, key) == 0, "the old turn is no longer running after adoption")
+  let row = match db.first("SELECT outcome,declared FROM turns WHERE id='t-1'", []) { Ok(Some(r)) => r; _ => panic("turn row") }
+  if !resume && !stopped {
+    debug_assert(text_column(row, "outcome") == "completed" && text_column(row, "declared") == "waiting", "declared outcome kept")
+    debug_assert(owner.waiting.contains(key) && owner.waiting[key].seconds == 60L, "waiting timer kept")
+  } else {
+    debug_assert(!owner.waiting.contains(key), "no waiting timer on stop or resume")
+    if stopped { debug_assert(text_column(row, "outcome") == "aborted", "person's stop wins") }
+  }
+  let said = match db.first("SELECT 1 FROM entries WHERE notice LIKE '%station.notice.stopped%'", []) { Ok(Some(_)) => true; _ => false }
+  debug_assert(said == stopped, "only a person's stop is announced")
+  engine.close()
+}
+
+test "switch end: a declared success finishes normally with its waiting timer" (w : World) {
+  station_sys::set_world(w)
+  switch_end_case("declared", false)
+}
+
+test "switch end: handover settles a declared success before recovery" (w : World) {
+  station_sys::set_world(w)
+  switch_end_case("declared", true)
+}
+
+test "switch end: a Codex completion can win before or after the interrupt" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["early", "cancelled", "sent", "pending"] {
+    switch_end_case(mode, false)
+    switch_end_case(mode, true)
+  }
+}
+
+test "switch end: a person's stop wins even if Codex reports completed" (w : World) {
+  station_sys::set_world(w)
+  switch_end_case("stop", false)
+  switch_end_case("stop", true)
+}
+
+test "switch end: an interrupted or undeclared turn still resumes, as does one without an end" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["interrupted", "undeclared"] {
+    switch_end_case(mode, false)
+    switch_end_case(mode, true)
+  }
+  switch_end_case("open", true)
 }

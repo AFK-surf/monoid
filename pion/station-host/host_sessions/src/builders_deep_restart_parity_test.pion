@@ -54,13 +54,15 @@ fn bdr_snapshot(db : sql_db::Db, sql : String) -> String {
   }
 }
 
-test "parity(builders-stateful): file-backed mid-batch drop/reopen restart converges 0-diff for archive-last and page-letters (with & without index)" {
+test "parity(builders-stateful): file-backed mid-batch drop/reopen restart converges 0-diff for archive-last and page-letters (with & without index)" (w : World) {
+  station_sys::set_world(w)
   let dir = bdr_tmp("stateful-restart")
   // 1. archive-last: 260 edits -> needs >= 5 batches; stop after 2 batches, close DB, reopen fresh Archive -> 0-diff vs continuous.
   let p_cont = dir + "/al-cont.db"
   let p_kill = dir + "/al-kill.db"
   for p in [p_cont, p_kill] {
     let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
     debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
     bdr_exec(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','t1','T1',1);", "t1")
     let txr = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -117,6 +119,7 @@ test "parity(builders-stateful): file-backed mid-batch drop/reopen restart conve
     let pl_k = dir + "/pl-" + tag + "-k.db"
     for p in [pl_c, pl_k] {
       let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = db.exec("PRAGMA synchronous = OFF;")
       debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
       if drop_idx {
         let _ = db.exec("DROP INDEX IF EXISTS entries_letters")
@@ -169,13 +172,15 @@ test "parity(builders-stateful): file-backed mid-batch drop/reopen restart conve
   bdr_rm(dir)
 }
 
-test "parity(builders-index & builders-recent): file-backed mid-run drop/reopen restart converges 0-diff" {
+test "parity(builders-index & builders-recent): file-backed mid-run drop/reopen restart converges 0-diff" (w : World) {
+  station_sys::set_world(w)
   let dir = bdr_tmp("idx-rec-restart")
   // 1. search-scope mid-run restart
   let sc_c = dir + "/sc-c.db"
   let sc_k = dir + "/sc-k.db"
   for p in [sc_c, sc_k] {
     let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
     debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
     let txr = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sA','ember','sA','claude','cc','/w','tokA',1,1,'A'),('sB','ember','sB','claude','cc','/w','tokB',1,1,'B')", [])?
@@ -229,6 +234,7 @@ test "parity(builders-index & builders-recent): file-backed mid-run drop/reopen 
   let rc_k = dir + "/rc-k.db"
   for p in [rc_c, rc_k] {
     let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
     debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
     let txr = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sA','ember','sA','claude','cc','/w','tokA',1,1,'A'),('sH','ember','sH','claude','cc','/w','tokH',1,1,'H')", [])?
@@ -318,7 +324,8 @@ test "parity(builders-requested): usage-check startup complete() failure, fresh 
   ok_db.close()
 }
 
-test "parity(reader-contract-builders & builders-permit): empty stdin, >16 MiB LineQueue, missing DB attach without file creation, and Permit cross-chunk assembly" {
+test "parity(reader-contract-builders & builders-permit): empty stdin, >16 MiB LineQueue, missing DB attach without file creation, and Permit cross-chunk assembly" (w : World) {
+  station_sys::set_world(w)
   // 1. Missing DB path: open_builder_db fails immediately without creating any file on disk.
   let dir = bdr_tmp("missing-db")
   let missing_path = dir + "/does-not-exist.db"

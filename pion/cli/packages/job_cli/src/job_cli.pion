@@ -1,5 +1,7 @@
 ///| `stillfail-job`: what a still.fail job runs by name (its `jobs/bin` is on the job's PATH), on every platform.
 ///| `stillfail-job notify <words>` (or the words on stdin) tells the agent that started the job;
+///| `stillfail-job report [--outcome changed|ok|noop|failed] <words>` says what came of its run (`/jobs/report`, beside
+///| notify's endpoint), for people to read;
 ///| `stillfail-job screen <command>...` runs the command with the machine's screen, one task's at a time (asking for it
 ///| again each second while another has it, `/jobs/screen`, station `jobs.ts` `screenEndpoint`), and gives it back when
 ///| the command ends or this process is told to stop; `stillfail-job show <command>...` waits as `screen` does, then
@@ -9,7 +11,7 @@ import "os"
 import "proc"
 import "http"
 
-pub let USAGE : String = "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
+pub let USAGE : String = "usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
 
 /// How many unanswered asks in a row (one a second) before the command runs without the screen.
 pub let UNHEARD_MOST : Int = 60
@@ -136,7 +138,7 @@ fn notify(w : World, words : Array[String]) -> Int {
     match os::stdin_read_all_bytes(w) {
       Ok(b) => b.to_string()
       Err(e) => {
-        io_eprintln(w, "stillfail-job notify: could not read stdin: " + e)
+        io_eprintln(w, "stillfail-job notify: could not read stdin: " + e.to_string())
         return 1
       }
     }
@@ -164,6 +166,112 @@ fn notify(w : World, words : Array[String]) -> Int {
     }
     Err(e) => {
       io_eprintln(w, "stillfail-job notify: " + e)
+      1
+    }
+  }
+}
+
+/// `report`'s arguments: its outcome (`--outcome X` first, changed where none is said) and its words, or why not.
+pub fn report_args(args : Array[String]) -> Result[(String, String), String] {
+  let mut outcome = "changed"
+  let mut from = 0
+  if args.length() > 0 && args[0] == "--outcome" {
+    if args.length() < 2 {
+      return Err("missing outcome")
+    }
+    outcome = args[1]
+    from = 2
+  }
+  if outcome != "changed" && outcome != "ok" && outcome != "noop" && outcome != "failed" {
+    return Err("the outcome is changed, ok, noop or failed")
+  }
+  let words : Array[String] = []
+  let mut i = from
+  while i < args.length() {
+    words.push(args[i])
+    i = i + 1
+  }
+  let text = words.join(" ").trim()
+  if text.length() == 0 {
+    return Err("say what came of it")
+  }
+  Ok((outcome, text))
+}
+
+/// A JSON string of `s`.
+pub fn json_quoted(s : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string("\"")
+  let mut i = 0
+  let raw = s.to_bytes()
+  while i < raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if b == 34 {
+      sb.write_string("\\\"")
+    } else if b == 92 {
+      sb.write_string("\\\\")
+    } else if b == 10 {
+      sb.write_string("\\n")
+    } else if b == 13 {
+      sb.write_string("\\r")
+    } else if b == 9 {
+      sb.write_string("\\t")
+    } else if b < 32 {
+      sb.write_string("\\u00" + (if b < 16 { "0" } else { "1" }) + "0123456789abcdef".slice(b % 16, b % 16 + 1))
+    } else {
+      let mut j = i + 1
+      while j < raw.length() && (raw[j].to_int() & 0xFF) >= 32 && (raw[j].to_int() & 0xFF) != 34 && (raw[j].to_int() & 0xFF) != 92 {
+        j = j + 1
+      }
+      sb.write_string(raw.slice(i, j).to_string())
+      i = j
+      continue
+    }
+    i = i + 1
+  }
+  sb.write_string("\"")
+  sb.to_string()
+}
+
+/// Where `report` goes: notify's endpoint's `/jobs/report` beside it.
+pub fn report_url(notify_url : String) -> String {
+  let tail = "/jobs/notify"
+  if notify_url.ends_with(tail) { notify_url.slice(0, notify_url.length() - tail.length()) + "/jobs/report" } else { notify_url }
+}
+
+/// `report`: what came of the job's run, its outcome and words.
+fn report(w : World, args : Array[String]) -> Int {
+  let (outcome, text) = match report_args(args) {
+    Ok(v) => v
+    Err(e) => {
+      io_eprintln(w, "stillfail-job report: " + e)
+      io_eprintln(w, USAGE)
+      return 2
+    }
+  }
+  let at = match parse_endpoint(report_url(env_or_empty(w, "STILLFAIL_JOB_NOTIFY"))) {
+    Ok(a) => a
+    Err(e) => {
+      io_eprintln(w, "stillfail-job report: STILLFAIL_JOB_NOTIFY is not the station's (" + e + "); run it inside a still.fail job")
+      return 1
+    }
+  }
+  let token = env_or_empty(w, "STILLFAIL_JOB_TOKEN")
+  if !header_safe(token) {
+    io_eprintln(w, "stillfail-job report: STILLFAIL_JOB_TOKEN holds a control character")
+    return 1
+  }
+  let body = "{\"outcome\":" + json_quoted(outcome) + ",\"summary\":" + json_quoted(text) + "}"
+  match post(w, at, token, "application/json", body) {
+    Ok(resp) =>
+    if resp.status >= 200 && resp.status < 300 {
+      0
+    } else {
+      io_eprintln(w, "stillfail-job report: the station answered " + resp.status.to_string() + ": " + resp.body)
+      1
+    }
+    Err(e) => {
+      io_eprintln(w, "stillfail-job report: " + e)
       1
     }
   }
@@ -293,7 +401,7 @@ fn run_supervised(w : World, cmd : Array[String]) -> Int {
   match proc::child_spawn_inherit(w, argv, proc::spawn_options()) {
     Ok(child) => supervise(w, child)
     Err(e) => {
-      io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e)
+      io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e.to_string())
       127
     }
   }
@@ -308,7 +416,7 @@ fn with_screen(w : World, how : String, cmd : Array[String]) -> Int {
   // (told to stop while waiting or running: the command ended and the screen given back before this process ends)
   match os::install_terminate_handler(w) {
     Ok(_) => ()
-    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e)
+    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e.to_string())
   }
   let url = env_or_empty(w, "STILLFAIL_JOB_SCREEN")
   if url.length() == 0 {
@@ -457,6 +565,8 @@ pub fn run(w : World, args : Array[String]) -> Int {
   }
   if sub == "notify" {
     notify(w, rest)
+  } else if sub == "report" {
+    report(w, rest)
   } else if sub == "screen" || sub == "show" {
     with_screen(w, sub, rest)
   } else {

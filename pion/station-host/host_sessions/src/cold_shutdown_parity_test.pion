@@ -36,7 +36,8 @@ test "parity(cold-shutdown): try_begin_close refuses busy session without wedgin
   debug_assert(!rooms.held("s"), "no leases remain")
 }
 
-test "parity(cold-shutdown): directory removal proceeds only after active archive releases lease" {
+test "parity(cold-shutdown): directory removal proceeds only after active archive releases lease" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("pack-dir")
   let rooms = RoomUses::new()
   debug_assert(rooms.start("s", true), "archive acquires room")
@@ -60,13 +61,12 @@ test "parity(cold-shutdown): an archive that fails still releases its lease so d
   debug_assert(!rooms.held("s"), "room is cleanly released")
 }
 
-test "parity(cold-shutdown): in-flight background restore blocks disposal until settled" {
+test "parity(cold-shutdown): in-flight background restore blocks disposal until settled" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("restore-dir")
   let rooms = RoomUses::new()
   let key = "s-restore-" + station_sys::random_hex(4).unwrap_or("0000")
-  let held = RESTORES.lock()
-  held.set(key, "")
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held) { held.set(key, "") })
   debug_assert(rooms.start_restore(key), "background restore acquires restore lease")
   debug_assert(!rooms.try_begin_close(key), "disposal refused while background restore runs")
   debug_assert(station_sys::write_file_mode(dir + "/restore-writing", "restore".to_bytes(), 384, false), "restore writes file")
@@ -78,12 +78,11 @@ test "parity(cold-shutdown): in-flight background restore blocks disposal until 
   rooms.finish_close(key)
   debug_assert(station_sys::lstat_raw(dir).is_none(), "no background restore recreates directory after removal")
   debug_assert(settle_restore_state(key, Err("restore boom")) == Some("restore boom"), "failed restore recorded")
-  let left = RESTORES.lock()
-  let _ = left.remove(key)
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(left) { let _ = left.remove(key) })
 }
 
-test "warm unarchive skips background restore lease while cold, transcript, copy, or held rooms still schedule restore" {
+test "warm unarchive skips background restore lease while cold, transcript, copy, or held rooms still schedule restore" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("warm-unarchive")
   let db = wt_setup_db(dir)
   let room = dir + "/sessions/chat/warm-1"
@@ -135,18 +134,14 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
 
   // 7. Unarchiving a warm session via show_again_at clears any stale RESTORES error, schedules no restore,
   // and leaves owner.rooms idle so an immediate delete close gate succeeds without 409.
-  let held = RESTORES.lock()
-  held.set(key, "previous restore error")
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held) { held.set(key, "previous restore error") })
   let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
   let warm_plan = match show_again_at(db, owner, events, key, 300L) {
     Ok(xs) => xs
     Err(e) => panic("show_again_at warm failed: " + e)
   }
   debug_assert(warm_plan.length() == 0, "warm unarchive schedules zero restores")
-  let after = RESTORES.lock()
-  let cleared = after.get(key).is_none()
-  RESTORES.unlock()
+  let cleared = RESTORES.with_lock(fn(after) { after.get(key).is_none() })
   debug_assert(cleared, "stale restore error cleared even when warm")
   debug_assert(!owner.rooms.held(key), "warm show_again_at must not take a restore room lease")
   debug_assert(owner.rooms.try_begin_close(key), "immediate delete close gate succeeds after warm unarchive")
@@ -163,9 +158,10 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" {
+test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("deferred-dispose")
-  let db = wt_setup_db(dir)
+  let db = hr_open_db(dir)
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let owner = wt_test_owner(dir)
   let key1 = "chat:cs-defer-1"
@@ -288,7 +284,8 @@ test "parity(cold-shutdown): worker release_room routes through actor Request::R
   box.stop()
 }
 
-test "parity(vault-once-handover): real vault_command pre-enqueue registration cancels queued run on VaultRuns::archived without cancelling other session or door.stop" {
+test "parity(vault-once-handover): real vault_command pre-enqueue registration cancels queued run on VaultRuns::archived without cancelling other session or door.stop" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("vault-cmd-pre-enqueue")
   let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
   debug_assert(

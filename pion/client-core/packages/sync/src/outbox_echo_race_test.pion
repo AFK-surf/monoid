@@ -1,0 +1,449 @@
+// A message sent here whose station's echo (`event: thread`, its entry naming no clientKey) comes before its POST's
+// `{"n"}`: shown once at once, as `views.ts` `#chat` settles it by the viewer's first message past its `after`, never
+// by the same words said before it was sent (`outboxAdd`'s `after`, moved up as its first POST goes); over real SQLite.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn oe_core(rt : effect::Runtime, remote : ChStation, db : sql::Sql) -> ClientCore {
+  let st = ch_st("st1")
+  let core = ClientCore::new(CH_WS, st, rt, db, remote.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  core.attach_station_transport(st, remote.transport(), workspace=CH_WS)
+  core.note_station_link(st, ConnectionState::Connected)
+  core
+}
+
+/// The account's SQLite; a statement named in `failing` is refused as a full disk would refuse it.
+fn oe_db(rt : effect::Runtime, failing~ : Option[Array[String]] = None) -> (sql::Sql, sqlite_shell::SqliteShell) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  // Fault tests can add statements after the open. Give them the full setup even when the list starts empty.
+  if failing.is_none() { seed_empty_account(sh, "echo") }
+  let faults = failing.unwrap_or([])
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) => if faults.contains(stmt) {
+          return shell::AskResult::Err(shell::ShellError::{ message: "database or disk is full" })
+        }
+        _ => ()
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(wrapped, "echo") {
+    sql::SqlResult::Ok(h) => (h.db, sh)
+    sql::SqlResult::Err(_) => panic("echo open")
+  }
+}
+
+fn oe_disk(db : sql::Sql) -> String {
+  match db.all("SELECT json FROM outbox WHERE station = ? AND thread = 7", params=[base_codec::json_str(ch_st("st1"))]) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn oe_put_outbox(db : sql::Sql, row : String) -> Unit {
+  match db.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)", params=[base_codec::json_str(ch_st("st1")), base_codec::json_int(7), base_codec::json_str(row)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+}
+
+/// An entry as a station writes it: a message, no clientKey.
+fn oe_said(n : Int, author : String, text : String) -> String {
+  let kind = if author == "lin@example.com" || author == "alice@example.com" { "person" } else { "agent" }
+  "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"" + kind + "\",\"author\":\"" + author + "\",\"text\":\"" + text + "\",\"at\":" + (1000 + n).to_string() + "}"
+}
+
+fn oe_echo(core : ClientCore, entries : Array[String]) -> Unit {
+  let payload = "{\"id\":7,\"entries\":[" + entries.join(",") + "]}"
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: payload }]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = core.rt.run_ready()
+}
+
+fn oe_send(core : ClientCore, id : Int, key : String, text : String) -> Unit {
+  let _ = ch_ok(core, id, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"text\":\"" + text + "\",\"clientKey\":\"" + key + "\"}")
+  let _ = core.rt.run_ready()
+}
+
+fn oe_view(core : ClientCore, id : Int) -> base_codec::Json {
+  ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+}
+
+fn oe_after(core : ClientCore, key : String) -> Int {
+  match core.local_outbox.outbox_entry(ch_st("st1"), 7, key) {
+    Some(m) => match base_codec::json_get(m.raw_json, "after") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    None => -2
+  }
+}
+
+/// The page's messages that are the viewer's, as `seq:outgoing`, and its outbox's ids.
+fn oe_shown(view : base_codec::Json) -> (String, String) {
+  let mine : Array[String] = []
+  match base_codec::json_get(view, "messages") {
+    Some(base_codec::Json::Arr(ms)) => {
+      for m in ms {
+        if j_str(m, "text") == "hi" || j_str(m, "text") == "好的" {
+          let seq = match base_codec::json_get(m, "seq") { Some(base_codec::Json::Num(n, _)) => n.to_int().to_string(); _ => "?" }
+          mine.push(seq + ":" + j_str(m, "outgoing"))
+        }
+      }
+    }
+    _ => ()
+  }
+  let out : Array[String] = []
+  match base_codec::json_get(view, "outbox") {
+    Some(base_codec::Json::Arr(os)) => {
+      for o in os { out.push(j_str(o, "id")) }
+    }
+    _ => ()
+  }
+  (mine.join(","), out.join(","))
+}
+
+fn oe_seed(core : ClientCore, last : Int, entries : Array[String]) -> Unit {
+  cr_thread(core, last, entries)
+}
+
+fn oe_drop(station : ChStation, path : String) -> Unit {
+  for i in 0..<station.asked.length() {
+    let (m, p, _, k) = station.asked[i]
+    if !station.answered[i] && m == "POST" && p == path {
+      station.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("connection reset")))
+      return
+    }
+  }
+  ch_must(false, "nothing asked as POST " + path)
+}
+
+test "outbox echo: its entry before its POST's answer shows it once at once; the late answer changes nothing" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(9, "claude", "ok"), oe_said(10, "claude", "go on")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "ck-1", "hi")
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "sent")
+  ch_must(oe_after(core, "ck-1") == 10, "after: the chat's newest as it went: " + oe_after(core, "ck-1").to_string())
+  // its echo, as stations write it (no clientKey), before `{"n":11}`
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 3))
+  ch_must(mine == "11:ck-1" && out == "", "one bubble at once: " + mine + " / " + out)
+  ch_must(core.local_outbox.outbox_entry(ch_st("st1"), 7, "ck-1").is_none(), "let go of")
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  let (mine2, out2) = oe_shown(oe_view(core, 4))
+  ch_must(mine2 == "11:ck-1" && out2 == "", "the late answer: no second bubble: " + mine2 + " / " + out2)
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "nothing sent again")
+  sh.dispose()
+}
+
+test "outbox echo: the same words said before it was sent never settle it; its own entry does" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(5, "lin@example.com", "好的"), oe_said(6, "claude", "a"), oe_said(7, "claude", "b"), oe_said(8, "claude", "c"), oe_said(9, "claude", "d"), oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "ck-1", "好的")
+  ch_must(oe_after(core, "ck-1") >= 10, "after the chat's newest: " + oe_after(core, "ck-1").to_string())
+  let (mine, out) = oe_shown(oe_view(core, 3))
+  ch_must(mine == "5:" && out == "ck-1", "n=5 is not it: " + mine + " / " + out)
+  oe_echo(core, [oe_said(11, "lin@example.com", "好的")])
+  let (mine2, out2) = oe_shown(oe_view(core, 4))
+  ch_must(mine2 == "5:,11:ck-1" && out2 == "", "settled at 11: " + mine2 + " / " + out2)
+  sh.dispose()
+}
+
+test "outbox echo: two sends of the same words, the first's echo before its answer: the second waits for its own, a restart too" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "m1", "hi")
+  oe_send(core, 3, "m2", "hi")
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "one at a time")
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 4))
+  ch_must(mine == "11:m1" && out == "m2", "m1 at 11, m2 waiting: " + mine + " / " + out)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 2, "m2 goes")
+  ch_must(oe_after(core, "m2") >= 11, "m2 went past m1's entry: " + oe_after(core, "m2").to_string())
+  // a core started again: nothing of what the page remembered, m2 still not taken by 11
+  core.stop()
+  let again = oe_core(rt, ChStation::new(), db)
+  match again.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  let (mine2, out2) = oe_shown(oe_view(again, 5))
+  ch_must(out2 == "m2" && mine2.starts_with("11:"), "after a restart m2 still waits: " + mine2 + " / " + out2)
+  oe_echo(again, [oe_said(12, "lin@example.com", "hi")])
+  let (mine3, out3) = oe_shown(oe_view(again, 6))
+  ch_must(out3 == "" && mine3.contains("12:m2"), "m2 at 12: " + mine3 + " / " + out3)
+  sh.dispose()
+}
+
+test "outbox echo: two sends of the same words, the first answered before its echo: the second goes past its seq" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "m1", "hi")
+  oe_send(core, 3, "m2", "hi")
+  ch_must(oe_after(core, "m2") == 10, "m2 queued at the chat's newest: " + oe_after(core, "m2").to_string())
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 2, "m2 goes")
+  ch_must(oe_after(core, "m2") >= 11, "m2 past m1's answered seq: " + oe_after(core, "m2").to_string())
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 4))
+  ch_must(mine == "11:m1" && out == "m2", "11 is m1's alone: " + mine + " / " + out)
+  sh.dispose()
+}
+
+test "outbox echo: one sent again after no answer keeps the after it first went with" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "m1", "hi")
+  ch_must(oe_after(core, "m1") == 10, "went at 10")
+  oe_drop(remote, "/threads/7/messages")
+  let _ = rt.run_ready()
+  // (meanwhile someone else's entry at 12; m1 landed at 11, its echo not here yet)
+  oe_echo(core, [oe_said(12, "claude", "later")])
+  core.local_outbox.flush_offline(rt)
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 2, "sent again")
+  ch_must(oe_after(core, "m1") == 10, "after kept as it first went: " + oe_after(core, "m1").to_string())
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 3))
+  ch_must(mine == "11:m1" && out == "", "its own entry settles it: " + mine + " / " + out)
+  sh.dispose()
+}
+
+test "outbox echo: an older writer's message with no queued (it may have gone) keeps its after as it is sent again" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 7, [oe_said(5, "claude", "a"), oe_said(6, "claude", "b"), oe_said(7, "lin@example.com", "hi")])
+  oe_put_outbox(db, "[{\"id\":\"old\",\"text\":\"hi\",\"after\":5,\"createdAt\":1,\"state\":\"sending\"}]")
+  match core.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  core.local_outbox.flush_offline(rt)
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "sent")
+  ch_must(oe_after(core, "old") == 5, "its after kept: " + oe_after(core, "old").to_string())
+  let (mine, out) = oe_shown(oe_view(core, 1))
+  ch_must(mine == "7:old" && out == "", "its echo at 7 settles it: " + mine + " / " + out)
+  sh.dispose()
+}
+
+test "outbox echo: an older Pion core's send (after 0, no afterKnown) is not taken by the same words said before" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 6, [oe_said(5, "lin@example.com", "hi"), oe_said(6, "claude", "ok")])
+  oe_put_outbox(db, "[{\"id\":\"ck-old\",\"idem\":\"ck-old\",\"clientKey\":\"ck-old\",\"text\":\"hi\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"failed\",\"unreached\":true}]")
+  match core.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  let (mine, out) = oe_shown(oe_view(core, 1))
+  ch_must(mine == "5:" && out == "ck-old", "n=5 not taken, it stays to be sent again: " + mine + " / " + out)
+  ch_must(oe_disk(db).contains("ck-old"), "kept: " + oe_disk(db))
+  sh.dispose()
+}
+
+test "outbox echo: one its station refused keeps its failure; the next send of the same words takes its own echo, and a retry goes past it" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "a", "hi")
+  remote.answer("POST", "/threads/7/messages", 403, "{\"error\":\"read only\"}")
+  let _ = rt.run_ready()
+  oe_send(core, 3, "b", "hi")
+  ch_must(remote.count("POST", "/threads/7/messages") == 2, "b goes")
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let view = oe_view(core, 4)
+  let (mine, out) = oe_shown(view)
+  ch_must(mine == "11:b" && out == "a", "11 is b's, a stays failed: " + mine + " / " + out)
+  let a = match core.local_outbox.outbox_entry(ch_st("st1"), 7, "a") { Some(m) => m; None => panic("a kept") }
+  ch_must(a.state == "failed" && a.error == Some("read only"), "a's failure kept: " + a.state)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 5, "chat.retry", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"id\":\"a\"}")
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 3, "a sent again")
+  ch_must(oe_after(core, "a") >= 11, "a goes past b's entry: " + oe_after(core, "a").to_string())
+  let (mine2, out2) = oe_shown(oe_view(core, 6))
+  ch_must(mine2 == "11:b" && out2 == "a", "b's entry is not a's: " + mine2 + " / " + out2)
+  sh.dispose()
+}
+
+test "outbox echo: a settle whose write was lost settles the same send again on the next draw" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let failing : Array[String] = []
+  let (db, sh) = oe_db(rt, failing=Some(failing))
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "ck-1", "hi")
+  failing.push(sql_outbox_delete())
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 3))
+  ch_must(mine == "11:ck-1" && out == "", "one bubble: " + mine + " / " + out)
+  ch_must(oe_disk(db).contains("ck-1"), "its write lost, its row still kept: " + oe_disk(db))
+  failing.clear()
+  let (mine2, out2) = oe_shown(oe_view(core, 4))
+  ch_must(mine2 == "11:ck-1" && out2 == "", "settled again: " + mine2 + " / " + out2)
+  ch_must(oe_disk(db) == "", "its row let go of: " + oe_disk(db))
+  sh.dispose()
+}
+
+test "outbox echo: a chat whose newest cannot be read sends nothing with too low an after" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let failing : Array[String] = []
+  let (db, sh) = oe_db(rt, failing=Some(failing))
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let newest = "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  failing.push(newest)
+  let said = match ch_call(core, 1, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"text\":\"hi\",\"clientKey\":\"m0\"}") {
+    Some(f) => base_codec::json_stringify(f)
+    None => "later"
+  }
+  let _ = rt.run_ready()
+  ch_must(said.contains("\"error\""), "refused: " + said)
+  ch_must(remote.count("POST", "/threads/7/messages") == 0 && !oe_disk(db).contains("m0"), "nothing kept or sent")
+  failing.clear()
+  oe_send(core, 2, "m1", "hi")
+  oe_send(core, 3, "m2", "hi")
+  failing.push(newest)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "m2 not sent")
+  let m2 = match core.local_outbox.outbox_entry(ch_st("st1"), 7, "m2") { Some(m) => m; None => panic("m2 kept") }
+  ch_must(m2.state == "failed", "m2 failed for the person to send again: " + m2.state)
+  ch_must(oe_disk(db).contains("\"queued\":true"), "m2 kept as never gone out: " + oe_disk(db))
+  failing.clear()
+  sh.dispose()
+}
+
+test "outbox echo: an earlier send's entry lends an older Pion core's send no after, on disk or after a restart" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 11, [oe_said(9, "claude", "go"), oe_said(10, "lin@example.com", "a"), oe_said(11, "lin@example.com", "hi")])
+  oe_put_outbox(db, "[{\"id\":\"ck-a\",\"idem\":\"ck-a\",\"clientKey\":\"ck-a\",\"text\":\"a\",\"queued\":false,\"after\":9,\"afterKnown\":true,\"seq\":10,\"createdAt\":1,\"state\":\"sent\"},{\"id\":\"ck-b\",\"idem\":\"ck-b\",\"clientKey\":\"ck-b\",\"text\":\"hi\",\"queued\":false,\"after\":0,\"createdAt\":2,\"state\":\"failed\",\"unreached\":true}]")
+  match core.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  let (mine, out) = oe_shown(oe_view(core, 1))
+  ch_must(mine == "11:" && out == "ck-b", "a at 10, b not taking 11: " + mine + " / " + out)
+  let disk = oe_disk(db)
+  ch_must(!disk.contains("ck-a") && disk.contains("\"after\":0") && !disk.contains("\"after\":10"), "b kept as it was: " + disk)
+  let (mine2, out2) = oe_shown(oe_view(core, 2))
+  ch_must(mine2 == "11:" && out2 == "ck-b", "drawn again: " + mine2 + " / " + out2)
+  core.stop()
+  let again = oe_core(rt, ChStation::new(), db)
+  match again.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded again")
+  }
+  let (mine3, out3) = oe_shown(oe_view(again, 3))
+  ch_must(mine3 == "11:" && out3 == "ck-b", "after a restart: " + mine3 + " / " + out3)
+  sh.dispose()
+}
+
+test "outbox echo: the TypeScript core's record (id and idem apart) settled by its echo leaves the sending queue too" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 6, [oe_said(5, "claude", "a"), oe_said(6, "claude", "b")])
+  oe_put_outbox(db, "[{\"id\":\"out-1\",\"idem\":\"ts-idem-1\",\"text\":\"hi\",\"after\":5,\"createdAt\":1,\"state\":\"sending\"}]")
+  match core.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  core.local_outbox.flush_offline(rt)
+  let _ = rt.run_ready()
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "sent")
+  oe_echo(core, [oe_said(7, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 1))
+  ch_must(mine == "7:out-1" && out == "", "named by its id: " + mine + " / " + out)
+  ch_must(oe_disk(db) == "", "its row let go of: " + oe_disk(db))
+  ch_must(core.local_outbox.thread_messages(ch_st("st1"), 7).length() == 0, "the sending queue let go of it")
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":7}")
+  let _ = rt.run_ready()
+  ch_must(oe_disk(db) == "" && core.local_outbox.thread_messages(ch_st("st1"), 7).length() == 0, "its late answer brings nothing back: " + oe_disk(db))
+  let (mine2, out2) = oe_shown(oe_view(core, 2))
+  ch_must(mine2 == "7:out-1" && out2 == "", "drawn again: " + mine2 + " / " + out2)
+  sh.dispose()
+}
+
+test "outbox echo: a refusal whose write failed still keeps its send from another device's same words, and is written as the page is drawn" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let failing : Array[String] = []
+  let (db, sh) = oe_db(rt, failing=Some(failing))
+  let core = oe_core(rt, remote, db)
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  oe_send(core, 2, "a", "hi")
+  failing.push(sql_outbox_put())
+  remote.answer("POST", "/threads/7/messages", 403, "{\"error\":\"read only\"}")
+  let _ = rt.run_ready()
+  ch_must(!oe_disk(db).contains("refused"), "its refusal not written: " + oe_disk(db))
+  oe_echo(core, [oe_said(11, "lin@example.com", "hi")])
+  let (mine, out) = oe_shown(oe_view(core, 3))
+  ch_must(mine == "11:" && out == "a", "a not taken by 11 while its refusal is held: " + mine + " / " + out)
+  ch_must(oe_disk(db).contains("\"id\":\"a\""), "a kept: " + oe_disk(db))
+  failing.clear()
+  let (mine2, out2) = oe_shown(oe_view(core, 4))
+  ch_must(mine2 == "11:" && out2 == "a", "still a's own: " + mine2 + " / " + out2)
+  let disk = oe_disk(db)
+  ch_must(disk.contains("\"refused\":true") && disk.contains("\"state\":\"failed\"") && disk.contains("read only"), "its refusal written: " + disk)
+  sh.dispose()
+}

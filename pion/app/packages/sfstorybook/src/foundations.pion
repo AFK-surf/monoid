@@ -29,7 +29,7 @@ fn foundations() -> Array[Story] {
     file: "tokens.mbt",
     api: [],
     play: Option::None,
-    about: if ui::env("MBUI_BRAND") == "" {
+    about: if ui::env("STILLFAIL_BRAND") == "" {
       "still.fail 的暖纸底色、文字和语义色，随浅色、深色和顶栏选的主题色实时变化。点一块颜色复制它的名字和色值。"
     } else if sf::language() == "en" {
       "Warm paper surfaces, ink, and semantic tokens that adapt live to light/dark themes and accent picks. Click any swatch to copy."

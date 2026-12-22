@@ -49,6 +49,62 @@ pub fn ClientCore::can_read_station_key(
   self.membership.is_auth_key_confirmed(ws, resource_key, cur_gen)
 }
 
+/// Whether workspace `ws`'s permissions still wait for the cloud after a downgrade or safe-mode boundary: a
+/// `PendingAuthConfirm` stands and the cloud has not yet said the workspace and its stations anew (`workspace:<ws>`,
+/// `stations:<ws>`). The boundary itself stays after that, for what is still unconfirmed (stations not let in,
+/// threads not read again), so workspace-wide acts ask this, never `has_pending_auth_confirm` alone.
+pub fn ClientCore::workspace_cloud_confirm_pending(self : ClientCore, ws : String) -> Bool {
+  ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) &&
+  (!self.membership.pending_key_confirmed(ws, "workspace:" + ws) || !self.membership.pending_key_confirmed(ws, "stations:" + ws))
+}
+
+/// Whether station `station`'s permissions still wait after its workspace's boundary: the cloud has not confirmed,
+/// the station has not let this device in at the boundary's credential epoch, or its chats were not read again
+/// (`chats:<st>`). A station confirmed so goes on at once while another of the workspace (offline, or never letting
+/// an untrusted device in) stays refused. Acts on a station ask this, never `has_pending_auth_confirm` alone.
+pub fn ClientCore::station_confirm_pending(self : ClientCore, station : String) -> Bool {
+  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  if canon.length() == 0 {
+    return false
+  }
+  let ws = self.membership.station_workspace(canon, fallback_ws=self.workspace)
+  ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) &&
+  (self.workspace_cloud_confirm_pending(ws) || !self.is_station_admitted_for_pending(canon) ||
+    !self.membership.pending_key_confirmed(ws, "chats:" + canon))
+}
+
+/// Station `st` no longer waits (`station_confirm_pending` turned false): what its stream held back for the
+/// confirmation (its lists and history, marks, shared list, overview) is read now, never waiting for a reconnect.
+fn ClientCore::station_confirm_released(self : ClientCore, st : String) -> Unit {
+  if self.station_confirm_pending(st) {
+    return
+  }
+  match (self.station_sync(st), self.station_events(st)) {
+    (Some(sy), Some(ev)) => if !ev.stopped && self.is_station_admitted_for_pending(st) {
+      self.recover_station_reads(st, sy, ev, lists=false)
+    }
+    _ => ()
+  }
+  self.history_stream_opened(st)
+}
+
+/// The cloud confirmed workspace `ws` anew: each of its attached stations already let in and confirmed goes on.
+fn ClientCore::workspace_confirm_released(self : ClientCore, ws : String) -> Unit {
+  if ws.length() == 0 || self.workspace_cloud_confirm_pending(ws) {
+    return
+  }
+  if self.sync.workspace == ws {
+    self.station_confirm_released(self.station)
+  }
+  let ks = self.extra_sync.keys()
+  for i in 0..<ks.length() {
+    match self.extra_sync.get(ks[i]) {
+      Some(sy) => if sy.workspace == ws { self.station_confirm_released(ks[i]) }
+      None => ()
+    }
+  }
+}
+
 fn ClientCore::pending_confirm_err(lang : String = "en") -> protocol::CoreError {
   protocol::CoreError::{
     code: "auth_confirm_pending",
@@ -61,16 +117,19 @@ fn ClientCore::refresh_subs_for_confirmed_key(
   ws : String,
   resource_key : String,
 ) -> Unit {
+  let pages = self.chat_page_reads.deps.by_source.get(self.page_confirm_source(ws, resource_key))
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    let matches = confirmed_key_refreshes(ws, resource_key, topic.name)
+    let matches = confirmed_key_refreshes(ws, resource_key, topic.name) || match pages {
+      Some(ids) => ids.contains(sid)
+      None => false
+    }
     if matches {
       self.router.invalidate_sub_cache_by_id(sid)
       match self.router.refresh_sub_force(sid) {
         Some((t, sev)) => {
-          let (j, b) = self.encode_sub_event(t, sev)
-          self.emit_wire_out(j, bytes=b)
+          self.emit_sub_out(t, sev)
         }
         None => ()
       }
@@ -135,10 +194,14 @@ pub fn ClientCore::confirm_station_auth_key(
       self.pc_station_confirmed(resource_key.slice(6, resource_key.length()))
     }
     self.refresh_subs_for_confirmed_key(ws, resource_key)
-    // (its downloads waiting on the confirmation go on)
+    // (its downloads and held reads waiting on the confirmation go on)
     if resource_key.starts_with("chats:") {
-      self.downloads_station_back(resource_key.slice(6, resource_key.length()))
-      self.fill_station_back(resource_key.slice(6, resource_key.length()))
+      let st = resource_key.slice(6, resource_key.length())
+      self.downloads_station_back(st)
+      self.fill_station_back(st)
+      if st.length() > 0 {
+        self.station_confirm_released(st)
+      }
     }
     true
   } else {
@@ -167,30 +230,26 @@ pub fn ClientCore::confirm_cloud_auth_key(
     captured_cred_epoch=captured_cred_epoch,
   ) {
     self.refresh_subs_for_confirmed_key(ws, resource_key)
+    // (the cloud's half confirmed last: stations confirmed before it go on now)
+    self.workspace_confirm_released(ws)
     true
   } else {
     false
   }
 }
 
-fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th : Int) -> Option[String] {
-  let mut sess_opt : Option[String] = None
-  match store::get_chat_by_thread(self.db, station, th) {
-    sql::SqlResult::Ok(Some(rec)) => {
-      if rec.id.length() > 0 {
-        sess_opt = Some(rec.id)
-      }
-      match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(cj) => match proto_str(cj, "session") {
-          Some(sk) => if sk.length() > 0 { sess_opt = Some(sk) }
-          None => ()
-        }
-        base_codec::JsonParseResult::Err(_) => ()
-      }
+fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th : Int, listed : Option[views::ListedChatRead] = None) -> Option[String] {
+  let (id, session) = match views::projected_listed_chat(listed, self.db, station, Some(th)) {
+    Some((key, row)) => (key, proto_str(row, "session"))
+    None => match store::chat_active_id_session_by_thread(self.db, station, th) {
+      sql::SqlResult::Ok(Some(pair)) => pair
+      _ => return None
     }
-    _ => ()
   }
-  sess_opt
+  match session {
+    Some(sk) if sk.length() > 0 => Some(sk)
+    _ => if id.length() > 0 { Some(id) } else { None }
+  }
 }
 
 fn ClientCore::lookup_thread_for_session(self : ClientCore, station : String, sk : String) -> Option[Int] {
@@ -205,25 +264,42 @@ pub fn ClientCore::resolve_moved_chat_target(
   thread : Option[Int],
   session : Option[String],
 ) -> (String, Option[Int], Option[String]) {
+  self.resolve_moved_chat_target_with_miss(st, thread, session, None)
+}
+
+fn ClientCore::resolve_moved_chat_target_with_miss(
+  self : ClientCore,
+  st : String,
+  thread : Option[Int],
+  session : Option[String],
+  out_first_miss : Option[Array[Bool]],
+) -> (String, Option[Int], Option[String]) {
+  let checked : Option[(String, String, Option[Int]) -> Bool] = match self.chat_page_reads.deps.reading {
+    Some(_) => Some(fn(at : String, key : String, th : Option[Int]) -> Bool {
+      self.page_read_target(at, th, Some(key))
+      self.page_station_open(at, th)
+    })
+    None => None
+  }
   let mut cur_st = st
   let mut cur_th = thread
   let mut cur_sess = session
   match session {
     Some(sk) => if sk.length() > 0 {
-      match store::resolve_chat_now(self.db, cur_st, sk) {
+      match store::resolve_chat_now(self.db, cur_st, sk, checked=checked, out_first_miss~) {
         sql::SqlResult::Ok(Some(loc)) => {
           cur_st = loc.station
           cur_sess = Some(loc.session)
           cur_th = match loc.thread {
             Some(mt) => Some(mt)
-            None => self.lookup_thread_for_session(loc.station, loc.session)
+            None => if checked.is_none() || self.can_read_station(loc.station) { self.lookup_thread_for_session(loc.station, loc.session) } else { None }
           }
         }
         _ => ()
       }
     }
     None => match thread {
-      Some(th) => match store::resolve_chat_now_by_thread(self.db, cur_st, th) {
+      Some(th) => match store::resolve_chat_now_by_thread(self.db, cur_st, th, checked=checked, out_first_miss~) {
         sql::SqlResult::Ok(Some(loc)) => {
           cur_st = loc.station
           if loc.session.length() > 0 {
@@ -231,7 +307,7 @@ pub fn ClientCore::resolve_moved_chat_target(
           }
           cur_th = match loc.thread {
             Some(mt) => Some(mt)
-            None => self.lookup_thread_for_session(loc.station, loc.session)
+            None => if checked.is_none() || self.can_read_station(loc.station) { self.lookup_thread_for_session(loc.station, loc.session) } else { None }
           }
         }
         _ => ()
@@ -316,10 +392,20 @@ pub fn ClientCore::resolve_consistent_chat_target(
   thread : Option[Int],
   session : Option[String],
 ) -> Result[(String, Option[Int], Option[String]), String] {
+  self.resolve_consistent_chat_target_with_miss(st, thread, session, None)
+}
+
+fn ClientCore::resolve_consistent_chat_target_with_miss(
+  self : ClientCore,
+  st : String,
+  thread : Option[Int],
+  session : Option[String],
+  out_first_miss : Option[Array[Bool]],
+) -> Result[(String, Option[Int], Option[String]), String] {
   match (thread, session) {
     (Some(th), Some(sk)) if sk.length() > 0 => {
-      let (st_by_th, th_by_th, sess_by_th) = self.resolve_moved_chat_target(st, Some(th), None)
-      let (st_by_sk, th_by_sk, sess_by_sk) = self.resolve_moved_chat_target(st, None, Some(sk))
+      let (st_by_th, th_by_th, sess_by_th) = self.resolve_moved_chat_target_with_miss(st, Some(th), None, out_first_miss)
+      let (st_by_sk, th_by_sk, sess_by_sk) = self.resolve_moved_chat_target_with_miss(st, None, Some(sk), out_first_miss)
       if st_by_th != st_by_sk {
         return Err("chat_selector_mismatch: thread and session resolve to different stations")
       }
@@ -352,6 +438,6 @@ pub fn ClientCore::resolve_consistent_chat_target(
       let eff_th = match th_by_th { Some(t) => Some(t); None => db_th_for_sk }
       Ok((st_by_th, eff_th, Some(eff_sk)))
     }
-    _ => Ok(self.resolve_moved_chat_target(st, thread, session))
+    _ => Ok(self.resolve_moved_chat_target_with_miss(st, thread, session, out_first_miss))
   }
 }

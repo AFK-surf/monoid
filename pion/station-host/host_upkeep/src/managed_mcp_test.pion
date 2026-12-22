@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_tools"
 
@@ -117,7 +118,7 @@ fn snap_manager(data : String) -> ManagedMcp {
     dynamic_snapshots: Mutex::new(Map::new()),
     peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()),
-    peer_inflight: Mutex::new(Map::new()),
+    refresh: None, versions: peer_versions(),
     peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
     persist_lock: Mutex::new(0),
@@ -144,6 +145,7 @@ test "failed_at preserves cached tools_raw and shared_list/shared_digest still a
     key: "k",
     status: "ready",
     tools_raw: "[{\"name\":\"search\",\"description\":\"Search\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+    tools_truncated: false,
     error: None,
     failures: 0,
     connected_at: 100L,
@@ -153,14 +155,10 @@ test "failed_at preserves cached tools_raw and shared_list/shared_digest still a
     http: None,
     sse: None,
   }
-  let held = m.slots.lock()
-  held.set("winnow", slot)
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) { held.set("winnow", slot) })
 
   m.failed_at(2000L, "winnow", 3, "upstream dropped")
-  let check = m.slots.lock()
-  let after = match check.get("winnow") { Some(v) => v; None => panic("missing slot") }
-  m.slots.unlock()
+  let after = m.slots.with_lock(fn(check) { match check.get("winnow") { Some(v) => v; None => panic("missing slot") } })
   debug_assert(after.status == "reconnecting", "status reconnecting")
   debug_assert(after.tools_raw.contains("search"), "tools_raw preserved across disconnect")
 
@@ -213,26 +211,26 @@ test "reconcile_peer_digest prunes removed servers, requests only changed hashes
   debug_assert(m.exposed_for_with_peers("ws-2", false, empty_peers).length() == 1, "legacy empty list preserves cache")
 }
 
-test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots across restarts" {
+test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots across restarts" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir() + "/stillfail-mcp-snap-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   let m1 = snap_manager(tmp)
   let tool_l = McpTool::{ name: "hello", description: "Hello", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_d = McpTool::{ name: "loop_list", description: "Loops", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_p = McpTool::{ name: "remote_op", description: "Remote", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
-  m1.save_local_snapshot("local-srv", tools_json([tool_l]))
+  m1.save_local_snapshot("local-srv", tools_json([tool_l]), false)
   m1.set_dynamic("comma:c1", "open-loop", Some("ws-1"), mcpd_cfg(true))
-  m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]))
+  m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]), false)
   m1.upsert_peer_server("ws-1", "peer-1", "Rig", "winnow", tools_catalog_hash([tool_p]), [tool_p])
 
   // Reload into a fresh manager pointing at the same data dir.
   let m2 = snap_manager(tmp)
   m2.load_catalog()
-  let snaps = m2.local_snapshots.lock()
-  let loaded_local = snaps.get("local-srv").unwrap_or("")
-  m2.local_snapshots.unlock()
-  debug_assert(loaded_local.contains("\"name\":\"hello\""), "reloaded local snapshot")
-  debug_assert(m2.get_dynamic_snapshot("ws-1", "open-loop").contains("\"name\":\"loop_list\""), "reloaded dynamic snapshot")
+  let (loaded_local, loaded_local_trunc) = m2.local_snapshots.with_lock(fn(snaps) { snaps.get("local-srv").unwrap_or(("", false)) })
+  debug_assert(loaded_local.contains("\"name\":\"hello\"") && !loaded_local_trunc, "reloaded local snapshot")
+  let (loaded_dyn, loaded_dyn_trunc) = m2.get_dynamic_snapshot("ws-1", "open-loop")
+  debug_assert(loaded_dyn.contains("\"name\":\"loop_list\"") && !loaded_dyn_trunc, "reloaded dynamic snapshot")
   // A persisted shared connect server not registered again is declared however long its connect takes, with its
   // tools, until it is cleared.
   let digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1")))
@@ -249,7 +247,8 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   let _ = station_sys::rmdir(tmp)
 }
 
-test "offline peer grace period (unreachableSince) persists, clears on recovery, evicts past grace, and online peer wins collision" {
+test "offline peer grace period (unreachableSince) persists, clears on recovery, evicts past grace, and online peer wins collision" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir() + "/stillfail-mcp-grace-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   let m1 = snap_manager(tmp)
@@ -328,9 +327,9 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let active_stop = host_runtime::CancelToken::new()
   let cancelled_stop = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_stop)
-  let r_unreached = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false, stopping: false, no_bytes: false }
-  let r_replied = host_mesh::PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
-  let r_stopping = host_mesh::PeerReply::{ token: 0L, result: Err("peer stopping"), unreached: true, stopped: true, stopping: true, no_bytes: false }
+  let r_unreached = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let r_replied = host_mesh::PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let r_stopping = host_mesh::PeerReply::{ token: 0L, result: Err("peer stopping"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
   debug_assert(is_peer_reply_unreached(r_unreached, active_stop, "dial failed"), "transport failure marks unreached")
   debug_assert(!is_peer_reply_unreached(r_replied, active_stop, "peer request timed out"), "non-unreached reply does not mark")
   debug_assert(!is_peer_reply_unreached(r_stopping, active_stop, "peer stopping"), "handover stopping does not mark")
@@ -360,11 +359,11 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
 test "a declared server without tools is listed, a legacy list merges, and a failed per-server pull starts the grace" {
   let m = snap_manager("")
   let t = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
-  let held = m.slots.lock()
-  held.set("slow", Slot::{ name: "slow", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k", status: "connecting", tools_raw: "[]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) {
+    held.set("slow", Slot::{ name: "slow", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k", status: "connecting", tools_raw: "[]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
   let listed = base_codec::json_stringify(m.shared_list(ws=Some("ws-1")))
-  debug_assert(listed == "{\"servers\":[{\"name\":\"slow\",\"hash\":\"\",\"status\":\"connecting\",\"tools\":[]}]}", "declared without tools: " + listed)
+  debug_assert(listed == "{\"servers\":[{\"name\":\"slow\",\"hash\":\"\",\"status\":\"connecting\",\"tools\":[],\"toolsTruncated\":false}]}", "declared without tools: " + listed)
   debug_assert(base_codec::json_stringify(m.shared_digest(ws=Some("ws-1"))) == "{\"servers\":{\"slow\":\"\"}}", "digest alike")
 
   // A legacy peer (no digest) listing fewer servers removes none.
@@ -395,9 +394,9 @@ test "a mount's display name leaves its tools 16 characters, byte for byte as th
   let m = snap_manager("")
   let long = "winnow-observability-and-triage-platform-for-teams"
   let tool = "search_cases_by_free_text_query_and_filters"
-  let held = m.slots.lock()
-  held.set(long, Slot::{ name: long, cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"" + tool + "\",\"description\":\"S\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) {
+    held.set(long, Slot::{ name: long, cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"" + tool + "\",\"description\":\"S\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
   let mount = "winnow-observability-and-triage_e4b3ea=" + long
   let mounts = m.exposed_server_names_with_peers("ws-1", false, Map::new(), 0L, PEER_OFFLINE_GRACE_MS)
   debug_assert(mounts.length() == 1 && mounts[0] == mount, "shortened display: " + mounts.join(","))
@@ -411,10 +410,10 @@ test "a mount's display name leaves its tools 16 characters, byte for byte as th
 
 test "a persisted connect server whose connect is not back is listed and mounted here too, a call told it is not connected yet" {
   let m = snap_manager("")
-  let ds = m.dynamic_snapshots.lock()
-  // (`old-loop` was kept by a station from before snapshots recorded their connect: no clear could reach it)
-  ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}],\"source\":\"comma:c1\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"old_op\",\"description\":\"O\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}")
-  m.dynamic_snapshots.unlock()
+  m.dynamic_snapshots.with_lock(fn(ds) {
+    // (`old-loop` was kept by a station from before snapshots recorded their connect: no clear could reach it)
+    ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}],\"source\":\"comma:c1\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"old_op\",\"description\":\"O\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}")
+  })
   let local = m.exposed_local_for("ws-1")
   debug_assert(local.length() == 1 && local[0].name == "open-loop__loop_list", "listed in its workspace")
   debug_assert(m.exposed_local_for("ws-2").length() == 0, "its workspace's alone")
@@ -425,9 +424,9 @@ test "a persisted connect server whose connect is not back is listed and mounted
   debug_assert(m.pending_server_of("ws-1", "open-loop__loop_list") == Some("open-loop"), "a merged call finds it")
   debug_assert(base_codec::json_stringify(pending_reply("open-loop")).contains("open-loop is not connected yet"), "told not connected yet")
   // Its connect back: the server it runs is listed instead, not pending.
-  let held = m.slots.lock()
-  held.set("open-loop", Slot::{ name: "open-loop", cfg_raw: "{\"type\":\"http\",\"url\":\"https://loop.example.com/mcp\",\"shared\":true}", workspace: Some("ws-1"), enabled: true, shared: true, key: "k", status: "ready", tools_raw: "[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) {
+    held.set("open-loop", Slot::{ name: "open-loop", cfg_raw: "{\"type\":\"http\",\"url\":\"https://loop.example.com/mcp\",\"shared\":true}", workspace: Some("ws-1"), enabled: true, shared: true, key: "k", status: "ready", tools_raw: "[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
   debug_assert(m.pending_snapshots("ws-1").length() == 0 && !m.local_mounted("ws-1", "open-loop", "open-loop").1, "live, not pending")
   debug_assert(m.exposed_local_for("ws-1").length() == 1, "listed once")
 }
@@ -490,10 +489,10 @@ test "any answer from a peer ends its offline grace: a pull after a failed one, 
 
 test "the snapshots of connects config.json no longer has are dropped, those of configured or registered ones kept" {
   let m = snap_manager("")
-  let ds = m.dynamic_snapshots.lock()
-  // (`c9` was deleted while the station was down; `old-loop` was kept from before snapshots recorded their connect)
-  ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"a\"}],\"source\":\"comma:c1\"},\"gone-loop\":{\"shared\":true,\"tools\":[{\"name\":\"b\"}],\"source\":\"comma:c9\"},\"live-loop\":{\"shared\":true,\"tools\":[{\"name\":\"c\"}],\"source\":\"comma:c5\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"d\"}]}}")
-  m.dynamic_snapshots.unlock()
+  m.dynamic_snapshots.with_lock(fn(ds) {
+    // (`c9` was deleted while the station was down; `old-loop` was kept from before snapshots recorded their connect)
+    ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"a\"}],\"source\":\"comma:c1\"},\"gone-loop\":{\"shared\":true,\"tools\":[{\"name\":\"b\"}],\"source\":\"comma:c9\"},\"live-loop\":{\"shared\":true,\"tools\":[{\"name\":\"c\"}],\"source\":\"comma:c5\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"d\"}]}}")
+  })
   m.set_dynamic("comma:c5", "live-loop", Some("ws-1"), mcpd_cfg(true))
   let raw = mcp_json("{\"connects\":[{\"kind\":\"comma\",\"id\":\"c1\"},{\"kind\":\"slack\",\"id\":\"c9\"}]}")
   debug_assert(m.prune_unconfigured_snapshots(raw), "one dropped")
@@ -526,16 +525,14 @@ test "a new local mount is strictly local: its server gone, it never reaches a p
   let m = snap_manager("")
   let t = McpTool::{ name: "theirs", description: "T", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   m.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([t]), [t])
-  let held = m.slots.lock()
-  held.set("winnow", Slot::{ name: "winnow", cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"mine\"}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) {
+    held.set("winnow", Slot::{ name: "winnow", cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"mine\"}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
   let empty_peers : Map[String, String] = Map::new()
   let mounts = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000L, PEER_OFFLINE_GRACE_MS)
   debug_assert(mounts.join(",") == "bbbb22_winnow=winnow@bbbb2222,winnow=winnow", mounts.join(","))
   debug_assert(m.local_mounted_decls("ws-1", "winnow", "winnow").length() == 1, "its own tools")
-  let gone = m.slots.lock()
-  let _ = gone.remove("winnow")
-  m.slots.unlock()
+  m.slots.with_lock(fn(gone) { let _ = gone.remove("winnow") })
   debug_assert(m.local_mounted_decls("ws-1", "winnow", "winnow").length() == 0, "gone")
   debug_assert(m.exposed_server_tools_with_peers("ws-1", "winnow=winnow", false, empty_peers).length() == 0, "never the peer's")
   debug_assert(m.resolve_remote_server_call_with_peers("ws-1", "winnow=winnow", "theirs", false, empty_peers) is None, "nor called there")
@@ -549,17 +546,51 @@ test "a transport failure of an outbound mcp.changed starts the peer's grace; a 
   let empty_peers : Map[String, String] = Map::new()
   let later = 1000000L + 16L * 60L * 1000L
   let pk = peer_sync_key("ws-1", "aaaa1111")
-  let lb = m.last_broadcast.lock()
-  lb.set(pk, "k1")
-  m.last_broadcast.unlock()
+  m.last_broadcast.with_lock(fn(lb) { lb.set(pk, "k1") })
   m.changed_told("ws-1", "aaaa1111", false, false, 1000000L, pk, "k1")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 1, "a reply is no failure")
-  let lb2 = m.last_broadcast.lock()
-  let marked = lb2.get(pk) == Some("__retry__")
-  m.last_broadcast.unlock()
+  let marked = m.last_broadcast.with_lock(fn(lb2) { lb2.get(pk) == Some("__retry__") })
   debug_assert(marked, "sent again next time")
   m.changed_told("ws-1", "aaaa1111", false, true, 1000000L, pk, "k1")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 0, "a transport failure starts the grace")
   m.changed_told("ws-1", "aaaa1111", true, false, 1000000L, pk, "k1")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 1, "an answer ends it")
+}
+
+test "refresh pool: rejection keeps an empty notice retryable and does not spend a digest attempt" {
+  let m = snap_manager("")
+  let pk = peer_sync_key("w", "p")
+  m.queue_digest("w", "p", "peer", 1000L, false)
+  m.peer_last_attempt.with_lock(fn(attempts) { debug_assert(!attempts.contains(pk), "closed admission must not start a cooldown") })
+  m.last_broadcast.with_lock(fn(lb) { lb.set(pk, "{}") })
+  m.versions.with_lock(fn(versions) {
+    debug_assert(m.submit_refresh(versions, "w", "p", PeerOperation::Tell("{}", "{}")) is Closed, "no workers without a plane")
+    debug_assert(versions.latest.length() == 0, "no pending job")
+  })
+  m.last_broadcast.with_lock(fn(retry) { debug_assert(retry.get(pk) == Some("__retry__"), "the next empty broadcast must go out") })
+  m.peer_synced.with_lock(fn(synced) { debug_assert(!synced.contains(pk), "no false sync") })
+}
+
+test "refresh pool: old replies cannot commit after a newer generation of the same hash" {
+  let m = snap_manager("")
+  let key = "out:" + peer_sync_key("ws", "p")
+  m.versions.with_lock(fn(versions) { versions.latest.set(key, peer_stamp(3L)) })
+  let old = PeerWork::{ ws: "ws", peer: "p", key, ticket: 1L, op: PeerOperation::Tell("{}", "{}") }
+  let mut commits = 0
+  let commit = fn() -> Unit { commits += 1 }
+  debug_assert(!m.current_refresh(old, commit), "old generation discarded")
+  debug_assert(m.current_refresh(PeerWork::{ ..old, ticket: 3L }, commit) && commits == 1, "new generation retained")
+}
+
+test "refresh pool: a peer departing during its first read cannot repopulate the catalog" {
+  let m = snap_manager("")
+  let pk = peer_sync_key("w", "a")
+  let other = peer_sync_key("other", "a")
+  m.versions.with_lock(fn(v) {
+    v.latest.set("in:" + pk, peer_stamp(1L))
+    v.latest.set("out:" + pk, peer_stamp(2L))
+    v.latest.set("in:" + other, peer_stamp(3L))
+    m.forget_refreshes(v, fn(ws : String, id : String) -> Bool { ws == "w" && id == "a" })
+    debug_assert(v.latest.length() == 1 && v.latest.contains("in:" + other), "only the departed membership was revoked")
+  })
 }

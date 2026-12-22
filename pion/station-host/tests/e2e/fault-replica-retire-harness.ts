@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
 import { type AddressInfo, createServer as netServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,8 +16,9 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
+import type { RunnerInfo } from "../../../../station/src/agents/runner.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import type { Store } from "../../../../station/src/store/store.ts";
 
 export const binary = mbStationBinary();
 export const runner = process.env.STILLFAIL_RUNNER ?? "";
@@ -37,6 +38,7 @@ export const dirs: string[] = [];
 export const fresh = (what: string) => {
   const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), `sfrr-${what}-`));
   dirs.push(dir);
+  owned.add(realpathSync(dir));
   return dir;
 };
 export const children: ChildProcess[] = [];
@@ -71,8 +73,37 @@ function makeWritableTree(p: string): void {
   }
 }
 
-/// Registers the cleanup of this file's process once: closers run, children killed, their runners' process groups
-/// ended, the directories `fresh` made removed. Each test file calls it at its top.
+const validPid = (pid: unknown) => typeof pid === "number" && Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
+const owned = new Set<string>();
+const launched = new Set<string>();
+
+/// Ask this station's runner to end its own child while it still holds it. A stale info file alone
+/// cannot identify a process. Derive the socket from the test directory as native/runner does.
+async function endAgent(data: string, file: string) {
+  const dir = join(data, "run", "runners");
+  const id = file.slice(0, -5);
+  if (!id || realpathSync(dir) !== join(data, "run", "runners")) return;
+  const info: RunnerInfo = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  if (info.id !== id || !validPid(info.runner) || !validPid(info.pid) || info.pgid !== info.pid) return;
+  const direct = join(dir, id + ".sock");
+  let socket = direct;
+  if (!existsSync(direct)) {
+    const hash = createHash("sha256").update(dir).update("\0").update(id).digest("hex").slice(0, 24);
+    const short = `/tmp/sf-r-${process.geteuid!()}`;
+    const st = lstatSync(short);
+    if (!st.isDirectory() || st.uid !== process.geteuid!() || (st.mode & 0o777) !== 0o700) return;
+    socket = join(short, hash + ".sock");
+  }
+  if (!lstatSync(socket).isSocket() || realpathSync(info.socket) !== realpathSync(socket)) return;
+  const { RunnerConnection } = await import("../../../../station/src/agents/runner.ts");
+  const conn = new RunnerConnection({ ...info, socket }, () => {});
+  if (!(await conn.opened)) return;
+  conn.signal("KILL", false);
+  conn.done();
+  await conn.closed;
+}
+
+/// Close the stations and their agents before removing the directories this test made.
 export function setupRetireHarness(): void {
   if (registered) return;
   registered = true;
@@ -82,19 +113,15 @@ export function setupRetireHarness(): void {
         c();
       } catch {}
     }
-    const left = children.filter((c) => c.exitCode === null && c.signalCode === null);
+    const left = children.filter((c) => validPid(c.pid) && c.exitCode === null && c.signalCode === null);
     for (const c of left) c.kill("SIGKILL");
     await Promise.all(left.map((c) => (c.exitCode === null && c.signalCode === null ? new Promise<void>((r) => c.once("exit", () => r())) : undefined)));
-    // (what a run left: its agents' runners and their process groups, by what their files say)
-    for (const d of dirs) {
-      const runners = join(d, "run", "runners");
+    for (const data of launched) {
+      const runners = join(data, "run", "runners");
       if (!existsSync(runners)) continue;
       for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
-        try {
-          const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-          if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-          if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-        } catch {}
+        // A runner may already have removed its files.
+        try { await endAgent(data, f); } catch {}
       }
     }
     if (process.env.STATION_KEEP !== "1") {
@@ -106,7 +133,7 @@ export function setupRetireHarness(): void {
   });
 }
 
-/// Looked at until `look` gives something (real processes: every 50 ms), or failing with `what` after `ms`.
+/// Looked at until `look` gives something (real processes: 5 ms backing off to 50 ms), or failing with `what` after `ms`.
 export async function given<T>(
   what: string,
   look: () => T | null | undefined | false | Promise<T | null | undefined | false>,
@@ -115,6 +142,7 @@ export async function given<T>(
 ): Promise<T> {
   const end = Date.now() + ms;
   let last: unknown = null;
+  let step = 5;
   for (;;) {
     try {
       const v = await look();
@@ -123,7 +151,8 @@ export async function given<T>(
       last = e;
     }
     if (Date.now() > end) throw new Error(`never came: ${what}${last ? ` (${(last as Error).message})` : ""}; ${await detail()}`);
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, step));
+    if (step < 50) step = Math.min(50, step * 2);
   }
 }
 
@@ -138,15 +167,41 @@ export const sha = (b: Buffer | string) => createHash("sha256").update(b).digest
 
 export const TOOLS = ["sh", "ps", "mv", "cat", "curl", "sleep", "echo", "printf", "env", "git", "ls", "find", "sort", "rm", "mkdir", "cp", "dirname", "basename", "sed", "tr", "head", "wc", "uname", "lsof"];
 
+/// What binOf's fake Claude Code was prompted with, under `FAKE_OUT` `out`, oldest first: each prompt's words as one
+/// text (a station notice comes as `<message via="station" …>`, sessions/chat.ts).
+export function promptsIn(out: string): string[] {
+  const words = (v: unknown): string[] => typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(words) : v !== null && typeof v === "object" ? Object.values(v).flatMap(words) : [];
+  const files = existsSync(out) ? readdirSync(out).filter((f) => /^prompt-.*-\d+\.json$/.test(f)) : [];
+  const n = (f: string) => Number(/-(\d+)\.json$/.exec(f)![1]);
+  return files.sort((x, y) => n(x) - n(y)).map((f) => { try { return words(JSON.parse(readFileSync(join(out, f), "utf8"))).join("\n"); } catch { return ""; } });
+}
+
+/// The last station notice an agent was told matching `re`, or null.
+export function toldAgent(out: string, re: RegExp): string | null {
+  const notices = promptsIn(out).flatMap((p) => [...p.matchAll(/<message via="station"[^>]*>\n([\s\S]*?)\n<\/message>/g)].map((m) => m[1]!));
+  return notices.filter((t) => re.test(t)).at(-1) ?? null;
+}
+
+let resolvedToolsCache: [string, string][] | null = null;
+function resolvedTools(): [string, string][] {
+  if (resolvedToolsCache !== null) return resolvedToolsCache;
+  const search = [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const out: [string, string][] = [];
+  for (const t of TOOLS) {
+    const found = search.map((d) => join(d, t)).find((p) => existsSync(p));
+    if (found !== undefined && !found.includes("node")) out.push([t, found]);
+  }
+  resolvedToolsCache = out;
+  return out;
+}
+
 /// A PATH of the tools a station runs, Node not among them, with a fake Claude Code whose every prompt posts
 /// `<prefix>-<n>` and all_done to the thread it was asked in (n counts a session's prompts across its processes and
 /// stations), keeping a transcript where Claude Code keeps one so the session can be taken up elsewhere.
 export function binOf(prefix: string): string {
   const dir = fresh("path");
-  const search = [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
-  for (const t of TOOLS) {
-    const found = search.map((d) => join(d, t)).find((p) => existsSync(p));
-    if (found !== undefined && !found.includes("node")) symlinkSync(found, join(dir, t));
+  for (const [t, found] of resolvedTools()) {
+    symlinkSync(found, join(dir, t));
   }
   assert.equal(existsSync(join(dir, "node")), false, "no Node on PATH");
   const claude = `#!/bin/sh
@@ -274,27 +329,71 @@ export async function launch(data: string, app: string, env: Record<string, stri
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
-      // Hermetic loopback defaults (matching hub_rig/src/main.pion) so fake OAuth creds never probe live Anthropic / platform.claude.com.
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      // Hermetic loopback defaults (matching hub_rig/src/main.pion) so fake OAuth creds / update checks never probe live public endpoints.
       STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:1", STILLFAIL_CLAUDE_TOKEN_URL: "http://127.0.0.1:1/v1/oauth/token",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       ...env,
     },
   });
   children.push(child);
+  const own = realpathSync(data);
+  if (owned.has(own)) launched.add(own);
   mcp.close();
   loop.close();
   const said: any[] = [];
   const channel = (child.stdio as readonly unknown[])[5] as Socket;
+  let resolveReady!: () => void;
+  let resolveDoor!: (port: number) => void;
+  const readyP = new Promise<void>((r) => { resolveReady = r; });
+  const doorP = new Promise<number>((r) => { resolveDoor = r; });
   createInterface({ input: channel }).on("line", (line) => {
-    try { said.push(JSON.parse(line)); } catch {}
+    try {
+      const m = JSON.parse(line);
+      said.push(m);
+      if (m.ready === true) resolveReady();
+      if (m.serving === "mcp" && typeof m.port === "number") resolveDoor(m.port);
+    } catch {}
   });
   let err = "";
-  child.stdout!.on("data", (d) => (err += d));
-  child.stderr!.on("data", (d) => (err += d));
+  let cachedMeshPort: number | null = null;
+  let meshLineTail = "";
+  const scanMesh = (chunk: string) => {
+    const window = meshLineTail + chunk;
+    if (window.includes("mesh listening")) {
+      for (const m of window.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
+        cachedMeshPort = Number(m[1]);
+      }
+    }
+    const lastNl = window.lastIndexOf("\n");
+    meshLineTail = lastNl >= 0 ? window.slice(lastNl + 1) : window.slice(-256);
+  };
+  child.stdout!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
+  child.stderr!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const tail = () => err.slice(-3000);
-  await given("the station ready", () => said.some((m) => m.ready === true), () => `said=${JSON.stringify(said)}; ${tail()}`);
-  const door = (await given("the agents' door", () => said.find((m) => m.serving === "mcp"), tail)).port as number;
+  const waitChan = async <T>(what: string, p: Promise<T>): Promise<T> => {
+    const sig = AbortSignal.timeout(20_000);
+    let onAbort: (() => void) | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new Error(`never came: ${what}; said=${JSON.stringify(said)}; ${tail()}`));
+      sig.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const res = await Promise.race([
+        p.then((v) => ({ ok: true as const, v })),
+        ended.then((code) => ({ ok: false as const, why: `exited (${code})` })),
+        timedOut,
+      ]);
+      if (!res.ok) throw new Error(`never came: ${what} (${res.why}); said=${JSON.stringify(said)}; ${tail()}`);
+      return res.v;
+    } finally {
+      if (onAbort) sig.removeEventListener("abort", onAbort);
+    }
+  };
+  await waitChan("the station ready", readyP);
+  const door = await waitChan("the agents' door", doorP);
   const alive = () => child.exitCode === null && child.signalCode === null;
   const stop = async () => {
     if (!alive()) return;
@@ -302,17 +401,11 @@ export async function launch(data: string, app: string, env: Record<string, stri
     assert.equal(await ended, 0, tail());
   };
   const kill = async () => {
-    if (!alive()) return;
+    if (!alive() || !validPid(child.pid)) return;
     child.kill("SIGKILL");
     await ended;
   };
-  const meshPort = () => {
-    let port: number | null = null;
-    for (const m of err.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
-      port = Number(m[1]);
-    }
-    return port;
-  };
+  const meshPort = () => cachedMeshPort;
   return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort };
 }
 
@@ -392,6 +485,8 @@ export const handedTo = (data: string, key: string) => rows<{ station: string }>
 /// beside it), as a person's data directory on another disk is.
 /// `grantKeys`: the keys members' credentials are signed with (member-door.ts), where the test asks over the member door.
 export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false], grantKeys: unknown = null) {
+  // Only tests that start a pair need to load Store and its dependencies.
+  const { Store } = await import("../../../../station/src/store/store.ts");
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
   const linked = (data: string, i: 0 | 1) => {
     if (!named[i]) return data;
@@ -416,7 +511,7 @@ export async function pair(names: [string, string], configs: [object, object], e
     const entry = Array.isArray(saved?.peers) ? saved.peers.find((x: any) => x?.id === peerId) : null;
     return Array.isArray(entry?.ips) && entry.ips.includes(ip);
   };
-  const start = async (i: 0 | 1) => {
+  const boot = async (i: 0 | 1) => {
     // Bind UDP port 0 directly so the kernel assigns a free port atomically (no pre-probe TOCTOU against other test workers).
     const launched = await launch(runAs[i], i === 0 ? a.app : b.app, {
       PATH: bins[i]!,
@@ -437,8 +532,12 @@ export async function pair(names: [string, string], configs: [object, object], e
       launched.err,
     );
     if ("dead" in got) throw new Error(`${names[i]} exited before mesh listening:\n${launched.err()}`);
-    const ip = `127.0.0.1:${got.port}`;
-    peers[i].ips = [ip];
+    peers[i].ips = [`127.0.0.1:${got.port}`];
+    return launched;
+  };
+  const start = async (i: 0 | 1) => {
+    const launched = await boot(i);
+    const ip = peers[i].ips[0]!;
     p.push();
     const other = (1 - i) as 0 | 1;
     const otherIp = peers[other].ips[0];
@@ -461,9 +560,16 @@ export async function pair(names: [string, string], configs: [object, object], e
     }
     return launched;
   };
-  const first = await start(0);
-  const second = await start(1);
-  for (const d of [a.data, b.data]) await given("online at the plane", () => readJson(join(d, "run", "presence.json"))?.online === true, () => `${first.err()}\n${second.err()}`);
+  const [first, second] = await Promise.all([boot(0), boot(1)]);
+  p.push();
+  await Promise.all([
+    given(`${names[0]} sees ${names[1]} at ${peers[1].ips[0]}`, () => !first.alive() || hasPeerIp(datas[0], peers[1].id, peers[1].ips[0]!), first.err),
+    given(`${names[1]} sees ${names[0]} at ${peers[0].ips[0]}`, () => !second.alive() || hasPeerIp(datas[1], peers[0].id, peers[0].ips[0]!), second.err),
+    given("online at the plane (0)", () => readJson(join(a.data, "run", "presence.json"))?.online === true, first.err),
+    given("online at the plane (1)", () => readJson(join(b.data, "run", "presence.json"))?.online === true, second.err),
+  ]);
+  if (!first.alive()) throw new Error(`${names[0]} exited before seeing ${names[1]}:\n${first.err()}`);
+  if (!second.alive()) throw new Error(`${names[1]} exited before seeing ${names[0]}:\n${second.err()}`);
   const store = (data: string) => {
     const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
     closers.push(() => s.close());
@@ -471,7 +577,7 @@ export async function pair(names: [string, string], configs: [object, object], e
   };
   /// How each runtime process began, in order: its station, `new` or `resume`, its runtime session.
   const started = () => (existsSync(join(out, "started")) ? readFileSync(join(out, "started"), "utf8").trim().split("\n") : []);
-  return { a, b, stations: [first, second] as [Launched, Launched], start, store, started };
+  return { a, b, stations: [first, second] as [Launched, Launched], start, store, started, out };
 }
 
 /// The texts of the messages of a thread, as the station's admin API reads them.

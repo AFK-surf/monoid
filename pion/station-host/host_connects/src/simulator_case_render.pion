@@ -11,7 +11,7 @@ fn sim_case_mtime_tag(path : String) -> String {
   match station_sys::stat_raw(path) {
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(doc) => match base_codec::json_get(doc, "mtimeMs") {
-        Some(Num(_, raw_num)) => raw_num
+        Some(Num(n, raw_num)) => base_codec::json_num_repr(n, raw_num)
         _ => "0"
       }
       Err(_) => "0"
@@ -48,6 +48,29 @@ struct SimCaseBase {
 let SIM_CASE_BASE_CACHE : Mutex[Map[String, SimCaseBase]] = Mutex::new(Map::new())
 let SIM_CASE_RENDER_LOCK : Mutex[Int] = Mutex::new(0)
 
+// A copy whose pixels are its own.
+fn SimPixels::copied(self : SimPixels) -> SimPixels {
+  SimPixels::{ width: self.width, height: self.height, bytes: self.bytes.slice(0, self.bytes.length()) }
+}
+
+fn SimCaseBase::copied(self : SimCaseBase) -> SimCaseBase {
+  let buttons : Array[SimCaseBaseButton] = []
+  for b in self.buttons {
+    let down = match b.down { Some(d) => Some(d.copied()); None => None }
+    buttons.push(SimCaseBaseButton::{ name: b.name, up: b.up.copied(), down })
+  }
+  SimCaseBase::{ frame: self.frame.copied(), buttons }
+}
+
+// The base kept for `bkey`, copied out under the cache's lock.
+fn sim_case_base_cached(bkey : String) -> Option[SimCaseBase] {
+  let mut hit : Option[SimCaseBase] = None
+  SIM_CASE_BASE_CACHE.with_lock(fn(cache) {
+    if let Some(base) = cache.get(bkey) { hit = Some(base.copied()) }
+  })
+  hit
+}
+
 fn SimCase::base_cache_key(self : SimCase, cache_dir : String) -> String {
   let mtime = sim_case_mtime_tag(self.chrome_json)
   cache_dir + "\x00" + SIM_CHROME_CACHE_WAY + "\x00" + self.key + "\x00" + mtime
@@ -61,17 +84,11 @@ fn SimCase::render_base_with(
 ) -> Result[SimCaseBase, String] {
   let bkey = self.base_cache_key(cache_dir)
   if cache_dir != "" {
-    let cache = SIM_CASE_BASE_CACHE.lock()
-    let hit = cache.get(bkey)
-    SIM_CASE_BASE_CACHE.unlock()
-    if let Some(base) = hit { return Ok(base) }
+    if let Some(base) = sim_case_base_cached(bkey) { return Ok(base) }
   }
   let _ = SIM_CASE_RENDER_LOCK.lock()
   if cache_dir != "" {
-    let cache = SIM_CASE_BASE_CACHE.lock()
-    let hit = cache.get(bkey)
-    SIM_CASE_BASE_CACHE.unlock()
-    if let Some(base) = hit {
+    if let Some(base) = sim_case_base_cached(bkey) {
       SIM_CASE_RENDER_LOCK.unlock()
       return Ok(base)
     }
@@ -115,10 +132,12 @@ fn SimCase::render_base_with(
   }()
   if let Ok(base) = built {
     if cache_dir != "" {
-      let cache = SIM_CASE_BASE_CACHE.lock()
-      if cache.length() >= 32 { cache.clear() }
-      cache.set(bkey, base)
-      SIM_CASE_BASE_CACHE.unlock()
+      // (the cache keeps its own copy: what is handed out is never what it holds)
+      let kept = base.copied()
+      SIM_CASE_BASE_CACHE.with_lock(fn(cache) {
+        if cache.length() >= 32 { cache.clear() }
+        cache.set(bkey, kept)
+      })
     }
   }
   SIM_CASE_RENDER_LOCK.unlock()

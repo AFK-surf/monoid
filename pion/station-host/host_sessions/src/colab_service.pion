@@ -21,7 +21,7 @@ let COLAB_XSSI_PREFIX : String = ")]}'\n"
 let COLAB_REFRESH_MARGIN_MS : Int64 = 60000L
 let COLAB_FETCH_TIMEOUT_MS : Int = 20000
 
-let COLAB_SCOPES : Array[String] = [
+let COLAB_SCOPES : ImmArray[String] = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.profile",
   "https://www.googleapis.com/auth/userinfo.email",
@@ -224,7 +224,7 @@ fn colab_authorize_url(urls : ColabUrls, state : String, code_challenge : String
     ("response_type", "code"),
     ("redirect_uri", COLAB_REDIRECT_URI),
     ("client_id", COLAB_CLIENT_ID),
-    ("scope", COLAB_SCOPES.join(" ")),
+    ("scope", COLAB_SCOPES.to_array().join(" ")),
     ("access_type", "offline"),
     ("prompt", "consent"),
     ("token_usage", "remote"),
@@ -320,9 +320,10 @@ fn colab_expiry_iso(expires_in : Option[Double], now_ms : Int64) -> Option[Strin
 let COLAB_AUTH_LOCK : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn colab_auth_gen(home : String) -> Int64 {
-  let gens = COLAB_AUTH_LOCK.lock()
-  let g = gens.get(home).unwrap_or(0L)
-  COLAB_AUTH_LOCK.unlock()
+  let g = COLAB_AUTH_LOCK.with_lock(fn(gens) {
+    let g = gens.get(home).unwrap_or(0L)
+    g
+  })
   g
 }
 
@@ -380,12 +381,13 @@ fn write_colab_auth_unlocked(home : String, auth : ColabAuth) -> Bool {
 }
 
 fn write_colab_auth(home : String, auth : ColabAuth) -> Bool {
-  let gens = COLAB_AUTH_LOCK.lock()
-  let ok = write_colab_auth_unlocked(home, auth)
-  if ok {
-    gens.set(home, gens.get(home).unwrap_or(0L) + 1L)
-  }
-  COLAB_AUTH_LOCK.unlock()
+  let ok = COLAB_AUTH_LOCK.with_lock(fn(gens) {
+    let ok = write_colab_auth_unlocked(home, auth)
+    if ok {
+      gens.set(home, gens.get(home).unwrap_or(0L) + 1L)
+    }
+    ok
+  })
   ok
 }
 
@@ -399,28 +401,28 @@ fn write_colab_auth_if_unchanged(
   expected_refresh_token : String,
   next : ColabAuth,
 ) -> Result[Option[ColabAuth], String] {
-  let gens = COLAB_AUTH_LOCK.lock()
-  let cur_gen = gens.get(home).unwrap_or(0L)
-  let disk = read_colab_auth_disk(home)
-  let superseded = match disk {
-    Ok(Some(cur)) => cur_gen != expected_gen || cur.refresh_token != expected_refresh_token
-    Ok(None) => true
-    Err(_) => true
-  }
-  if superseded {
-    COLAB_AUTH_LOCK.unlock()
-    return match disk {
-      Ok(Some(cur)) => Ok(Some(cur))
-      Ok(None) => Err("colab credentials were removed during refresh")
-      Err(e) => Err("failed to persist refreshed colab credentials: " + e)
+  COLAB_AUTH_LOCK.with_lock(fn(gens) {
+    let cur_gen = gens.get(home).unwrap_or(0L)
+    let disk = read_colab_auth_disk(home)
+    let superseded = match disk {
+      Ok(Some(cur)) => cur_gen != expected_gen || cur.refresh_token != expected_refresh_token
+      Ok(None) => true
+      Err(_) => true
     }
-  }
-  let ok = write_colab_auth_unlocked(home, next)
-  if ok {
-    gens.set(home, cur_gen + 1L)
-  }
-  COLAB_AUTH_LOCK.unlock()
-  if ok { Ok(None) } else { Err("failed to persist refreshed colab credentials") }
+    if superseded {
+      match disk {
+        Ok(Some(cur)) => Ok(Some(cur))
+        Ok(None) => Err("colab credentials were removed during refresh")
+        Err(e) => Err("failed to persist refreshed colab credentials: " + e)
+      }
+    } else {
+      let ok = write_colab_auth_unlocked(home, next)
+      if ok {
+        gens.set(home, cur_gen + 1L)
+      }
+      if ok { Ok(None) } else { Err("failed to persist refreshed colab credentials") }
+    }
+  })
 }
 
 fn colab_http_ask(w : World, stop : host_runtime::CancelToken, most~ : Int = 16 * 1024 * 1024) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
@@ -655,7 +657,7 @@ fn colab_check_ask(
   let auth = match read_colab_auth_disk(home) {
     Ok(Some(a)) => a
     Ok(None) => return base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.profile.signedOut", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
-    Err(e) => return base_codec::json_obj([("state", base_codec::json_str("failed")), ("detail", base_codec::json_str(e)), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
+    Err(e) => return base_codec::json_obj([("state", base_codec::json_str("failed")), ("reason", base_codec::json_str("transient")), ("detail", base_codec::json_str(e)), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
   }
   if auth.scopes.length() > 0 && !auth.scopes.contains(COLAB_REQUIRED_SCOPE) {
     return base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.colab.missingScope", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
@@ -663,7 +665,7 @@ fn colab_check_ask(
   match query_ccu_with_refresh(home, urls, now_ms, ask) {
     QueryMissingScope => base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.colab.missingScope", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
     QueryErr(true, _) => base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.profile.signedOut", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
-    QueryErr(false, d) => base_codec::json_obj([("state", base_codec::json_str("failed")), ("detail", base_codec::json_str(d)), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
+    QueryErr(false, d) => base_codec::json_obj([("state", base_codec::json_str("failed")), ("reason", base_codec::json_str("transient")), ("detail", base_codec::json_str(d)), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
     QueryOk(_, a) => {
       let base_d = words.tr("station.profile.signedIn", [])
       let detail = match a.email {

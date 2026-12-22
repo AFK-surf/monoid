@@ -1,6 +1,7 @@
 import "collections"
 import "dmath"
 import "ui"
+import "view"
 
 // styled_words (page_node.mbt): one line of words filling it (`w=Full`) says it may be cut on it, as an old view's
 // line of Fill does; one saying nothing of its width nor of being cut does not, and cut is a fault.
@@ -42,4 +43,81 @@ test "styled_words: one line filling it, cut, said so; one saying nothing, cut, 
     if !(faults.length() == 1) { panic("assert_eq failed at styled_words_wbtest.mbt:37: " + faults.join("\n")) }
     if !(faults[0].contains("cut short without saying they may be")) { panic("assertion failed at styled_words_wbtest.mbt:38: " + faults[0]) }
   }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at styled_words_wbtest.mbt:31: the words drawn twice: \{drawn.length()}") } } }
+}
+
+///|
+test "styled_words and words_node forward TextStyle.center and leave None uncentered" {
+  let msg = "设备已断开连接，请检查设备状态后重试"
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=300.0, loc="src/controls/styled_words_wbtest_test.pion")
+  let dyn_style = ui::text_style(center=false, dark=ui::text_patch(center=true))
+  let mut centered_node : Option[view::View] = Option::None
+  let mut plain_node : Option[view::View] = Option::None
+  let mut dyn_node : Option[view::View] = Option::None
+  set_dark(Some(false))
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(.Is(Some(140.0)), loc="src/controls/styled_words_wbtest_test.pion") |> ignore
+      centered_node = Some(words_node(col, fn() { msg }, fn() { ui::text_style(center=true) }, loc="src/controls/styled_words_wbtest_test.pion"))
+      col.box(fn(w) {
+        plain_node = Some(styled_words(w, fn() { "plain" }, fn() { ui::text_style() }))
+      }, loc="src/controls/styled_words_wbtest_test.pion")
+      |> ignore
+      dyn_node = Some(words_node(col, fn() { "dynamic" }, fn() { dyn_style }, loc="src/controls/styled_words_wbtest_test.pion"))
+    }, loc="src/controls/styled_words_wbtest_test.pion")
+    |> ignore
+  })
+  t.draw()
+  let c_v = collections::opt_unwrap(centered_node)
+  let p_v = collections::opt_unwrap(plain_node)
+  let d_v = collections::opt_unwrap(dyn_node)
+  let mut err = ""
+  if !c_v.words_centered_now() {
+    err = "expected words_node with center=true to enable words_centered"
+  } else if p_v.words_centered_now() {
+    err = "expected styled_words with center=None to leave words_centered false"
+  } else if d_v.words_centered_now() {
+    err = "expected dynamic dark center=true to be false in light mode"
+  }
+  if err == "" {
+    let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    let mut saw_centered = false
+    let mut saw_plain = false
+    for d in drawn {
+      if d.words == msg {
+        saw_centered = true
+        if !d.words_center {
+          err = "expected drawn wrapped TextStyle(center=true) node to have words_center=true"
+        } else if d.h <= 20.0 {
+          err = "expected wrapped Chinese line in 140pt box to take multiple lines, got h=" + dmath::format_double_shortest(d.h)
+        }
+      } else if d.words == "plain" {
+        saw_plain = true
+        if d.words_center {
+          err = "expected drawn plain node to have words_center=false"
+        }
+      }
+    }
+    if err == "" && (!saw_centered || !saw_plain) {
+      err = "missing drawn nodes for styled_words center test"
+    }
+  }
+  if err == "" {
+    set_dark(Some(true))
+    t.draw()
+    if !d_v.words_centered_now() {
+      err = "expected dynamic dark center=true to become true in dark mode"
+    }
+  }
+  if err == "" {
+    set_dark(Some(false))
+    t.draw()
+    if d_v.words_centered_now() {
+      err = "expected dynamic dark center=true to return to false in light mode"
+    }
+  }
+  set_dark(Option::None)
+  if err != "" {
+    panic(err)
+  }
 }

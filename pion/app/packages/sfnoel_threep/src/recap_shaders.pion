@@ -1,0 +1,1236 @@
+// GLSL ES 1.00 sources of the 2026 Christmas recap scene, character for character as the
+// retired WebGL page of the recap (the site's share looks, as of d96c6ff609) evaluated them: its shared chunks
+// and numeric constants are spliced where the page splices them. Do not edit by hand.
+
+///| `En`
+let PREAMBLE_GLSL : String =
+#|
+#| uniform sampler2D uNoise;
+#| uniform vec3 uSwing,uStar,uPlayer;
+#| uniform float uBase;
+#| uniform vec2 uView;
+#| uniform float uTime,uLit,uSky,uFlash,uBell,uMotion,uMagic,uOrbit,uAngle;
+#| // Crossfade the two wind phases, never scrub through the idle time.
+#| uniform vec2 uHover;
+#| float windSine(float frequency, float phase) {
+#|   float live = sin(uTime * frequency + phase);
+#|   if (uHover.y >= 1.) return live;
+#|   return mix(sin(uHover.x * frequency + phase),live,uHover.y);
+#| }
+#| const float PI=3.14159265359;
+#| float sat(float v){return clamp(v,0.,1.);}
+#| float sq(float v){return v*v;}
+#| float hash(vec2 p){
+#|   vec3 d=fract(p.xyx*vec3(.1031,.1030,.0973));
+#|   d+=dot(d,d.yzx+33.33);return fract((d.x+d.y)*d.z);
+#| }
+#| float n(vec2 p){return texture2D(uNoise,(p+.5)/512.).r;}
+#| float f(vec2 p){vec2 q=fract(p);return n(floor(p)+q*q*(3.-2.*q));}
+#| const mat2 turn=mat2(.8,.6,-.6,.8);
+#| float fbm(vec2 p){
+#|  float a=.52*f(p);p=turn*p*2.07;
+#|  a+=.261*f(p);p=turn*p*2.09;
+#|  a+=.136*f(p);p=turn*p*2.25;
+#|  return a+.076*f(p);
+#| }
+#| 
+#|  uniform vec3 uHead;
+#|  uniform float uOverview,uTurn;
+#|  vec3 turnTree(vec3 p) {
+#|    float c=cos(uTurn),s=sin(uTurn);
+#|    return vec3(p.x*c+p.z*s,p.y,p.z*c-p.x*s);
+#|  }
+#|  float ledAt(float x) {
+#|    float d=uOrbit-x;
+#|    float on=smoothstep(0.,.0041,d);
+#|    float surge=exp(-max(d,0.)*41.);
+#|    return max(uOverview,mix(on*(.913+.214*surge),1.,uLit));
+#|  }
+#|  float glowAt(float target) {
+#|    if(target<0.||target>.99)return 0.;
+#|    return smoothstep(.0,.017,uOrbit-target);
+#|  }
+#|  // Interpolate between the two nearest turns for leaf and glass bounce.
+#|  float garland(vec3 p) {
+#|    if(p.y>10.99)return max(uOverview,uLit);
+#|    float a=(atan(p.x,p.z)-uTurn)/6.283185;
+#|    float base=(p.y-1.521)/9.231000000000002;
+#|    float q=base*6.-a;
+#|    float lo=(floor(q)+a)/6.;
+#|    float blend=smoothstep(.02,.987,fract(q));
+#|    float on=mix(glowAt(lo),glowAt(lo+1./6.),blend);
+#|    float local=exp(-1.73*length(p-uHead))*smoothstep(0.,.007,uOrbit);
+#|    return max(uOverview,mix(.756*on+.29*local,1.,uLit));
+#|  }
+#|  float baseAt(vec3 p) {
+#|    float a=fract(atan(p.x,p.z)/6.283185+.001);
+#|    return max(uOverview,mix(.73*smoothstep(0.,.013,uOrbit-a/6.),1.,uLit));
+#|  }
+#|
+#| #ifdef FIR
+#| uniform sampler2D uOrnaments;
+#| vec3 rotateAbout(vec3 v,vec3 axis,float a){
+#|  return cos(a)*v+sin(a)*cross(axis,v)+(1.-cos(a))*dot(axis,v)*axis;
+#| }
+#| // Negative surface IDs link the hook, wire, ball and halo to one pivot.
+#| // Every pendant's natural angular frequency depends on its hanging length.
+#| void swingOrnament(inout vec3 p,inout vec3 n0,float id){
+#|  if(id>=0.)return;
+#|  vec4 anchor=texture2D(uOrnaments,vec2((-id-.5)/128.,.5));
+#|  vec3 axis=normalize(vec3(anchor.x,.0,anchor.z)+vec3(.00001,0.,0.));
+#|  float w=sqrt(9.81/max(.204,anchor.w));
+#|  float phase=id*21.83;
+#|  float t=max(0.,uBell);
+#|  float drive=windSine(1.33,-.538+anchor.y*.089);
+#|  float gust=.247*sin(t*w)*exp(-1.52*t);
+#|  float turnAngle=(gust+.068*drive+.025*windSine(1.872,phase))*axis.z+.035*windSine(1.12,phase+PI*.5);
+#|  p=anchor.xyz+rotateAbout(p-anchor.xyz,axis,turnAngle*uMotion);
+#|  n0=rotateAbout(n0,axis,turnAngle*uMotion);
+#| }
+#| #endif
+#| vec3 lift(vec3 p){
+#|  float h=sat(p.y/11.4), wave=p.x*.54+p.z*.63-.46*p.y;
+#|  float r=length(p.xz);
+#|  float swing=(.5+.5*h)*h;
+#|  p.xz+=uSwing.xz*swing;
+#|  p.y+=uSwing.y*(.41+.59*h)*p.x*.13;
+#|  p.y+=uMotion*(.008+.016*uLit)*windSine(1.66,wave)*min(r,3.);
+#|  p.y-=sq(h)*.047*abs(uSwing.x);
+#|  return p;
+#| }
+#| vec3 air(vec3 col,vec3 p){
+#|  vec3 dir=p-cameraPosition;
+#|  float d=length(dir);
+#|  float haze=1.-exp(-max(0.,d-26.)*.018);
+#|  float low=1.-smoothstep(.0,8.,p.y);
+#|  float bank=low*smoothstep(24.,66.,d);
+#|  vec3 dusk=mix(vec3(.088,.136,.25),vec3(.232,.334,.545),uSky);
+#|  vec3 gold=mix(vec3(.165,.255,.411),vec3(.271,.397,.621),uSky);
+#|  vec3 mist=mix(dusk,gold,.22*low+.54*bank);
+#|  return mix(col,mist,sat(.87*haze+.21*bank));
+#| }
+#|
+
+///| `nu`
+let BATCH_VS : String =
+#|
+#| varying vec3 vWorld,vNormal,vColor;
+#| varying vec4 vProps;
+#| varying vec2 vUv;
+#| #ifdef USE_INSTANCING
+#| attribute vec3 hue; attribute vec4 surface;
+#| #elif defined BATCH
+#| attribute vec3 hue; attribute vec4 surface;
+#| #else
+#| uniform vec3 base;
+#| uniform vec4 params;
+#| #endif
+#| void main(){
+#|   vec3 p=position,N=normal;
+#|   vUv=uv;
+#|   #ifdef USE_INSTANCING
+#|    vColor=hue;vProps=surface;
+#|    mat3 im=mat3(instanceMatrix);
+#|    N=im*(normal/vec3(dot(im[0],im[0]),dot(im[1],im[1]),dot(im[2],im[2])));
+#|    p=(instanceMatrix*vec4(p,1.)).xyz;
+#|   #elif defined BATCH
+#|    vColor=hue;vProps=surface;
+#|   #else
+#|    vColor=base;vProps=params;
+#|   #endif
+#|   vNormal=normalize((vec4(normalMatrix*N,0.)*viewMatrix).xyz);
+#|   p=(modelMatrix*vec4(p,1.)).xyz;
+#|   #ifdef FIR
+#|    swingOrnament(p,vNormal,vProps.w);
+#|    p=turnTree(p);
+#|    vNormal=turnTree(vNormal);
+#|    if(vProps.w<0.)p=lift(p);
+#|    else {
+#|      float t=max(.0,uBell-.079*abs(p.x));
+#|      p.y+=vProps.z*sin(t*12.6)*exp(-4.38*t)*uMotion;
+#|    }
+#|   #endif
+#|   vWorld=p;
+#|   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+#| }
+#|
+
+///| `iu`
+let BATCH_FS_HEAD : String =
+#|
+#| varying vec3 vWorld,vNormal,vColor;
+#| varying vec4 vProps;
+#| varying vec2 vUv;
+#|
+
+///| `su`
+let SCENE_FS : String =
+#|
+#| void main(){
+#|   vec3 p=vWorld,N=normalize(vNormal);
+#|   if(!gl_FrontFacing)N=-N;
+#|   vec3 V=normalize(cameraPosition-p);
+#|   float edge=pow(1.-sat(dot(V,N)),3.);
+#|   float sky=sat(.51+.49*N.y);
+#|   float skyFill=sat(dot(normalize(vec3(-.47,.79,-.86)),N));
+#|   vec3 tree=vec3(-p.x,3.1-p.y,-p.z);
+#|   float local=exp(-.016*dot(tree,tree));
+#|   float face=sat(dot(normalize(tree),N)*.55+.5);
+#|   float ao=vProps.z;
+#|   float glow=max(vProps.x,0.);
+#|   float gloss=vProps.y;
+#|   vec3 base=vColor;
+#|   float on=baseAt(p);
+#|   #ifdef FIR
+#|    on=vProps.w>=2.&&vProps.w<4.?ledAt(vProps.w-2.):garland(p);
+#|   #endif
+#|   float brightness=.5+.5*sky;
+#|   float snow=step(.89,base.b)*step(.72,base.g);
+#|   vec3 cool=mix(vec3(.09,.152,.276),vec3(.42,.464,.754),uSky);
+#|   vec3 warm=vec3(1.,.535,.219);
+#|   float gold=on*(local*(.39+.48*face)+(.145+.33*face)*sat(1.04-p.y*.09));
+#|   vec3 c=base*(cool*brightness+gold*warm+skyFill*vec3(.27,.36,.48)*(.44+.56*uSky));
+#|   c+=vec3(.024,.04,.091)*(.59+.43*uSky)*(.5+sky*.43);
+#|   c+=edge*(.037+.21*skyFill)*vec3(.61,.79,1.);
+#|   c*=ao;
+#|   #ifndef FIR
+#|   if(snow>.5){
+#|    vec3 flame=vec3(sign(p.x)*9.28,4.76,7.06)-p;
+#|    float lambert=sat(dot(normalize(flame),N));
+#|    float street=exp(-.039*dot(flame,flame));
+#|    vec3 color=mix(vec3(.094,.153,.301),vec3(.288,.395,.68),uSky);
+#|    color*=mix(.63,1.07,sky);
+#|    color+=vec3(.104,.184,.328)*skyFill*(.42+uSky*.55);
+#|    float bounce=.21*smoothstep(-.11,.38,N.y);
+#|    float direct=smoothstep(.50,.906,face);
+#|    color+=vec3(.91,.476,.163)*on*(direct*.91+street*(lambert*.76+.134)+bounce*.49);
+#|    color+=vec3(.26,.146,.027)*edge*on;
+#|    color*=.814+.187*smoothstep(.0,.25,p.y);
+#|    c=color*ao;
+#|   }
+#|   #endif
+#|   if(gloss>0.){
+#|    vec3 refl=reflect(-V,N);
+#|    float sparkle=pow(sat(dot(N,normalize(V+vec3(-.47,.83,.59)))),48.);
+#|    float stripe=smoothstep(.12,.17,refl.y)*(1.-smoothstep(.31,.54,refl.y));
+#|    c+=gloss*(.14+.86*on)*(.27*stripe*vec3(1.,.82,.49)+.56*edge*vec3(.94,.74,.52)+vec3(1.,.89,.75)*sparkle);
+#|   }
+#|   if(glow>.0){
+#|    float b=on*(.978+.022*sin(2.75*uTime+vProps.w*38.));
+#|    vec3 fire=base*glow+vec3(.087,.008,.003);
+#|    #ifdef FIR
+#|    if(p.y>10.72 && glow>1.1){
+#|      fire*=.823+.244*sat(dot(N,vec3(.26,.891,.34)));
+#|      fire+=vec3(.21,.13,.015)*sat(1.-distance(p,uStar)*1.75);
+#|    }
+#|    #endif
+#|    c=mix(c*.54,fire,b);
+#|   }
+#|   if(vProps.x<-.5){
+#|    float box=pow(sat(1.-abs(vUv.x-.5)*1.97)*sat(1.-abs(vUv.y-.41)*1.62),.48);
+#|    c=mix(vec3(.028,.047,.11)+c*.117,base*(.85+.44*box)+vec3(.04,.145,.147)*box,uLit);
+#|   }
+#|   c+=vec3(.4,.261,.141)*uFlash*(.12+.88*local);
+#|   gl_FragColor=vec4(air(c,p),1.);
+#| }
+#|
+
+///| `ir vertex body`
+let LAMP_VS_BODY : String =
+#|
+#|    attribute vec3 place,hue;
+#|    attribute vec4 lamp;
+#|    varying vec2 vQ;
+#|    varying vec3 vTint;
+#|    varying vec3 vLamp;
+#|    void main(){
+#|     vec3 p=(modelMatrix*vec4(place,1.)).xyz;
+#|     #ifdef FIR
+#|       p=lift(turnTree(p));
+#|     #endif
+#|     vec4 v=viewMatrix*vec4(p,1.);
+#|     v.xy+=position.xy*lamp.x;
+#|     v.z+=min(.26,lamp.x*.1);
+#|     #ifdef FIR
+#|       v.z+=.264*step(.85,lamp.x)*smoothstep(0.,.91,p.z);
+#|     #endif
+#|     gl_Position=projectionMatrix*v;
+#|     vQ=position.xy;vTint=hue;
+#|     float a=lamp.w*155.;
+#|     float t=uTime*(1.2+fract(lamp.w)*1.45)+a;
+#|     float twinkle=.85+.09*sin(t)+.06*sin(.47*t);
+#|     float peak=pow(max(0.,sin(t*.83)),14.);
+#|     float power=baseAt(p);
+#|     #ifdef FIR
+#|      power=lamp.w>=2.?ledAt(lamp.w-2.):garland(p);
+#|      twinkle+=.35*peak;
+#|      float spark=1.-smoothstep(.0,1.4,abs(11.5-p.y-uBell*17.));
+#|      power+=spark*.51*step(.0,uBell);
+#|
+#|     #endif
+#|     float streak=lamp.z*(.52+peak*1.91);
+#|     if(lamp.z>1.5)streak=lamp.z;
+#|     if(lamp.z<-.5)power=.5+.5*uLit;
+#|     vLamp=vec3(power*lamp.y*twinkle*(1.-smoothstep(32.,90.,-v.z)*.72),streak,lamp.z);
+#|    }
+
+///| `ir fragment`
+let LAMP_FS : String =
+#|
+#|    varying vec2 vQ;
+#|    varying vec3 vTint;
+#|    varying vec3 vLamp;
+#|    void main(){
+#|     float d=length(vQ),s=max(0.,1.-d);
+#|     vec2 k=abs(vQ);
+#|     float aura=exp(-d*4.1)*s*s;
+#|     if(vLamp.z==0.){
+#|       gl_FragColor=vec4(vTint,vLamp.x*aura);return;
+#|     }
+#|     float bloom=.64*exp(-d*5.9)*s+1.12*exp(-d*21.);
+#|     float kernel=1.-smoothstep(.03,.109,d);
+#|     float rays=(exp(-k.x*97.)+exp(-k.y*94.))*s*s;
+#|     float shine=rays*abs(vLamp.y)*.46;
+#|     vec3 col=vTint*(bloom+shine)+vec3(1.,.89,.59)*kernel*.86;
+#|     gl_FragColor=vec4(col,vLamp.x);
+#|    }
+
+///| `fa`
+let RIG_FS : String =
+#|
+#| void main(){
+#|   vec3 n=normalize(vNormal);
+#|   vec3 v=normalize(cameraPosition-vWorld);
+#|   float edge=pow(sat(1.-abs(dot(v,n))),2.);
+#|   float facing=sat(.58+.42*n.y);
+#|   vec3 color=vColor*(.683+.417*facing);
+#|   color+=edge*vec3(.14,.124,.115)*(.3+.7*facing);
+#|   color+=vec3(.017,.013,.042);
+#|   if(vProps.x>.0)color=vProps.x*vColor;
+#|   gl_FragColor=vec4(color,1.);
+#| }
+
+///| `_2 vertex`
+let DUST_VS : String =
+#|
+#|   varying float glow;attribute vec2 light;uniform vec2 uView;
+#|   void main(){
+#|    vec4 v=modelViewMatrix*vec4(position,1.);
+#|    gl_Position=projectionMatrix*v;
+#|    gl_PointSize=clamp(light.x*uView.y*projectionMatrix[1][1]/max(1.,-v.z),1.,19.);
+#|    glow=light.y;
+#|   }
+
+///| `_2 fragment`
+let DUST_FS : String =
+#|
+#|   varying float glow;
+#|   void main(){
+#|    vec2 p=abs(gl_PointCoord*2.-1.);
+#|    float f=1.-smoothstep(.03,1.,p.x+p.y);
+#|    gl_FragColor=vec4(1.,.72,.311,glow*f);
+#|   }
+
+///| `F2`
+let TRAIL_GLSL : String =
+#|
+#| uniform sampler2D uTrail;
+#| vec3 path(float q){
+#|  float at=sat(q)*1023.;
+#|  vec2 uv=vec2((floor(at)+.5)/1024.,.5);
+#|  vec3 p=mix(texture2D(uTrail,uv).xyz,texture2D(uTrail,uv+vec2(1./1024.,0.)).xyz,fract(at));
+#|  p.xz*=1.+.112/max(.6,length(p.xz));
+#|  return lift(turnTree(p));
+#| }
+#| float power(){
+#|  return smoothstep(-.001,.009,uOrbit)*(1.-smoothstep(1.,1.077,uOrbit));
+#| }
+#|
+
+///| `uu vertex body`
+let RIBBON_VS_BODY : String =
+#|
+#|  varying float intensity;varying vec2 v;
+#|  void main(){
+#|   float t=position.x;
+#|   float s=uOrbit-.0014-t*.103;
+#|   float lane=position.z;
+#|   vec3 p=path(s),ahead=path(s+.0007);
+#|   float twist=s*93.+lane*2.0944+2.3*uTime;
+#|   if(lane>0.){
+#|    p.y+=cos(twist)*.121*smoothstep(.0,.22,t);
+#|    p.xz+=sin(twist)*.104*vec2(sin(s*37.7),cos(s*37.7))*smoothstep(.0,.32,t);
+#|   }
+#|   vec3 side=normalize(cross(cameraPosition-p,ahead-path(s-.0007)+vec3(.0,.001,.0)));
+#|   p+=side*(lane==0.?.091:.025)*position.y*(1.-t);
+#|   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+#|   v=vec2(t,position.y);
+#|   intensity=power()*smoothstep(.0,.018,s)*(1.-smoothstep(.999,1.01,s))*pow(1.-t,1.21);
+#|  }
+
+///| `uu fragment`
+let RIBBON_FS : String =
+#|varying float intensity;varying vec2 v;
+#|  void main(){
+#|   float glow=exp(-abs(v.y)*4.);
+#|   gl_FragColor=vec4(mix(vec3(1.,.46,.057),vec3(1.,.84,.506),glow),intensity*glow*1.41);
+#|  }
+
+///| `mu vertex body`
+let FIR_VS_BODY : String =
+#|
+#|    attribute vec4 dab;
+#|    attribute vec3 strength,along;
+#|    varying vec3 local,P;
+#|    varying vec2 brush;
+#|    varying vec4 tint;
+#|    varying vec3 energy;
+#|    void main() {
+#|      local=position;
+#|      P=lift(turnTree(position));
+#|      float leaf=step(-.5,dab.z);
+#|      float tip=uv.y*uv.y*leaf;
+#|      P.y+=tip*(.031*windSine(1.747,dab.y*8.2+P.x*.736)+.067*sin(max(.0,uBell)*7.6)*exp(-max(0.,uBell)*2.12))*uMotion;
+#|      tint=dab;brush=uv;
+#|      float pools=dot(strength,vec3(ledAt(along.x),ledAt(along.y),ledAt(along.z)));
+#|      float nearness=exp(-.86*length(P-uPlayer));
+#|      energy=vec3(garland(P),pools,nearness);
+#|      gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
+#|    }
+
+///| `mu fragment body`
+let FIR_FS_BODY : String =
+#|
+#|    varying vec3 local,P;
+#|    varying vec2 brush;
+#|    varying vec4 tint;
+#|    varying vec3 energy;
+#|    void main(){
+#|      float leaf=step(-.5,tint.z);
+#|      float t=brush.y,x=(brush.x-.5)*2.;
+#|      float mask=1.-smoothstep(.46,1.,abs(x));
+#|      float a=atan(local.x,local.z);
+#|      float yaw=atan(P.x,P.z);
+#|      float facing=.5+.5*cos(yaw+.842);
+#|      float edge=smoothstep(.08,1.,abs(sin(yaw)));
+#|      vec2 mark=vec2(brush.x+.091*t+.052*sin(2.4*t+tint.y*9.),t)+tint.y*81.3;
+#|      float pigment=fbm(mark*vec2(9.71,2.19));
+#|      float grain=n(mark*vec2(68.,23.));
+#|      float strokes=f(mark*vec2(39.,3.76));
+#|      float variation=.51*(pigment-.5)+.128*(grain-.5)+.33*(strokes-.5);
+#|      float light=sat(energy.x*1.142+.124*uLit);
+#|      #ifdef FAN
+#|      float poolGlow=1.-exp(-energy.y*.776);
+#|      float bands=.5+.5*sin(2.134*local.y+a+.831*max(0.,uBell)*uMotion+.34*sin(2.*a+local.y)+.42*variation+.32*leaf*(tint.y-.5));
+#|      #else
+#|      float poolGlow=1.-exp(-energy.y*.983);
+#|      float bands=.49+.51*sin(local.y*1.963+a+1.163*max(0.,uBell)*uMotion+.361*sin(2.*a+.84*local.y));
+#|      #endif
+#|      float split=smoothstep(-.013,.042,x+.24-.288*t+tint.y*.274+variation*.147);
+#|      #ifdef FAN
+#|      float brushShade=.31*(1.-leaf)+leaf*sat(.31*t+.2*tint.x+.096*mask+.207*facing+.144*split+.29*variation);
+#|      #else
+#|      float brushShade=leaf*sat(.31*t+.2*tint.x+.096*mask+.207*facing+.122*split+.34*variation);
+#|      #endif
+#|      vec3 cold=mix(vec3(.013,.05,.124),vec3(.042,.296,.33),brushShade);
+#|      cold+=vec3(.112,.187,.277)*edge*(.07+.53*facing)*t;
+#|      #ifdef FAN
+#|      vec3 pine=mix(vec3(.017,.178,.139),vec3(.054,.455,.269),brushShade);
+#|      vec3 sunlit=mix(vec3(.111,.365,.142),vec3(.381,.676,.191),brushShade);
+#|      vec3 day=mix(pine,sunlit,smoothstep(.125,.94,bands)*.921);
+#|      day*=.85+.219*t;
+#|      #else
+#|      vec3 pine=mix(vec3(.009,.101,.14),vec3(.024,.409,.294),brushShade);
+#|      vec3 sunlit=mix(vec3(.045,.264,.221),vec3(.256,.518,.266),brushShade);
+#|      vec3 day=mix(pine,sunlit,smoothstep(.16,.94,bands)*.86);
+#|      day*=.72+.37*t;
+#|      #endif
+#|      day+=vec3(.043,.122,.126)*edge*leaf*t;
+#|      vec3 color=mix(cold,day,light);
+#|      float groove=smoothstep(.09,.179,t+.175*variation)*(1.-smoothstep(.81,.94,t+.18*variation));
+#|      color+=vec3(.028,.084,.068)*groove*mask*brushShade*(.62+.38*split);
+#|      // Thin broken brush marks, never white plastic snow caps.
+#|      float frost=smoothstep(.48,.61,tint.z);
+#|      float fleck=smoothstep(.34,.55,pigment+.467*strokes-.424*abs(x));
+#|      float ridge=1.-smoothstep(.042,.181,abs(t-.45-.165*x+.24*variation));
+#|      color=mix(color,mix(vec3(.188,.325,.424),vec3(.42,.661,.614),light),frost*fleck*ridge*leaf*.68);
+#|      float spill=poolGlow*(.36+.64*brushShade);
+#|      #ifdef FAN
+#|      color+=vec3(.631,.318,.083)*spill*(.895+.197*pigment);
+#|      #else
+#|      color+=vec3(.706,.346,.098)*spill*(.886+.22*pigment);
+#|      #endif
+#|      color+=vec3(.29,.124,.035)*energy.z*leaf;
+#|      float sweep=exp(-sq((11.31-P.y-14.*uBell)*.71))*step(.0,uBell);
+#|      color+=vec3(.36,.185,.047)*sweep*(.31+.69*t);
+#|      #ifdef FAN
+#|      float rim=smoothstep(.821,.982,t+.057*variation)*leaf;
+#|      #else
+#|      float rim=smoothstep(.878,.986,t+.057*variation)*leaf;
+#|      #endif
+#|      color+=rim*mix(vec3(.034,.082,.092)*facing,vec3(.192,.095,.031),poolGlow);
+#|      gl_FragColor=vec4(color,1.);
+#|    }
+
+///| `H2`
+let PAPER_STAR_VS_BODY : String =
+#|
+#|attribute vec3 petal;
+#|attribute vec4 ink;
+#|varying vec3 fill;
+#|varying vec2 detail;
+#|void main() {
+#|  vec3 p=lift(turnTree(position));
+#|  float tone=ink.x, id=ink.y;
+#|  vec4 eye=viewMatrix*vec4(p,1.);
+#|  vec2 local=petal.xy;
+#|
+#|  float w=windSine(1.36,ink.w*4.+p.y*.761);
+#|  // Lamps are little cut stars, interspersed with smaller flecks of gold.
+#|  float on=ledAt(id);
+#|  float flutter=windSine(2.69,ink.w*5.+id*56.);
+#|  float shiver=smoothstep(.84,1.,flutter);
+#|  float jump=exp(-abs(uOrbit-id)*77.)*on;
+#|  float isStar=1.-step(1.5,ink.z);
+#|  // Keep the lit paper tips clear of leaves on the near half only.
+#|  eye.z+=.264*isStar*smoothstep(0.,.91,p.z);
+#|  float wink=.064*w+.21*shiver+.272*jump;
+#|  float grow=mix(.62,.23,1.-isStar)+.38*on+wink*uMotion;
+#|  local*=max(.01,grow);
+#|  float angle1=uMotion*(.18*w+.14*shiver+.4*jump);
+#|  local=mat2(cos(angle1),sin(angle1),-sin(angle1),cos(angle1))*local;
+#|  vec3 colour=mix(vec3(1.,.641,.122),vec3(1.,.999,.859),tone);
+#|  vec3 night=mix(vec3(.136,.248,.238),vec3(.363,.325,.196),tone);
+#|  fill=mix(night,colour*(1.014+.22*shiver+.18*jump),sat(on*1.092));
+#|  if (ink.z>1.5) local*=smoothstep(.0,.23,on);
+#|  // A shallow centre fold prevents adjacent cutouts from z fighting.
+#|  eye.xy+=local;
+#|  eye.z+=.033*(1.-length(petal.xy)/petal.z);
+#|  detail=petal.xy/petal.z;
+#|  gl_Position=projectionMatrix*eye;
+#|}
+
+///| `U2`
+let PAPER_STAR_FS : String =
+#|
+#|varying vec3 fill;
+#|varying vec2 detail;
+#|void main() {
+#|  vec3 colour=fill*(1.+.055*detail.y-.026*detail.x);
+#|  gl_FragColor=vec4(colour,1.);
+#|}
+
+///| `Q2`
+let GIFT_FS : String =
+#|
+#| void main(){
+#|   vec3 p=vWorld;
+#|   vec3 n0=normalize(vNormal);
+#|   if(!gl_FrontFacing)n0=-n0;
+#|   float hanging=1.-step(0.,vProps.w);
+#|   float phase=max(.0,vProps.w-1.);
+#|   float on=hanging>.5?garland(p):(vProps.w<.5?uBase:max(uOverview,mix(.81*smoothstep(.0,.011,uOrbit-phase/6.),1.,uLit)));
+#|   float sky=sat(.45+.55*dot(normalize(vec3(-.66,.83,.388)),n0));
+#|   float front=smoothstep(-3.8,4.8,p.z);
+#|   float wash=smoothstep(-.134,1.197,p.y);
+#|   float facet= .53+.31*sky+.117*smoothstep(.48,.532,sky)+.091*wash;
+#|   float edge= (1.-smoothstep(.06,.79,dot(normalize(cameraPosition-p),n0)));
+#|   float grain=n(vUv*vec2(48.,73.)+p.xy*5.);
+#|   vec3 paint=vColor;
+#|   if(vProps.x>1.5){
+#|     float x=.5+.5*cos(6.283185*(vUv.x*6.53-.462*vUv.y));
+#|     paint=mix(paint,vec3(.854,.061,.123),smoothstep(.395,.51,x));
+#|   }
+#|   vec3 night=paint*vec3(.506,.443,.587)*facet+vec3(.031,.051,.103);
+#|   vec3 day=paint*(facet*(.745+.239*front)+.085);
+#|   day+=vec3(.081,.038,.014)*wash*edge;
+#|   float foil=vProps.y*smoothstep(.462,.58,dot(n0,normalize(vec3(-.37,.43,.84))));
+#|   day+=vec3(1.,.685,.306)*(.21*foil+.081*clamp(vProps.x,0.,.15));
+#|   vec3 color=mix(night,day,on)+.046*(grain-.5);
+#|   color+=vec3(.279,.134,.046)*exp(-1.159*length(p-uPlayer));
+#|   color+=vec3(.152,.062,.014)*uFlash;
+#|   gl_FragColor=vec4(color,1.);
+#| }
+
+///| `Lu vertex`
+let SNOW_VS : String =
+#|
+#|     attribute vec4 origin,seed,axis,trajectory;
+#|     uniform vec2 uView;
+#|     uniform vec3 uFoot;
+#|     uniform float uClock,uMotion,uLit,uFlash;
+#|     varying vec2 cell,q,slide;
+#|     varying vec4 detail;
+#|     varying vec3 ice;
+#|     const float TAU=6.28318531;
+#|     void main(){
+#|        float t=uClock*(.071+.929*uMotion);
+#|        float aspect=uView.x/uView.y;
+#|        float D=origin.z;
+#|        float z=D*D;
+#|        float scale=min(1.,aspect*1.28);
+#|        float a=axis.x*TAU,b=axis.y*TAU;
+#|        float flutter=t*(1.09+seed.x*2.121)+a;
+#|        float tumble=t*(.899+axis.z*1.742)+b+.48*sin(flutter*.79);
+#|        float spin=trajectory.z*.962+(.33+1.037*seed.w)*t*sign(seed.y-.47)+a+.61*sin(flutter*.79);
+#|        float open=abs(cos(tumble));
+#|        vec2 centre=trajectory.xy;
+#|        float nearLens=smoothstep(.747,.998,D);
+#|        float soft=.89*nearLens+.69*(1.-smoothstep(.087,.389,D))+.16*seed.x;
+#|        float diameter=(.00378+.00657*D+.00613*z)*origin.w*scale;
+#|        diameter*=1.+.575*nearLens;
+#|        float stretch=mix(.277+.628*open,.953,soft);
+#|        float radius=max(1.63,diameter*uView.y);
+#|        mat2 roll=mat2(cos(spin),sin(spin),-sin(spin),cos(spin));
+#|        float sweep=smoothstep(.092,.854,abs(trajectory.z));
+#|        vec2 offset=roll*(position.xy*vec2(1.,stretch))*radius;
+#|        vec2 track=normalize(trajectory.zw+vec2(.0001));
+#|        offset+=track*dot(offset,track)*sweep*.57;
+#|        gl_Position=vec4((centre+offset/uView)*2.-1.,.0,1.);
+#|        cell=vec2(mod(axis.w,8.),floor(axis.w/8.))+.5;
+#|        q=position.xy;
+#|        vec2 velocity=trajectory.zw;
+#|        slide=clamp(velocity*roll*vec2(1.,1./stretch)*.0041*uView.y/radius,vec2(-.41),vec2(.41));
+#|        float radiance=.57+.43*open;
+#|        float contrast=(.244+.614*seed.y)*(.67+.377*smoothstep(.148,.607,D));
+#|        float coverage=contrast*radiance*(1.-.52*nearLens)*(.86+.14*sin(1.37*flutter+a));
+#|        detail=vec4(soft,coverage,D,axis.z);
+#|        vec2 loc=(centre-uFoot.xy)*vec2(aspect,1.)/uFoot.z-vec2(.0,5.);
+#|        float fire=uLit*.63*exp(-.027*dot(loc,loc));
+#|        ice=mix(vec3(.97,.928,.98),vec3(1.,.861,.65),fire+.12);
+#|        ice+=.072*axis.x+.12*uFlash;
+#|     }
+
+///| `Lu fragment`
+let SNOW_FS : String =
+#|
+#|     varying vec2 cell,q,slide;
+#|     varying vec4 detail;
+#|     varying vec3 ice;
+#|     uniform vec2 uView;
+#|     uniform sampler2D shape,sceneMatte;
+#|     uniform float uReveal,uOpacity;
+#|     float frost(vec2 dx){
+#|        return texture2D(shape,(cell+.493*clamp(dx,vec2(-.982),vec2(.982)))*.125,-.22).r;
+#|     }
+#|     void main(){
+#|        float d=dot(q,q);
+#|        if(d>1.)discard;
+#|        float density=frost(q)*.49+.255*(frost(q-slide)+frost(q+slide));
+#|        float blur=detail.x;
+#|        float mist=exp(-d*4.68)*(1.-smoothstep(.48,1.,d));
+#|        float alpha=mix(density,mist,smoothstep(-.144,.949,blur));
+#|        vec2 at=gl_FragCoord.xy/uView;
+#|        float mask=texture2D(sceneMatte,at).a;
+#|        float held=clamp(abs(mask-.502)*2.,0.,1.)*uReveal*uOpacity;
+#|        float foreground=smoothstep(.48,.72,detail.z);
+#|        float cover=mix(1.,foreground*mix(.217,.607,step(.5,mask)),held);
+#|        // Keep flakes out of the glyphs without cutting a rectangular hole.
+#|        float clarity=1.-.66*exp(-pow(abs(at.y-.095)*13.,2.0)-pow(abs(at.x-.5)*5.,2.0));
+#|        gl_FragColor=vec4(ice,alpha*detail.y*clarity*cover);
+#|     }
+
+///| `O2 vertex`
+let TWINKLE_VS : String =
+#|
+#|    attribute vec4 detail;varying float fade;
+#|    uniform float uTime,uMotion,glow,flash;
+#|    void main(){
+#|      float a=uTime*uMotion;
+#|      float w=.5+.5*cos(3.76*a+detail.z);
+#|      float scale=detail.w*(.41+1.05*w*w+.47*flash);
+#|      vec2 d=detail.xy*vec2(.82,1.19)*scale;
+#|      float rot=.26*sin(a+detail.z);
+#|      vec3 p=position;
+#|      p.xy+=mat2(cos(rot),sin(rot),-sin(rot),cos(rot))*d;
+#|      p.y+=.063*cos(2.*a+.61*detail.z);
+#|      fade=glow*glow*(.32+.67*w);
+#|      gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+#|    }
+
+///| `O2 fragment`
+let TWINKLE_FS : String =
+#|varying float fade;
+#|    void main(){gl_FragColor=vec4(1.,.865,.482,fade);}
+
+///| `yu vertex`
+let TOPPER_VS : String =
+#|
+#|      attribute float reach;
+#|      varying vec2 paper;
+#|      varying float edge;
+#|      void main(){
+#|        edge=reach;
+#|        paper=position.xy;
+#|        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+#|      }
+
+///| `yu fragment`
+let TOPPER_FS : String =
+#|
+#|      varying vec2 paper;
+#|      varying float edge;
+#|      uniform float glow,flash;
+#|      void main(){
+#|        float top=smoothstep(-.93,1.08,paper.y-.24*paper.x);
+#|        float rim=smoothstep(.904,.98,edge);
+#|        // A single warm ochre shape at rest. No metallic facets or dark wedges.
+#|        vec3 unlit=mix(vec3(.432,.257,.156),vec3(.75,.517,.218),top);
+#|        unlit+=vec3(.087,.067,.011)*rim;
+#|        vec3 lit=mix(vec3(1.,.507,.045),vec3(1.,.904,.255),top);
+#|        lit+=vec3(0.,.036,.107)*(1.-edge);
+#|        // The edge keeps its honey colour under bloom.
+#|        lit=mix(lit,vec3(.996,.55,.082),.51*rim);
+#|        gl_FragColor=vec4(mix(unlit,lit,glow)+vec3(.18,.176,.16)*flash,1.);
+#|      }
+
+///| `yu halo vertex`
+let HALO_VS : String =
+#|
+#|      varying vec2 v;
+#|      void main(){
+#|        v=position.xy;
+#|        vec4 eye=modelViewMatrix*vec4(0.,0.,-.185,1.);
+#|        eye.xy+=v*5.18;
+#|        gl_Position=projectionMatrix*eye;
+#|      }
+
+///| `yu halo fragment`
+let HALO_FS : String =
+#|
+#|      varying vec2 v;
+#|      uniform float glow,flash,uTime;
+#|      void main(){
+#|        float r=length(v);
+#|        float fade=exp(-r*5.61)*max(0.,1.-r);
+#|        float rays=pow(max(.0,cos(10.*atan(v.y,v.x))),12.)*fade;
+#|        float pulse=(1.29+.089*sin(uTime*2.35))*fade;
+#|        vec3 c=vec3(1.,.485,.108)*(pulse+flash*(1.61*fade+.831*rays));
+#|        gl_FragColor=vec4(c,glow);
+#|      }
+
+///| `q2`
+let HAT_VS : String =
+#|
+#|  uniform vec3 drift;
+#|  uniform float settle;
+#|  varying vec2 cloth;
+#|  varying vec3 N;
+#|  varying vec3 local;
+#|  void main(){
+#|    vec3 p=position;
+#|    float flex=0.;
+#|    #ifdef CAP
+#|      flex=smoothstep(.16,1.,uv.y);
+#|      p.y-=settle*.151*max(.0,p.y-.48);
+#|    #endif
+#|    #ifdef POM
+#|      flex=1.;
+#|    #endif
+#|    p+=drift*flex;
+#|    local=position;
+#|    cloth=uv;
+#|    N=normalMatrix*normal;
+#|    gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+#|  }
+
+///| `K2`
+let HAT_FS : String =
+#|
+#|  uniform float settle;
+#|  varying vec2 cloth;
+#|  varying vec3 N;
+#|  varying vec3 local;
+#|  
+#|  uniform sampler2D uNoise;
+#|  float daub(vec2 p){return texture2D(uNoise,(p+.5)/512.).g-.5;}
+#|  float brush(vec2 p){
+#|    p.y+=.016*daub(p*vec2(6.,14.));
+#|    return .122*daub(p*vec2(10.,43.))+.093*daub(p*vec2(23.,115.))+.107*daub(p*176.);
+#|  }
+#|  float ink(float x, float w) {
+#|    float aa=max(.00015,.64*fwidth(x));
+#|    return 1.-smoothstep(w-aa,w+aa,abs(x));
+#|  }
+#|  // A few broad, coloured planes of light, then dry flecks along the edge.
+#|  vec3 madder(float light,float pigment,float fringe){
+#|    float k=light+.34*pigment;
+#|    vec3 color=mix(vec3(.243,.056,.128),vec3(.535,.062,.136),smoothstep(.065,.39,k));
+#|    color=mix(color,vec3(.767,.108,.153),smoothstep(.397,.532,k));
+#|    color=mix(color,vec3(.894,.188,.148),smoothstep(.609,.887,k));
+#|    color+=vec3(.123,.129,.049)*smoothstep(.862,.967,k);
+#|    color+=vec3(.193,.106,.049)*fringe;
+#|    return color+vec3(1.,.58,.35)*pigment;
+#|  }
+#|
+#|  void main(){
+#|    vec3 n=normalize(N);
+#|    if(!gl_FrontFacing)n=-n;
+#|    float key=clamp(.396+.59*dot(n,normalize(vec3(-.48,.821,.64))),.0,1.);
+#|    float rim=pow(1.-clamp(n.z,0.,1.),2.);
+#|    float back=smoothstep(.47,1.,-.27*n.y+.93*n.x);
+#|    vec3 c;
+#|    #ifdef CAP
+#|      vec2 p=local.xy;
+#|      vec2 paint=vec2(p.x,p.y-.133*p.x+.21*p.x*p.x+.034*sin(11.*p.x+6.*p.y));
+#|      float pigment=.80*brush(paint);
+#|      float lifted=smoothstep(.568,.97,p.y-.1*p.x);
+#|      float k=.54*key+.228+lifted*.247-.154*p.x;
+#|      // Two wedge-shaped scoops of shadow where the hood doubles back.
+#|      float u=p.x+.41, h=p.y-.694+.03*u+.38*u*u;
+#|      float pinch=(1.-smoothstep(.016,.079,abs(h+.035+.07*u)))*(1.-smoothstep(.055,.612,u));
+#|      float turn=1.-smoothstep(.015,.147,h+.23*u);
+#|      k-=.213*pinch+.146*turn;
+#|      k+=.126*(1.-smoothstep(.012,.041,abs(h-.028)))*(1.-smoothstep(.097,.44,u));
+#|      float ridge=p.y-.568-.20*p.x+.116*p.x*p.x;
+#|      k-=.178*(1.-smoothstep(.003,.038,abs(ridge)))*smoothstep(-.17,.29,p.x);
+#|      k+=.117*(1.-smoothstep(.018,.061,abs(ridge-.053)))*smoothstep(-.18,.27,p.x);
+#|      k-=.197*(1.-smoothstep(.48,.576,p.y-.061*p.x));
+#|      k+=.087*(1.-smoothstep(.0,.057,abs(p.y-.798+.373*p.x)))*smoothstep(-.46,-.23,p.x);
+#|      c=madder(k,pigment,rim);
+#|      c+=vec3(.162,.101,.061)*back*(.32+.68*settle);
+#|    #else
+#|      vec2 p=vec2(local.x+local.z*.43,local.y);
+#|      float brushwork=brush(vec2(.75*p.x+p.y,1.1*p.y-.64*p.x));
+#|      float fluff=daub(p*vec2(93.,48.))*.082+brushwork*.46;
+#|      float k=.61*key+.25+fluff;
+#|      #ifdef POM
+#|        k+=1.34*(local.y-.29)-.31*(local.x+.64);
+#|      #else
+#|        k+=1.29*(local.y-.42-.085*local.x);
+#|      #endif
+#|      c=mix(vec3(.49,.329,.355),vec3(.832,.649,.53),smoothstep(.07,.51,k));
+#|      c=mix(c,vec3(.986,.872,.682),smoothstep(.48,.581,k));
+#|      c=mix(c,vec3(1.,.982,.88),smoothstep(.619,.86,k));
+#|      c+=fluff*.65+rim*vec3(.151,.14,.11)+vec3(.052,.023,.003)*back*settle;
+#|    #endif
+#|    gl_FragColor=vec4(c,0.);
+#|  }
+
+///| `ex leaf vertex`
+let HOLLY_LEAF_VS : String =
+#|varying vec2 p; void main() {
+#|      p=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+#|    }
+
+///| `ex leaf fragment`
+let HOLLY_LEAF_FS : String =
+#|varying vec2 p;void main(){
+#|      vec3 evergreen=mix(vec3(.035,.169,.157),vec3(.141,.389,.265),step(.5,p.y));
+#|      evergreen=mix(evergreen,vec3(.489,.648,.327),.78*p.x*p.x);
+#|      float spine=(1.-smoothstep(.0,.079+fwidth(p.y)*.48,abs(p.y-.5)));
+#|      evergreen=mix(evergreen,vec3(.774,.787,.432),.69*spine);
+#|      gl_FragColor=vec4(evergreen,0.);
+#|    }
+
+///| `ex berry vertex`
+let HOLLY_BERRY_VS : String =
+#|varying vec3 N; void main(){
+#|      N=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+#|    }
+
+///| `ex berry fragment`
+let HOLLY_BERRY_FS : String =
+#|varying vec3 N; void main(){
+#|      float key=dot(normalize(N),normalize(vec3(-.46,.648,.622)));
+#|      vec3 c=mix(vec3(.467,.052,.134),vec3(.988,.217,.082),smoothstep(-.25,.84,key));
+#|      c+=vec3(.39,.47,.41)*smoothstep(.886,.983,key);
+#|      gl_FragColor=vec4(c,0.);
+#|    }
+
+///| `ba vertex`
+let CLOTH_VS : String =
+#|varying vec3 N,local;varying vec2 v;
+#|   void main(){
+#|     N=normalMatrix*normal;v=uv;local=position;
+#|     gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+#|   }
+
+///| `ba fragment`
+let CLOTH_FS : String =
+#|varying vec2 v;varying vec3 N,local;uniform float litHem;
+#|   
+#|  uniform sampler2D uNoise;
+#|  float daub(vec2 p){return texture2D(uNoise,(p+.5)/512.).g-.5;}
+#|  float brush(vec2 p){
+#|    p.y+=.016*daub(p*vec2(6.,14.));
+#|    return .122*daub(p*vec2(10.,43.))+.093*daub(p*vec2(23.,115.))+.107*daub(p*176.);
+#|  }
+#|  float ink(float x, float w) {
+#|    float aa=max(.00015,.64*fwidth(x));
+#|    return 1.-smoothstep(w-aa,w+aa,abs(x));
+#|  }
+#|  // A few broad, coloured planes of light, then dry flecks along the edge.
+#|  vec3 madder(float light,float pigment,float fringe){
+#|    float k=light+.34*pigment;
+#|    vec3 color=mix(vec3(.243,.056,.128),vec3(.535,.062,.136),smoothstep(.065,.39,k));
+#|    color=mix(color,vec3(.767,.108,.153),smoothstep(.397,.532,k));
+#|    color=mix(color,vec3(.894,.188,.148),smoothstep(.609,.887,k));
+#|    color+=vec3(.123,.129,.049)*smoothstep(.862,.967,k);
+#|    color+=vec3(.193,.106,.049)*fringe;
+#|    return color+vec3(1.,.58,.35)*pigment;
+#|  }
+#|
+#|   float lozenge(vec2 p,float w){
+#|      float d=abs(p.x)+abs(p.y);
+#|      return ink(d-w,.048);
+#|   }
+#|   void main(){
+#|     vec3 n=normalize(N);if(n.z<0.)n=-n;
+#|     float facing=abs(n.z);
+#|     float shade=clamp(.395+.525*dot(n,normalize(vec3(-.42,.713,.65))),.0,1.);
+#|     float fill=.607*shade+.179;
+#|     float amber=0., cream=0.;
+#|     float pigment=.69*brush(vec2(local.x,local.y+.143*local.x));
+#|     #if defined(WRAP) || defined(TUCK)
+#|       float p=local.x, h=local.y;
+#|       float fold=h+.056+.135*p-.117*p*p;
+#|       #ifdef WRAP
+#|         fill+=.116*smoothstep(-.061,.117,h)+.104*(1.-smoothstep(-.4,.4,p));
+#|         fill-=.106*ink(fold-.072,.016)*(1.-smoothstep(-.16,.36,p));
+#|         fill+=.098*ink(fold-.113,.026)*(1.-smoothstep(-.02,.34,p));
+#|         float lip=1.-smoothstep(.003,.041,abs(fold+.014));
+#|         fill-=.167*lip;
+#|         fill-=.221*smoothstep(.294,.471,-p);
+#|       #else
+#|         fill-=.164;
+#|         fill+=.137*smoothstep(-.11,.42,p);
+#|         fill-=.194*(1.-smoothstep(.006,.027,abs(fold+.014)));
+#|       #endif
+#|     #endif
+#|     #ifdef KNOT
+#|       fill+=.109*local.y-.19*ink(local.x+.163+.366*local.y,.17)+.107*ink(local.x-.21+.31*local.y,.13);
+#|     #endif
+#|     #ifdef BACK
+#|       fill-=.241;
+#|     #endif
+#|     #ifdef SCARF
+#|       float r=v.x-.5, s=v.y;
+#|       pigment=.77*brush(vec2(s*1.8,r*.21));
+#|       fill+=.126*r-.104*ink(r+.29-.061*sin(s*8.),.096);
+#|       fill+=.083*ink(r-.218+.043*cos(s*10.),.112)+.084;
+#|       float hem=ink(s-.961,.009)+ink(s-.789,.005);
+#|       float diamonds=lozenge(vec2((s-.874)*4.9,r),.296);
+#|       float seed=ink(abs(r)+(4.9*abs(s-.874)),.071);
+#|       cream=max(hem,max(diamonds,seed));
+#|       amber=ink(s-.939,.0047)+ink(s-.761,.012);
+#|       float selvedge=ink(abs(r)-.448,.017)*.42;
+#|       amber=max(amber,selvedge);
+#|     #endif
+#|     #ifdef FRINGE
+#|       pigment=brush(vec2(v.y*.12,v.x*.06));
+#|       fill+=.061;
+#|     #endif
+#|     vec3 color=madder(fill,pigment,.66*pow(1.-facing,2.));
+#|     color=mix(color,vec3(.993,.597,.207)*(.591+.461*shade),clamp(amber,.0,1.));
+#|     color=mix(color,vec3(1.,.878,.656)*(.631+.413*shade),clamp(cream,.0,1.));
+#|     #ifdef SCARF
+#|       float stitch=ink(v.x-.083,.036);
+#|       color=mix(color,vec3(1.37,1.014,.47),stitch*litHem);
+#|       color+=vec3(.22,.089,.014)*litHem*(1.-smoothstep(.0,.265,abs(v.x-.083)));
+#|     #endif
+#|     gl_FragColor=vec4(color,0.);
+#|   }
+
+///| `nx vertex`
+let FACE_VS : String =
+#|varying vec3 local,N,V;
+#|   void main(){
+#|    local=position;
+#|    vec4 p=modelViewMatrix*vec4(position,1.);
+#|    V=-p.xyz;N=normalMatrix*normal;
+#|    gl_Position=projectionMatrix*p;
+#|   }
+
+///| `nx fragment`
+let FACE_FS : String =
+#|
+#|    varying vec3 local,N,V;
+#|    uniform float openness,smile,darkTile,amber;
+#|    uniform vec2 look;
+#|    float glyph(vec2 p,float w,float r) {
+#|      p.x-=clamp(p.x,-w,w);
+#|      float dist=length(p)-r;
+#|      float aa=max(.00032,.67*fwidth(dist));
+#|      return 1.-smoothstep(-aa,aa,dist);
+#|    }
+#|    void main(){
+#|      vec3 n=normalize(N),v=normalize(V);
+#|      float spec=pow(max(0.,dot(n,normalize(vec3(-.49,.91,.56)+v))),24.);
+#|      float ring=pow(1.-abs(dot(n,v)),2.2);
+#|      float k=clamp(.483+.396*n.z+.271*n.y-.172*n.x+.125*local.y,.0,1.);
+#|      vec3 white=mix(vec3(.401,.454,.625),vec3(1.,.995,.987),k);
+#|      white+=vec3(.057,.029,.012)*smoothstep(.04,.46,local.x)*(.35+.65*amber);
+#|      white-=vec3(.019,.052,.059)*smoothstep(.32,.52,-local.y);
+#|      vec3 black=mix(vec3(.044,.048,.102),vec3(.144,.151,.187),.37+.48*n.y-.23*n.x);
+#|      vec3 c=mix(white,black,darkTile);
+#|      c+=mix(vec3(.079,.048,.021),vec3(.102,.046,.019),amber)*max(0.,-n.y)+spec*.092+ring*mix(vec3(.312,.419,.534),vec3(.665,.447,.171),amber);
+#|      float brim=.309+.069*local.x+.012*sin(8.*local.x+.27);
+#|      float contact=smoothstep(brim-.084,brim+.013,local.y);
+#|      c*=vec3(1.)-vec3(.143,.164,.177)*contact;
+#|      float wrap=1.-smoothstep(-.367,-.276,local.y+.061*local.x-.059*local.x*local.x);
+#|      c+=vec3(.041,-.064,-.069)*wrap;
+#|      if(local.z>0.){
+#|        vec2 q=local.xy-look;
+#|        q.x=abs(q.x)-.176;
+#|        q.y-=.023;
+#|        float open=openness*(1.-smile);
+#|        q.y-=smile*(.012-.035*pow(min(1.4,abs(q.x)*19.5),2.));
+#|        float eye=glyph(q,.053*(1.-open),mix(.0135,.066,open));
+#|        vec3 ink=mix(vec3(.091,.096,.112),vec3(1.),darkTile);
+#|        c=mix(c,ink,eye);
+#|        vec2 cheek=vec2(abs(local.x)-.288,local.y+.217)-.24*look;
+#|        c=mix(c,vec3(.945,.731,.61),glyph(cheek,.032,.039));
+#|      }
+#|      gl_FragColor=vec4(c,.0);
+#|    }
+
+///| `Iu vertex`
+let GOLD_STAR_VS : String =
+#|
+#|      varying vec3 gold;
+#|      void main() {
+#|        float sunshine=smoothstep(-.92,.89,position.y-position.x*.23);
+#|        gold=mix(vec3(.99,.498,.072),vec3(1.,.918,.284),sunshine);
+#|        gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+#|      }
+
+///| `Iu fragment`
+let GOLD_STAR_FS : String =
+#|
+#|      varying vec3 gold;
+#|      void main() { gl_FragColor=vec4(gold,1.); }
+
+///| `ax vertex`
+let SPARK_VS : String =
+#|
+#|   uniform vec3 uPlayer;attribute vec4 origin,lamp;varying vec2 q;varying vec4 hue;
+#|   void main(){
+#|     vec4 eye=viewMatrix*vec4(origin.xyz,1.);
+#|     eye.xy+=position.xy*origin.w;
+#|     q=position.xy;hue=lamp;gl_Position=projectionMatrix*eye;
+#|     vec4 key=viewMatrix*vec4(uPlayer,1.);
+#|     float z=-key.z+.76;
+#|     float r=length(eye.xy*(key.z/eye.z)-key.xy);
+#|     if(r<2.47&&-eye.z<z)gl_Position.z=max(gl_Position.z,(-projectionMatrix[2].z+projectionMatrix[3].z/z)*gl_Position.w);
+#|   }
+
+///| `ax fragment`
+let SPARK_FS : String =
+#|varying vec2 q;varying vec4 hue;
+#|   void main(){
+#|     float d=length(q),sharp=hue.w;
+#|     float e=max(0.,1.-d);
+#|     float o=exp(-5.6*d)*e;
+#|     float peak=1.-smoothstep(.032,.212,d);
+#|     float s=(exp(-abs(q.x)*58.)+exp(-abs(q.y)*60.))*e*e;
+#|     vec3 c=hue.rgb*(o+max(0.,sharp)*s*.56);
+#|     c+=step(-.01,sharp)*(hue.rgb*vec3(1.1,1.31,1.87))*peak*.81;
+#|     gl_FragColor=vec4(c,1.);
+#|   }
+
+///| `Nu pass head (body appended)`
+let POST_FS_HEAD : String =
+#|
+#|  varying vec2 v;
+#|  uniform sampler2D screenTex,depthTex,pointTex,softTex,hazeTex;
+#|  uniform vec2 stepUV;
+#|  uniform float uTime,uSky,uLit,uFlash;
+#|  float luma(vec3 c){return dot(c,vec3(.253,.658,.089));}
+#|  float sat(float a){return clamp(a,0.,1.);}
+#|  vec3 taps(sampler2D src,vec2 at,vec2 off){
+#|    return .25*(texture2D(src,at+off).rgb+texture2D(src,at-off).rgb+
+#|     texture2D(src,at+vec2(off.x,-off.y)).rgb+texture2D(src,at+vec2(-off.x,off.y)).rgb);
+#|  }
+#|  vec3 blur(sampler2D src,vec2 uv,float r){
+#|   vec2 o=stepUV*r;
+#|   vec3 c=taps(src,uv,o*.5)*.38;
+#|   c+=taps(src,uv,o*vec2(.48,1.576))*.209;
+#|   c+=taps(src,uv,o*vec2(1.576,.48))*.209;
+#|   c+=taps(src,uv,o*1.33)*.144;
+#|   c+=texture2D(src,uv).rgb*.058;
+#|   return c;
+#|  }
+#|  
+
+///| `Nu bright pass`
+let POST_BRIGHT_BODY : String =
+#|
+#|   void main(){
+#|    vec3 c=taps(screenTex,v,stepUV*.78);
+#|    float key=smoothstep(.53,.944,luma(c)+.114*max(0.,c.r-c.b));
+#|    // Preserve the green cutouts. Only the warm pin lights should bloom.
+#|    key*=1.-.87*smoothstep(.045,.195,c.g-c.r);
+#|    key*=mix(.17,1.,min(1.,texture2D(screenTex,v).a*2.));
+#|    gl_FragColor=vec4(key*c,1.);
+#|   }
+
+///| `Nu final pass`
+let POST_FINAL_BODY : String =
+#|
+#|    uniform sampler2D uHost,uNoise;
+#|    uniform float uCover,uStage,uReveal,uOpacity,uShade,uClock,uOrbit,uBase;
+#|    uniform vec3 uFoot;
+#|    float sq(float v){return v*v;}
+#|    
+#| float field(float x,float y){
+#|    vec2 p=vec2(x,y),f=fract(p);
+#|    return texture2D(uNoise,(floor(p)+f*f*(3.-2.*f)+.5)/512.).g;
+#| }
+#| vec3 veilAt(vec2 uv, float t, float layer){
+#|    float x=uv.x-.315*(1.-uv.y)*(.94-.523*uv.x)+layer*.134;
+#|    float a=x*8.83+.387*sin(t*.38)+t*.163;
+#|    float fold=.106*sin(a+.72)+.032*cos(a*2.13+t*.207)+.021*sin(a*3.91-t*.29);
+#|    float foot=.773+fold+.06*layer+.044*sin(t*.431+1.78*x+layer*.69);
+#|    float h=uv.y-foot;
+#|    float drape=x+.019*cos(7.96*x+t*.26)+.009*sin(22.3*x-t*.38);
+#|    float w=drape*1.034+.0045*sin(2.*a)+.006*sin(3.87*a-t*.31);
+#|    float broad=field(15.*w+.5*t,3.91+layer*75.+t*.066);
+#|    float line=field(94.*w+t*.56,12.67+layer*47.+t*.17);
+#|    float fine=field(261.*w+t*.85,33.+layer*12.+t*.21);
+#|    float silk=.224+.553*broad+.331*line+.169*fine;
+#|    float edge=smoothstep(-.067,.054,h);
+#|    float curtain=exp(-max(0.,h)*6.92)*edge*silk*silk;
+#|    float shine=exp(-abs(h)*11.62);
+#|    float roll=.49+.399*cos(x*10.-1.65+.53*sin(t*.41)+layer*.71);
+#|    vec3 tint=mix(vec3(.038,.512,.485),vec3(.187,.107,.448),smoothstep(-.008,.252,h+layer*.063));
+#|    tint=mix(tint,vec3(.047,.252,.672),.4*smoothstep(.28,.887,x));
+#|    return (tint*(curtain+.243*shine)+vec3(.045,.032,.083)*shine)*(.329+.882*roll);
+#| }
+#| float starpins(vec2 p,float t){
+#|   vec2 q=floor(p),r=fract(p);
+#|   vec4 seed=texture2D(uNoise,(q+.5)/512.);
+#|   float d=length(r-.15-.7*seed.xy);
+#|   float k=smoothstep(.914,.995,seed.z)*(.62+.38*sin(t*1.73+seed.w*29.));
+#|   return k*((1.-smoothstep(.003,.069,d))+.18*exp(-12.*d));
+#| }
+#| // A second, distant curtain hangs lower, with its own folds and cadence.
+#| vec3 lowerVeil(vec2 uv,float t){
+#|   float x=uv.x-.224*(.6-uv.y);
+#|   float phase=x*8.11+.522*sin(.288*t)+.28;
+#|   float edge=.501+.059*cos(phase)+.023*sin(phase*2.36+.34*t)+.014*cos(phase*4.19-.273*t);
+#|   float h=uv.y-edge;
+#|   float w=x+.029*sin(phase*1.231)+.015*cos(phase*1.723+t*.13);
+#|   float f=.16+.536*field(w*21.1+.318*t,115.+t*.053)
+#|            +.339*field(w*138.3+.58*t,123.+t*.046)+.197*field(227.*w+.754*t,172.+.13*t);
+#|   float lane=smoothstep(-.044,.039,h)*exp(-max(0.,h)*11.)*f*f;
+#|   float bloom=exp(-10.81*abs(h))*.236;
+#|   float weight=.519+.247*sin(phase*1.21-.23*t)+.148*cos(phase*1.847+.25*t);
+#|   vec3 waves=mix(vec3(.115,.345,.459),vec3(.256,.134,.448),smoothstep(-.008,.162,h));
+#|   return waves*(lane+bloom)*weight;
+#| }
+#| vec3 lights(vec2 uv,float aspect,float t){
+#|    if(uv.y<.21)return vec3(0.);
+#|    float slope=smoothstep(.324,.723,uv.y);
+#|    vec3 c=veilAt(uv,t,0.)+.485*veilAt(uv,t+.93,1.);
+#|    vec2 q=(uv-.5)*vec2(aspect,1.);
+#|    float pin=starpins(q*54.7,t)+.533*starpins(q*85.+54.21,t*.673);
+#|    c+=vec3(.026,.053,.163)*exp(-sq((uv.y-.714)*4.56));
+#|    return (c+vec3(.866,.787,.721)*pin*.74)*slope+.79*lowerVeil(uv,t)*smoothstep(.21,.421,uv.y);
+#| }
+#|    // Keep the two rails at the edges of the window and let the centre adapt.
+#|    vec3 desktop(vec2 uv){
+#|      float aspect=stepUV.y/stepUV.x;
+#|      float span=clamp(1.483/aspect,.35,1.68);
+#|      float left=.207*span,right=.13*span;
+#|      float x=uv.x;
+#|      if(x<left)x/=span;
+#|      else if(x>1.-right)x=1.-(1.-x)/span;
+#|      else x=.207+.663*(x-left)/(1.-left-right);
+#|      if(aspect<1.041){
+#|        float s=1.483/max(aspect,.36);
+#|        if(uv.x<.035*s)x=uv.x/s;
+#|        else if(uv.y>.941&&uv.x>1.-.104*s)x=1.-(1.-uv.x)/s;
+#|        else x=.251+(uv.x-.035*s)/s;
+#|      }else if(uv.y>.932 && (uv.x<.071*span||uv.x>1.-.115*span)){
+#|        float k=1.483/aspect;
+#|        x=uv.x>.5?1.-(1.-uv.x)/k:uv.x/k;
+#|      }
+#|      vec3 host=texture2D(uHost,vec2(x,uv.y)).rgb;
+#|      return host;
+#|    }
+#|    float grain(vec2 p){
+#|      vec3 q=fract(p.xyx*vec3(.11369,.13787,.14723));
+#|      q+=dot(q,q.zyx+19.19);
+#|      return fract((q.x+q.y)*q.z);
+#|    }
+#|    float cloud(vec2 uv){
+#|      vec2 p=uv*vec2(.46,1.)*11.7;
+#|      p.x+=uClock*.163;
+#|      float f=texture2D(uNoise,p/512.).x*.655;
+#|      p=mat2(.8,.6,-.6,.8)*p*2.29;
+#|      f+=.268*texture2D(uNoise,p/512.).y;
+#|      return f+.077*texture2D(uNoise,p*2.5/512.).z;
+#|    }
+#|    void main(){
+#|      vec4 raw=texture2D(screenTex,v);
+#|      // The clear alpha of 1/2 distinguishes empty glass from opaque
+#|      // surfaces (1) and the mascot (0), with subpixel coverage at edges.
+#|      float face=sat(1.-raw.a*2.);
+#|      float surface=sat(abs(raw.a-.502)*2.);
+#|      vec3 c=raw.rgb;
+#|      vec3 fire=texture2D(softTex,v).rgb*.381+taps(hazeTex,v,stepUV*8.3)*1.074;
+#|      float amber=uLit*smoothstep(-.13,.16,fire.r-fire.b);
+#|      c+=fire*(1.-c)*mix(vec3(1.,.814,.613),vec3(1.12,.817,.384),amber);
+#|      c=mix(c,c*c*(3.-2.*c),.14+.077*uSky);
+#|      c+=vec3(.013,.013,.027)*surface*(1.-smoothstep(.039,.37,luma(raw.rgb)));
+#|      c+=vec3(.025,.0,-.026)*smoothstep(.267,.899,luma(c));
+#|      c+=vec3(.074,.046,.028)*uLit*surface;
+#|      c=mix(c,raw.rgb+.029*fire,.981*face);
+#|      float aspect=stepUV.y/stepUV.x;
+#|      vec2 pos=(v-uFoot.xy)*vec2(aspect,1.)/uFoot.z;
+#|      vec2 p=(v-.5)*vec2(aspect,1.);
+#|      float cloudshade=cloud(p);
+#|      float mist=pow(max(0.,v.y),2.)*(.32+.68*cloudshade);
+#|      float warm=max(uLit,.734*smoothstep(.01,.63,uOrbit));
+#|      float light=uReveal*uOpacity;
+#|      float aura=exp(-dot(pos-vec2(.0,6.76),pos-vec2(.0,6.76))*.0114);
+#|      float low=exp(-.033*pos.x*pos.x-.083*(pos.y-3.1)*(pos.y-3.1));
+#|      float shade=sat(.492+.246*aura+.13*exp(-sq(p.x*2.71)-sq((v.y-.15)*8.9)));
+#|      float veil=max(uCover,uOpacity);
+#|      float high=smoothstep(.469,.881,v.y);
+#|      shade+=high*.095;
+#|      shade*=veil;
+#|      vec2 bed=pos;
+#|      float contact=uBase*exp(-sq(bed.y+.22)*2.12-sq(bed.x*.17));
+#|      shade+=(1.-shade)*.896*contact*light;
+#|      vec3 base=desktop(v)*uStage*uShade*(1.-shade);
+#|      base+=vec3(.054,.043,.084)*veil*(.66+.57*mist);
+#|      base+=vec3(.045,.073,.209)*mist*veil;
+#|      base+=vec3(.109,.091,.154)*aura*light*(.844+cloudshade*.37);
+#|      base+=vec3(.181,.144,.059)*low*warm*light;
+#|      base+=vec3(.047,.023,.011)*uFlash*light*aura;
+#|      // Violet sky, peach light on the lower snow, pockets of amber from
+#|      // the bulbs. Keep the centre and the app's silhouette readable.
+#|      float dusk=.31+.564*warm+.047*uFlash;
+#|      float mantle=exp(-sq((v.y-.223)*2.71));
+#|      float middle=exp(-sq((v.y-.336)*2.03)-sq(p.x*1.97));
+#|      float cool=exp(-sq((v.y-.845)*4.07));
+#|      base+=dusk*veil*(vec3(.132,.078,.093)*mantle+vec3(.112,.066,.093)*middle);
+#|      base+=vec3(.03,.06,.139)*dusk*cool*veil;
+#|      float bank=exp(-sq((v.y-.334)*4.41))*(.36+.64*exp(-sq(p.x*1.813)));
+#|      float rim=exp(-sq((v.y-.27)*7.63)-sq((abs(p.x)-.295)*4.47));
+#|      float halo=exp(-sq(p.x*5.61)-sq((v.y-.809)*6.13));
+#|      base+=vec3(.296,.179,.099)*bank*dusk*veil*(.79+.42*cloudshade);
+#|      base+=vec3(.235,.156,.069)*rim*dusk*veil;
+#|      base+=vec3(.19,.128,.054)*halo*light*(.49+.61*warm);
+#|      float gain=.65+.185*warm+.19*uFlash;
+#|      base+=lights(v,aspect,uClock)*gain*veil;
+#|      base=mix(base,base*vec3(.568,.776,1.028)+vec3(.0,.017,.029),veil*smoothstep(.58,.931,v.y)*.853);
+#|      
+#|      base*=1.-.329*contact*light;
+#|      base+=vec3(.211,.175,.041)*warm*light*contact;
+#|      float apron=exp(-sq((v.y-.17)*6.2)-sq(p.x*1.923));
+#|      base+=vec3(.183,.127,.133)*dusk*apron*veil;
+#|      base+=vec3(.106,.078,.031)*uBase*dusk*light*exp(-sq(bed.x*.17)-sq((bed.y-.34)*.48));
+#|      base+=vec3(.05,.039,.039)*dusk*veil;
+#|      c+=vec3(.048,.031,.027)*surface*warm*(1.-face);
+#|      // Soften the shoulder of the bright strands without flattening the face.
+#|      c=mix(c,min(c,vec3(.961,.878,.584))+.096*c,.21*warm*(1.-face));
+#|      base*=1.-.361*veil*(1.-smoothstep(.014,.243,v.y))*exp(-sq(p.x*2.18));
+#|      float mask=light*surface;
+#|      vec3 result=c*light+base*(1.-mask);
+#|      result+=(grain(gl_FragCoord.xy)-.5)*.0063*uOpacity;
+#|      float alpha=1.-(1.-uStage)*(1.-mask)*(1.-shade);
+#|      gl_FragColor=vec4(result,alpha);
+#|    }

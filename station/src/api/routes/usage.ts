@@ -42,7 +42,7 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill", "skillGone", "fileGone", "badName"].map((k) => `station.refused.memory.${k}`));
 
 /// A page's write of the memory (share/memory.ts `edit`, `create`, `remove`) answered: a Refused with its code only for
 /// this route's own (MEMORY_KEYS), the rest, as `input`'s, text alone.
@@ -130,6 +130,35 @@ export const routes = (tools: Tools): Route[] => {
 };
 
 const USAGE_ETAG_CACHE_CAP = 32;
+/// The `asOf` a 304 of `GET /usage/workload` stands for: the asker moves the window it holds on to it, its buckets
+/// unchanged (the Pion station's `WORKLOAD_AS_OF_HEADER`).
+export const WORKLOAD_AS_OF_HEADER = "x-stillfail-as-of";
+/// Workload windows answered, kept for a read again with nothing written since (`workloadTag`): at most this many.
+const WORKLOAD_CACHE_CAP = 32;
+
+/// A workload window's ETag: of its window and the asker, and of what it says but `asOf` (the read's own clock, moving
+/// with every read of a window still running), so a window nothing was written to since is answered 304 (0 B) however
+/// late it is asked again; `matches s1a_etag`'s `workload` in the Pion station (`member_ops.pion` `workload_tag`).
+export function workloadTag(viewer: Parameters<typeof s1aTag>[1], extra: string, body: Buffer): string {
+  let said: unknown;
+  try {
+    said = JSON.parse(body.toString("utf8"));
+  } catch {
+    return s1aTag("workload", viewer, extra, body);
+  }
+  const plain = said !== null && typeof said === "object" && !Array.isArray(said) ? { ...(said as Record<string, unknown>), asOf: null } : said;
+  return s1aTag("workload", viewer, extra, JSON.stringify(plain));
+}
+
+/// Keeps `value` under `key` in a map held to `cap` entries, the one used longest ago going first.
+function keepRecent<V>(cache: Map<string, V>, key: string, value: V, cap: number): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= cap) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
 
 async function fileSig(path: string): Promise<string> {
   try {
@@ -158,6 +187,7 @@ const USAGE_AUX_FILES = [
   ["comma-names.json"],
   ["group-names.json"],
   ["weixin-names.json"],
+  ["telegram-names.json"],
 ] as const;
 
 async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<string | null> {
@@ -167,9 +197,23 @@ async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<strin
   return `${isReading ? "1" : "0"}\0${sigs.join("\0")}\0${namesSigOf(names)}\0${catalog().version}`;
 }
 
+// Daily reads name at most 16 pages. Only an index for a full 60-day
+// window can say that the dates it leaves out have no usage.
+function validParts(parts: string): boolean {
+  if (parts.length > 16 * 21) return false;
+  const keys = parts.split(",");
+  return keys.length <= 16 && new Set(keys).size === keys.length && keys.every((key) => {
+    if (!/^\d{4}-\d\d-\d\d\.(0|[1-9]\d{0,8})$/.test(key)) return false;
+    const day = key.slice(0, 10); // cap: YYYY-MM-DD before the part number
+    const ms = Date.parse(day);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day; // cap: compare the date without the time
+  });
+}
+
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
 export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
   const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
+  const workloadCache = new Map<string, { etag: string; dbSig: string; asOf: string; body: Buffer }>();
   return [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
   {
@@ -205,8 +249,19 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       }
       const history = param(r, "history") === "1";
       const remoteRuns = param(r, "remoteRuns") !== "0";
+      const daily = param(r, "daily"), parts = param(r, "parts");
+      if (daily === "index") {
+        if (parts !== undefined || !history || historyTo === null || historyTo - from !== 60n * 86_400_000n || to !== I64_MAX)
+          throw new Refused(400, "invalid usage window");
+      } else if (daily === "blocks") {
+        if (!parts || !validParts(parts)) throw new Refused(400, "invalid usage parts");
+      } else if (daily !== undefined) throw new Refused(400, "invalid usage request");
       const isReading = reading();
+      const prefix = param(r, "prefix"), owners = param(r, "owners");
       const args = { lang: r.lang, from: String(from), to: String(to), tz: String(clamped), reading: isReading, viewer: r.viewer, history, remoteRuns,
+        ...(daily === "index" && prefix?.length === 64 ? { prefix } : {}),
+        ...(daily === "index" && owners?.length === 64 ? { owners } : {}),
+        ...(daily !== undefined ? { daily, ...(parts !== undefined ? { parts } : {}) } : {}),
         ...(remoteFrom !== null ? { remoteFrom: String(remoteFrom) } : {}),
         ...(historyFrom !== null && historyTo !== null ? { historyRange: { from: String(historyFrom), to: String(historyTo) } } : {}) };
       const run = (request: Request) => read(request, "usage", args);
@@ -214,7 +269,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       // as the event it waits for.
       if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followedUsage(r, run);
 
-      const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}`;
+      const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}${daily === undefined ? "" : `\0${daily}\0${parts ?? ""}`}`;
       const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
 
       // Pre-check 304 without calling reader when DB + aux file/names/catalog signatures are provably unchanged.
@@ -234,7 +289,10 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
 
       const ans = await run(r);
       if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
-        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        // The reader puts the logical index digest first. Keep the exact i64s
+        // and profile strings on the wire without parsing the whole index.
+        const digest = daily === "index" ? /^\{"indexSha":"([a-f0-9]{64})"/.exec(ans.body.toString("ascii", 0, 78))?.[1] : undefined;
+        const tag = s1aTag("usage", r.viewer, extra, digest ?? ans.body);
         if (beforeDbSig !== null && beforeAuxSig !== null && store) {
           const afterDbSig = store.usageDbSig();
           const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
@@ -245,6 +303,54 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
               if (oldest !== undefined) etagCache.delete(oldest);
             }
             etagCache.set(cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig });
+          }
+        }
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
+        return { ...ans, headers: { ...ans.headers, etag: tag } };
+      }
+      return ans;
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/usage\/recap\/?$/,
+    handle: async (r: Request): Promise<Answer> => {
+      const year = cursorInteger(r, "year");
+      if (year === null || year < 2000n || year > 2100n) throw new Refused(400, "invalid recap year");
+      const tz = number(r, "tz") ?? 0n;
+      const clamped = tz < -1440n ? -1440n : tz > 1440n ? 1440n : tz;
+      const isReading = reading();
+      const extra = `recap\0${r.lang}\0${String(year)}\0${String(clamped)}\0${isReading ? "1" : "0"}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+
+      const beforeDbSig = store ? store.usageDbSig() : null;
+      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      if (beforeDbSig !== null && beforeAuxSig !== null) {
+        const cached = etagCache.get(cacheKey);
+        if (
+          cached !== undefined &&
+          cached.dbSig === beforeDbSig &&
+          cached.auxSig === beforeAuxSig &&
+          matchesIfNoneMatch(r.headers, cached.etag)
+        ) {
+          return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+        }
+      }
+
+      const ans = await read(r, "usageRecap", {
+        lang: r.lang,
+        year: String(year),
+        tz: String(clamped),
+        reading: isReading,
+        viewer: r.viewer,
+      });
+      if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
+        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        if (beforeDbSig !== null && beforeAuxSig !== null && store) {
+          const afterDbSig = store.usageDbSig();
+          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
+            keepRecent(etagCache, cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig }, USAGE_ETAG_CACHE_CAP);
           }
         }
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
@@ -276,13 +382,30 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       if (to > serverNow - quarter) {
         await host.flushWorkload();
       }
-      return read(r, "usageWorkload", {
+      // Asked again as of the same moment with nothing written since (the store's change counter as it was): 304 where
+      // the asker holds it, else what was answered, with no read. A window still running asked as of later is read again
+      // (a turn or job under way writes nothing yet counts to its `asOf`): its tag, which leaves `asOf` out, still 304s
+      // where what it says did not move. Otherwise read, its ETag kept beside it.
+      const extra = `${String(from)}\0${String(to)}\0${String(stepMs)}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+      const dbSig = store ? store.usageDbSig() : null;
+      const cached = workloadCache.get(cacheKey);
+      if (dbSig !== null && cached !== undefined && cached.dbSig === dbSig && cached.asOf === String(asOf)) {
+        if (matchesIfNoneMatch(r.headers, cached.etag)) return { status: 304, headers: { etag: cached.etag, [WORKLOAD_AS_OF_HEADER]: String(asOf) }, body: Buffer.alloc(0) };
+        return { status: 200, headers: { "content-type": "application/json", etag: cached.etag }, body: cached.body };
+      }
+      const ans = await read(r, "usageWorkload", {
         from: String(from),
         to: String(to),
         stepMs: String(stepMs),
         asOf: String(asOf),
         viewer: r.viewer,
       });
+      if (ans.status !== 200 || !Buffer.isBuffer(ans.body)) return ans;
+      const tag = workloadTag(r.viewer, extra, ans.body);
+      if (dbSig !== null && store?.usageDbSig() === dbSig) keepRecent(workloadCache, cacheKey, { etag: tag, dbSig, asOf: String(asOf), body: ans.body }, WORKLOAD_CACHE_CAP);
+      if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag, [WORKLOAD_AS_OF_HEADER]: String(asOf) }, body: Buffer.alloc(0) };
+      return { ...ans, headers: { ...ans.headers, etag: tag } };
     },
   },
 ];
@@ -462,7 +585,7 @@ export const resourceRoutes = ({ read }: Tools, watch: ResourceWatch | null): Ro
         log.info("resources", "a chat's process ended from its station's page", { pid, name: ended.name, session, by: r.viewer.email });
         return json(200, JSON.stringify({ pid, ...ended }));
       } catch (e) {
-        if (e instanceof NotEndable) return error(409, e.message);
+        if (e instanceof NotEndable) return error(409, e.message, e.errorCode);
         throw e;
       }
     },

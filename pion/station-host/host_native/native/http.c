@@ -233,9 +233,18 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"redirect\":\"manual\"");
   put_headers(&j, rq->headers, drop_auth);
-  const char *proxy = rq->direct ? NULL : (rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url));
+  int bound = rq->local_addr && *rq->local_addr;
+  const char *proxy = (bound || rq->direct) ? NULL : (rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url));
   int proxied = proxy != NULL;
   if (proxied) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
+  if (bound) {
+    hn_puts(&j, ",\"localAddr\":");
+    hn_put_str(&j, rq->local_addr, strlen(rq->local_addr));
+    if (rq->dns_server && *rq->dns_server) {
+      hn_puts(&j, ",\"dnsServer\":");
+      hn_put_str(&j, rq->dns_server, strlen(rq->dns_server));
+    }
+  }
   if (ca && *ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca, strlen(ca)); }
   char eh[512];
   int ep = 0;

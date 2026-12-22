@@ -17,8 +17,9 @@ test "devices.list preserves Node rows and uses the authenticated workspace" {
   db.close()
 }
 
-test "remove_device_credentials_nofollow succeeds when devices or credentials dir is absent, unlinks existing .enc, and fails closed on file or symlink ancestors" {
-  let base = "/tmp/host-sessions-dev-creds-" + station_sys::random_hex(6).unwrap_or("test")
+test "remove_device_credentials_nofollow succeeds when devices or credentials dir is absent, unlinks existing .enc, and fails closed on file or symlink ancestors" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-dev-creds-" + station_sys::random_hex(6).unwrap_or("test")
   let id = "0123456789abcdef"
 
   // 1. Fresh data dir with no `devices/` -> Ok(())

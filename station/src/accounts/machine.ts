@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { codexHome, type Env, readClaudeCredentials } from "../agents/machine-logins.ts";
+import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -138,7 +139,9 @@ async function run(command: string, args: string[], env: Env): Promise<{ ok: boo
 async function claudeLogin(env: Env, lang: Lang): Promise<MachineLogin> {
   const rt = "claude";
   const name = label(rt);
-  const ran = await run("claude", ["auth", "status"], machineEnv(env, CLAUDE_DROP));
+  const claudeEnv = machineEnv(env, CLAUDE_DROP);
+  applyClaudePrivacyEnv(claudeEnv);
+  const ran = await run("claude", ["auth", "status"], claudeEnv);
   if (ran === undefined) return login(rt, false, false, tr(lang, "station.machine.notInstalled", { name }));
   if (ran instanceof Error) return login(rt, true, false, tr(lang, "station.machine.unreadableFor", { name }));
   // `auth status` exits non-zero when signed out, still printing its JSON.
@@ -195,11 +198,23 @@ export async function codexClaimsSoon(home: string): Promise<Json | undefined> {
 export function codexClaimsIn(text: string): Json | undefined {
   try {
     const auth = JSON.parse(text);
-    const payload = String(auth?.tokens?.id_token ?? "").split(".")[1];
+    const token = auth?.tokens?.id_token;
+    const payload = typeof token === "string" ? token.split(".")[1] : undefined;
     if (!payload) return undefined;
     return JSON.parse(Buffer.from(payload.replace(/=+$/, ""), "base64url").toString("utf8"));
   } catch {
     return undefined;
+  }
+}
+
+/// The ChatGPT workspace and user an auth.json's text signs in as (`codexAccountIdentity`), none where it says not both.
+export function codexIdentityIn(text: string): string | null {
+  try {
+    const id = JSON.parse(text)?.tokens?.account_id;
+    const user = codexClaimsIn(text)?.sub;
+    return typeof id === "string" && id.trim() !== "" && typeof user === "string" && user.trim() !== "" ? JSON.stringify([id, user]) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -213,10 +228,7 @@ export async function codexAccountIdentity(home: string): Promise<string | null>
     const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
     const kept = codexIds.get(path);
     if (kept?.stamp === stamp) return kept.id;
-    const text = await readFile(path, "utf8");
-    const id = JSON.parse(text)?.tokens?.account_id;
-    const user = codexClaimsIn(text)?.sub;
-    const found = typeof id === "string" && id.trim() !== "" && typeof user === "string" && user.trim() !== "" ? JSON.stringify([id, user]) : null;
+    const found = codexIdentityIn(await readFile(path, "utf8"));
     codexIds.set(path, { stamp, id: found });
     return found;
   } catch {

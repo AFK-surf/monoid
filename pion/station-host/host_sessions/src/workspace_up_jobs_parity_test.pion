@@ -38,7 +38,8 @@ fn wuj_open_jobs_ids(raw : String) -> Array[String] {
   out
 }
 
-test "workspace-up-jobs-reader parity: openJobs answers during handover and prepares workspace_up_jobs once" {
+test "workspace-up-jobs-reader parity: openJobs answers during handover and prepares workspace_up_jobs once" (w : World) {
+  station_sys::set_world(w)
   let dir = wuj_test_dir("reader")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

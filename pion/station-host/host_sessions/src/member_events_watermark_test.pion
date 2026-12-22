@@ -1,0 +1,188 @@
+import "station_sys"
+import "host_plugins"
+import "host_shim"
+import "base_codec"
+import "host_mesh"
+
+test "member watermark: a mark's reply and its idempotent replay carry the original event head" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("mark-head")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let owner = wt_test_owner(dir)
+  let inbox = host_mesh::PlaneInbox::new()
+  mwc_must(ev.event_head().is_none(), "no listener")
+  ev.listened = events_now()
+  let pin = fn(token : Int64) {
+    let ask = move_ask(inbox, token, "/sessions/home/pin", method="PUT", idem="pin-once")
+    if let Some(a) = admit_member_write(db, owner, ask) {
+      ev.tell("pin", to([]), to([]), None)
+      answer_json_with_event(a, reply(200, "{}"), ev.event_head())
+    }
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, 200, kind, _))) if t == token => kind
+      _ => panic("missing pin answer")
+    }
+  }
+  let before = ev.log.at()
+  let kind = pin(1L)
+  mwc_must(before != ev.log.at() && kind.contains("\"stillfail-event\":\"" + ev.log.at() + "\""), "pin appended before answer")
+  ev.tell("muted", base_codec::json_obj([]), base_codec::json_obj([]), None)
+  mwc_must(pin(2L) == kind, "replay preserves the original head")
+  db.close()
+}
+
+test "member watermark: shared acknowledgements follow their own diff and cancellation never strands an answer" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("shared-head")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let seen : Array[Option[String]] = []
+  let done = fn(at : Option[String]) -> Unit { seen.push(at) }
+  ev.after_shared_flushed(done)
+  mwc_must(seen == [None], "no lane")
+  seen.clear()
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  ev.shared.told = Some(Map::new())
+  let before = ev.log.at()
+  let change = fn() -> Unit {
+    ev.queue_shared_dirty([], [1L], false)
+    ev.after_shared_flushed(done)
+  }
+  change()
+  let first = pop_shared_job(ev)
+  change()
+  mwc_must(seen.length() == 0, "both wait while reading")
+  let finish = fn(job : SharedOfJob, body : String) -> Unit {
+    ev.shared_read_done(SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
+  }
+  finish(first, "{\"rows\":[{\"id\":\"home\"}],\"scope\":null}")
+  let added = ev.log.at()
+  mwc_must(added != before && seen == [Some(added)] && ev.log.after(before)[0].text.contains("event: chat-shared\n"), "first diff only")
+  finish(pop_shared_job(ev), "{\"rows\":[],\"scope\":null}")
+  mwc_must(seen == [Some(added), Some(ev.log.at())] && ev.log.after(added)[0].text.contains("event: chat-shared-removed\n"), "removed before answer")
+  ev.after_shared_flushed(done)
+  mwc_must(seen.length() == 3 && seen[2] == Some(ev.log.at()), "no-op")
+  change()
+  ev.reset_shared()
+  mwc_must(seen.length() == 4 && seen[3].is_none(), "reset")
+  ev.shared.told = Some(Map::new())
+  change()
+  ev.fail_shared()
+  mwc_must(seen.length() == 5 && seen[4].is_none(), "failure")
+  db.close()
+}
+
+// The station compiler's test blocks lack World. In a temporary host_sessions copy, from src:
+// sed -n '/^import /p; /^struct DsStation {/,/^}/p; /^fn ds_must(/,/^}/p; /^fn ds_tmp(/,/^}/p; /^fn ds_rm_rf(/,/^}/p; /^fn ds_write(/,/^}/p; /^fn ds_open_station(/,/^}/p; /^fn DsStation::register_session(/,/^}/p; /^fn DsStation::close(/,/^}/p' dirsync_remote_harness_test.pion > station_fixture.pion
+// sed -n '/^import /p; /^fn wt_test_owner(/,/^}/p' waiting_timers_test.pion > owner_fixture.pion
+// sed -n '/^import /p; /^fn capture_lane(/,/^}/p; /^fn MemberReadLane::take(/,/^}/p; /^fn lane_take(/,/^}/p' member_read_lane_test.pion > lane_fixture.pion
+// sed -n '/^import /p; /^fn move_ask(/,/^}/p' move_member_test.pion > ask_fixture.pion
+// sed -n '/^import /p; /^fn pft_viewer(/,/^}/p' member_parity_final_test.pion > viewer_fixture.pion
+// sed -n '/^import /p; /^fn member_watermark_routes_case/,$p' member_events_watermark_test.pion > routes_case.pion
+// echo 'pub fn main(w : World) -> Int { member_watermark_routes_case(w); 0 }' >> routes_case.pion
+// pionc run --offline --locked ..
+fn member_watermark_routes_case(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let dir = ds_tmp("watermark")
+    let _ = host_shim::start(dir, false)
+    let st = ds_open_station("station-A", dir, [events_now()], 0L, 0L)
+    let db = st.db
+    ds_must(host_plugins::ensure_asks_schema(db).is_ok(), "plugin asks")
+    ds_must(db.exec("CREATE TABLE signin_asks(id TEXT PRIMARY KEY, session TEXT, owner TEXT, status TEXT, body TEXT)").is_ok(), "sign-in asks")
+    match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+    st.register_session("home", dir + "/workspace", 1L)
+    ds_must(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','web',1); INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','1.4','agent','home','deploy?','{\"type\":\"options\",\"options\":[{\"label\":\"no\",\"action\":\"close\"}]}',1)").is_ok(), "seed chat")
+    let ev = st.remoting.events
+    let owner = wt_test_owner(dir, told=Some(fn(rows) { ev.changed(rows) }))
+    let pool = WaitPool::new(1, 16)
+    ev.attach_pool(pool, st.requests)
+    let lane = capture_lane(dir)
+    ev.listened = events_now()
+    let inbox = host_mesh::PlaneInbox::new()
+    let next_job = fn() -> Option[LaneJob] {
+      for _ in 0..<8 {
+        match lane_take(ev) {
+          Some(LaneJob::SessionsOf(j)) => {
+            j.execute(ReadConn::of(db), events_now())
+            match j.reply.try_recv() { Ok(Some(d)) => ev.sessions_read_done(d); _ => panic("session reply") }
+          }
+          other => return other
+        }
+      }
+      panic("too many summary reads")
+    }
+    let flush = fn() -> Unit {
+      match next_job() {
+        Some(LaneJob::SharedOf(job)) => {
+          job.execute(ReadConn::of(db), events_now())
+          let done = match job.reply.try_recv() { Ok(Some(d)) => d; _ => panic("shared reply") }
+          ds_must(done.ok, done.body)
+          ev.shared_read_done(done, fn(_) { None }, fn(_) { () })
+        }
+        _ => panic("missing shared read")
+      }
+    }
+    ds_must(ev.submit_shared_job([], [], true, true), "baseline")
+    flush()
+    let check = fn(method : String, path : String, body : String, event : String, view : Bool) -> Unit {
+      let key = method + " " + path
+      let ask = fn(token : Int64) { move_ask(inbox, token, path, method=method, body=body, idem=key) }
+      let answer = fn(token : Int64) -> String {
+        match inbox.input.try_recv() {
+          Ok(Some(host_mesh::PlaneMessage::Told(t, status, kind, text))) => {
+            ds_must(t == token && status == 200, key + " " + text)
+            kind
+          }
+          _ => panic(key + " missing reply")
+        }
+      }
+      let before = ev.log.at()
+      let a = match admit_member_write(db, owner, ask(1L)) { Some(x) => x; None => panic(key) }
+      if let Some(r) = member_request(w, s, st.engine, db, st.remoting.jobs, owner, pool, st.remoting, None, None, None, a) {
+        panic(key + " unexpected direct reply " + r.body)
+      }
+      if event.starts_with("chat-shared") {
+        ds_must(match inbox.input.try_recv() { Ok(Some(_)) => false; _ => true }, key + " before diff")
+        ds_must(ev.shared.reading && ev.shared.shared_waiters.length() == 1, key + " awaiting shared read")
+        flush()
+      }
+      let covered = ev.log.at()
+      let mut found = false
+      for row in ev.log.after(before) {
+        if row.text.contains("event: " + event + "\n") { found = true }
+      }
+      if view {
+        match next_job() {
+          Some(LaneJob::Read(r)) => r.run(w, ReadConn::of(db), events_now())
+          _ => panic(key + " missing view")
+        }
+      }
+      let kind = answer(1L)
+      ds_must(next_job().is_none(), key + " unexpected job")
+      ds_must(found && kind.contains("\"stillfail-event\":\"" + covered + "\""), key + " " + event + " " + kind)
+      ev.tell("muted", base_codec::json_obj([]), base_codec::json_obj([]), None)
+      ds_must(admit_member_write(db, owner, ask(2L)).is_none() && answer(2L) == kind, key + " replay")
+      io_eprintln(w, key + " " + event + " and keyed replay OK")
+    }
+    for method in ["PUT", "DELETE"] { check(method, "/sessions/home/pin", "{}", "pin", false) }
+    check("PUT", "/threads/1/hidden", "{\"hidden\":true}", "hidden", false)
+    check("PUT", "/threads/1/muted", "{\"muted\":true}", "muted", false)
+    for method in ["PUT", "DELETE"] { check(method, "/threads/1/keep", "{}", "kept", false) }
+    check("PUT", "/threads/1/dismissed", "{\"n\":1}", "dismiss", false)
+    check("PUT", "/threads/1/closed-card", "{\"n\":1,\"option\":\"no\"}", "chat-shared", false)
+    check("POST", "/sessions/home/title", "{\"title\":\"session\"}", "chat-shared", false)
+    check("PUT", "/threads/1/title", "{\"title\":\"thread\"}", "chat-shared", true)
+    for item in ["/sessions/home", "/threads/1"] {
+      check("POST", item + "/archive", "{}", "chat-shared-removed", true)
+      check("DELETE", item + "/archive", "{}", "chat-shared", true)
+    }
+    lane.close()
+    pool.stop()
+    st.close()
+    host_shim::stop()
+    ds_rm_rf(dir)
+  })
+}

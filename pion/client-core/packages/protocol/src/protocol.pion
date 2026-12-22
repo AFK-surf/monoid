@@ -116,7 +116,6 @@ fn param_fits(v : base_codec::Json, kind : ParamKind) -> Bool {
 
 fn is_valid_station_part(part : String) -> Bool {
   part == "archiving" ||
-  part == "automaticDecisions" ||
   part == "profiles" ||
   part == "machineLogins" ||
   part == "logins" ||
@@ -133,7 +132,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "adbShare" ||
   name == "releases" ||
   name == "fonts" ||
-  name == "workspaceMarks" ||
   name == "lockPrompts" ||
   name == "downloads" {
     return Some([])
@@ -218,34 +216,8 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "machineLogin" || name == "machineLoginScreen" || name == "job" {
     return Some([("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
-  if name == "loginSessions" || name == "adminOverview" {
+  if name == "loginSessions" {
     return Some([("account", req_s.0, req_s.1)])
-  }
-  if name == "admin" {
-    return Some([("account", req_s.0, req_s.1), ("list", req_s.0, req_s.1)])
-  }
-  if name == "adminList" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("list", ParamKind::PStr, ParamHow::HReq),
-      ("query", ParamKind::PStr, ParamHow::HDef),
-      ("filter", ParamKind::PStr, ParamHow::HSkip),
-      ("sort", ParamKind::PStr, ParamHow::HSkip),
-      ("limit", ParamKind::PU32, ParamHow::HSkip),
-    ])
-  }
-  if name == "adminItem" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("list", ParamKind::PStr, ParamHow::HReq),
-      ("id", ParamKind::PStr, ParamHow::HReq),
-    ])
-  }
-  if name == "adminRelays" || name == "adminHubLoad" || name == "adminClientMetrics" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("range", ParamKind::PStr, ParamHow::HSkip),
-    ])
   }
   if name == "chats" {
     return Some([
@@ -260,7 +232,10 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("groupBy", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
-  if name == "projects" || name == "tags" {
+  if name == "folder" {
+    return Some([("scope", ParamKind::PStr, ParamHow::HReq), ("id", ParamKind::PStr, ParamHow::HReq), ("cursor", ParamKind::PStr, ParamHow::HSkip)])
+  }
+  if name == "folders" || name == "projects" || name == "tags" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("cursor", ParamKind::PStr, ParamHow::HSkip),
@@ -280,7 +255,11 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("q", ParamKind::PStr, ParamHow::HReq),
+      ("places", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
+  }
+  if name == "wsRecords" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
   }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
@@ -358,11 +337,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
     ])
   }
-  if name == "connect" || name == "connectCandidates" {
+  if name == "connect" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("id", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "connectCandidates" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("runtime", ParamKind::PStr, ParamHow::HSkip),
+      ("stations", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "chat" {
@@ -371,6 +359,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("openedSummary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "status" || name == "notices" || name == "notify" {
@@ -400,6 +389,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("project", ParamKind::PStr, ParamHow::HSkip),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
+      ("subchats", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "search" {
@@ -408,7 +398,11 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("query", ParamKind::PStr, ParamHow::HDef),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+      ("archived", ParamKind::PBool, ParamHow::HSkip),
+      ("project", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "stationSearch" {
@@ -417,6 +411,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("archived", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
@@ -458,6 +453,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "longJobs" {
     return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
+  if name == "workspaceMarks" {
+    return Some([("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
+  }
   if name == "chatJobs" {
     return Some([
       ("station", ParamKind::PStr, ParamHow::HReq),
@@ -465,6 +463,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
       ("summary", ParamKind::PBool, ParamHow::HSkipFalse),
+    ])
+  }
+  if name == "chatGpus" {
+    return Some([
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("thread", ParamKind::PU64, ParamHow::HOpt),
+      ("session", ParamKind::PStr, ParamHow::HOpt),
     ])
   }
   if name == "chatThings" {
@@ -503,6 +508,12 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "usageRecap" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("year", ParamKind::PU32, ParamHow::HSkip),
+    ])
+  }
   if name == "resources" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -531,8 +542,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "slackTokens" ||
   name == "connectFlow" ||
-  name == "decisionForm" ||
-  name == "policyForm" ||
   name == "agentEnvForm" ||
   name == "profileFlow" {
     return Some([("station", req_s.0, req_s.1), ("form", req_s.0, req_s.1)])
@@ -563,6 +572,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "plugin" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
+  if name == "sttSession" {
+    return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
+  }
   if name == "driveBrowse" {
     return Some([
       ("owner", ParamKind::PStr, ParamHow::HReq),
@@ -580,6 +592,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("workspace", ParamKind::PStr, ParamHow::HReq),
       ("vault", ParamKind::PStr, ParamHow::HReq),
       ("item", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "vaultGrants" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("vault", ParamKind::PStr, ParamHow::HSkip),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   None
@@ -651,7 +670,8 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
   }
   if name == "chats" {
     match base_codec::json_obj_get(params, "groupBy") {
-      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" { return None }
+      // (the Arc sidebar the one list grouped: the lists by project and by time are retired; none asked is flat)
+      Some(base_codec::Json::Str(g)) => if g != "arc" { return None }
       Some(_) => return None
       None => ()
     }
@@ -686,12 +706,11 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
   n == "profiles" || n == "profile" || n == "profileDetail" || n == "profileModels" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
-  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
+  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatGpus" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
-  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
+  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageRecap" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" || n == "adminHubLoad" || n == "adminClientMetrics" ||
-  n == "workspaceWays" || n == "projects" || n == "project" || n == "tags" || n == "hub"
+  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):
@@ -703,12 +722,6 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "machineLogin" ||
   n == "machineLoginScreen" ||
   n == "loginSessions" ||
-  n == "admin" ||
-  n == "adminList" ||
-  n == "adminItem" ||
-  n == "adminOverview" ||
-  n == "adminRelays" ||
-  n == "adminHubLoad" || n == "adminClientMetrics" ||
   n == "rigs" ||
   n == "devices" ||
   n == "slackTokens" ||
@@ -721,8 +734,10 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "passwords" ||
   n == "plugins" ||
   n == "plugin" ||
+  n == "sttSession" ||
   n == "vaultItems" ||
-  n == "vaultUses" {
+  n == "vaultUses" ||
+  n == "vaultGrants" {
     return true
   }
   if n == "stationPart" {
@@ -736,7 +751,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
 
 /// Device-global and transport-only topics exempt from `(account, workspace)` `authGen`
 /// (1:1 with `client/core-ts/src/topic-policy.ts:244-256` `DEVICE_GLOBAL_TOPICS` and
-/// `apps/mbui/src/core/client.mbt:117-122`).
+/// `core/client.mbt:117-122`).
 /// Note: `downloads` is NOT device-global (carries user file data).
 pub fn is_device_global_topic(name : String) -> Bool {
   name == "releases" ||
@@ -752,18 +767,18 @@ pub fn is_device_global_topic(name : String) -> Bool {
 }
 
 /// Vault-scoped topics requiring `vaultGen` on every outbound wire frame
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_vault_topic(name : String) -> Bool {
-  name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
 }
 
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_aggregate_topic(name : String) -> Bool {
   name == "workspaces" || name == "lockPrompts" || name == "downloads"
 }
 
-/// Extract the workspace id a topic belongs to, 1:1 with `apps/mbui/src/core/client.mbt:81-102`
+/// Extract the workspace id a topic belongs to, 1:1 with `core/client.mbt:81-102`
 /// and `client/core-ts/src/auth-gen.ts` (`topicScopeOf`).
 /// Never guesses a workspace for parameterless topics.
 pub fn topic_workspace(t : Topic) -> Option[String] {
@@ -788,7 +803,7 @@ pub fn topic_workspace(t : Topic) -> Option[String] {
   None
 }
 
-/// Extract the vault id a vault topic belongs to (`apps/mbui/src/core/client.mbt:105-114`).
+/// Extract the vault id a vault topic belongs to (`core/client.mbt:105-114`).
 pub fn topic_vault_id(t : Topic) -> Option[String] {
   match t.param("vault") {
     Some(base_codec::Json::Str(v)) => if v.length() > 0 { Some(v) } else { None }
@@ -798,7 +813,7 @@ pub fn topic_vault_id(t : Topic) -> Option[String] {
 
 /// Unified outbound generation envelope stamped onto every subscription wire frame
 /// (`Value`, `Delta`, `Same`, `Unsubscribed`, `Waiting`, sub `Err`), matching
-/// `apps/mbui/src/core/client.mbt` `msg_stale_for` 1:1.
+/// `core/client.mbt` `msg_stale_for` 1:1.
 pub struct WireOutGen {
   pub conn : Int64
   pub auth_gen : Option[Int]
@@ -898,17 +913,27 @@ pub fn CoreError::status(self : CoreError) -> Option[Int] {
   if n >= 100 { Some(n) } else { None }
 }
 
-/// An error as it goes on the wire (`error.ts` `toJSON`): `{ code, message, status? }`.
-pub fn core_error_json(err : CoreError) -> base_codec::Json {
+/// An error as it goes on the wire (`error.ts` `toJSON`): `{ code, message, status?, errorCode?, forceToken? }`.
+pub fn core_error_json(err : CoreError, coded? : base_codec::Json, force_token? : String) -> base_codec::Json {
+  let fields = [("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))]
   match err.status() {
-    Some(st) => base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message)), ("status", base_codec::json_int(st))])
-    None => base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
+    Some(st) => fields.push(("status", base_codec::json_int(st)))
+    None => ()
   }
+  match coded {
+    Some(c) => {
+      fields.push(("errorCode", c))
+      if force_token is Some(token) { fields.push(("forceToken", base_codec::json_str(token))) }
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 pub enum CoreEvent {
   Ok(Int64, base_codec::Json, Option[Bytes])
   Err(Int64, CoreError)
+  CodedErr(Int64, CoreError, base_codec::Json, Option[String])
   Value(Int64, base_codec::Json, Option[Bytes])
   Delta(Int64, Array[base_codec::Json], Option[Int64], Bool)
   Waiting(Int64)
@@ -1047,6 +1072,15 @@ pub fn decode_client_message(json_text : String, bytes : Option[Bytes] = None) -
   parse_client_message(raw, bytes=bytes)
 }
 
+fn encode_reply_error(id : Int64, err : CoreError, coded? : base_codec::Json, force_token? : String, gen? : WireOutGen) -> (String, Option[Bytes]) {
+  let fields = [("id", base_codec::json_int64(id)), ("error", core_error_json(err, coded?=coded, force_token?=force_token))]
+  match gen {
+    Some(g) => append_wire_out_gen(fields, g)
+    None => ()
+  }
+  (base_codec::json_stringify(base_codec::json_obj(fields)), None)
+}
+
 /// Thin JSON wire encoder matching `client/core-ts/src/protocol.ts CoreMessage`.
 pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
   match ev {
@@ -1054,11 +1088,8 @@ pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("ok", v)])
       (base_codec::json_stringify(j), bytes)
     }
-    CoreEvent::Err(id, err) => {
-      let ej = core_error_json(err)
-      let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("error", ej)])
-      (base_codec::json_stringify(j), None)
-    }
+    CoreEvent::Err(id, err) => encode_reply_error(id, err)
+    CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token)
     CoreEvent::Value(id, v, bytes) => {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("value", v)])
       (base_codec::json_stringify(j), bytes)
@@ -1114,7 +1145,7 @@ fn append_wire_out_gen(fields : Array[(String, base_codec::Json)], gen : WireOut
 
 /// Unified outbound subscription frame encoder stamping `conn` (always), `authGen` (all
 /// non-device-global topics), and `vaultGen` (all vault topics) onto `Value`, `Delta`, `Same`,
-/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`apps/mbui/src/core/client.mbt`).
+/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`core/client.mbt`).
 pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, Option[Bytes]) {
   match ev {
     CoreEvent::Value(id, v, bytes) => {
@@ -1168,15 +1199,8 @@ pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, 
       append_wire_out_gen(fields, gen)
       (base_codec::json_stringify(base_codec::json_obj(fields)), None)
     }
-    CoreEvent::Err(id, err) => {
-      let ej = core_error_json(err)
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_int64(id)),
-        ("error", ej),
-      ]
-      append_wire_out_gen(fields, gen)
-      (base_codec::json_stringify(base_codec::json_obj(fields)), None)
-    }
+    CoreEvent::Err(id, err) => encode_reply_error(id, err, gen=gen)
+    CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token, gen=gen)
     // A call's answer stamped with what it was asked under (`core.ts` `answer(id, result, callGen)`).
     CoreEvent::Ok(id, v, bytes) => {
       let fields : Array[(String, base_codec::Json)] = [

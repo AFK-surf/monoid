@@ -305,7 +305,9 @@ export const OUTFLOW_KEYS_MOST = 1000;
 // The chats of the sessions asked that are of the scopes read (`?3`): a session of another workspace names no chat.
 const OUTFLOW_SESSION_CHATS = `SELECT m.thread FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.session IN (SELECT value FROM json_each(?2)) AND (CASE WHEN s.ws IS NULL THEN 'H' ELSE 'W' || s.ws END) IN (SELECT value FROM json_each(?3))`;
 const OUTFLOW_ASKED = `SELECT CAST(value AS INTEGER) AS thread FROM json_each(?1) UNION ${OUTFLOW_SESSION_CHATS} ORDER BY 1`;
-const OUTFLOW_CHAT_KEYED = `SELECT thread, at FROM outflow_chat_order WHERE scope = ?4 AND dirty = 0 AND at >= ?5 AND thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1) UNION ${OUTFLOW_SESSION_CHATS})`;
+// Of a scope's order (`?2`), the chats asked (`?1`) a whole read from `since` (`?3`) would take: one primary key lookup a
+// chat, the window and `dirty` kept off any index (`+`) so the planner never walks the scope's whole window instead.
+export const OUTFLOW_CHAT_KEYED = `SELECT o.thread, o.at FROM json_each(?1) k CROSS JOIN outflow_chat_order o ON o.thread = CAST(k.value AS INTEGER) AND o.scope = ?2 WHERE +o.dirty = 0 AND +o.at >= ?3`;
 
 /// The keys a read's args ask by; null when they name neither (a whole read). Throws as the reader refuses keys it
 /// cannot take.
@@ -343,9 +345,10 @@ export function outflowChats(s: Store, since: number, of: Of = HOME, page: Chats
   const candidates = new Map<number, { thread: number; at: number }>();
   const scopes = JSON.stringify(outflowChatScopes(of));
   const asked = keys === null ? [] : (s.db.prepare(OUTFLOW_ASKED).all(JSON.stringify(keys.threads.map(String)), JSON.stringify(keys.sessions), scopes) as { thread: number }[]).map((r) => r.thread);
-  for (const scope of outflowChatScopes(of)) {
+  const askedJson = JSON.stringify(asked);
+  for (const scope of keys !== null && asked.length === 0 ? [] : outflowChatScopes(of)) {
     const rows = (keys !== null
-      ? s.db.prepare(OUTFLOW_CHAT_KEYED).all(JSON.stringify(keys.threads.map(String)), JSON.stringify(keys.sessions), scopes, scope, since)
+      ? s.db.prepare(OUTFLOW_CHAT_KEYED).all(askedJson, scope, since)
       : cursor
         ? s.db.prepare(OUTFLOW_CHAT_PAGE).all(scope, since, at!, beforeThread!, limit)
         : s.db.prepare(OUTFLOW_CHAT_FIRST).all(scope, since, limit)) as { thread: number; at: number }[];

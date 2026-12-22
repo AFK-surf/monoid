@@ -121,7 +121,7 @@ fn widest_steps_of(topic : String) -> Array[(Array[String], String)] {
 ///|
 /// `src` with what people, agents and stations wrote in each topic at its longest (said_paths), and each figure the
 /// core writes at its widest (widest_paths: none stays none): the squeeze sweep's stretched pass
-/// (squeeze_said_wbtest.mbt), sffix's and sffilm's MBUI_SAID=1 (scripts/squeeze.sh SAID=1).
+/// (squeeze_said_wbtest.mbt), sffix's and sffilm's STILLFAIL_SAID=1 (scripts/squeeze.sh SAID=1).
 pub fn said_longest_source(src : sfbase::Source) -> sfbase::Source {
   sfbase::Source::{ ..src, topic_read: fn(name, params) {
     let t : sfbase::Topic = src.topic(name, params).get().snapshot()

@@ -1,9 +1,6 @@
 #!/bin/bash
-# The files the app carries in its code, written out for the browser's build (web-app.sh: what the web's page posts to
-# the app as `asset:<name>`): each one's bytes as the native packages carry them (pion/ui's sf_assets_data, pion/app's
-# sfapp_assets_native: base64 written a `sb.write_string("…")` at a time in one function), decoded, checked against
-# the length and SHA-256 its file's head says where it says them, and written as it is.
-#   scripts/assets <out dir>
+# Copy the native packages' payloads for the browser's deferred asset requests.
+# Inter is supplied separately as WOFF2.
 D=$(cd "$(dirname "$0")" && pwd)
 . "$D/env.sh"
 [ "$#" -eq 1 ] || { echo "assets: scripts/assets <out dir>" >&2; exit 1; }
@@ -14,57 +11,24 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
+const ui = "pion/ui/packages/sf_assets_data/src";
+const app = "pion/app/packages/sfapp_assets_native/src";
+// [dir, name, length, sha256, written as]
 const carried = [
-  ["pion/ui/packages/sf_assets_data/src/font_assets.pion", "code_face_ttf", "jetbrains_mono.ttf"],
-  ["pion/ui/packages/sf_assets_data/src/math_glyphs.pion", "math_glyphs_gz", "math_glyphs.gz"],
-  ["pion/app/packages/sfapp_assets_native/src/share_face.pion", "share_400_gz", "share_400.gz"],
-  ["pion/app/packages/sfapp_assets_native/src/share_face.pion", "share_600_gz", "share_600.gz"],
+  [ui, "jetbrains_mono.ttf", 304208, "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa"],
+  [ui, "math_glyphs.gz", 293607, "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4"],
+  [app, "share_400.gz", 97995, "f9370d9773226a0fd024ad17b402e84ad98217c3b486a8a32ff711020a99ebc6"],
+  [app, "share_600.gz", 98596, "8e258027d2980667fbcb10290287329b550d86c0a7319c790dfa629c9b543914"],
 ];
-
-function fail(why) {
-  process.stderr.write(`assets: ${why}\n`);
-  process.exit(1);
-}
-
-// The function's body: from its head to the first line that is `}` alone, each `sb.write_string("…")` of it in order.
-function bytesOf(text, name) {
-  const lines = text.split("\n");
-  const at = lines.findIndex((l) => l.startsWith(`pub fn ${name}() -> Bytes {`));
-  if (at < 0) return null;
-  let b64 = "";
-  let i = at + 1;
-  for (; i < lines.length && lines[i] !== "}"; i++) {
-    const m = /^\s*sb\.write_string\("([A-Za-z0-9+/=]*)"\)$/.exec(lines[i]);
-    if (m) b64 += m[1];
-  }
-  if (i === lines.length || b64 === "") return null;
-  // (what the generator said of it, on the comment line before the function where there is one)
-  const said = /^\/\/ Decoded length: (\d+) bytes \| SHA-256: ([0-9a-f]{64})$/.exec(lines[at - 1] ?? "") ??
-    /^\/\/ Decoded length: (\d+) bytes \| SHA-256: ([0-9a-f]{64})$/m.exec(lines.slice(0, at).join("\n").split("pub fn").pop());
-  return { buf: Buffer.from(b64, "base64"), said };
-}
 
 const [root, outDir] = process.argv.slice(2);
 fs.mkdirSync(outDir, { recursive: true });
-for (const [file, name, out] of carried) {
-  let text;
-  try {
-    text = fs.readFileSync(path.join(root, file), "utf8");
-  } catch {
-    fail(`no ${file}`);
+for (const [dir, name, length, sha, out = name] of carried) {
+  const buf = fs.readFileSync(path.join(root, dir, name));
+  if (buf.length !== length || crypto.createHash("sha256").update(buf).digest("hex") !== sha) {
+    throw new Error(`assets: unexpected contents of ${dir}/${name}`);
   }
-  const got = bytesOf(text, name);
-  if (!got) fail(`no ${name} in ${file}`);
-  const { buf, said } = got;
-  if (said) {
-    const sha = crypto.createHash("sha256").update(buf).digest("hex");
-    if (buf.length !== Number(said[1]) || sha !== said[2]) fail(`${name} in ${file} is not the ${said[1]} bytes it says`);
-  }
-  try {
-    fs.writeFileSync(path.join(outDir, out), buf);
-  } catch {
-    fail(`could not write ${out}`);
-  }
+  fs.writeFileSync(path.join(outDir, out), buf);
   process.stdout.write(`${out} ${buf.length}\n`);
 }
 JS

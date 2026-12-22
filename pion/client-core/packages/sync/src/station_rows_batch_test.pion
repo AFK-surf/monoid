@@ -1,0 +1,187 @@
+import "base_codec"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn srb_open() -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(4)
+  for i in 1..=4 {
+    let st = pcs_address(i)
+    csp_put(core.db, st, "{\"counts\":{\"running\":1},\"updates\":[{\"id\":\"station\",\"version\":\"1\"}]}")
+    if i < 4 {
+      mt_run(core.db, "INSERT INTO station(address,kind,json) VALUES (?,?,?)",
+        params=[base_codec::json_str(st), base_codec::json_str("memory\nhost"), base_codec::json_str(hst_reading(i))])
+    }
+  }
+  core.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  core.station_observation_fences.clear()
+  ns_true_cold(core)
+  (core, dbs)
+}
+
+fn srb_wire(core : ClientCore, id : Int, name : String) -> String {
+  let msg = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + name + "\",\"scope\":\"" + OPS_WS + "\"},\"keyed\":true}"
+  match core.handle_wire(msg) {
+    Some((text, _)) => text
+    None => panic("missing " + name)
+  }
+}
+
+test "station rows batch: either subscription can go first and a held host is not a live reply" {
+  for first in ["stations", "newChat"] {
+    let (core, dbs) = srb_open()
+    let start = dbs.ran.length()
+    let a = srb_wire(core, 1, first)
+    let b = srb_wire(core, 2, if first == "stations" { "newChat" } else { "stations" })
+    srm_must(a.contains("\"value\"") && b.contains("\"value\""), "both subscriptions answer")
+    srm_must(csp_ran(dbs, start, "SELECT p.address, p.row, p.software") == 1, "one read of both columns")
+    srm_must(csp_ran(dbs, start, "SELECT station.address, station.json FROM json_each") == 1, "one host read")
+    srm_must(csp_ran(dbs, start, "SELECT f.address, f.readable FROM json_each") == 1, "one fit read")
+    for i in 1..=4 {
+      let st = pcs_address(i)
+      let rec = core.observation(st, "host")
+      srm_must(rec.looked && rec.written.is_none() && !rec.pending && rec.turn == 0L, "only a disk read")
+      srm_must(core.host_reading(st).is_none() && present::cj_is_obj(rec.value) == (i < 4), "missing host and kept hosts")
+    }
+    srm_must(mt_rows(core.db, "SELECT address FROM station_fit").length() == 4, "missing fits filled")
+    dbs.dispose()
+  }
+}
+
+test "station rows batch: one live change leaves the other rows and the rotating check intact" {
+  let (core, dbs) = srb_open()
+  let memo = core.overview_cache.station_rows
+  let _ = core.station_rows_of(OPS_WS, srm_host())
+  let made = memo.made
+  let reused = memo.reused
+  let st = pcs_address(2)
+  let change = present::cj_with(dk_parse(hst_reading(22)), "cpuModel", base_codec::json_str("New chip"))
+  core.station_memory_told(st, "host", change)
+  let _ = core.station_rows_of(OPS_WS, srm_host())
+  srm_must(memo.made == made + 1 && memo.reused == reused + 3, "only the changed row")
+  for lang in ["en", "zh"] {
+    core.lang = lang
+    let (host, _, _, row) = core.host_row_parts(st)
+    srm_must(present::cj_eq(row, host_row_said(host)), "comparison uses current language")
+  }
+  let _ = core.station_rows_of(OPS_WS, srm_host())
+  memo.kept_by_ws.set(OPS_WS, 62)
+  for expected in [0, 1, 0] {
+    let start = dbs.ran.length()
+    let _ = core.station_rows_of(OPS_WS, srm_host())
+    srm_must(csp_ran(dbs, start, "SELECT readable FROM station_fit") == expected && memo.mismatched == 0, "call 64 checks one fit")
+  }
+  dbs.dispose()
+}
+
+test "station rows batch: only confirmed addresses enter the reads and a fence excludes disk hosts" {
+  let (core, dbs) = srb_open()
+  let stations = core.station_infos(OPS_WS).unwrap_or([])
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 3L, preconfirm_keys=["chats:" + pcs_address(1), "chats:" + pcs_address(2)])
+  core.preload_hosts(stations)
+  let _ = core.preload_station_rows(stations, OPS_WS + "\u{1}")
+  for i in 1..=4 {
+    let st = pcs_address(i)
+    srm_must(core.observation(st, "host").looked == (i <= 2), "only confirmed hosts")
+    srm_must(core.overview_cache.fit_readable.contains(st) == (i <= 2), "only confirmed fits")
+    let start = dbs.ran.length()
+    let _ = store::station_part_source(core.db, st, "row")
+    srm_must((dbs.ran.length() == start) == (i <= 2), "only confirmed parts")
+  }
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  for fence in [Some(OPS_WS), None] {
+    core.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+    core.fence_station_observations(fence)
+    let start = dbs.ran.length()
+    core.preload_hosts(stations)
+    srm_must(core.host_value(pcs_address(1)).is_none() && dbs.ran.length() == start, "no read through fence")
+    core.station_observation_fences.clear()
+  }
+  core.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  let start = dbs.ran.length()
+  core.membership.set_unauthenticated(true)
+  core.preload_hosts(stations)
+  srm_must(!core.preload_station_rows(stations, ""), "signed out")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.latch_purge(OPS_WS, [pcs_address(1)])
+  core.preload_hosts(stations)
+  srm_must(!core.preload_station_rows(stations, "") && dbs.ran.length() == start, "revoked")
+  dbs.dispose()
+}
+
+test "station rows batch: read failures leave point reads available and a read-only handle fills no cache" {
+  let (core, dbs) = srb_open()
+  let stations = core.station_infos(OPS_WS).unwrap_or([])
+  let st = pcs_address(1)
+  let addrs = [st, pcs_address(2)]
+  core.db.set_read_only(true)
+  let start = dbs.ran.length()
+  core.preload_hosts(stations)
+  store::preload_station_row_parts(core.db, addrs)
+  srm_must(!core.preload_station_rows(stations, "") && dbs.ran.length() == start, "read-only")
+  core.db.set_read_only(false)
+  dbs.refuse.set("sql.all", "refused")
+  core.preload_hosts(stations)
+  srm_must(!core.preload_station_rows(stations, ""), "failed fit read")
+  dbs.refuse.remove("sql.all")
+  srm_must(!core.observation(st, "host").looked && core.host_value(st).is_some(), "retry host")
+  let before = dbs.ran.length()
+  srm_must(csp_sources(core.db, addrs, "row").contains("running") && dbs.ran.length() > before, "retry parts")
+  srm_must(!core.overview_cache.fit_readable.contains(st) && core.overview_readable(st).is_none(), "retry missing fit")
+  dbs.dispose()
+}
+
+test "station rows batch: mixed hits, SQL nulls and missing parts follow the point reader" {
+  let (core, dbs) = srb_open()
+  let db = core.db
+  let all = [pcs_address(1), pcs_address(2), pcs_address(3), pcs_address(4)]
+  mt_run(db, "UPDATE station_part SET row = NULL WHERE address = ?", params=[base_codec::json_str(all[1])])
+  mt_run(db, "UPDATE station_part SET software = NULL WHERE address = ?", params=[base_codec::json_str(all[2])])
+  mt_run(db, "DELETE FROM station_part WHERE address = ?", params=[base_codec::json_str(all[3])])
+  // Keep the preloaded entries when checking both the source and the number of point reads.
+  let sources = fn(stations : Array[String], column : String) -> String {
+    let out : Array[String] = []
+    for st in stations {
+      match store::station_part_source(db, st, column) {
+        sql::SqlResult::Ok((Some(t), kept)) => out.push(st + " " + kept.to_string() + " " + t)
+        sql::SqlResult::Ok((None, _)) => out.push(st + " none")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    out.join("\n")
+  }
+  db.invalidate_caches()
+  let rows = sources(all, "row")
+  let software = sources(all, "software")
+  db.invalidate_caches()
+  let _ = store::station_part_source(db, all[0], "software")
+  store::preload_station_row_parts(db, all)
+  let at = dbs.ran.length()
+  srm_must(rows == sources(all, "row") && software == sources(all, "software"), "same text and source")
+  srm_must(csp_ran(dbs, at, "SELECT row IS NOT NULL") == 3 && csp_ran(dbs, at, "SELECT software IS NOT NULL") == 2, "only both-cold stations, no held fallback")
+  mt_run(db, "UPDATE station SET json = '{\"counts\":{\"running\":17}}' WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(all[2])])
+  srm_must(sources([all[2]], "row").contains("17"), "overview write invalidates the row")
+  dbs.dispose()
+}
+
+test "station rows batch: enrollment uses the first duplicate and matches station_mine for each role" {
+  let (core, dbs) = pool_open(2)
+  pool_roster(core, [
+    dk_parse("{\"id\":\"st1\",\"enrolled_by\":\"other\"}"),
+    dk_parse("{\"id\":\"st1\",\"enrolled_by\":\"u-alice\"}"),
+    dk_parse("{\"id\":\"st2\",\"enrolled_by\":\"u-alice\"}"),
+  ])
+  for role in ["owner", "admin", "member", "member"] {
+    core.viewer_role = role
+    let rows = core.station_rows_of(OPS_WS, srm_host()).unwrap_or([])
+    srm_must(rows.length() == 3, "duplicate kept")
+    for row in rows {
+      let id = present::cj_string(row, "id").unwrap_or("")
+      srm_must(present::cj_true(row, "mine") == core.station_mine(OPS_WS, id), "first enrollment wins")
+    }
+    if role == "member" { core.viewer_sub = "" }
+  }
+  dbs.dispose()
+}

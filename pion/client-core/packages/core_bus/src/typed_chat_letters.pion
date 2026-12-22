@@ -1,0 +1,43 @@
+// A chat's letters (`chatLetters`) as they cross typed (`CoreFrameKind::Typed`): each chat it wrote with read once on the
+// core's thread into the fields sfdesk's letters tab reads of it (sfbase `LetterChat`), its letters kept as they were
+// said, read into the app's JSON one at a time as each shows, beside what the value says of itself (`head`: the value
+// without `chats`: its title, `whole`). A chat is read as the app reads one of `settings::items`: an element that is
+// no object reads empty.
+
+import "base_codec"
+
+/// A chat a chat's agents wrote with (sfbase `LetterChat`): `ago` its `time.lastActiveAt.ago`.
+#derive(Eq)
+pub struct TypedLetterChat {
+  pub key : String
+  pub title : String
+  pub link : String
+  pub last : String
+  pub ago : String
+  pub letters : ImmArray[BusJson]
+}
+
+#derive(Eq)
+pub struct TypedChatLettersView {
+  pub chats : ImmArray[TypedLetterChat]
+  pub head : BusJson
+}
+
+pub fn typed_chat_letters_from_base(j : base_codec::Json) -> TypedChatLettersView {
+  let rows = bitems(Some(j), "chats")
+  let chats : Array[TypedLetterChat] = Array::with_capacity(rows.length())
+  for c in rows {
+    let cv = Some(c)
+    chats.push(TypedLetterChat::{
+      key: btext(cv, "key"),
+      title: btext(cv, "title"),
+      link: btext(cv, "link"),
+      last: btext(cv, "last"),
+      ago: btext(bfield(bfield(cv, "time"), "lastActiveAt"), "ago"),
+      letters: from_base_all(bitems(cv, "letters")),
+    })
+  }
+  TypedChatLettersView::{ chats: chats.take_imm(), head: head_of_value(j, ["chats"]) }
+}
+
+pub fn typed_chat_letters_same(a : TypedChatLettersView, b : TypedChatLettersView) -> Bool { a == b }

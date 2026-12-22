@@ -176,13 +176,13 @@ test "workspaceMarks: the memo follows a chat with a message unsent as it is ren
   let first = mu_ws(mu_marks(db, memo), "ws")
   assert_eq(j_str(j_arr(first, "items")[0], "title"), "Setup question")
 
-  // Nothing changed: the same value, no statement for what is being archived; a station with nothing unsent reads no
-  // chat by its thread.
+  // Nothing changed: the same value, no statement for what is being archived, and 0 `get_chat_by_thread`
+  // thanks to the per-station `MarksMemo` failed-outbox cache.
   fake.ran.clear()
   let again = mu_ws(mu_marks(db, memo), "ws")
   assert(physical_equal(again, first))
   assert_eq(mu_count(fake, store::sql_changing_all()), 0)
-  assert_eq(mu_count(fake, store::sql_chat_by_thread()), 1)
+  assert_eq(mu_count(fake, store::sql_chat_by_thread()), 0)
 
   // renamed by its station
   let renamed = base_codec::json_obj([
@@ -193,12 +193,14 @@ test "workspaceMarks: the memo follows a chat with a message unsent as it is ren
   for i in 0..<fake.chats.length() {
     if fake.chats[i].id == "c-live" { fake.chats[i] = FakeChatEntry::{ ..fake.chats[i], json: base_codec::json_stringify(renamed) } }
   }
+  memo.changed(st, ["c-live"])
   assert_eq(j_str(j_arr(mu_ws(mu_marks(db, memo), "ws"), "items")[0], "title"), "Renamed")
 
   // archived by its station
   for i in 0..<fake.chats.length() {
     if fake.chats[i].id == "c-live" { fake.chats[i] = FakeChatEntry::{ ..fake.chats[i], archived: 1 } }
   }
+  memo.changed(st, ["c-live"])
   let archived = mu_ws(mu_marks(db, memo), "ws")
   assert_eq(mu_sessions(j_arr(archived, "items")), ["u2"])
   assert_eq(j_opt_int(archived, "alert"), Some(0))
@@ -208,6 +210,7 @@ test "workspaceMarks: the memo follows a chat with a message unsent as it is ren
   for c in fake.chats { if c.id != "c-live" { kept.push(c) } }
   fake.chats.clear()
   for c in kept { fake.chats.push(c) }
+  memo.changed(st, ["c-live"])
   assert_eq(mu_sessions(j_arr(mu_ws(mu_marks(db, memo), "ws"), "items")), ["u2"])
 }
 
@@ -281,5 +284,29 @@ test "chats and chatRow: a chat asked for here whose first message did not go is
   match project_pending_chat_row(db, st, "new:made", briefs, now, "en") {
     sql::SqlResult::Ok(v) => assert(v is base_codec::Json::Null)
     sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "archive metadata and numeric flags agree across chat rows, session details and marks" {
+  let station = "ws/st-1"
+  let me = "lin@example.com"
+  for flag in ["false", "0", "true", "1", "-2", "{\"at\":1700000000000,\"by\":\"manual\"}"] {
+    let archived = flag != "false" && flag != "0"
+    let text = "{\"id\":\"k\",\"session\":\"k\",\"title\":\"Threadless\",\"unread\":true,\"archived\":" + flag + "}"
+    let raw = parse_json_or_null(text)
+    let rec = store::ChatRecord::{ station, archived: 0, id: "k", json: text, unread: Some(1) }
+    let fake = ViewsFakeDb::new()
+    let db = mu_open(fake)
+    let memo = MarksMemo::new()
+    let names : Map[String, String] = Map::new()
+    names.set(station, "One")
+    memo.station_names.set("ws", names)
+    assert_eq(read_marked_row(station, "k", 1L, text, Some(1L), ca_lin(), "en", true).is_none(), archived)
+    assert_eq(marks_unsent_raw_of(Some(rec), 7).raw_live, !archived)
+    assert_eq(cab_ok(marks_kept_build_item(db, memo, "ws", station, rec, 1L, None, "en")).is_none(), archived)
+    let (row, _) = cab_ok(project_chat_row_of_record(db, station, "k", "k", Some(1), raw, [], ViewerMarks::new(me), 1L, "en", false))
+    assert_eq(row is base_codec::Json::Null, archived)
+    let detail = cab_ok(project_chat_by_params(db, station, None, Some("k"), false, me, 1L, chat_meta=Some(raw)))
+    assert_eq(base_codec::json_get(detail, "archived") is Some(base_codec::Json::Bool(true)), archived)
   }
 }

@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "station_common"
 import "station_mesh"
+import "station_store"
 import "station_sys"
 
 struct HubAsk {
@@ -18,14 +19,18 @@ struct HubAsk {
 
 struct HubPeerWork {
   id : String
+  hub_id : String
+  station_id : String
   ws : String
   from : String
   seq : Int64
   msg_id : String
+  conn_gen : Int64
   event : Option[base_codec::Json]
   mut retries : Int
   mut retry_at : Int64
   mut deadline : Int64
+  mut coalesced : Array[(Int64, String)]
 }
 
 fn Plane::hub_below_capacity(self : Plane, peer : String, method : String, background : Bool = false) -> Bool {
@@ -242,7 +247,9 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, wake)
   match station_mesh::hub_encode(frame) {
     Ok(text) => {
-      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline })
+      // (waits past the hub's own deadline, as hub-client.ts `ask` does, so the hub's `timeout` comes first and is
+      // never raced by a fallback asking again what the other station may have taken)
+      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline + HUB_ANSWER_MORE_MS })
       let _ = self.hub_enqueue(HubText(text), text.length())
     }
     Err(_) if cfg.fallback => return false
@@ -297,12 +304,32 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   for token in h.inbound.keys() {
     let work = match h.inbound.get(token) { Some(w) => w; None => continue }
     if now >= work.deadline {
-      let _ = self.hub_peer_answer(token, Err("station did not answer the Hub request"), secs)
+      if work.seq > 0L {
+        // Detach only the reply waiter; the executing worker keeps its immutable `PeerRequest.hub_inbox_scope`.
+        let _ = h.inbound.remove(token)
+        let outcome = take_hub_handler_outcome(token)
+        if work.conn_gen != h.machine.conn_gen {
+          self.hub_peer_stale_gen_expire(work, outcome, now, secs)
+        } else {
+          match outcome {
+            Rejected(why) => self.hub_peer_reject(work, why, secs)
+            ReceiptCommitted(_) => self.hub_peer_applied(work, secs, receipt_committed=true)
+            None => self.hub_peer_transient(work, "station did not answer the Hub request", secs)
+          }
+        }
+      } else {
+        let _ = self.hub_peer_answer(token, Err("station did not answer the Hub request"), secs)
+      }
     } else if work.retry_at > 0L && now >= work.retry_at {
       let _ = h.inbound.remove(token)
+      let _ = take_hub_handler_outcome(token)
       work.retry_at = 0L
+      if work.conn_gen != h.machine.conn_gen {
+        continue
+      }
       match work.event {
         Some(event) if self.hub_connectors_in(work.ws, secs) => self.hub_peer_dispatch(work, "connect.event", event, now, secs)
+        _ if work.seq > 0L => self.hub_peer_transient(work, "Hub connector access ended", secs)
         _ => self.hub_peer_reply(work, Err("Hub connector access ended"), secs)
       }
     }
@@ -323,19 +350,40 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
   // so hub_peer_tick never expires/replies/ACKs an undelivered event while disconnected.
   for token in h.inbound.keys() {
     match h.inbound.get(token) {
-      Some(work) if work.seq == 0L || work.retry_at > 0L => { let _ = h.inbound.remove(token) }
+      Some(work) if work.seq == 0L || work.retry_at > 0L => {
+        let _ = h.inbound.remove(token)
+        let _ = take_hub_handler_outcome(token)
+      }
       _ => ()
     }
   }
 }
 
 fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
+  if !self.hub_load_durable_cursor() {
+    // Fail closed: keep inbox halted and do not send ACK or subscribe until recovery succeeds.
+    return
+  }
+  self.hub.inbox_store.clear_halt()
+  if self.hub.inbox_store.is_active() && self.hub.machine.cursor.last_inbox_seq > self.hub.hello_sent_seq {
+    let seq = self.hub.machine.cursor.last_inbox_seq
+    let _ = self.hub.save_cursor()
+    if self.hub.machine.welcomed {
+      self.hub_send_text(station_mesh::hub_inbox_ack(seq))
+      self.hub.hello_sent_seq = seq
+    }
+  }
   if self.hub_sync_carried(secs) { self.rosters_changed() }
   self.hub.description_generation = self.inbox.description_generation.load()
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
-    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND], after == 0L))
+    let id = "s" + self.serial.to_string()
+    self.hub.memory_sync.set(ws, id)
+    let kinds = ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND]
+    // (a hub from before refuses a kind it does not know: records asked only of one that keeps them)
+    if self.hub.machine.records { kinds.push("records") }
+    self.hub_send_text(station_mesh::hub_state_sync(id, ws, after, kinds, after == 0L))
     self.hub_put_describe(ws, true)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
@@ -347,7 +395,7 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
 fn Plane::hub_notify_dir(self : Plane, ws : String) -> Unit {
   let dir = match self.inbox.mesh_dir.lock() { Some(ch) => Some(ch); None => None }
   self.inbox.mesh_dir.unlock()
-  match dir { Some(ch) => { let _ = ch.send(MeshDirMsg::HubChanged(ws)) }; None => () }
+  match dir { Some(ch) => ch.notify_hub(ws); None => () }
 }
 
 fn Plane::hub_state_put_tracked(
@@ -418,6 +466,13 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
     "state.sync.ok" => {
       let ws = hub_text(frame, "workspace")
       if !self.hub.announced.contains(ws) { return }
+      // A late snapshot must neither advance the cursor nor unblock a
+      // workspace waiting for the new connection's own reply.
+      match self.hub.memory_sync.get(ws) {
+        Some(id) if hub_text(frame, "id") != id => return
+        Some(_) => { let _ = self.hub.memory_sync.remove(ws) }
+        None => ()
+      }
       let mut mem_changed = false
       match base_codec::json_get(frame, "items") {
         Some(Arr(items)) => {
@@ -427,9 +482,15 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         }
         _ => ()
       }
-      if mem_changed { self.hub_notify_memory(ws) }
       let seq = hub_number(frame, "headSeq")
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
+      // Publish readiness only after the whole snapshot, including an empty one.
+      let first = !self.hub.memory_loaded.contains(ws)
+      self.hub.memory_loaded.set(ws, true)
+      if self.hub_sync_carried(secs) { self.rosters_changed() }
+      if first || mem_changed { self.hub_notify_memory(ws) }
+      // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
+      self.records_publish(ws)
     }
     "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
     "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)
@@ -477,6 +538,10 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
     if remote && notify_memory { self.hub_notify_memory(ws) }
     return remote
   }
+  if kind == "records" {
+    self.hub_take_record(ws, key, value, deleted)
+    return false
+  }
   if from == self.client.key.id || deleted { return false }
   if kind == "ways" {
     let req = base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", value)])
@@ -521,13 +586,96 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   let code = hub_text(frame, "code")
   let why = station_common::json_str_field(frame, "error").unwrap_or(code)
   if ask.telling { ask.answer.tell(Err(why)); return }
-  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback, why=why) {
+  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback) {
     Iroh => self.hub_fallback(ask, now, secs, why, false)
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
     NoLink => ask.answer.tell_unreached(why)
+    // (as a direct ask timed out after it was written: peer_stream.pion's `end_unreached(stopped=true)`)
+    TimedOut => ask.answer.tell_unreached(why, stopped=true)
     _ => ask.answer.tell(Err(why))
   }
+}
+
+/// Unified fail-closed halt helper: marks `inbox_store` halted, records diagnostic log,
+/// and disconnects an active Hub WebSocket so backoff reconnect recovers automatically.
+fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) -> Unit {
+  self.hub.inbox_store.halt(why)
+  self.said.push(why)
+  if self.hub.handle.is_some() {
+    self.hub_disconnect(now, secs, why)
+  }
+}
+
+/// Records an unpersisted blocked entry (capturing the current `hub_id`) so `hub_load_durable_cursor`
+/// flushes it into its owning Hub's `hub_inbox_pending` before halt can lift on reconnect.
+fn HubRuntime::push_unpersisted_blocked(self : HubRuntime, ws : String, seq : Int64, msg_id : String) -> Unit {
+  if seq <= 0L { return }
+  let hub_id = self.hub_effective_id()
+  for i in 0..<self.unpersisted_blocked.length() {
+    let (uhub, uws, useq, _) = self.unpersisted_blocked[i]
+    if uhub == hub_id && uws == ws && useq == seq { return }
+  }
+  self.unpersisted_blocked.push((hub_id, ws, seq, msg_id))
+}
+
+fn Plane::hub_inbox_key(self : Plane, ws : String, seq : Int64, msg_id : String) -> station_store::HubInboxScope {
+  station_store::HubInboxScope::{
+    hub_id: self.hub.hub_effective_id(),
+    station_id: self.client.key.id,
+    workspace_id: ws,
+    seq,
+    msg_id,
+  }
+}
+
+fn Plane::hub_evict_settled_inbound(self : Plane, ws : String, seq : Int64, msg_id : String, cleared : Array[Int64]) -> Array[(Int64, String)] {
+  let evicted : Array[(Int64, String)] = []
+  if self.hub.inbound.length() == 0 { return evicted }
+  let cur_hub = self.hub.hub_effective_id()
+  let cur_station = self.client.key.id
+  let drop : Array[Int64] = []
+  for tok in self.hub.inbound.keys() {
+    match self.hub.inbound.get(tok) {
+      Some(w) if w.seq > 0L && w.hub_id == cur_hub && w.station_id == cur_station && w.ws == ws && (w.seq == seq || (msg_id != "" && w.msg_id == msg_id) || cleared.contains(w.seq)) => {
+        evicted.push((w.seq, w.msg_id))
+        for cw in w.coalesced {
+          evicted.push(cw)
+        }
+        drop.push(tok)
+      }
+      _ => ()
+    }
+  }
+  for tok in drop {
+    let _ = self.hub.inbound.remove(tok)
+    let _ = take_hub_handler_outcome(tok)
+  }
+  evicted
+}
+
+fn Plane::hub_finish_settled_seqs(
+  self : Plane,
+  ws : String,
+  seq : Int64,
+  msg_id : String,
+  cleared : Array[Int64],
+  extra~ : Array[(Int64, String)] = [],
+) -> Option[Int64] {
+  let evicted = self.hub_evict_settled_inbound(ws, seq, msg_id, cleared)
+  let seen : Map[Int64, Bool] = Map::new()
+  let items : Array[(Int64, String)] = [(seq, msg_id)]
+  for x in extra { items.push(x) }
+  for x in evicted { items.push(x) }
+  for s in cleared { items.push((s, msg_id)) }
+  for item in items {
+    let (s, mid) = item
+    if s > 0L && !seen.contains(s) {
+      seen.set(s, true)
+      let _ = self.hub.machine.inbox.record_done(s, mid)
+    }
+  }
+  self.hub.machine.inbox.peek_ack_top()
 }
 
 fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now : Int64, secs : Int64) -> Unit {
@@ -538,15 +686,112 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   let msg_id = hub_text(frame, "msgId")
   if inbox {
     if seq <= 0L { return }
-    match self.hub.machine.inbox.take(seq, msg_id) {
-      Skip => return
+    if self.hub.inbox_store.is_halted() {
+      // Fail closed: stop inbox intake until durable recovery succeeds on reconnect.
+      return
+    }
+    let step = if self.hub.inbox_store.is_active() {
+      let key = self.hub_inbox_key(ws, seq, msg_id)
+      match self.hub.inbox_store.lookup(key) {
+        Ok(Some(_)) => {
+          // Atomically clear all pending rows matching `seq` or named `msg_id` once a receipt is confirmed.
+          match self.hub.inbox_store.resolve_pending_from_receipt(key) {
+            Ok(cleared) => {
+              self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+              self.hub.machine.inbox.resolve_matched(seq, ws, msg_id, cleared)
+              let top = self.hub_finish_settled_seqs(ws, seq, msg_id, cleared)
+              self.hub_ack(top)
+              return
+            }
+            Err(why) => {
+              self.hub.machine.inbox.failed_transient(seq, ws, msg_id)
+              self.hub.push_unpersisted_blocked(ws, seq, msg_id)
+              self.hub_inbox_halt("Hub inbox pending resolve failed for seq " + seq.to_string() + ": " + why, now, secs)
+              return
+            }
+          }
+          station_mesh::InboxStep::Skip
+        }
+        Ok(None) => self.hub.machine.inbox.take_durable(seq, false)
+        Err(why) => {
+          // Fail closed on durable receipt lookup failure: halt subsequent inbox delivery and reconnect.
+          self.hub.machine.inbox.failed_transient(seq, ws, msg_id)
+          self.hub.push_unpersisted_blocked(ws, seq, msg_id)
+          self.hub_inbox_halt("Hub inbox lookup failed for seq " + seq.to_string() + ": " + why, now, secs)
+          return
+        }
+      }
+    } else {
+      self.hub.machine.inbox.take(seq, msg_id)
+    }
+    match step {
+      Skip => {
+        // P1-6 self-healing: if a prior cursor write failed and retained done entries,
+        // redelivery retries ordered-prefix cursor advance + ACK without waiting for a new message.
+        match self.hub.machine.inbox.peek_ack_top() {
+          Some(n) => self.hub_ack(Some(n))
+          None => ()
+        }
+        return
+      }
       Ack(n) => { self.hub_ack(n); return }
       Handle => {
+        let cur_hub = self.hub.hub_effective_id()
+        let cur_station = self.client.key.id
         for token in self.hub.inbound.keys() {
           match self.hub.inbound.get(token) {
-            Some(pending) if pending.seq == seq && pending.msg_id == msg_id => return
+            Some(pending) if pending.hub_id == cur_hub && pending.station_id == cur_station && pending.ws == ws && (
+              (msg_id != "" && pending.msg_id == msg_id) ||
+              (msg_id == "" && pending.seq == seq)
+            ) => {
+              if pending.seq != seq || pending.conn_gen != self.hub.machine.conn_gen {
+                // Coalesce redelivery onto the in-flight handler so completion settles it
+                // from the committed receipt instead of stranding blocked waiters (P1-4).
+                let mut seen_waiter = false
+                for cw in pending.coalesced {
+                  if cw.0 == seq { seen_waiter = true; break }
+                }
+                if !seen_waiter { pending.coalesced.push((seq, msg_id)) }
+                let work_dup = HubPeerWork::{ id, hub_id: cur_hub, station_id: cur_station, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
+                  event: None, retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
+                self.hub_peer_transient(work_dup, "coalesced onto in-flight delivery", secs)
+              }
+              return
+            }
             _ => ()
           }
+        }
+        if self.hub.inbox_store.is_active() {
+          let key = self.hub_inbox_key(ws, seq, msg_id)
+          match self.hub.inbox_store.record_transient(key, "in_flight", secs * 1000L) {
+            Ok(true) => self.hub.machine.inbox.note_msg_id(seq, ws, msg_id)
+            Ok(false) => {
+              // Race: another connection already ACKed or committed a receipt between lookup and pending write.
+              let cleared = match self.hub.inbox_store.resolve_pending_from_receipt(key) {
+                Ok(c) => c
+                Err(why) => {
+                  self.hub.machine.inbox.failed_transient(seq, ws, msg_id)
+                  self.hub.push_unpersisted_blocked(ws, seq, msg_id)
+                  self.hub_inbox_halt("Hub inbox pending resolve failed for seq " + seq.to_string() + ": " + why, now, secs)
+                  return
+                }
+              }
+              self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+              self.hub.machine.inbox.resolve_matched(seq, ws, msg_id, cleared)
+              let top = self.hub_finish_settled_seqs(ws, seq, msg_id, cleared)
+              self.hub_ack(top)
+              return
+            }
+            Err(db_err) => {
+              // Fail closed: halt subsequent inbox delivery and reconnect until durable pending barrier can be written.
+              self.hub.machine.inbox.failed_transient(seq, ws, msg_id)
+              self.hub.push_unpersisted_blocked(ws, seq, msg_id)
+              self.hub_inbox_halt("Hub inbox in-flight pending persist failed for seq " + seq.to_string() + ": " + db_err, now, secs)
+              return
+            }
+          }
+        } else {
+          self.hub.machine.inbox.note_msg_id(seq, ws, msg_id)
         }
       }
     }
@@ -561,13 +806,18 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       ("event", base_codec::json_get(packet, "event").unwrap_or(base_codec::json_null())),
     ])
   } else { packet }
-  let work = HubPeerWork::{ id, ws, from, seq, msg_id, event: if event { Some(request) } else { None },
-    retries: 0, retry_at: 0L, deadline: now + HANDLE_MS }
+  let work = HubPeerWork::{ id, hub_id: self.hub.hub_effective_id(), station_id: self.client.key.id, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
+    event: if event { Some(request) } else { None },
+    retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
   (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
   if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_inbound_iroh_only(from, request)) {
-    self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
+    if work.seq > 0L {
+      self.hub_peer_reject(work, "peer not admitted on this Hub", secs)
+    } else {
+      self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
+    }
     return
   }
   if method == "describe" {
@@ -590,11 +840,20 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()
   }
+  match self.ws_records_peer(ws, request) {
+    Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
+    None => ()
+  }
   if self.hub.inbound.length() >= MAX_EXCHANGES {
     if work.event.is_some() {
       // Never mark an undelivered connector event handled or add its msgId to the dedup table:
-      // reset the Hub link so inbox.lost() clears `going` and Hub replays from the durable ACK cursor.
+      // reset the Hub link so inbox.lost() leaves it unresolved and Hub replays from the durable ACK cursor.
+      self.hub_peer_transient(work, "Hub connector inbound capacity full", secs)
       self.hub_disconnect(now, secs, "Hub connector inbound capacity full")
+      return
+    }
+    if work.seq > 0L {
+      self.hub_peer_transient(work, "the station is busy; try again shortly", secs)
       return
     }
     self.hub_peer_reply(work, Err("the station is busy; try again shortly"), secs)
@@ -604,11 +863,17 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
 }
 
 fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, request : base_codec::Json, now : Int64, secs : Int64) -> Unit {
-  self.serial -= 1L
-  let token = self.serial
+  let (token, hub_inbox_scope, hub_inbox_required) = if work.seq > 0L {
+    (hub_inbox_token_next(), Some(self.hub_inbox_key(work.ws, work.seq, work.msg_id)), true)
+  } else {
+    self.serial -= 1L
+    (self.serial, None, false)
+  }
   let ask = PeerRequest::{
     workspace: work.ws, peer: work.from, request: base_codec::json_stringify(request), raw: None, spool: None,
-    allow_rig: false, bootstrap_peer: false, outside: false, token, inbox: self.inbox, cancelled: AtomicInt::new(0),
+    allow_rig: false, bootstrap_peer: false, outside: false,
+    hub_inbox_scope, hub_inbox_required,
+    token, inbox: self.inbox, cancelled: AtomicInt::new(0),
   }
   match dispatch_peer_request(self.net.sinks, method, move ask) {
     Queued => self.hub.inbound.set(token, work)
@@ -616,13 +881,28 @@ fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, r
       if work.event.is_some() {
         // Never consume business retry budget or ACK/dedup an event that never entered a handler:
         // disconnect the Hub link so Hub mailbox replays it cleanly from the durable ACK cursor.
+        self.hub_peer_transient(work, "Hub connector service queue full", secs)
         self.hub_disconnect(now, secs, "Hub connector service queue full")
+      } else if work.seq > 0L {
+        self.hub_peer_transient(work, "the station is busy; try again shortly", secs)
       } else {
         self.hub_peer_reply(work, Err("the station is busy; try again shortly"), secs)
       }
     }
-    Closed => self.hub_peer_reply(work, Err("station stopping"), secs)
-    Unsupported => self.hub_peer_reply(work, Err("unsupported peer request"), secs)
+    Closed => {
+      if work.seq > 0L {
+        self.hub_peer_transient(work, "station stopping", secs)
+      } else {
+        self.hub_peer_reply(work, Err("station stopping"), secs)
+      }
+    }
+    Unsupported => {
+      if work.seq > 0L {
+        self.hub_peer_reject(work, "unsupported peer request", secs)
+      } else {
+        self.hub_peer_reply(work, Err("unsupported peer request"), secs)
+      }
+    }
   }
 }
 
@@ -630,13 +910,65 @@ fn hub_peer_value(result : Result[base_codec::Json, String]) -> Result[PeerAnswe
   match result { Ok(value) => Ok(PeerAnswer::of(value, None)); Err(why) => Err(why) }
 }
 
+fn Plane::hub_peer_stale_gen_expire(self : Plane, work : HubPeerWork, outcome : HubHandlerOutcome, now : Int64, secs : Int64) -> Unit {
+  if work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id { return }
+  let key = station_store::HubInboxScope::{
+    hub_id: work.hub_id,
+    station_id: work.station_id,
+    workspace_id: work.ws,
+    seq: work.seq,
+    msg_id: work.msg_id,
+  }
+  match outcome {
+    Rejected(why) => {
+      if self.hub.inbox_store.is_active() {
+        match self.hub.inbox_store.record_rejected(key, why, secs * 1000L) {
+          Ok(cleared) => {
+            self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+            self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+          }
+          Err(err) => {
+            self.hub_inbox_halt("Hub inbox stale-gen timeout rejection persist failed for seq " + work.seq.to_string() + ": " + err, now, secs)
+            return
+          }
+        }
+      }
+      let n = self.hub_settle_coalesced(work)
+      self.hub_ack(n)
+    }
+    ReceiptCommitted(_) | None => {
+      if self.hub.inbox_store.is_active() {
+        match self.hub.inbox_store.lookup(key) {
+          Ok(Some(_)) => {
+            let n = self.hub_settle_coalesced(work)
+            self.hub_ack(n)
+          }
+          Ok(None) => ()
+          Err(why) => {
+            self.hub.machine.inbox.failed_transient(work.seq, work.ws, work.msg_id)
+            self.hub.push_unpersisted_blocked(work.ws, work.seq, work.msg_id)
+            self.hub_inbox_halt("Hub inbox stale-gen timeout lookup failed for seq " + work.seq.to_string() + ": " + why, now, secs)
+          }
+        }
+      } else if outcome is ReceiptCommitted(_) {
+        let n = self.hub_settle_coalesced(work)
+        self.hub_ack(n)
+      }
+    }
+  }
+}
+
 fn Plane::hub_connector_retry(self : Plane, token : Int64, why : String, now : Int64, secs : Int64) -> Unit {
   let work = match self.hub.inbound.get(token) { Some(w) => w; None => return }
   if work.retry_at > 0L { return }
-  // If Hub already disconnected while the handler was running, release the entry for reconnect replay
-  // instead of arming an offline retry timer (matching the disconnect-after-retry ordering).
-  if self.hub.handle.is_none() || !self.hub.machine.welcomed {
+  // If Hub already disconnected or rotated connection while the handler was running, release the entry
+  // for reconnect replay instead of arming an offline retry timer.
+  if self.hub.handle.is_none() || !self.hub.machine.welcomed || work.conn_gen != self.hub.machine.conn_gen {
     let _ = self.hub.inbound.remove(token)
+    let outcome = take_hub_handler_outcome(token)
+    if work.seq > 0L && work.conn_gen != self.hub.machine.conn_gen {
+      self.hub_peer_stale_gen_expire(work, outcome, now, secs)
+    }
     return
   }
   let delay = if work.retries == 0 { 100L } else { 250L }
@@ -644,30 +976,275 @@ fn Plane::hub_connector_retry(self : Plane, token : Int64, why : String, now : I
     work.retries += 1
     work.retry_at = now + delay
   } else {
-    let _ = self.hub_peer_answer(token, Err(why), secs)
+    // Retries exhausted on a transient failure: NEVER blindly ACK or record as seen.
+    let _ = self.hub.inbound.remove(token)
+    let _ = take_hub_handler_outcome(token)
+    self.said.push("Hub connector event " + work.seq.to_string() + " retries exhausted (not ACKed): " + why)
+    self.hub_peer_transient(work, why, secs)
   }
+}
+
+fn Plane::hub_settle_coalesced(self : Plane, work : HubPeerWork) -> Option[Int64] {
+  let evicted : Array[(Int64, String)] = []
+  let cleared_all : Array[(Int64, String)] = []
+  if self.hub.inbox_store.is_active() {
+    let wkey = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+    match self.hub.inbox_store.resolve_pending_from_receipt(wkey) {
+      Ok(cleared) => {
+        self.hub.clear_unpersisted_blocked(wkey.hub_id, wkey.workspace_id, wkey.seq, wkey.msg_id)
+        self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+        for s in cleared { cleared_all.push((s, work.msg_id)) }
+        for e in self.hub_evict_settled_inbound(work.ws, work.seq, work.msg_id, cleared) { evicted.push(e) }
+      }
+      Err(why) => {
+        self.hub_inbox_halt("Hub inbox pending resolve failed for seq " + work.seq.to_string() + ": " + why, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
+        return None
+      }
+    }
+  } else {
+    for e in self.hub_evict_settled_inbound(work.ws, work.seq, work.msg_id, []) { evicted.push(e) }
+  }
+  for cw in work.coalesced {
+    let (cseq, cmsg_id) = cw
+    if self.hub.inbox_store.is_active() {
+      let ckey = self.hub_inbox_key(work.ws, cseq, cmsg_id)
+      match self.hub.inbox_store.resolve_pending_from_receipt(ckey) {
+        Ok(cleared) => {
+          self.hub.clear_unpersisted_blocked(ckey.hub_id, ckey.workspace_id, ckey.seq, ckey.msg_id)
+          self.hub.machine.inbox.resolve_matched(cseq, work.ws, cmsg_id, cleared)
+          for s in cleared { cleared_all.push((s, cmsg_id)) }
+          for e in self.hub_evict_settled_inbound(work.ws, cseq, cmsg_id, cleared) { evicted.push(e) }
+        }
+        Err(why) => {
+          self.hub_inbox_halt("Hub inbox coalesced pending resolve failed for seq " + cseq.to_string() + ": " + why, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
+          return None
+        }
+      }
+    } else {
+      for e in self.hub_evict_settled_inbound(work.ws, cseq, cmsg_id, []) { evicted.push(e) }
+    }
+  }
+  let seen : Map[Int64, Bool] = Map::new()
+  let items : Array[(Int64, String)] = [(work.seq, work.msg_id)]
+  for cw in work.coalesced { items.push(cw) }
+  for e in evicted { items.push(e) }
+  for c in cleared_all { items.push(c) }
+  for item in items {
+    let (s, mid) = item
+    if s > 0L && !seen.contains(s) {
+      seen.set(s, true)
+      let _ = self.hub.machine.inbox.record_done(s, mid)
+    }
+  }
+  self.hub.machine.inbox.peek_ack_top()
+}
+
+fn Plane::hub_peer_applied(self : Plane, work : HubPeerWork, secs : Int64, receipt_committed : Bool = false) -> Unit {
+  if work.conn_gen != self.hub.machine.conn_gen || work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id { return }
+  if !receipt_committed && self.hub.inbox_store.is_active() {
+    let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+    match self.hub.inbox_store.record_applied(key, secs * 1000L) {
+      Ok(cleared) => {
+        self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+        self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+      }
+      Err(why) => {
+        self.hub_peer_transient(work, "receipt persist failed: " + why, secs)
+        return
+      }
+    }
+  }
+  let n = self.hub_settle_coalesced(work)
+  self.hub_ack(n)
+}
+
+fn Plane::hub_peer_reject(self : Plane, work : HubPeerWork, why : String, secs : Int64) -> Unit {
+  if work.conn_gen != self.hub.machine.conn_gen || work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id { return }
+  if self.hub.inbox_store.is_active() {
+    let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+    match self.hub.inbox_store.record_rejected(key, why, secs * 1000L) {
+      Ok(cleared) => {
+        self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+        self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+      }
+      Err(db_err) => {
+        self.hub_peer_transient(work, "rejection receipt persist failed: " + db_err, secs)
+        return
+      }
+    }
+  }
+  if work.event.is_some() {
+    self.said.push("Hub connector event " + work.seq.to_string() + " rejected: " + why)
+  }
+  let n = self.hub_settle_coalesced(work)
+  self.hub_ack(n)
+}
+
+fn Plane::hub_peer_transient(self : Plane, work : HubPeerWork, why : String, secs : Int64) -> Unit {
+  if work.conn_gen != self.hub.machine.conn_gen || work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id { return }
+  if work.seq <= 0L { return }
+  if self.hub.inbox_store.is_active() {
+    let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+    match self.hub.inbox_store.record_transient(key, why, secs * 1000L) {
+      Ok(true) => ()
+      Ok(false) => {
+        // Already ACKed or receipt committed: resolve barriers, evict stale waiters, and advance ACK.
+        let cleared = match self.hub.inbox_store.resolve_pending_from_receipt(key) {
+          Ok(c) => c
+          Err(why) => {
+            self.hub.machine.inbox.failed_transient(work.seq, work.ws, work.msg_id)
+            self.hub.push_unpersisted_blocked(work.ws, work.seq, work.msg_id)
+            self.hub_inbox_halt("Hub inbox pending resolve failed for seq " + work.seq.to_string() + ": " + why, clock_monotonic_us() / 1000L, secs)
+            return
+          }
+        }
+        self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+        self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+        let top = self.hub_finish_settled_seqs(work.ws, work.seq, work.msg_id, cleared, extra=work.coalesced)
+        self.hub_ack(top)
+        return
+      }
+      Err(db_err) => {
+        self.hub.machine.inbox.failed_transient(work.seq, work.ws, work.msg_id)
+        self.hub.push_unpersisted_blocked(work.ws, work.seq, work.msg_id)
+        self.hub_inbox_halt("Hub inbox pending persist failed for seq " + work.seq.to_string() + ": " + db_err, clock_monotonic_us() / 1000L, secs)
+        return
+      }
+    }
+  }
+  self.said.push("Hub inbox seq " + work.seq.to_string() + " deferred (not ACKed): " + why)
+  self.hub.machine.inbox.failed_transient(work.seq, work.ws, work.msg_id)
 }
 
 fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswer, String], secs : Int64) -> Bool {
   let work = match self.hub.inbound.get(token) { Some(w) => w; None => return false }
   let _ = self.hub.inbound.remove(token)
+  let outcome = take_hub_handler_outcome(token)
+  if work.seq > 0L && work.conn_gen != self.hub.machine.conn_gen {
+    if work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id {
+      return true
+    }
+    // P1-4: if an older-gen handler committed a receipt (or deterministically rejected),
+    // settle it and any coalesced waiters on the current generation instead of stranding them.
+    match outcome {
+      Rejected(why) => {
+        if self.hub.inbox_store.is_active() {
+          let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+          match self.hub.inbox_store.record_rejected(key, why, secs * 1000L) {
+            Ok(cleared) => {
+              self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+              self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+            }
+            Err(err) => {
+              self.hub_inbox_halt("Hub inbox stale-gen rejection persist failed for seq " + work.seq.to_string() + ": " + err, clock_monotonic_us() / 1000L, secs)
+              return true
+            }
+          }
+        }
+        let n = self.hub_settle_coalesced(work)
+        self.hub_ack(n)
+      }
+      ReceiptCommitted(_) => {
+        if self.hub.inbox_store.is_active() {
+          let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+          match self.hub.inbox_store.resolve_pending_from_receipt(key) {
+            Ok(cleared) => {
+              self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+              self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+            }
+            Err(err) => {
+              self.hub_inbox_halt("Hub inbox stale-gen pending resolve failed for seq " + work.seq.to_string() + ": " + err, clock_monotonic_us() / 1000L, secs)
+              return true
+            }
+          }
+        }
+        let n = self.hub_settle_coalesced(work)
+        self.hub_ack(n)
+      }
+      None => {
+        match result {
+          Ok(_) => {
+            if self.hub.inbox_store.is_active() {
+              let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+              match self.hub.inbox_store.record_applied(key, secs * 1000L) {
+                Ok(cleared) => {
+                  self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+                  self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+                }
+                Err(why) => {
+                  self.hub_inbox_halt("Hub inbox stale-gen receipt persist failed for seq " + work.seq.to_string() + ": " + why, clock_monotonic_us() / 1000L, secs)
+                  return true
+                }
+              }
+            }
+            let n = self.hub_settle_coalesced(work)
+            self.hub_ack(n)
+          }
+          Err(_) => {
+            if self.hub.inbox_store.is_active() {
+              let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
+              match self.hub.inbox_store.lookup(key) {
+                Ok(Some(_)) => {
+                  match self.hub.inbox_store.resolve_pending_from_receipt(key) {
+                    Ok(cleared) => {
+                      self.hub.clear_unpersisted_blocked(key.hub_id, key.workspace_id, key.seq, key.msg_id)
+                      self.hub.machine.inbox.resolve_matched(work.seq, work.ws, work.msg_id, cleared)
+                    }
+                    Err(err) => {
+                      self.hub_inbox_halt("Hub inbox stale-gen pending resolve failed for seq " + work.seq.to_string() + ": " + err, clock_monotonic_us() / 1000L, secs)
+                      return true
+                    }
+                  }
+                  let n = self.hub_settle_coalesced(work)
+                  self.hub_ack(n)
+                }
+                Ok(None) => ()
+                Err(db_err) => {
+                  self.hub.machine.inbox.failed_transient(work.seq, work.ws, work.msg_id)
+                  self.hub.push_unpersisted_blocked(work.ws, work.seq, work.msg_id)
+                  self.hub_inbox_halt("Hub inbox stale-gen answer lookup failed for seq " + work.seq.to_string() + ": " + db_err, clock_monotonic_us() / 1000L, secs)
+                  return true
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return true
+  }
+  if work.seq > 0L {
+    match outcome {
+      Rejected(why) => { self.hub_peer_reject(work, why, secs); return true }
+      ReceiptCommitted(_) => { self.hub_peer_applied(work, secs, receipt_committed=true); return true }
+      None => ()
+    }
+  }
   self.hub_peer_reply(work, result, secs)
   true
 }
 
+fn truncate_utf8_prefix(s : String, max_bytes : Int) -> String {
+  let b = s.to_bytes()
+  if b.length() <= max_bytes { return s }
+  let mut end = max_bytes
+  while end > 0 && (b[end].to_int() & 0xC0) == 0x80 {
+    end -= 1
+  }
+  let out = Bytes::new(end)
+  for i in 0..<end { out[i] = b[i] }
+  out.to_string()
+}
+
 fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerAnswer, String], secs : Int64) -> Unit {
   if work.seq > 0L {
-    if work.event.is_some() {
-      match result {
-        Err(why) => self.said.push("Hub connector event " + work.seq.to_string() + " failed: " + why)
-        Ok(_) => ()
-      }
+    match result {
+      Ok(_) => self.hub_peer_applied(work, secs)
+      Err(why) => self.hub_peer_transient(work, why, secs)
     }
-    let n = self.hub.machine.inbox.handled(work.seq, work.msg_id)
-    self.hub_ack(n)
     return
   }
-  if !self.hub.machine.welcomed { return }
+  if !self.hub.machine.welcomed || work.conn_gen != self.hub.machine.conn_gen { return }
   let admitted = if work.from == station_mesh::HUB_PEER { self.hub_connectors_in(work.ws, secs) }
   else { eligible(self.client.store, work.ws, work.from, secs).is_some() }
   let r = if self.hub_locked(work.ws, secs) || !admitted {
@@ -683,22 +1260,65 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
   match station_mesh::hub_encode(reply_frame) {
     Ok(text) => { let _ = self.hub_enqueue(HubText(text), text.length()) }
     Err((bytes, most)) => {
-      // Never drop an oversized reply silently (which would hang the caller until timeout):
-      // report the exact size error so callers with fallback retry over direct iroh (matches hub-client.ts).
-      let err_msg = "a reply of " + bytes.to_string() + " bytes is past the hub's " + most.to_string()
-      self.hub_send_text(station_mesh::hub_reply(work.id, Err((err_msg, false))))
+      match r {
+        Err((why, refused)) => {
+          // Preserve a bounded short refusal (`refused=true`) instead of rewriting it into `too_large` (`refused=false`).
+          let short_why = truncate_utf8_prefix(why, 1024)
+          self.hub_send_text(station_mesh::hub_reply(work.id, Err((short_why, refused))))
+        }
+        Ok(_) => {
+          // Never drop an oversized Ok reply silently (which would hang the caller until timeout):
+          // report structured `code: "too_large"` so whitelisted read-only callers retry over direct iroh (Contract C).
+          let err_msg = "a reply of " + bytes.to_string() + " bytes is past the hub's " + most.to_string()
+          self.hub_send_text(station_mesh::hub_reply(work.id, Err((err_msg, false)), code="too_large"))
+        }
+      }
     }
   }
 }
 
 fn Plane::hub_ack(self : Plane, seq : Option[Int64]) -> Unit {
   let h = self.hub
-  h.machine.cursor.seen = h.machine.inbox.seen()
   match seq {
     Some(n) => {
-      h.machine.cursor.last_inbox_seq = n
-      if h.save_cursor() && h.machine.welcomed { self.hub_send_text(station_mesh::hub_inbox_ack(n)) }
+      let capped = match h.min_unpersisted_seq() {
+        Some(u) if n >= u => u - 1L
+        _ => n
+      }
+      if capped <= h.machine.cursor.last_inbox_seq { return }
+      if h.inbox_store.is_active() {
+        if !h.save_cursor_durable(self.client.key.id, capped) {
+          // SQLite failed: keep in-memory acked, done, and cursor unchanged so the candidate ACK is retried.
+          return
+        }
+        h.machine.inbox.commit_acked(capped)
+        h.machine.cursor.last_inbox_seq = capped
+        h.machine.cursor.seen = h.machine.inbox.seen()
+        // Best-effort mirror to hub.json; SQLite is the durable barrier so send inbox.ack regardless.
+        let _ = h.save_cursor()
+        if h.machine.welcomed {
+          self.hub_send_text(station_mesh::hub_inbox_ack(capped))
+          h.hello_sent_seq = capped
+        }
+      } else {
+        let prev_last = h.machine.cursor.last_inbox_seq
+        h.machine.cursor.last_inbox_seq = capped
+        h.machine.cursor.seen = h.machine.inbox.seen()
+        if h.save_cursor() {
+          h.machine.inbox.commit_acked(capped)
+          if h.machine.welcomed {
+            self.hub_send_text(station_mesh::hub_inbox_ack(capped))
+            h.hello_sent_seq = capped
+          }
+        } else {
+          // Roll back candidate cursor update; HubInbox.acked and done stay intact until persistence succeeds.
+          h.machine.cursor.last_inbox_seq = prev_last
+        }
+      }
     }
-    None => { let _ = h.save_cursor() }
+    None => {
+      h.machine.cursor.seen = h.machine.inbox.seen()
+      let _ = h.save_cursor()
+    }
   }
 }

@@ -79,7 +79,7 @@ fn comma_workspace_event(sess : RuntimeSession, comma : CommaProvider, ws : Stri
   }
   let id = match opt_str_param(data, "id") { Some(s) => s; None => return }
   let online = match base_codec::json_get(data, "online") { Some(base_codec::Json::Bool(b)) => b; _ => return }
-  if sess.core.membership.has_pending_auth_confirm(ws) {
+  if sess.core.workspace_cloud_confirm_pending(ws) {
     comma_workspace_read_k(sess, comma, ws, fn() -> Unit {})
     return
   }

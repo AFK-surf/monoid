@@ -7,6 +7,7 @@ fn hrt_head(to : Int64, runs : Array[(String, Int64)]) -> station_replica::Head 
   let rs : Array[station_replica::RunEntry] = []
   for r in runs { rs.push(station_replica::RunEntry::{ run: r.0, from: r.1 }) }
   station_replica::Head::{
+    light_files: None,
     v: 1, origin: CP_ORIGIN, workspace: "ws1", gen: "1-00000001", name: "alpha", data_dir: "/d", made: to, to: to,
     batches: ["0000000001-0000000001-aaaaaaaa.ndjson.zst"], files: Map::new(), transcript_files: None,
     transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 1L, runs: rs,

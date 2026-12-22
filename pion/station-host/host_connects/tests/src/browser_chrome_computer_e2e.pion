@@ -11,134 +11,7 @@ import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
 import "net"
-import "station_common"
-import "station_store"
 import "station_sys"
-
-fn bf_real_jpeg_640x360_b64() -> String {
-  let sb = StringBuilder()
-  sb.write_string("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBoaHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAUGEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgBaAKAAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AgAGoSA")
-  for _ in 0..<1837 { sb.write_string("A") }
-  sb.write_string("H/9k=")
-  sb.to_string()
-}
-
-/// Verifies member `serve_browser_screen` rejects a truncated-after-SOF JPEG (valid 640x360 SOF0 header, truncated scan).
-fn bf_check_member_rejects_trunc_jpeg(
-  w : World,
-  data : String,
-  connects : host_connects::ConnectsHandle,
-  tab_id : String,
-  corrupt_flag : String,
-) -> Result[Unit, String] {
-  let _ = fs_write(w, corrupt_flag, "2")
-  let (sfd, cfd) = host_runtime::socketpair(false)?
-  let reply_ch : Channel[String] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let raw = ldm_read_all(w, cfd)
-      tcp_close(w, cfd)
-      let _ = reply_ch.send(raw)
-    })
-    let reader = host_connects::ScreenReader::{ name: "Lin", device: "d_trunc", client: "web", app: "still.fail", self_id: "" }
-    host_connects::serve_browser_screen(w, host_runtime::CancelToken::new(), sfd, data, connects, reader, "browser:" + tab_id, "{\"codecs\":[\"jpeg\"]}", false, "ws1", fn(_ : String) -> Bool { true })
-  })
-  let reply_raw = reply_ch.recv_timeout(2000L).unwrap_or(None).unwrap_or("")
-  let _ = station_sys::unlink(corrupt_flag)
-  if !reply_raw.contains("\"status\":503") || !reply_raw.contains("Farview did not return a JPEG picture") {
-    return Err("member serve_browser_screen must reject truncated-after-SOF JPEG, got: " + reply_raw)
-  }
-  Ok(())
-}
-
-fn bf_int(doc : base_codec::Json, key : String) -> Int {
-  station_common::json_int_field(doc, key).unwrap_or(-999)
-}
-
-fn bf_str(doc : base_codec::Json, key : String) -> String {
-  station_common::json_str_field(doc, key).unwrap_or("")
-}
-
-fn bf_read_heard(path : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return out }
-  for line in raw.split("\n") {
-    let s = line.trim()
-    if s != "" { if let Ok(doc) = base_codec::json_parse(s) { out.push(doc) } }
-  }
-  out
-}
-
-fn bf_line_count(path : String) -> Int {
-  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return 0 }
-  let mut n = 0
-  for line in raw.split("\n") { if line.trim() != "" { n += 1 } }
-  n
-}
-
-fn bf_wait_until(w : World, stop : host_runtime::CancelToken, budget_ms : Int, check : () -> Bool) -> Bool {
-  if check() { return true }
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  let r = match opened { Ok(r) => r; Err(_) => return check() }
-  let end = clock_monotonic_us() + budget_ms.to_int64() * 1000L
-  let mut ok = false
-  while clock_monotonic_us() < end {
-    if check() { ok = true; break }
-    let _ = r.wait(w, 25)
-  }
-  r.close(w)
-  ok || check()
-}
-
-fn bf_mcp_call(
-  box : host_runtime::Mailbox[host_sessions::Request],
-  token : String,
-  tool : String,
-  args : base_codec::Json,
-) -> Result[base_codec::Json, String] {
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("jsonrpc", base_codec::json_str("2.0")),
-    ("id", base_codec::json_int(1)),
-    ("method", base_codec::json_str("tools/call")),
-    ("params", base_codec::json_obj([("name", base_codec::json_str(tool)), ("arguments", args)])),
-  ]))
-  let ch : Channel[host_http::Reply] = Channel::new(1)
-  if !box.try_send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + token, body), host_http::Pending::waiting(ch))) {
-    return Err("sessions mailbox full")
-  }
-  host_sessions::wake()
-  let reply = match ch.recv_timeout(10000L) {
-    Ok(Some(r)) => r
-    _ => return Err("MCP call timed out")
-  }
-  let parsed = match base_codec::json_parse(reply.body) { Ok(d) => d; Err(e) => return Err("bad rpc json: " + e) }
-  match base_codec::json_get(parsed, "result") { Some(res) => Ok(res); None => Err("missing rpc result: " + reply.body) }
-}
-
-fn bf_first_text(res : base_codec::Json) -> String {
-  match base_codec::json_get(res, "content") {
-    Some(Arr(items)) if items.length() > 0 => bf_str(items[0], "text")
-    _ => ""
-  }
-}
-
-fn bf_seed_db(data : String, sessions : Array[(String, String, String)]) -> Result[Unit, String] {
-  match station_store::Store::open(data + "/stillfail.db") {
-    Ok(st) => {
-      let ins = "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,'claude','cc','m',?2,?3,0,100,100,'lin@example.com',?4)"
-      for row in sessions {
-        let (key, tok, ws) = row
-        if let Err(e) = st.db.run(ins, [base_codec::json_str(key), base_codec::json_str(data + "/ws_" + tok), base_codec::json_str(tok), base_codec::json_str(ws)]) {
-          st.close()
-          return Err("insert session: " + e.message)
-        }
-      }
-      st.close()
-      Ok(())
-    }
-    Err(e) => Err("open db: " + e.message)
-  }
-}
 
 fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, String] {
   let root = base + "/comp_chrome"
@@ -175,7 +48,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
   "lock = threading.Lock()\n" +
   "def read_state():\n" +
   "  try: return json.loads(open(state_path).read())\n" +
-  "  except Exception: return {'width': 1280, 'height': 720, 'dpr': 1, 'title': 'Chrome Tab', 'stall': False}\n" +
+  "  except Exception: return {'width': 1280, 'height': 720, 'dpr': 1, 'title': 'Chrome Tab', 'url': 'https://chrome.test/', 'stall': False}\n" +
   "def log_call(meth, params):\n" +
   "  with lock:\n" +
   "    with open(log_path, 'a') as f:\n" +
@@ -246,7 +119,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
   "      elif meth == 'Target.createTarget':\n" +
   "        reply['result'] = {'targetId': target_id}\n" +
   "      elif meth == 'Target.getTargets':\n" +
-  "        reply['result'] = {'targetInfos': [{'targetId': target_id, 'type': 'page', 'title': st['title'], 'url': 'https://chrome.test/', 'browserContextId': 'ctx-c1'}]}\n" +
+  "        reply['result'] = {'targetInfos': [{'targetId': target_id, 'type': 'page', 'title': st['title'], 'url': st.get('url', 'https://chrome.test/'), 'browserContextId': 'ctx-c1'}]}\n" +
   "      elif meth == 'Target.attachToTarget':\n" +
   "        if st.get('gate_attach'):\n" +
   "          open(gate_seen_path, 'w').write('attach')\n" +
@@ -256,7 +129,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
   "      elif meth == 'Page.getLayoutMetrics':\n" +
   "        reply['result'] = {'cssVisualViewport': {'clientWidth': st['width'], 'clientHeight': st['height'], 'pageX': 0, 'pageY': 0}}\n" +
   "      elif meth == 'Runtime.evaluate':\n" +
-  "        reply['result'] = {'result': {'value': {'dpr': st['dpr'], 'title': st['title']}}}\n" +
+  "        reply['result'] = {'result': {'value': {'dpr': st['dpr'], 'title': st['title'], 'url': st.get('url', 'https://chrome.test/')}}}\n" +
   "      elif meth == 'Page.captureScreenshot':\n" +
   "        if st.get('stall'):\n" +
   "          open(stall_path, 'w').write('stalled')\n" +
@@ -265,12 +138,16 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
   "        if st.get('gate_shot'):\n" +
   "          open(gate_seen_path, 'w').write('shot')\n" +
   "          while not os.path.exists(gate_go_path): time.sleep(0.01)\n" +
+  "        if st.get('nav_during_shot_url'):\n" +
+  "          st['url'] = st['nav_during_shot_url']\n" +
+  "          st['nav_during_shot_url'] = ''\n" +
+  "          open(state_path, 'w').write(json.dumps(st))\n" +
   "        reply['result'] = {'data': jpg_b64}\n" +
   "      elif meth == 'Input.dispatchMouseEvent' and st.get('gate_drag') and params.get('type') == 'mousePressed':\n" +
   "        open(gate_seen_path, 'w').write('drag')\n" +
   "        while not os.path.exists(gate_go_path): time.sleep(0.01)\n" +
   "        reply['result'] = {}\n" +
-  "      elif meth == 'Input.dispatchKeyEvent' and st.get('gate_key') and params.get('type') == 'keyDown' and params.get('key') == 'Meta':\n" +
+  "      elif meth == 'Input.dispatchKeyEvent' and st.get('gate_key') and params.get('type') == 'rawKeyDown' and params.get('key') == 'Meta':\n" +
   "        open(gate_seen_path, 'w').write('key')\n" +
   "        while not os.path.exists(gate_go_path): time.sleep(0.01)\n" +
   "        reply['result'] = {}\n" +
@@ -338,6 +215,21 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
         let views = move views
         let out = (fn() -> Result[Unit, String] {
           if ready.recv_timeout(5000L) != Ok(Some(true)) { return Err("chrome sessions actor did not start") }
+          let reshot = fn(label : String) -> Result[Unit, String] {
+            let r = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+            if base_codec::json_get(r, "isError") is Some(Bool(true)) {
+              return Err(label + " screenshot failed: " + base_codec::json_stringify(r))
+            }
+            Ok(())
+          }
+          let expect_refused = fn(args : base_codec::Json, needle : String, label : String) -> Result[String, String] {
+            let r = bf_mcp_call(s_box, "tok_c1", "computer", args)?
+            let raw = base_codec::json_stringify(r)
+            if !raw.contains("\"isError\":true") || !raw.contains(needle) {
+              return Err(label + " expected refusal containing '" + needle + "', got: " + raw)
+            }
+            Ok(raw)
+          }
           // P1 (R8): First-time Chrome connect: member takes over AND leaves during `Target.attachToTarget`
           // -> admitted old call MUST abort with 0 `Input.dispatchMouseEvent` and "took over / retry" wording,
           //    and a fresh call right after MUST succeed!
@@ -442,7 +334,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               if typ == "mousePressed" && btn == "right" && cc == 1 { saw_right = true }
               if typ == "mousePressed" && btn == "left" && mx == 400 && my == 300 { saw_resized_click = true }
             }
-            if meth == "Input.dispatchKeyEvent" && bf_str(p, "type") == "keyDown" && bf_str(p, "key") == "c" && bf_int(p, "modifiers") == 4 {
+            if meth == "Input.dispatchKeyEvent" && bf_str(p, "type") == "rawKeyDown" && bf_str(p, "key") == "c" && bf_int(p, "modifiers") == 4 && bf_int(p, "windowsVirtualKeyCode") == 67 {
               saw_cmd_c = true
             }
             if meth == "Input.insertText" && bf_str(p, "text") == "hello" { saw_insert = true }
@@ -483,6 +375,13 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
             let m = bf_str(row, "method")
             if m.starts_with("Input.") { return Err("takeover during screenshot still sent input: " + m) }
           }
+          // Preflight check: Pat controlled the screen after the last screenshot, so acting before re-screenshotting MUST be refused.
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let _ = expect_refused(base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("click")),
+            ("x", base_codec::json_num(100.0)), ("y", base_codec::json_num(100.0)), ("screenshot", base_codec::json_bool(false)),
+          ]), "Pat controlled", "after Pat screenshot takeover")?
+          reshot("after Pat takeover")?
 
           // P1-1 (R2): Human takeover MID-DRAG (right after mousePressed) MUST abort all remaining moves and mouseReleased.
           let _ = station_sys::unlink(log_path); let _ = station_sys::unlink(gate_seen_path); let _ = station_sys::unlink(gate_go_path)
@@ -534,6 +433,8 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           if !saw_press || after_press_moves != 0 || after_press_releases != 1 {
             return Err("mid-drag takeover expected 0 further moves and 1 left mouseReleased, got moves=" + after_press_moves.to_string() + " rel=" + after_press_releases.to_string() + " saw_press=" + saw_press.to_string())
           }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          reshot("after mid-drag takeover")?
 
           // P1-1 (R3): Human takeover MID-COMBO KEY (after Meta keyDown) MUST abort 'c' and release Meta back to neutral.
           let _ = station_sys::unlink(log_path)
@@ -581,7 +482,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               let p = base_codec::json_get(row, "params").unwrap_or(base_codec::json_null())
               let k = bf_str(p, "key")
               let t = bf_str(p, "type")
-              if k == "Meta" && t == "keyDown" { meta_down += 1 }
+              if k == "Meta" && t == "rawKeyDown" { meta_down += 1 }
               if k == "Meta" && t == "keyUp" { meta_up += 1 }
               if k == "c" || k == "C" { c_events += 1 }
             }
@@ -589,6 +490,8 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           if meta_down != 1 || meta_up != 1 || c_events != 0 {
             return Err("mid-key takeover mismatch: meta_down=" + meta_down.to_string() + " meta_up=" + meta_up.to_string() + " c_events=" + c_events.to_string())
           }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          reshot("after mid-key takeover")?
 
           // P1-2 (R5): Symmetric real member-stream handoff regressions via production `screen_stream_loop`:
           // (a) Human takes over mid-drag AND presses & holds same left mouse button through `screen_stream_loop`
@@ -669,6 +572,8 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           if !ok_a {
             return Err("R5 P1-2(a) handoff order mismatch: " + ev_a.join(","))
           }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          reshot("after R5(a) takeover")?
 
           // (b) P1 (R7): Brief takeover mid-combo (`cmd+c` after Meta down): member joins, releases Meta via
           //     handoff, sends ONLY a wheel through `screen_stream_loop`, AND LEAVES before old call's next step
@@ -705,7 +610,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               ev_b.push("agent:" + bf_str(p, "key") + ":" + bf_str(p, "type"))
             } else if m.starts_with("MemberPipe.") { ev_b.push(m) }
           }
-          let ok_b = ev_b.length() == 3 && ev_b[0] == "agent:Meta:keyDown" &&
+          let ok_b = ev_b.length() == 3 && ev_b[0] == "agent:Meta:rawKeyDown" &&
           (ev_b[1] == "agent:Meta:keyUp" || ev_b[1] == "MemberPipe.key:Meta:up") &&
           ev_b[2] == "MemberPipe.wheel"
           if !ok_b {
@@ -730,8 +635,13 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           views.agent_input(w, screen_id, "", "", fn() -> Result[Unit, String] { let _ = sent_c.fetch_add(1); Ok(()) }, None, fn(_a : String, _b : String, _c : String) -> Result[Unit, String] { Ok(()) }, expected_gen=g_new)?
           if sent_c.load() != 1 { return Err("R9: fresh admit_agent_input call did not execute") }
 
-          // Verify a fresh independent computer call succeeds normally after member Pat left.
-          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          // Verify acting before re-screenshotting is refused (uncertain from mid-combo interruption), then succeeds after fresh screenshot.
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"url\":\"https://chrome.test/\",\"stall\":false}")
+          let _ = expect_refused(base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("key")),
+            ("key", base_codec::json_str("Enter")), ("screenshot", base_codec::json_bool(false)),
+          ]), "interrupted mid-action", "before re-screenshot")?
+          reshot("after brief takeover")?
           let after_brief = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
             ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("key")),
             ("key", base_codec::json_str("Enter")), ("screenshot", base_codec::json_bool(false)),
@@ -739,6 +649,20 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           if base_codec::json_get(after_brief, "isError") is Some(Bool(true)) {
             return Err("R7 P1(b) fresh computer call failed after brief takeover ended: " + base_codec::json_stringify(after_brief))
           }
+
+          // Chrome E2E navigation refusal + mid-capture navigation invalidation (without breaking CDP connection).
+          let _ = station_sys::unlink(closed_path)
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Settings\",\"url\":\"https://chrome.test/settings?tok=secret\",\"stall\":false}")
+          let nav_raw = expect_refused(base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("click")),
+            ("x", base_codec::json_num(50.0)), ("y", base_codec::json_num(50.0)), ("screenshot", base_codec::json_bool(false)),
+          ]), "navigated from https://chrome.test/ to https://chrome.test/settings", "chrome nav refusal")?
+          if nav_raw.contains("secret") { return Err("chrome nav refusal leaked query secret: " + nav_raw) }
+          reshot("after chrome nav")?
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Settings\",\"url\":\"https://chrome.test/settings\",\"nav_during_shot_url\":\"https://chrome.test/after-shot\",\"stall\":false}")
+          let _ = expect_refused(base_codec::json_obj([("screen", base_codec::json_str(screen_id))]), "navigated from https://chrome.test/settings to https://chrome.test/after-shot during screenshot capture", "mid-capture nav")?
+          if fs_exists(w, closed_path) { return Err("mid-capture navigation must not close healthy Chrome CDP connection") }
+          reshot("after mid-capture nav")?
 
           // P1-1: Concurrent archive while WaitPool is blocked in Chrome CDP I/O MUST cancel immediately without UAF and close WS.
           let _ = station_sys::unlink(stall_path)

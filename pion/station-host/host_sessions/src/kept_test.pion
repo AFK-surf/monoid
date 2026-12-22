@@ -28,7 +28,8 @@ test "a kept transcript's session id is one path segment of its own (agy.ts SESS
   debug_assert(kept_line_text("[1]", 7L) == "", "only an object is a line")
 }
 
-test "a turn's transcript is kept as acp.ts keeps it: its opening, the prompt, what was said, its usage before its end" {
+test "a turn's transcript is kept as acp.ts keeps it: its opening, the prompt, what was said, its usage before its end" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("kept-turn")
   let home = dir + "/homes/p-agy"
   let kept = KeptTranscript::new(home, "agy")
@@ -75,7 +76,8 @@ test "a turn's transcript is kept as acp.ts keeps it: its opening, the prompt, w
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a transcript is written where its home's directory links (agent_transcripts.pion), never through a link at the file" {
+test "a transcript is written where its home's directory links (agent_transcripts.pion), never through a link at the file" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("kept-link")
   let home = dir + "/homes/p"
   let shared = dir + "/transcripts/agy"
@@ -122,7 +124,7 @@ test "acp live events redact AcpRun secrets in both session reports and live pub
     profile_home: "",
     model: "gemini-4-neon",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     data: "",
     key: "s-acp-redact",
     turn: "t-1",

@@ -1,0 +1,205 @@
+// readops_views `marks_cards`: chatMarks reads each chat's first card and options only where a card may have been posted
+// before the store kept pending cards, or a system card waits; elsewhere only which chats have one, of the indexes the
+// store fills, and nothing of a store that never had a card. Each answer is the one CARDS_AT_ONCE_SQL's rows gave.
+// readops_chats `CLOSED_CARDS_ONCE_SQL` looks up no chat where the store closed no card.
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+
+fn cmq_entry(db : sql_db::Db, thread : Int, n : Int, card : Bool, options : Bool) -> Unit {
+  cmk_ok(
+    db,
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card,options) VALUES(?1,?2,'message',?3,'agent','a','x',10,?4,?5)",
+    [
+      base_codec::json_int(thread),
+      base_codec::json_int(n),
+      base_codec::json_str("e-" + thread.to_string() + "-" + n.to_string()),
+      if card { base_codec::json_str("{\"type\":\"text\"}") } else { base_codec::json_null() },
+      if options { base_codec::json_str("[\"yes\",\"no\"]") } else { base_codec::json_null() },
+    ],
+  )
+}
+
+/// 61: a message, then a card and options (of those the store holds); 62: options; 63: a card; 64: a message; 65:
+/// nothing. Asked out of order, twice over, 63 also as text.
+fn cmq_fill(db : sql_db::Db, card : Bool, opts : Bool) -> Array[base_codec::Json] {
+  for t in [61, 62, 63, 64, 65] { cmk_thread(db, t) }
+  cmq_entry(db, 61, 1, false, false)
+  cmq_entry(db, 61, 2, card, false)
+  cmq_entry(db, 61, 3, false, opts)
+  cmq_entry(db, 62, 1, false, opts)
+  cmq_entry(db, 63, 1, card, false)
+  cmq_entry(db, 64, 1, false, false)
+  [
+    base_codec::json_int(65),
+    base_codec::json_int(61),
+    base_codec::json_int(63),
+    base_codec::json_int(64),
+    base_codec::json_int(62),
+    base_codec::json_int(61),
+    base_codec::json_str("63"),
+  ]
+}
+
+/// The rowid of `thread`'s entry `n`.
+fn cmq_rowid(db : sql_db::Db, thread : Int, n : Int) -> Double {
+  let rows = cmk_all(db, "SELECT rowid AS r FROM entries WHERE thread = ?1 AND n = ?2", [base_codec::json_int(thread), base_codec::json_int(n)])
+  readops_core::num(readops_core::field(rows[0], "r"))
+}
+
+/// `pending_cards` of what `held` says, as text.
+fn cmq_pending(db : sql_db::Db, ids : Array[base_codec::Json], from : Option[Double], held : Map[String, Map[String, base_codec::Json]]) -> String {
+  let f = match from {
+    Some(f) => f
+    None => return "none"
+  }
+  match readops_views::pending_cards(db, ids, f, held) {
+    Ok((at, before)) => {
+      let a = at.keys()
+      a.sort()
+      let b = before.keys()
+      b.sort()
+      let parts : Array[String] = []
+      for k in a { parts.push(k + "=" + sql_db::stringify_json(readops_core::or_null(at.get(k)))) }
+      parts.join(",") + " before " + b.join(",")
+    }
+    Err(e) => "refused: " + readops_core::read_error_message(e)
+  }
+}
+
+/// What chatMarks made of CARDS_AT_ONCE_SQL's rows before `marks_cards` (`sys` read where it keeps pending cards): the
+/// cards waiting and those before, and the chats with a card in the order asked.
+fn cmq_old(db : sql_db::Db, ids : Array[base_codec::Json], from : Option[Double]) -> (String, String) {
+  let held : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let carded : Array[base_codec::Json] = []
+  let sql = if from is None { readops_views::CARDS_ONLY_AT_ONCE_SQL } else { readops_views::CARDS_AT_ONCE_SQL }
+  for r in cmk_all(db, sql, [readops_core::ids_json(ids)]) {
+    held.set(readops_core::js_text(readops_core::field(r, "thread")), r)
+  }
+  for id in ids {
+    match held.get(readops_core::js_text(id)) {
+      Some(r) => {
+        match (readops_core::field(r, "card"), readops_core::field(r, "opts")) {
+          (base_codec::Json::Null, base_codec::Json::Null) => ()
+          _ => carded.push(id)
+        }
+      }
+      None => ()
+    }
+  }
+  (cmq_pending(db, ids, from, held), cmk_texts(carded))
+}
+
+/// `marks_cards` of `ids` checked against what CARDS_AT_ONCE_SQL's rows gave, and the statements it ran.
+fn cmq_same(db : sql_db::Db, ids : Array[base_codec::Json], from : Option[Double], label : String) -> Array[String] {
+  let (want_pending, want_carded) = cmq_old(db, ids, from)
+  let mut got : (Map[String, Map[String, base_codec::Json]], Array[base_codec::Json]) = (Map::new(), [])
+  let ran = cmk_ran(db, fn() -> Unit {
+    match readops_views::marks_cards(db, ids, from) {
+      Ok(h) => got = h
+      Err(e) => panic(label + ": marks_cards: " + readops_core::read_error_message(e))
+    }
+  })
+  let pending = cmq_pending(db, ids, from, got.0)
+  debug_assert(pending == want_pending, label + ": the cards waiting and before: " + pending + " vs " + want_pending)
+  debug_assert(cmk_texts(got.1) == want_carded, label + ": the chats with a card, as asked: " + cmk_texts(got.1) + " vs " + want_carded)
+  ran
+}
+
+fn cmq_ran(ran : Array[String], want : Array[String], label : String) -> Unit {
+  debug_assert(ran.join(" ; ") == want.join(" ; "), label + ": " + ran.join(" ; "))
+}
+
+test "chatmarks: marks_cards reads nothing of a chat where the store never had a card" (w : World) {
+  let db = cmk_db(w, "cmq-none")
+  let ids = cmq_fill(db, false, false)
+  let exists = [readops_views::CARDS_EXISTS_WITH_SYS_SQL]
+  cmq_ran(cmq_same(db, ids, Some(0.0), "no cards"), exists, "no cards: the probe alone")
+  cmq_ran(cmq_same(db, ids, Some(cmq_rowid(db, 64, 1)), "no cards, entries before"), exists, "entries before: the probe alone")
+  cmk_ok(db, "INSERT INTO pending_cards(thread,n) VALUES(61,3),(64,1)", [])
+  cmq_ran(cmq_same(db, ids, Some(0.0), "pending kept"), exists, "pending kept: the probe alone")
+  cmq_ran(cmq_same(db, ids, None, "no pending cards"), [readops_views::CARDS_EXISTS_SQL], "no pending cards: no system card asked")
+  let none = cmk_ran(db, fn() -> Unit { let _ = readops_views::marks_cards(db, [], Some(0.0)) })
+  debug_assert(none.length() == 0, "no chats, no statement: " + none.join(" ; "))
+  // (200 chats: the probe's steps, where the chats' cards took some a chat)
+  let many : Array[Int] = []
+  for i in 0..<200 { many.push(1000 + i) }
+  let many_ids = cmk_ints(many)
+  let mut quick = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { quick += vm }))
+  let _ = readops_views::marks_cards(db, many_ids, Some(0.0))
+  db.set_query_observer(None)
+  let cards = cmk_steps(db, readops_views::CARDS_ONLY_AT_ONCE_SQL, [readops_core::ids_json(many_ids)])
+  debug_assert(quick < 60 && cards > 200 * 5, "200 chats: " + quick.to_string() + " steps, the chats' cards " + cards.to_string())
+  db.close()
+}
+
+test "chatmarks: marks_cards reads the one index the store fills, and the first card only where one may come before" (w : World) {
+  for kinds in [(true, false), (false, true), (true, true)] {
+    let (card, opts) = kinds
+    let label = if card && opts { "both" } else if card { "card" } else { "options" }
+    let db = cmk_db(w, "cmq-" + label)
+    let ids = cmq_fill(db, card, opts)
+    let (which, rows) = if card && opts {
+      (readops_chats::THREADS_WITH_CARDS_SQL, readops_views::CARDS_ONLY_AT_ONCE_SQL)
+    } else if card {
+      (readops_views::THREADS_WITH_CARD_ONLY_SQL, readops_views::CARDS_CARD_ONLY_SQL)
+    } else {
+      (readops_views::THREADS_WITH_OPTS_ONLY_SQL, readops_views::CARDS_OPTS_ONLY_SQL)
+    }
+    let exists = readops_views::CARDS_EXISTS_WITH_SYS_SQL
+    let before = readops_views::ENTRIES_BEFORE_SQL
+    cmq_ran(cmq_same(db, ids, Some(0.0), label), [exists, before, which], label + ": which chats alone")
+    cmq_ran(cmq_same(db, ids, None, label + " unkept"), [readops_views::CARDS_EXISTS_SQL, which], label + " unkept: which chats alone")
+    // (61's first message at `from`: no card before it, the first ones read)
+    cmq_ran(cmq_same(db, ids, Some(cmq_rowid(db, 61, 1)), label + " message before"), [exists, before, rows], label + " message before: the first cards")
+    // (61's first card or options, at `from`, where no card of it is kept waiting: before; 62's or 63's after)
+    cmk_ok(db, "DELETE FROM pending_cards", [])
+    let first = if card { cmq_rowid(db, 61, 2) } else { cmq_rowid(db, 61, 3) }
+    let mut got = ""
+    let ran = cmk_ran(db, fn() -> Unit { got = cmq_pending(db, ids, Some(first), match readops_views::marks_cards(db, ids, Some(first)) { Ok(h) => h.0; Err(_) => panic("marks_cards") }) })
+    debug_assert(ran[2] == rows && got.ends_with(" before 61"), label + ": 61's before: " + got)
+    let _ = cmq_same(db, ids, Some(first), label + " card before")
+    cmk_seeks(db, which, [readops_core::ids_json(ids)])
+    cmk_seeks(db, rows, [readops_core::ids_json(ids)])
+    db.close()
+  }
+}
+
+test "chatmarks: marks_cards reads each chat's system card where the store keeps some, and none of a store before them" (w : World) {
+  let db = cmk_db(w, "cmq-system")
+  let ids = cmq_fill(db, true, true)
+  // (63's waits, 65's was closed, 61 has two, the later waiting)
+  cmk_ok(db, "INSERT INTO pending_system_cards(thread,n) VALUES(63,9),(65,6),(61,7),(61,8)", [])
+  cmk_ok(db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(65,6,'x',1)", [])
+  let ran = cmq_same(db, ids, Some(0.0), "system")
+  cmq_ran(ran, [readops_views::CARDS_EXISTS_WITH_SYS_SQL, readops_views::CARDS_AT_ONCE_SQL], "system: each chat's read")
+  let pending = cmq_pending(db, ids, Some(0.0), match readops_views::marks_cards(db, ids, Some(0.0)) { Ok(h) => h.0; Err(_) => panic("marks_cards") })
+  debug_assert(pending.contains("61=8") && pending.contains("63=9") && !pending.contains("65="), "waiting, not closed: " + pending)
+  // (a store from before pending cards has no pending_system_cards, and keeps none: never asked of it)
+  cmk_ok(db, "DROP TABLE pending_system_cards", [])
+  cmq_ran(cmq_same(db, ids, None, "no table"), [readops_views::CARDS_EXISTS_SQL, readops_chats::THREADS_WITH_CARDS_SQL], "no table")
+  db.close()
+}
+
+test "chatmarks: CLOSED_CARDS_ONCE_SQL looks up no chat where no card was closed" (w : World) {
+  let db = cmk_db(w, "cmq-closed")
+  cmk_ok(db, "CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)", [])
+  let many : Array[Int] = []
+  for i in 0..<200 { many.push(1000 + i) }
+  let args = [readops_core::ids_json(cmk_ints(many)), base_codec::json_int(100)]
+  let empty = cmk_steps(db, readops_chats::CLOSED_CARDS_ONCE_SQL, args)
+  debug_assert(empty < 60, "none closed, no chat looked up: " + empty.to_string() + " steps")
+  for row in [(1005, 3, 150), (1007, 4, 50), (1007, 5, 120)] {
+    let (t, n, at) = row
+    cmk_ok(db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'x',?3)", [base_codec::json_int(t), base_codec::json_int(n), base_codec::json_int(at)])
+  }
+  let rows = cmk_all(db, readops_chats::CLOSED_CARDS_ONCE_SQL, args)
+  debug_assert(cmk_col(rows, "thread") == "1005,1007" && cmk_col(rows, "n") == "3,5", "those closed since: " + cmk_col(rows, "thread") + " " + cmk_col(rows, "n"))
+  let some = cmk_steps(db, readops_chats::CLOSED_CARDS_ONCE_SQL, args)
+  debug_assert(some > 200, "some closed, each chat looked up: " + some.to_string())
+  cmk_seeks(db, readops_chats::CLOSED_CARDS_ONCE_SQL, args, probe="closed_cards")
+  db.close()
+}

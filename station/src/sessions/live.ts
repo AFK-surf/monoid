@@ -103,6 +103,7 @@ export class LiveHub {
   /// session at work wrote since.
   #count: { of: (key: string) => SessionUsage | null; ask: (key: string) => void; flush?: (key: string) => Promise<void> } | null = null;
   /// Where what the sessions at work say goes (api/events.ts: every stream whose viewer sees them).
+  heldChanged: ((keys: readonly string[]) => void) | null = null;
   heldTold: ((key: string, message: LiveMessage) => void) | null = null;
   readonly #heldListeners = new Set<(key: string, message: LiveMessage) => void>();
 
@@ -285,11 +286,16 @@ export class LiveHub {
     void this.#call("takeTails", [carried]);
   }
 
+  /// Whether all it was told is done there and what it asked is answered.
+  isIdle(): boolean {
+    const p = this.#program();
+    return p === null || (!p.busy() && this.#asking === 0 && this.#inflight === 0 && !this.#pending);
+  }
+
   /// Once all it was told is done there and what it asked is answered (a test's, before it looks at what was told).
   async idle(): Promise<void> {
     for (;;) {
-      const p = this.#program();
-      if (p === null || (!p.busy() && this.#asking === 0 && this.#inflight === 0 && !this.#pending)) return;
+      if (this.isIdle()) return;
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
@@ -402,6 +408,7 @@ export class LiveHub {
       }
       case "held":
         this.#held = args[0] as string[];
+        this.heldChanged?.(this.#held);
         return;
       case "pending":
         this.#pending = args[0] === true;

@@ -4,7 +4,7 @@
 // hour, store/usage-15m.ts: the one statistic of `usage`). A read takes the PACE_HOURS asked alone.
 import type { DatabaseSync } from "node:sqlite";
 import type { QuotaWindowKind } from "../accounts/profiles.ts";
-import { CACHE_HOURS_READ, CACHE_QUARTERS_READ, dirtyCache, USAGE_CACHE_HAS } from "./usage-cache.ts";
+import { CACHE_RAW_READ, dirtyCache, USAGE_CACHE_HAS } from "./usage-cache.ts";
 
 /// How many hours back an account's are kept and read (8 days: a week's window and the day before it).
 export const PACE_HOURS = 192;
@@ -131,11 +131,20 @@ export function inSnapshot<T>(db: DatabaseSync, f: () => T): T {
 function cacheBuckets(db: DatabaseSync, hours: boolean, fromQuarter: number): CacheBucket[] {
   if (db.prepare(HAS_CACHE_READ).get() === undefined) return [];
   const noted = dirtyCache(db, fromQuarter);
-  const kept = (db.prepare(hours ? CACHE_HOURS_READ : CACHE_QUARTERS_READ).all(fromQuarter, noted.sessions) as Record<string, unknown>[]).map(cacheBucketOf);
-  if (noted.rows.length === 0) return kept;
+  const made = new Set<string>(JSON.parse(noted.sessions));
   const byKey = new Map<string, CacheBucket>();
-  const keyOf = (b: CacheBucket) => `${b.at}\0${b.scope}\0${b.profile}\0${b.runtime}\0${b.model}\0${b.fast ? 1 : 0}`;
-  for (const b of kept) byKey.set(keyOf(b), b);
+  function addBucket(b: CacheBucket) {
+    const key = JSON.stringify([b.at, b.scope, b.profile, b.runtime, b.model, b.fast]);
+    const was = byKey.get(key);
+    if (!was) byKey.set(key, b);
+    else for (const f of SUMMED) was[f] += b[f];
+  }
+  for (const row of db.prepare(CACHE_RAW_READ).iterate(fromQuarter)) {
+    if (made.size && made.has(row.session as string)) continue;
+    const q = row.quarter as number;
+    row.at = hours ? Math.floor(q / 4) : q;
+    addBucket(cacheBucketOf(row));
+  }
   for (const r of noted.rows) {
     if (r.quarter < fromQuarter || r.profile === "" || r.m[0]! <= 0) continue;
     const at = hours ? Math.floor(r.quarter / 4) : r.quarter;
@@ -144,10 +153,7 @@ function cacheBuckets(db: DatabaseSync, hours: boolean, fromQuarter: number): Ca
       calls: r.m[1]!, totalIn: r.m[2]!, cacheRead: r.m[3]!, cont: r.m[4]!, drop: r.m[5]!, dropHot: r.m[6]!, dropTtl: r.m[7]!,
       dropSwitch: r.m[8]!, expTok: r.m[9]!, lostTok: r.m[10]!, lost1h: r.m[11]!, lost5m: r.m[12]!, lostIn: r.m[13]!,
     };
-    const k = keyOf(add);
-    const was = byKey.get(k);
-    if (was === undefined) byKey.set(k, add);
-    else byKey.set(k, { ...was, ...Object.fromEntries(SUMMED.map((f) => [f, was[f] + add[f]])) });
+    addBucket(add);
   }
   return [...byKey.values()].sort(bucketOrder);
 }
@@ -222,6 +228,30 @@ export function spendHourOf(r: Record<string, unknown>): SpendHour {
   };
 }
 
+export const SPEND_HOURS_RAW_READ = `SELECT u.quarter, u.profile, u.runtime, u.model, u.fast, u.calls, u.input, u.cache_read, u.cache_write, u.cache_write_long, u.output, u.gen_ms, u.gen_output FROM usage_scope_totals s CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0`;
+
+export function readSpendHours(db: DatabaseSync, fromQuarter: number): SpendHour[] {
+  const groups = new Map<string, SpendHour>();
+  for (const row of db.prepare(SPEND_HOURS_RAW_READ).iterate(fromQuarter)) {
+    row.hour = Math.floor((row.quarter as number) / 4);
+    const key = JSON.stringify([row.hour, row.profile, row.runtime, row.model, row.fast]);
+    const sum = groups.get(key);
+    if (!sum) groups.set(key, spendHourOf(row));
+    else {
+      sum.calls += row.calls as number;
+      sum.input += row.input as number;
+      sum.cacheRead += row.cache_read as number;
+      sum.cacheWrite += row.cache_write as number;
+      sum.cacheWriteLong += row.cache_write_long as number;
+      sum.output += row.output as number;
+      sum.genMs = sum.genMs! + (row.gen_ms as number);
+      sum.genOutput = sum.genOutput! + (row.gen_output as number);
+    }
+  }
+  return [...groups.values()].sort((a, b) => byText(a.profile, b.profile) || a.hour - b.hour ||
+    byText(a.runtime, b.runtime) || byText(a.model ?? "", b.model ?? "") || Number(a.fast) - Number(b.fast));
+}
+
 /// Maps a raw `SPEED_QUARTERS_READ` row to a `SpeedQuarter`.
 export function speedQuarterOf(r: Record<string, unknown>): SpeedQuarter {
   return {
@@ -247,7 +277,7 @@ function profileHoursOf(db: DatabaseSync, req: ProfileHoursReadRequest): Profile
   }
   if (typeof req.spendFromHour === "number" && Number.isFinite(req.spendFromHour)) {
     const fromQuarter = Math.trunc(req.spendFromHour) * 4;
-    out.spend = (db.prepare(SPEND_HOURS_READ).all(fromQuarter) as Record<string, unknown>[]).map(spendHourOf);
+    out.spend = readSpendHours(db, fromQuarter);
   }
   if (typeof req.speedFromQuarter === "number" && Number.isFinite(req.speedFromQuarter)) {
     const fromQuarter = Math.trunc(req.speedFromQuarter);

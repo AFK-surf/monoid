@@ -107,3 +107,20 @@ test "trim, trim_white, split_by, has_cases, and in_ranges boundaries" {
   expect(!in_ranges([0x41, 0x5A, 0x61, 0x7A], 0x5B), "range gap")
   expect(!in_ranges([], 0x41), "empty range")
 }
+
+test "lower gives each malformed part one U+FFFD and trim keeps its bytes" {
+  let cases : Array[(String, String)] = [
+    ("A\xffB", "a\u{fffd}b"),
+    ("É\xe2\x82Z", "é\u{fffd}z"),
+    ("\xf0\x90\x80", "\u{fffd}"),
+    ("\xed\xa0\x80", "\u{fffd}\u{fffd}\u{fffd}"),
+    ("\xef\xbf", "\u{fffd}"),
+    ("\u{fffd}A", "\u{fffd}a"),
+    ("AΣ\xffB", "aς\u{fffd}b"),
+  ]
+  for c in cases {
+    expect(lower(c.0) == c.1, "lower of malformed bytes: " + c.1)
+  }
+  expect(trim(" \xff\u{3000}") == "\xff", "trim beside malformed bytes")
+  expect(trim_end("x\u{a0}\xa0") == "x\u{a0}\xa0", "a stray continuation byte is no space")
+}

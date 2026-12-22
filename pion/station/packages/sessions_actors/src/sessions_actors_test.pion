@@ -206,11 +206,11 @@ test "sessions_actors: P0 cross-generation db rotation never writes to new DB, n
   let mut old_db_writes = 0
   let mut new_db_writes = 0
   let make_counting_db = fn(is_new : Bool) -> StoreDb {
-    StoreDb::{
-      all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    StoreDb::new(
+      fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
         Ok([])
       },
-      run: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      fn(_s : String, _p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
         if is_new {
           new_db_writes = new_db_writes + 1
         } else {
@@ -218,10 +218,10 @@ test "sessions_actors: P0 cross-generation db rotation never writes to new DB, n
         }
         Ok(1)
       },
-      tx_err: fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+      fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
         Ok(base_codec::json_null())
       },
-    }
+    )
   }
   let s = ActorRunHandlers::stub()
   let handlers = ActorRunHandlers::{
@@ -839,18 +839,45 @@ test "sessions_actors: ActorRunHandlers fake covers routed/live_for_actor, codex
   let c1 = ctx.actor("c1", "claude")
   let c2 = ctx.actor("c2", "claude")
   let x1 = ctx.actor("x1", "codex")
+  let c3 = ctx.actor("c3", "claude")
+  c1.cap_account = "account:a"
+  c2.cap_account = "account:a"
+  c3.cap_account = "account:b"
+  c3.paused_cap = true
   c1.paused_cap = true
   c2.paused_cap = true
   x1.paused_cap = true
   ctx.enqueue_cap_wait(c1)
+  assert(ctx.cap_wait_ahead(c2) == -1)
   ctx.enqueue_cap_wait(c2)
+  ctx.enqueue_cap_wait(c3)
   ctx.enqueue_cap_wait(x1)
+  assert(ctx.cap_wait_ahead(c1) == 0)
+  assert(ctx.cap_wait_ahead(c2) == 1)
+  assert(ctx.cap_wait_ahead(c3) == 0)
+  c1.paused_cap = false
+  assert(ctx.cap_wait_ahead(c2) == 0)
+  c1.cap_wait_notified = true
+  assert(ctx.cap_wait_ahead(c2) == 1)
+  c1.starting_turn = true
+  assert(ctx.cap_wait_ahead(c2) == 1)
+  c1.starting_turn = false
+  c1.cap_wait_notified = false
+  c1.paused_cap = true
+  c1.cap_account = ""
+  x1.cap_account = "account:c"
+  assert(ctx.cap_wait_ahead(c2) == 1)
+  assert(ctx.cap_wait_ahead(x1) == 0)
+  c1.cap_account = "account:a"
+  x1.cap_account = ""
+  assert(ctx.cap_wait_ahead(c3) == 0)
   actors.heard("{\"drainCapQueue\":true}", dispatch)
   host.tick()
-  assert(woken_cap.length() == 2)
+  assert(woken_cap.length() == 3)
   assert(woken_cap[0] == "c1")
-  assert(woken_cap[1] == "x1")
-  assert(ctx.gen.resources.cap_wait_queue.length() == 2)
+  assert(woken_cap[1] == "c3")
+  assert(woken_cap[2] == "x1")
+  assert(ctx.gen.resources.cap_wait_queue.length() == 3)
 
   let t1 = ctx.actor("t1", "claude")
   let t2 = ctx.actor("t2", "claude")
@@ -1056,8 +1083,8 @@ struct MockTxState {
 }
 
 fn make_mock_store_db(st : MockTxState) -> StoreDb {
-  let inner = StoreDb::{
-    all: fn(sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let inner = StoreDb::new(
+    fn(sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       if sql.starts_with("SELECT session_key FROM turns") {
         let row : Map[String, base_codec::Json] = Map::new()
         row.set("session_key", sessions_core::jstr("s1"))
@@ -1094,23 +1121,23 @@ fn make_mock_store_db(st : MockTxState) -> StoreDb {
       }
       Ok([])
     },
-    run: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+    fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
       st.run_calls = st.run_calls + 1
       if st.fail_run_at > 0 && st.run_calls == st.fail_run_at {
         return Err(sql_db::sql_error(19, "constraint failed on second write"))
       }
       Ok(st.run_count_return)
     },
-    tx_err: fn(
+    fn(
       _body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
     ) -> Result[base_codec::Json, sql_db::SqlError] {
       Err(sql_db::sql_error(1, "nested tx_err"))
     },
-  }
-  StoreDb::{
-    all: inner.all,
-    run: inner.run,
-    tx_err: fn(
+  )
+  StoreDb::new(
+    inner.all,
+    inner.run,
+    fn(
       body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
     ) -> Result[base_codec::Json, sql_db::SqlError] {
       if st.in_tx {
@@ -1140,7 +1167,7 @@ fn make_mock_store_db(st : MockTxState) -> StoreDb {
         }
       }
     },
-  }
+  )
 }
 
 test "sessions_actors: actor_store 3 tx_err transactions handle second-write fail, COMMIT fail, BUSY lock, and recovery; stopWait/forgetWait/markWidgetModelsTold/hasSessionActiveWatch/entriesBefore" {
@@ -1631,21 +1658,31 @@ test "sessions_actors: startTurnFor gives a turn nothing a person said started t
   let gen = sessions_core::HubGen::new(host, 0)
   let persons : Array[base_codec::Json] = []
   let threads : Array[base_codec::Json] = []
-  let db = StoreDb::{
-    all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-      Ok([])
-    },
-    run: fn(_s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+  let all = fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    Ok([])
+  }
+  let run = fn(_s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+    // (the turn's insert alone: its job runs taken over after it say no person)
+    if p.length() == 7 {
       persons.push(p[5])
       threads.push(p[6])
-      Ok(1)
-    },
-    tx_err: fn(
-      _body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
-    ) -> Result[base_codec::Json, sql_db::SqlError] {
-      Err(sql_db::sql_error(1, "no tx here"))
-    },
+    }
+    Ok(1)
   }
+  let db = StoreDb::new(
+    all,
+    run,
+    // (the turn and its runs taken over written together: run here as they come)
+    fn(
+      body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
+    ) -> Result[base_codec::Json, sql_db::SqlError] {
+      body(StoreDb::new(
+        all,
+        run,
+        fn(_ : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested")) },
+      ))
+    },
+  )
   let ctx = ActorsGen::new_with_store(host, gen, "/", ActorRunHandlers::stub(), Some(db))
   let start = fn(id : String, kind : String, by : base_codec::Json) {
     match ctx.local_store("startTurnFor", [sessions_core::jstr(id), sessions_core::jstr("s1"), sessions_core::jstr(kind), by]) {

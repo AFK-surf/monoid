@@ -1,5 +1,6 @@
 import "host_runtime"
 import "station_sys"
+import "host_shim"
 
 fn cold_policy_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cold-pol-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
@@ -23,7 +24,8 @@ fn cold_policy_rm_rf(path : String) -> Unit {
   }
 }
 
-test "parity(cold-hub): incomplete walk skips compression when freed == 0 and re-measures when freed > 0" {
+test "parity(cold-hub): incomplete walk skips compression when freed == 0 and re-measures when freed > 0" (w : World) {
+  host_shim::set_world(w)
   let root = cold_policy_tmp("incomplete")
   let t = host_runtime::CancelToken::new()
   let retries : Map[String, BusyRetryEntry] = Map::new()
@@ -80,7 +82,8 @@ test "parity(cold-hub): incomplete walk skips compression when freed == 0 and re
   cold_policy_rm_rf(root)
 }
 
-test "parity(cold-hub): multi-attempt locked-workspace busy backoff, expiry margin, non-lock failure, and growth past limit" {
+test "parity(cold-hub): multi-attempt locked-workspace busy backoff, expiry margin, non-lock failure, and growth past limit" (w : World) {
+  host_shim::set_world(w)
   let root = cold_policy_tmp("busy")
   let t = host_runtime::CancelToken::new()
   let day = 86400000L
@@ -253,7 +256,8 @@ test "parity(cold-hub): multi-attempt locked-workspace busy backoff, expiry marg
   cold_policy_rm_rf(root)
 }
 
-test "parity(cold-archive): pack_transcript_file retries transient mid-pack writes, bails cleanly when unarchived, and reports busy when persistent" {
+test "parity(cold-archive): pack_transcript_file retries transient mid-pack writes, bails cleanly when unarchived, and reports busy when persistent" (w : World) {
+  host_shim::set_world(w)
   let root = cold_policy_tmp("pack-changed")
   let t = host_runtime::CancelToken::new()
 

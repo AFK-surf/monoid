@@ -9,6 +9,7 @@ export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
   first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
+  push_delivery: SYNC_LATENCY, push_bring: SYNC_LATENCY,
 };
 export type Histogram = keyof typeof HISTOGRAMS;
 
@@ -29,6 +30,7 @@ export const COUNTS = [
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
   "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
   "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
+  "push_received", "push_shown", "push_suppressed", "push_bring_ok", "push_bring_timeout", "push_bring_cancelled", "push_bring_stale", "push_bring_skipped",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -126,6 +128,7 @@ const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
   "station.connect", "station.reconnect", "station.back", "station.fresh", "station.first_round",
+  "push.received", "push.bring",
 ]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
@@ -134,7 +137,7 @@ function networkOf(cf: unknown): string {
   return /^[A-Z]{2}$/.test(country) && org ? Array.from(`${country} · ${org}`).slice(0, 64).join("") : "unknown";
 }
 
-function isErrorStatus(span: RecordValue): boolean {
+export function isErrorStatus(span: RecordValue): boolean {
   const code = object(span.status)?.code;
   return code === 2 || code === "2" || code === "STATUS_CODE_ERROR";
 }
@@ -275,6 +278,20 @@ export function extractClientMetrics(
             break;
           }
           case "ui.hang_summary":
+            // (a window a finger moved in that the app sends whatever it holds, an even fifth of them: counted here only
+            // where it crossed a bad window's threshold, as the cores' gates would have sent it unsampled)
+            if (get("sampled") === true) {
+              const bad =
+                (n("stalls") ?? 0) > 0 ||
+                (n("hangs") ?? 0) >= 3 ||
+                (n("gpu_dropped") ?? 0) >= 3 ||
+                (n("gpu_over_8") ?? 0) >= 5 ||
+                (n("present_jank") ?? 0) >= 3 ||
+                (n("true_gpu_over_8") ?? 0) >= 5 ||
+                (n("late_vsync") ?? 0) >= 3 ||
+                (n("moved_over_8") ?? 0) + (n("moved_laid_over_8") ?? 0) >= 5;
+              if (!bad) continue;
+            }
             count("hang_windows");
             for (const key of ["stalls", "hangs", "moved_over_8", "gpu_dropped"] as const) count(key, Math.floor(n(key) ?? 0));
             for (const key of MAXIMA) {
@@ -329,8 +346,9 @@ export function extractClientMetrics(
           case "station.connect":
           case "station.reconnect": {
             count(span.name === "station.connect" ? "station_samples" : "station_reconnects");
+            if (get("cancelled") === true) break;
             if (isErrorStatus(span)) {
-              if (get("cancelled") !== true) count("station_open_failures");
+              count("station_open_failures");
             } else {
               count("station_open_ok");
               const ms = duration(span);
@@ -405,6 +423,26 @@ export function extractClientMetrics(
               row.bytes = sum(row.bytes, Math.round(bytes ?? 0));
               row.ms = sum(row.ms, Math.round(ms ?? 0));
             }
+            break;
+          }
+          case "push.received": {
+            count("push_received");
+            const show = get("push.show");
+            if (show === true) count("push_shown");
+            else if (show === false) count("push_suppressed");
+            const deliveryMs = n("push.delivery_ms");
+            if (deliveryMs !== undefined && deliveryMs <= MAX_CLOCK_JUMP_MS) histogram("push_delivery", deliveryMs);
+            break;
+          }
+          case "push.bring": {
+            const outcome = text(get("push.outcome"));
+            if (outcome === "ok") count("push_bring_ok");
+            else if (outcome === "timeout") count("push_bring_timeout");
+            else if (outcome === "cancelled") count("push_bring_cancelled");
+            else if (outcome === "stale") count("push_bring_stale");
+            else if (outcome === "skipped") count("push_bring_skipped");
+            const bringMs = n("push.bring_ms") ?? duration(span);
+            if (outcome === "ok" && bringMs !== undefined && bringMs <= MAX_CLOCK_JUMP_MS) histogram("push_bring", bringMs);
             break;
           }
         }

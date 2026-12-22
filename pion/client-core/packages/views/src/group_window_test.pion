@@ -1,0 +1,154 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn gw_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("group window: " + what) }
+}
+
+test "a grouped prefix survives resizing but not a failed read, changed marks or a record rewrite" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("group-prefix")
+  let db = cab_ok(store::open_account_db(sh.sh, "group-prefix")).db
+  for i in 0..<8 {
+    let id = "c" + i.to_string()
+    let project = if i < 4 { "alpha" } else { "beta" }
+    let raw = "{\"id\":\"" + id + "\",\"title\":\"before\",\"project\":\"" + project + "\",\"mine\":true,\"unread\":true,\"lastActiveAt\":100}"
+    gw_check(cab_ok(db.run("INSERT INTO chat(station,archived,id,ord,json,last_active,mine,unread,project) VALUES ('ws/s',0,?,?,?,100,1,1,?)",
+      params=[base_codec::json_str(id), base_codec::json_int(i), base_codec::json_str(raw), base_codec::json_str(project)])) == 1, "seed")
+  }
+  let filter = ChatFilter::{ ..chat_filter_none(), group_by_project: true }
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let read = fn(m : RowsMemo, n : Int) -> sql::SqlResult[base_codec::Json] {
+    project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, marks, window_limit=n,
+      filter~, paging=Some(group_paging_of("", None, Map::new())))
+  }
+  let same = fn(n : Int) -> Unit {
+    let kept = cab_ok(read(memo, n))
+    let fresh = cab_ok(read(RowsMemo::new(), n))
+    gw_check(base_codec::json_stringify(kept) == base_codec::json_stringify(fresh), "fresh " + n.to_string())
+  }
+  same(4)
+  let list = memo.list_for(memo.list_keys[0])
+  gw_check(list.group_window.is_some() && memo.rows_made == 4, "initial window")
+  memo.reset_counters()
+  same(3)
+  gw_check(memo.rows_reused == 3 && memo.rows_made == 0, "unchanged source hits")
+  marks.set_pin("ws/s", "c0", Some(105L))
+  same(4)
+  gw_check(memo.rows_made > 0, "marks rechecked")
+  sh.refuse.set("sql.all", "refused")
+  gw_check(read(memo, 7) is sql::SqlResult::Err(_) && list.group_window.is_none(), "failed growth publishes no prefix")
+  sh.refuse.remove("sql.all")
+  same(7)
+  gw_check(cab_ok(db.run("UPDATE chat SET json=replace(json,'before','after') WHERE id='c0'")) == 1, "rewrite")
+  same(8)
+  db.set_read_only(true)
+  same(5)
+  gw_check(list.group_window.is_none(), "untrusted reads are not retained")
+  sh.dispose()
+}
+
+test "manual keys use point lookups, retain ordinals and apply the same filters as single keys" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("manual-filter")
+  let db = cab_ok(store::open_account_db(sh.sh, "manual-filter")).db
+  let zero = base_codec::json_int(0)
+  let empty = base_codec::json_str("")
+  let plan = cab_ok(db.all("EXPLAIN QUERY PLAN " + store::sql_chat_manual_rows(),
+    params=[base_codec::json_str("[]"), base_codec::json_int(64), zero, zero, zero, zero, empty, empty, empty]))
+  let mut point = false
+  for row in plan {
+    let detail = base_codec::json_stringify(row[3])
+    if detail.contains("SEARCH c USING INDEX sqlite_autoindex_chat_1") { point = true }
+    gw_check(!detail.contains("SCAN c") && !detail.contains("SCAN t") && !detail.contains("TEMP B-TREE"), detail)
+  }
+  gw_check(point, "chat primary key")
+  let q = store::ChatWindowQuery::{ stations: ["ws/s"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 3 }
+  let raw = "{\"id\":\"x\",\"project\":\"p\",\"tags\":[\"qa\"],\"session\":\"s\",\"thread\":1}"
+  gw_check(cab_ok(db.run("INSERT INTO chat(station,archived,id,ord,json,thread,session,project) VALUES ('ws/s',0,'x',0,?,1,'s','p')", params=[base_codec::json_str(raw)])) == 1, "seed")
+  let keys = [("ws/s", "x", "z"), ("ws/s", "missing", "p"), ("ws/s", "x", "p")]
+  let f = store::chat_list_filter_none()
+  let found = cab_ok(store::query_chat_manual_rows(db, q, f, keys))
+  gw_check(found.length() == 1 && found[0].1 == 2, "ordinal")
+  for query in [q, store::ChatWindowQuery::{ ..q, mine: true }, store::ChatWindowQuery::{ ..q, watching: true },
+    store::ChatWindowQuery::{ ..q, hidden: 1 }, store::ChatWindowQuery::{ ..q, apart_threads: ["ws/s\u{01}1"] },
+    store::ChatWindowQuery::{ ..q, apart_sessions: ["ws/s\u{01}s"] }] {
+    for filter in [f, store::ChatListFilter::{ ..f, unread: true }, store::ChatListFilter::{ ..f, tag: Some("qa") }, store::ChatListFilter::{ ..f, tag: Some("other") }] {
+      let one = cab_ok(store::query_chat_manual_row(db, query, filter, "ws/s", "x", "p"))
+      let many = cab_ok(store::query_chat_manual_rows(db, query, filter, keys))
+      gw_check(one.is_some() == (many.length() == 1), "filter parity")
+    }
+  }
+  sh.dispose()
+}
+
+test "a grouped prefix survives move history only while no source row needs exclusion" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("group-moves")
+  let db = cab_ok(store::open_account_db(sh.sh, "group-moves")).db
+  let raw = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"before\",\"project\":\"alpha\",\"lastActiveAt\":100}"
+  }
+  for i in 0..<8 {
+    let id = "c" + i.to_string()
+    gw_check(cab_ok(db.run("INSERT INTO chat(station,archived,id,session,ord,json,last_active,project) VALUES ('ws/s',0,?1,?1,?2,?3,100,'alpha')",
+      params=[base_codec::json_str(id), base_codec::json_int(i), base_codec::json_str(raw(id))])) == 1, "seed")
+  }
+  let add_move = fn(session : String) -> Unit {
+    gw_check(cab_ok(db.run("INSERT INTO moved(station,session,there_station) VALUES ('ws/s',?,'ws/t')", params=[base_codec::json_str(session)])) == 1, "move")
+  }
+  add_move("gone")
+  let memo = RowsMemo::new()
+  let filter = ChatFilter::{ ..chat_filter_none(), group_by_project: true }
+  let read = fn(m : RowsMemo, n : Int) -> sql::SqlResult[base_codec::Json] {
+    let rows : Map[String, Int] = Map::new()
+    rows.set("project:alpha", n)
+    let pg = group_paging_of("", Some(("ws/s", "c6")), rows, folder_order="{\"alpha\":[\"ws/s/c7\"]}")
+    project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, ViewerMarks::new("lin@example.com"), window_limit=8, filter~, paging=Some(pg))
+  }
+  let same = fn(n : Int, reuse : Bool, label : String) -> Unit {
+    sh.ran.clear()
+    sh.ran_steps.clear()
+    let kept = base_codec::json_stringify(cab_ok(read(memo, n)))
+    gw_check(sh.ran.contains(store::sql_chat_window_groups()) != reuse, label + " group read")
+    if reuse { gw_check(!sh.ran.contains(store::sql_chat_manual_rows()), label + " manual replay") }
+    gw_check(kept == base_codec::json_stringify(cab_ok(read(RowsMemo::new(), n))), label + " fresh")
+  }
+  same(5, false, "initial")
+  let list = memo.list_for(memo.list_keys[0])
+  gw_check(list.moved.contains(memo_key("ws/s", "gone")) && list.open_extra, "keep move and open chat")
+  same(4, true, "history")
+  add_move("another")
+  same(3, false, "added move")
+  gw_check(cab_ok(db.run("DELETE FROM moved WHERE session='another'")) == 1, "undo")
+  same(2, false, "removed move")
+  same(5, false, "grow")
+  db.indexes_later.set("chat_session", true)
+  same(4, false, "no checked index")
+  gw_check(list.group_window.is_none(), "no proof")
+  db.indexes_later.remove("chat_session")
+  same(5, false, "index ready")
+  add_move("c0")
+  same(4, false, "source remains")
+  gw_check(list.group_window.is_none(), "exclude listed source")
+  gw_check(cab_ok(db.run("DELETE FROM moved WHERE session='c0'")) == 1, "return")
+  same(5, false, "source returns")
+  let before = raw("c7")
+  let after = before.replace("before", "after")
+  let gen = db.table_generation("chat")
+  gw_check(cab_ok(db.run("UPDATE chat SET json=? WHERE id='c7'", params=[base_codec::json_str(after)])) == 1, "rename")
+  memo.count_commit(Some((gen, db.table_generation("chat"))))
+  vt_told(memo, "ws/s", "c7", Some(parse_json_or_null(before)), Some(parse_json_or_null(after)), prev_ord=7.0, next_ord=7.0)
+  gw_check(list.told_seen.length() == 1, "SSE row not yet consumed")
+  same(4, false, "SSE")
+  same(3, true, "SSE consumed")
+  sh.refuse.set("sql.all", "refused")
+  gw_check(read(memo, 5) is sql::SqlResult::Err(_) && list.group_window.is_none(), "discard failed growth")
+  sh.refuse.remove("sql.all")
+  same(5, false, "retry")
+  sh.dispose()
+}

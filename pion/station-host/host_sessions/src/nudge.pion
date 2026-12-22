@@ -41,8 +41,9 @@ fn max_nudges(w : World, data : String) -> Int {
   }
 }
 
-// Whether a turn that ended as it should (not failed, not a compaction) still owes its state: none declared, or one
-// that ended it before a progress post that must be said again (as the Claude CLI's turn is held to it).
+// Whether a turn that ended as it should (not failed) still owes its state: none declared, or one that ended it before a
+// progress post that must be said again (as the Claude CLI's turn is held to it). A compaction keeps no turn
+// (`Running::compact`); a `compact` one is a host from before this one's, taken up as it was handed over, and owes none.
 fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
   if text_column(row,"kind") == "compact" { return false }
   match text_column(row,"declared") { "" => true; "all_done" | "need_help" | "final" | "block" => progress; _ => false }
@@ -51,21 +52,40 @@ fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
 // The runner of a turn that ended with no state is given a turn of its own to say one (kind `nudge`, the NUDGE words,
 // as sessions_actors' `continue_undeclared_end_k` starts it): the turn that ended is closed as completed first, the
 // session kept running between them. Past `maxNudges` the first result it said is forwarded in its place
-// (`fallback_reply`) and the turn ends as it is. True when a nudge turn runs now.
-fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+// (`fallback_reply`) and the turn ends as it is. True if the nudge starts or waits for its account.
+fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, allocate~ : (World) -> String = new_id) -> Bool {
   let id = base_codec::json_str(run.turn)
   let k = base_codec::json_str(key)
-  let row = match db.first("SELECT kind,declared,started_at,thread FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
+  let row = match db.first("SELECT id,kind,declared,started_at,thread,person,about_ts FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
     Ok(Some(r)) => r
-    _ => { let _ = owner.nudging.remove(key); return false }
+    _ => { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   }
-  if !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); return false }
+  let mut unposted_all_done = false
+  let mut unposted_said = ""
+  if text_column(row,"declared") == "all_done" && text_column(row,"about_ts") == "" && !run.progress_post && !cmft_host_isolated(db, key) {
+    let said = unposted_said_text(owner, key, run.turn)
+    if said != "" {
+      match is_unreplied_person_turn_in_tx(db, key, row) {
+        Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
+          Ok(changed) if changed > 0 => {
+            row.set("declared", base_codec::json_null())
+            unposted_all_done = true
+            unposted_said = said
+          }
+          Ok(_) => ()
+          Err(err) => io_eprintln(w, "nudge: clear unposted all_done failed: " + err.message)
+        }
+        _ => ()
+      }
+    }
+  }
+  if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   // A turn that ended with no state on a card it posted (since started_at), still waiting:
   // end it need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289).
   if text_column(row,"declared") == "" {
     let started = sql_db::row_val(row,"started_at")
     match db.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 AND e.at>=?2 ORDER BY e.at DESC,e.n DESC LIMIT 1",[k,started]) {
-      Ok(Some(card_row)) => match db.run("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND ended_at IS NULL",[sql_db::row_val(card_row,"thread"),sql_db::row_val(card_row,"n"),sql_db::row_val(card_row,"ts"),id]) {
+      Ok(Some(card_row)) => match db.run_outflow_session("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",[sql_db::row_val(card_row,"thread"),sql_db::row_val(card_row,"n"),sql_db::row_val(card_row,"ts"),id,k], key) {
         Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return false }
         Ok(_) => ()
         Err(err) => io_eprintln(w, "nudge: cardAsks update failed: " + err.message)
@@ -77,9 +97,10 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Some(n) => n
     None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false}; owner.nudging.set(key,fresh); fresh }
   }
+  if unposted_all_done && n.answer == "" { n.answer = unposted_said }
   if matches_null(n.since) { n.since = sql_db::row_val(row,"started_at") }
   let session = if (n.lost || n.count < max_nudges(w,owner.data)) && !owner.rooms.held(key) {
-    match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
+    match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
       Ok(Some(r)) => Some(r)
       _ => None
     }
@@ -92,30 +113,40 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         match fallback_reply(db,key,run.turn,n.answer,n.since,clock_now_ms(w)) { Err(err) => io_eprintln(w,err.message); _ => () }
       }
       let _ = owner.nudging.remove(key)
+      clear_said_turn(owner, key)
       return false
     }
   }
   let (kind, words) = nudge_words(n,n.lost && replied_since(db,key,sql_db::row_val(row,"thread"),n.since))
-  let turn = new_id(w)
+  let turn = allocate(w)
   if turn == "" { return false }
-  match finish(w,e,db,key,run.turn,None,keep_running=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
+  match finish(w,e,db,key,run.turn,None,keep_running=true,quiet=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
   let by = nudge_by(srow,row)
   match e.start_turn_for(owner.wall_ms(w),turn,k,kind,by) {
-    Err(err) => { io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
+    Err(err) => { cancel_model_switch(owner,key,turn=run.turn); io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
     _ => ()
   }
-  match start_runner(w,s,e,db,owner,srow,key,turn,user_line(words),false) {
+  match start_nudge_with(Some(w), Some(s), e, db, owner, key, srow, turn, words, run, owner.wall_ms(w)) {
     Err(err) => {
+      cancel_model_switch(owner,key,turn=run.turn)
       let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener,owner=Some(owner))
       let _ = owner.nudging.remove(key)
       false
     }
-    Ok(_) => {
-      owner.active[key].thread_id = run.thread_id
-      owner.active[key].trigger_ts = run.trigger_ts
-      true
-    }
+    Ok(_) => { carry_model_switch(owner,key,run.turn,turn); true }
   }
+}
+
+fn start_nudge_with(
+  w : Option[World], s : Option[Scope], e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
+  key : String, srow : Map[String, base_codec::Json], turn : String, words : String, run : Running, now : Int64,
+  on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+) -> Result[Unit, String] {
+  let launch = PendingFailover::{
+    row: srow, turn, prompt: user_line(words), tried: [], pending: None,
+    thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
+  }
+  begin_failover_result(w, s, e, db, owner, key, launch, now)
 }
 
 // The turn that follows one ended with no state, and its words: the station's tools lost before it replied (a `resume`
@@ -138,8 +169,46 @@ fn nudge_by(session : Map[String,base_codec::Json], turn : Map[String,base_codec
 
 // Whether the agent of session `key` posted in `thread` since `since` (the first of its turns since the last message).
 fn replied_since(db : sql_db::Db, key : String, thread : base_codec::Json, since : base_codec::Json) -> Bool {
-  match db.first("SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 LIMIT 1",[thread,since,base_codec::json_str(key)]) {
-    Ok(Some(_)) => true
-    _ => false
+  match replied_since_in_tx(db, key, thread, since) {
+    Ok(found) => found
+    Err(_) => false
   }
+}
+
+// Only a message counts as a reply. A card edit must not suppress a fallback.
+// Read the build state and both sets of times in one snapshot. A dirty key
+// can have several proposed times. Only the current entry tells which one won.
+fn replied_since_in_tx(db : sql_db::Db, key : String, thread : base_codec::Json, since : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  let args = [thread, since, base_codec::json_str(key)]
+  if db.has_schema("index", "entries_agent_at")? {
+    return Ok(db.first(
+      "SELECT 1 FROM entries e INDEXED BY entries_agent_at WHERE e.thread=?1 AND e.kind='message' AND e.author_kind='agent' AND e.at>=?2 AND e.author=?3 LIMIT 1",
+      args,
+    )?.is_some())
+  }
+  if db.has_schema("table", "legacy_agent_meta")? {
+    match db.first(
+      "SELECT EXISTS (SELECT 1 FROM legacy_agent_build s CROSS JOIN entries e ON e.thread=s.thread AND e.n=s.n" +
+      " WHERE s.thread=?1 AND s.at>=?2 AND NOT EXISTS (SELECT 1 FROM legacy_agent_dirty d WHERE d.thread=s.thread AND d.n=s.n)" +
+      " AND e.kind='message' AND e.author_kind='agent' AND e.author=?3)" +
+      " OR EXISTS (SELECT 1 FROM legacy_agent_times t CROSS JOIN entries e ON e.thread=t.thread AND e.n=t.n" +
+      " WHERE t.thread=?1 AND t.at>=?2 AND e.kind='message' AND e.author_kind='agent' AND e.at=t.at AND e.author=?3) AS replied" +
+      " FROM legacy_agent_meta WHERE id=1 AND version=1 AND scanned=1",
+      args,
+    )? {
+      Some(row) => return Ok(sql_db::row_int(row, "replied") == 1)
+      None => ()
+    }
+  }
+  // Until the build finishes, start at the newest entry. Some test stores lack n or kind.
+  let sql = if db.has_column("entries", "n")? {
+    if db.has_column("entries", "kind")? {
+      "SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND at>=?2 AND author_kind='agent' AND author=?3 ORDER BY n DESC LIMIT 1"
+    } else {
+      "SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 ORDER BY n DESC LIMIT 1"
+    }
+  } else {
+    "SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 LIMIT 1"
+  }
+  Ok(db.first(sql, args)?.is_some())
 }

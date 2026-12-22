@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
 import "nodepath"
@@ -62,8 +63,8 @@ fn usable_colab_profiles(data : String, cfg : base_codec::Json) -> Array[(base_c
 
 // A profile's allowance as last read, null where none is kept.
 fn quota_kept(db : sql_db::Db, id : String) -> base_codec::Json {
-  match db.first("SELECT quota_json FROM profile_status WHERE profile=?",[base_codec::json_str(id)]) {
-    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"quota_json")) { Ok(q) => q; Err(_) => base_codec::json_null() }
+  match profile_status_load_one(db,id) {
+    Ok(Some((_,quota))) => match base_codec::json_parse(quota) { Ok(q) => q; Err(_) => base_codec::json_null() }
     _ => base_codec::json_null()
   }
 }
@@ -144,10 +145,10 @@ fn sample_host_load(
 }
 
 // This is the only thread that collects the host description. Both actors see complete cached snapshots.
-pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None) -> Unit {
+pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None, serving : Option[AtomicInt] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let poll = match opened { Ok(p) => p; Err(e) => { io_eprintln(w,"host load: " + e); return } }
-  let mut disk_low = false
+  let disk_state = host_upkeep::DiskLowPersist::load(data)
   let history : Array[station_jobs::CpuSample] = []
   let mut next = 0
   let mut counts = station_jobs::RunningCounts::{remote_tasks:0,jobs:0,services:0,turns:0}
@@ -163,12 +164,18 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     let probe = station_jobs::live_sys_load_probe(fn() -> station_jobs::RunningCounts { running },fn() -> Option[station_jobs::RelayLoad] { None })
     let (sample, cpu, info, next_idx) = sample_host_load(probe,data,os_label,gpus,plane.host_relay_load(),history,next)
     next = next_idx
-    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu) }; None => () }
-    match (sample.disk.free_bytes,sample.disk.total_bytes) {
-      (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
-      _ => ()
+    let can_flush = match serving { Some(flag) => flag.load() != 0; None => true }
+    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu, allow_flush=can_flush) }; None => () }
+    let disk_sample = match (sample.disk.free_bytes, sample.disk.total_bytes) {
+      (Some(free), Some(total)) => Some(station_ops::DiskSpace::{ free, total })
+      _ => None
     }
+    let disk_low = disk_state.step(disk_sample)
     let read_at = plane.scheduling_read_at()
+    let cfg_stamp = match host_native::config_snapshot(data) {
+      Ok(s) => s.stamp
+      Err(_) => ""
+    }
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
     let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let pressure = if sample.os == "linux" {
@@ -183,16 +190,18 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       }
     }
     let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
+    // (the table read whole first where the connectors' models read it all, so each profile's allowance after is
+    // taken from it: one read of the table at most, none where nothing changed since)
+    let statuses = if plane.has_hub_connectors() { Some(match db { Some(d) => statuses_kept(d); None => Map::new() }) } else { None }
     let boxes = colab_advertisements(data,cfg,cloud,fn(id : String) -> base_codec::Json { match db { Some(d) => quota_kept(d,id); None => base_codec::json_null() } })
     let scheduling = host_upkeep::station_scheduling_of(cfg)
-    let models = if plane.has_hub_connectors() {
-      let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }
-      connector_models(cfg, cloud, statuses)
-    } else { base_codec::json_null() }
+    let models = match statuses { Some(st) => connector_models(cfg, cloud, st); None => base_codec::json_null() }
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
     let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    if host_runtime::cancelled(stop) { break }
     gpus = host_upkeep::probe_host_gpus(w,stop)
+    if host_runtime::cancelled(stop) { break }
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
     // (before the CPUs were followed a while: the host page's own look, two readings a moment apart, said with no span,
     // as load.ts `measure` says `{ share: info.cpuBusy, seconds: null }`; taken only after the station said itself, so
@@ -206,6 +215,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
         fn() -> Option[station_jobs::CpuSample] { cpu_sample_from_stats_json(station_sys::machine_stats_json(), clock_now_ms(w)) },
         fn(ms : Int) -> Bool { host_sleep_cancellable(w, stop, ms) },
       )
+      if host_runtime::cancelled(stop) { break }
       match (own, info) {
         (Some(v), Obj(fields)) => {
           base_codec::json_obj_set(fields,"cpuBusy",base_codec::json_obj([("share",base_codec::json_num(v)),("seconds",base_codec::json_null())]))
@@ -214,16 +224,21 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
         _ => ()
       }
     }
+    if host_runtime::cancelled(stop) { break }
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()
-    let scheduling = host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    let scheduling = if cfg_stamp != "" && match host_native::config_snapshot(data) { Ok(s) => s.stamp == cfg_stamp; Err(_) => false } {
+      scheduling
+    } else {
+      host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    }
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }
   match (workload, db) {
-    (Some(wl), Some(d)) => wl.flush_now(w, data, d)
+    (Some(wl), Some(d)) => wl.flush_on_shutdown(w, data, d, serving)
     _ => ()
   }
   match db { Some(d) => d.close(); None => () }

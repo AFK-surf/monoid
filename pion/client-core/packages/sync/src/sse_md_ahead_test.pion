@@ -1,0 +1,676 @@
+// Tests for real-time and replayed SSE `event: thread` Markdown pre-parsing (`md_ahead_on_sse_entries`)
+// and urgent open-chat priority queueing in `MdAheadState`.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+let SMA_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let SMA_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FBW"
+let SMA_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/st1"
+
+fn sma_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("sse_md_ahead: " + msg) }
+}
+
+struct SmaProbe {
+  mut entry_reads : Int
+  mut thread_reads : Int
+  mut md_reads : Int
+  mut md_writes : Int
+  mut fail_entry_insert : Bool
+}
+
+fn SmaProbe::new() -> SmaProbe {
+  SmaProbe::{ entry_reads: 0, thread_reads: 0, md_reads: 0, md_writes: 0, fail_entry_insert: false }
+}
+
+fn SmaProbe::reset(self : SmaProbe) -> Unit {
+  self.entry_reads = 0
+  self.thread_reads = 0
+  self.md_reads = 0
+  self.md_writes = 0
+}
+
+fn sma_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, probe : SmaProbe) -> ClientCore {
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let stmt = j_str(args, "sql")
+      if probe.fail_entry_insert && op == "sql.run" && stmt.contains("INSERT") && stmt.contains("entry") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected entry insert failure" })
+      }
+      if op == "sql.all" || op == "sql.each" {
+        if stmt.contains("FROM entry") || stmt.contains("JOIN entry") {
+          probe.entry_reads += 1
+        }
+        if stmt.contains("FROM thread") || stmt.contains("JOIN thread") {
+          probe.thread_reads += 1
+        }
+        if stmt.contains("FROM md_kept") || stmt.contains("JOIN md_kept") {
+          probe.md_reads += 1
+        }
+      } else if op == "sql.run" && (store::is_md_put_sql(stmt) || stmt == store::sql_md_drop() || stmt == store::sql_md_drop_many()) {
+        probe.md_writes += 1
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open " + name + ": " + e.message)
+  }
+  let core = ClientCore::new(SMA_WS, SMA_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-sma")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(SMA_WS, SMA_ST)
+  core
+}
+
+fn sma_seed_chat(core : ClientCore, th : Int, home : String, listed : Int, archived : Bool) -> Unit {
+  let _ = store::upsert_workspace(core.db, SMA_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::ensure_md_kept_counted(core.db)
+  let parent = co_parent(home, th, [])
+  sma_must(core.events.apply_snapshot(base_codec::json_arr([parent])) is sql::SqlResult::Ok(_), "seed chat snapshot")
+  let tjson = base_codec::json_obj([
+    ("id", base_codec::json_int(th)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str(th.to_string() + ".0")),
+    ("title", base_codec::json_str("Chat " + th.to_string())),
+    ("home", base_codec::json_str(home)),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(1)),
+    ("archived", base_codec::json_bool(archived)),
+  ])
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES (?, ?, ?, 1, 0, 1, 1000, 1000, ?)",
+    params=[base_codec::json_str(SMA_ST), base_codec::json_int(th), base_codec::json_int(listed), base_codec::json_str(base_codec::json_stringify(tjson))],
+  )
+}
+
+fn sma_msg(th : Int, n : Int, kind : String, author_kind : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_int(n)),
+    ("thread", base_codec::json_int(th)),
+    ("ts", base_codec::json_str(th.to_string() + "." + n.to_string())),
+    ("kind", base_codec::json_str(kind)),
+    ("authorKind", base_codec::json_str(author_kind)),
+    ("author", base_codec::json_str(if author_kind == "person" { "alice@example.com" } else { "parent-0" })),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ])
+}
+
+fn sma_edit(th : Int, n : Int, target : Int, text : String) -> base_codec::Json {
+  let m = present::cj_with(sma_msg(th, n, "edit", "agent", text), "target", base_codec::json_int(target))
+  present::cj_with(m, "ts", base_codec::json_null())
+}
+
+fn sma_thread_ev(th : Int, entries : Array[base_codec::Json], eid : String) -> wire::Event {
+  let payload = base_codec::json_obj([
+    ("id", base_codec::json_int(th)),
+    ("entries", base_codec::json_arr(entries)),
+  ])
+  wire::Event::{ name: "thread", data: base_codec::json_stringify(payload), id: Some(eid) }
+}
+
+fn sma_open_chat(core : ClientCore, th : Int) -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(SMA_ST)), ("thread", base_codec::json_int(th))] }
+  match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("sse_md_ahead: no chat value for thread " + th.to_string())
+  }
+}
+
+fn sma_chat_sha(v : base_codec::Json) -> String {
+  crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+}
+
+fn sma_flush_disk(core : ClientCore) -> Unit {
+  core.flush_all_md_stores()
+  sma_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush_soon")
+}
+
+fn sma_drain_and_flush(core : ClientCore) -> Unit {
+  while core.md_ahead_step() { }
+  sma_flush_disk(core)
+}
+
+test "sse_md_ahead: live and replayed thread events enqueue with zero extra SQL and hit trees/md_kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-live")
+  let probe = SmaProbe::new()
+  let core = sma_core(rt, s, "sma-live", probe)
+  sma_seed_chat(core, 7, "parent-7", 1, false)
+  sma_seed_chat(core, 8, "parent-8", 1, false)
+  let live_md = "## Live Update\n\n- **item** `alpha`\n- [link](https://example.com/live)\n"
+  let replay_md = "### Replay Update\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n"
+  // Thread 7 arrives live (!ev_again); thread 8 arrives as reconnect replay (ev_again=true via told_head).
+  core.events.woke.told_head = Some("abcd.5")
+  let ev_live = sma_thread_ev(7, [sma_msg(7, 2, "message", "agent", live_md)], "abcd.6")
+  let ev_replay = sma_thread_ev(8, [sma_msg(8, 2, "message", "agent", replay_md)], "abcd.4")
+  probe.reset()
+  sma_must(core.events.apply_sse_batch([ev_live, ev_replay]) is sql::SqlResult::Ok(_), "apply live+replay burst")
+  // Zero extra entry/thread reads beyond apply_sse_thread's existing read_thread_view_in_burst (2) and
+  // apply_sse_entries' existing per-entry existence checks (0 here because n=2 > existing_last=1).
+  sma_must(probe.entry_reads == 0, "enqueue must perform 0 entry SQL reads, got " + probe.entry_reads.to_string())
+  sma_must(probe.thread_reads == 2, "enqueue must perform 0 extra thread SQL reads beyond 2 burst reads, got " + probe.thread_reads.to_string())
+  sma_must(probe.md_reads == 0, "enqueue must perform 0 md_kept SQL reads, got " + probe.md_reads.to_string())
+  sma_must(core.md_ahead.remaining() == 2 && core.md_ahead.pending_threads_remaining() == 0, "both texts queued directly")
+
+  // Baseline cold open on a separate DB with identical entries.
+  let s_base = sqlite_shell::SqliteShell::new(rt)
+  s_base.seed_empty_account("sma-base")
+  let base_probe = SmaProbe::new()
+  let base_core = sma_core(rt, s_base, "sma-base", base_probe)
+  sma_seed_chat(base_core, 7, "parent-7", 1, false)
+  sma_seed_chat(base_core, 8, "parent-8", 1, false)
+  let _ = base_core.events.apply_sse_batch([ev_live, ev_replay])
+  base_core.md_ahead_reset()
+  let f_base0 = base_core.md_fresh_chars()
+  let base_7 = sma_open_chat(base_core, 7)
+  let base_8 = sma_open_chat(base_core, 8)
+  sma_must(base_core.md_fresh_chars() > f_base0, "baseline cold open parses fresh Markdown")
+  let base_sha7 = sma_chat_sha(base_7)
+  let base_sha8 = sma_chat_sha(base_8)
+
+  // Negative control: 1-char change alters ChatView SHA-256.
+  let s_neg = sqlite_shell::SqliteShell::new(rt)
+  s_neg.seed_empty_account("sma-neg")
+  let neg_core = sma_core(rt, s_neg, "sma-neg", SmaProbe::new())
+  sma_seed_chat(neg_core, 7, "parent-7", 1, false)
+  let ev_neg = sma_thread_ev(7, [sma_msg(7, 2, "message", "agent", "## Live Updatf\n\n- **item** `alpha`\n- [link](https://example.com/live)\n")], "abcd.6")
+  let _ = neg_core.events.apply_sse_batch([ev_neg])
+  neg_core.md_ahead_reset()
+  sma_must(sma_chat_sha(sma_open_chat(neg_core, 7)) != base_sha7, "1-char mutation must change ChatView SHA")
+
+  // Drain md_ahead so both trees() and disk md_kept are populated.
+  sma_drain_and_flush(core)
+  sma_must(!core.md_ahead_has_work(), "drained")
+
+  // Same-run open: 0 fresh chars AND 0 md_kept SQL reads (hits md.trees()).
+  probe.reset()
+  let f_same0 = core.md_fresh_chars()
+  let same_7 = sma_open_chat(core, 7)
+  let same_8 = sma_open_chat(core, 8)
+  sma_must(core.md_fresh_chars() == f_same0, "same-run open fresh chars must stay 0")
+  sma_must(probe.md_reads == 0, "same-run open must do 0 md_kept SQL reads, got " + probe.md_reads.to_string())
+  sma_must(sma_chat_sha(same_7) == base_sha7, "same-run thread 7 SHA matches cold baseline")
+  sma_must(sma_chat_sha(same_8) == base_sha8, "same-run thread 8 SHA matches cold baseline")
+
+  // Simulated restart: fresh ClientCore + cleared in-memory caches over the same SQLite DB.
+  core.stop()
+  core.db.close()
+  let r_probe = SmaProbe::new()
+  let restarted = sma_core(rt, s, "sma-live", r_probe)
+  let _ = store::ensure_md_kept_counted(restarted.db)
+  restarted.md_store_for(SMA_ST).trees().clear()
+  let f_re0 = restarted.md_fresh_chars()
+  let cold_7 = sma_open_chat(restarted, 7)
+  let cold_8 = sma_open_chat(restarted, 8)
+  sma_must(restarted.md_fresh_chars() == f_re0, "simulated restart open fresh chars must stay 0")
+  sma_must(sma_chat_sha(cold_7) == base_sha7, "restart thread 7 SHA matches cold baseline")
+  sma_must(sma_chat_sha(cold_8) == base_sha8, "restart thread 8 SHA matches cold baseline")
+
+  base_core.stop()
+  base_core.db.close()
+  neg_core.stop()
+  neg_core.db.close()
+  restarted.stop()
+  restarted.db.close()
+  s_base.dispose()
+  s_neg.dispose()
+  s.dispose()
+}
+
+test "sse_md_ahead: edits, same-burst message+edit, and replacements use scan_threads while uncoded station notices are skipped" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-scan")
+  let probe = SmaProbe::new()
+  let core = sma_core(rt, s, "sma-scan", probe)
+  sma_seed_chat(core, 10, "parent-10", 1, false)
+  sma_seed_chat(core, 11, "parent-11", 1, false)
+  sma_seed_chat(core, 12, "parent-12", 1, false)
+  let stale_text = "**stale draft** that must never be parsed"
+  let final_text = "**final edited** reply `v2`"
+  let rep_old = "**old replaced** text"
+  let rep_new = "**new replaced** text"
+  // Thread 10: message + edit in same burst.
+  let ev10 = sma_thread_ev(10, [sma_msg(10, 2, "message", "agent", stale_text), sma_edit(10, 3, 2, final_text)], "s.1")
+  // Thread 11: seed entry 2 then replace in place (thread.last = 2 so apply_sse_entries detects the held row).
+  let ev11_seed = sma_thread_ev(11, [sma_msg(11, 2, "message", "agent", rep_old)], "s.2")
+  sma_must(core.events.apply_sse_batch([ev11_seed]) is sql::SqlResult::Ok(_), "seed replaced row")
+  let _ = core.db.run("UPDATE thread SET last = 2 WHERE station = ? AND id = 11", params=[base_codec::json_str(SMA_ST)])
+  core.md_ahead_reset()
+  // Thread 12: station notice without precomputed `notice` object is skipped (merge_messages drops `noticeCode`).
+  let ev12 = sma_thread_ev(12, [sma_msg(12, 2, "message", "station", "station rebooted")], "s.3")
+  let ev11_rep = sma_thread_ev(11, [sma_msg(11, 2, "message", "agent", rep_new)], "s.4")
+  // Also thread 13: notice with precomputed `notice.words` -> direct_texts.
+  sma_seed_chat(core, 13, "parent-13", 1, false)
+  let notice_words = "Notice **ready**"
+  let notice_msg = present::cj_with(sma_msg(13, 2, "message", "station", "raw"), "notice", base_codec::json_obj([("words", base_codec::json_str(notice_words))]))
+  let ev13 = sma_thread_ev(13, [notice_msg], "s.5")
+
+  sma_must(core.events.apply_sse_batch([ev10, ev11_rep, ev12, ev13]) is sql::SqlResult::Ok(_), "apply scan burst")
+  sma_must(core.md_ahead.remaining() == 1, "only direct notice.words queued directly, got " + core.md_ahead.remaining().to_string())
+  sma_must(core.md_ahead.pending_threads_remaining() == 2, "only threads 10 and 11 queued for scan, got " + core.md_ahead.pending_threads_remaining().to_string())
+  sma_drain_and_flush(core)
+  let trees = core.md_store_for(SMA_ST).trees()
+  sma_must(!trees.has(stale_text), "stale pre-edit text must never be parsed")
+  sma_must(!trees.has("station rebooted"), "uncoded station message must not be scanned or parsed")
+  sma_must(trees.has(final_text), "final edited text must be parsed")
+  sma_must(trees.has(rep_new), "replaced final text must be parsed")
+  sma_must(trees.has(notice_words), "notice.words must be parsed")
+
+  let f0 = core.md_fresh_chars()
+  let v10 = sma_open_chat(core, 10)
+  let v11 = sma_open_chat(core, 11)
+  sma_must(core.md_fresh_chars() == f0, "scan_threads chats hit pre-parsed trees")
+
+  let s_base = sqlite_shell::SqliteShell::new(rt)
+  s_base.seed_empty_account("sma-scan-base")
+  let base_core = sma_core(rt, s_base, "sma-scan-base", SmaProbe::new())
+  sma_seed_chat(base_core, 10, "parent-10", 1, false)
+  sma_seed_chat(base_core, 11, "parent-11", 1, false)
+  let _ = base_core.events.apply_sse_batch([ev10, ev11_seed])
+  let _ = base_core.db.run("UPDATE thread SET last = 2 WHERE station = ? AND id = 11", params=[base_codec::json_str(SMA_ST)])
+  let _ = base_core.events.apply_sse_batch([ev11_rep])
+  base_core.md_ahead_reset()
+  sma_must(sma_chat_sha(v10) == sma_chat_sha(sma_open_chat(base_core, 10)), "edited thread SHA matches cold baseline")
+  sma_must(sma_chat_sha(v11) == sma_chat_sha(sma_open_chat(base_core, 11)), "replaced thread SHA matches cold baseline")
+
+  core.stop()
+  core.db.close()
+  base_core.stop()
+  base_core.db.close()
+  s_base.dispose()
+  s.dispose()
+}
+
+test "sse_md_ahead: negative gates skip open, unlisted, archived, missing, inactive, ineligible, and cancelled items" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-gates")
+  let core = sma_core(rt, s, "sma-gates", SmaProbe::new())
+  sma_seed_chat(core, 20, "parent-20", 1, false) // open chat
+  sma_seed_chat(core, 21, "parent-21", 0, false) // unlisted
+  sma_seed_chat(core, 22, "parent-22", 1, true) // archived
+  sma_seed_chat(core, 24, "parent-24", 1, false) // eligible, ineligible messages
+  sma_seed_chat(core, 25, "parent-25", 1, false) // eligible, cancelled before drain
+  core.note_chat_sub_target(1L, SMA_ST, Some(20))
+
+  let empty_notice = present::cj_with(sma_msg(24, 5, "message", "agent", "ignored"), "notice", base_codec::json_obj([("words", base_codec::json_str(""))]))
+  let letter_msg = present::cj_with(sma_msg(24, 6, "message", "agent", "letter body"), "letter", base_codec::json_obj([("to", base_codec::json_str("x"))]))
+  let evs = [
+    sma_thread_ev(20, [sma_msg(20, 2, "message", "agent", "open chat text")], "g.1"),
+    sma_thread_ev(21, [sma_msg(21, 2, "message", "agent", "unlisted text")], "g.2"),
+    sma_thread_ev(22, [sma_msg(22, 2, "message", "agent", "archived text")], "g.3"),
+    sma_thread_ev(23, [sma_msg(23, 2, "message", "agent", "missing thread text")], "g.4"),
+    sma_thread_ev(24, [
+      sma_msg(24, 2, "message", "person", "human words"),
+      sma_msg(24, 3, "message", "agent", ""),
+      sma_msg(24, 4, "message", "agent", "hello <@U123>"),
+      empty_notice,
+      letter_msg,
+    ], "g.5"),
+  ]
+  sma_must(core.events.apply_sse_batch(evs) is sql::SqlResult::Ok(_), "apply gate burst")
+  sma_must(!core.md_ahead_has_work(), "all gated cases skipped")
+
+  // Cancel test (`cache.clear` path): cancelled chat must not write back to SQLite `md_kept`.
+  let cancel_text = "**cancelled** markdown must not persist"
+  let ev25 = sma_thread_ev(25, [sma_msg(25, 2, "message", "agent", cancel_text)], "g.6")
+  sma_must(core.events.apply_sse_batch([ev25]) is sql::SqlResult::Ok(_), "enqueue thread 25")
+  sma_must(core.md_ahead.remaining() == 1, "thread 25 queued")
+  core.md_ahead_cancel_chat(SMA_ST, 25)
+  sma_must(!core.md_ahead_has_work(), "thread 25 cancelled")
+  sma_drain_and_flush(core)
+  sma_must(!core.md_store_for(SMA_ST).has(store::md_key(cancel_text)), "cancelled item never persisted")
+
+  // Inactive workspace gate: direct `md_ahead_on_sse_entries` when `SMA_WS` is not in view.
+  let _ = core.focus_window_said(base_codec::json_obj([
+    ("visible", base_codec::json_bool(true)),
+    ("focused", base_codec::json_bool(true)),
+    ("workspace", base_codec::json_str(SMA_WS2)),
+  ]))
+  sma_must(!core.history_in_view(SMA_ST), "SMA_WS no longer in view")
+  core.md_ahead_on_sse_entries(SMA_ST, [(24, "**inactive** ws")], [24])
+  sma_must(!core.md_ahead_has_work(), "inactive workspace skipped")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: urgent open-chat refresh jumps ahead of background SSE queue including same-key promotion" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-prio")
+  let core = sma_core(rt, s, "sma-prio", SmaProbe::new())
+  sma_seed_chat(core, 30, "parent-30", 1, false)
+  let texts : Array[String] = []
+  let entries : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    let t = "bg reply number " + i.to_string() + " **bold**"
+    texts.push(t)
+    entries.push(sma_msg(30, 2 + i, "message", "agent", t))
+  }
+  sma_must(core.events.apply_sse_batch([sma_thread_ev(30, entries, "p.1")]) is sql::SqlResult::Ok(_), "queue 10 bg items")
+  sma_must(core.md_ahead.bg_remaining() == 10 && core.md_ahead.urgent_remaining() == 0, "10 items in bg queue")
+
+  // Promote existing bg item #9 AND enqueue a brand-new urgent item.
+  let promoted_text = texts[9]
+  let promoted_key = store::md_key(promoted_text)
+  let brand_new_text = "urgent open chat **now**"
+  let brand_new_key = store::md_key(brand_new_text)
+  core.md_ahead.refresh(SMA_ST, 30, promoted_text, promoted_key, "1.old")
+  core.md_ahead.refresh(SMA_ST, 30, brand_new_text, brand_new_key, "1.old2")
+  sma_must(core.md_ahead.urgent_remaining() == 2, "two urgent items queued")
+  sma_must(core.md_ahead.remaining() == 11, "remaining counts unique pending items (10 + 2 - 1)")
+
+  let f0 = core.md_fresh_chars()
+  let more = core.md_ahead_step()
+  sma_must(more, "background items still remain after urgent step")
+  let trees = core.md_store_for(SMA_ST).trees()
+  sma_must(trees.has(promoted_text) && trees.has(brand_new_text), "next step drained both urgent items first")
+  sma_must(!trees.has(texts[0]), "background item 0 not yet drained ahead of urgent")
+  let urgent_chars = store::utf16_len(promoted_text).to_int64() + store::utf16_len(brand_new_text).to_int64()
+  sma_must(core.md_fresh_chars() - f0 == urgent_chars, "exact urgent chars parsed")
+
+  // Drain remaining background queue: promoted_text must be skipped without double-parsing.
+  while core.md_ahead_step() { }
+  let mut expected_total = store::utf16_len(brand_new_text).to_int64()
+  for t in texts { expected_total += store::utf16_len(t).to_int64() }
+  sma_must(core.md_fresh_chars() - f0 == expected_total, "promoted item parsed exactly once")
+  sma_must(core.md_ahead.urgent_remaining() == 0 && core.md_ahead.bg_remaining() == 0 && core.md_ahead.promoted.length() == 0, "all queues clean")
+
+  // Also test cancel_chat on a promoted item shared with another thread in bg queue.
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:40", text: brand_new_text, key: brand_new_key })
+  core.md_ahead.refresh(SMA_ST, 41, brand_new_text, brand_new_key, "1.old")
+  core.md_ahead_cancel_chat(SMA_ST, 41)
+  sma_must(core.md_ahead.urgent_remaining() == 0 && core.md_ahead.bg_remaining() == 1 && core.md_ahead.promoted.length() == 0, "cancel urgent keeps other thread bg item")
+  core.md_ahead_reset()
+  sma_must(!core.md_ahead_has_work(), "reset clears all")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: yield_now skips work, MD_STEP_CHARS bounds step, and SSE flood stays capped" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-flood")
+  let core = sma_core(rt, s, "sma-flood", SmaProbe::new())
+  sma_seed_chat(core, 50, "parent-50", 1, false)
+  let flood_direct : Array[(Int, String)] = []
+  let flood_scans : Array[Int] = []
+  let chunk = StringBuilder::new()
+  for _ in 0..<70 { chunk.write_string("0123456789") } // 700 chars
+  let pad = chunk.to_string()
+  for i in 0..<(MD_SSE_QUEUE_CAP + 40) {
+    flood_direct.push((50, "msg-" + i.to_string() + " " + pad))
+  }
+  for i in 0..<(MD_SSE_PENDING_CAP + 30) {
+    flood_scans.push(100 + i)
+  }
+  core.md_ahead_on_sse_entries(SMA_ST, flood_direct, flood_scans)
+  sma_must(core.md_ahead.bg_remaining() == MD_SSE_QUEUE_CAP, "direct SSE queue capped")
+  sma_must(core.md_ahead.pending_threads_remaining() == MD_SSE_PENDING_CAP, "pending scan threads capped")
+
+  // yield_now=true parses 0 chars and leaves queues intact.
+  let f0 = core.md_fresh_chars()
+  sma_must(core.md_ahead_step(yield_now=fn() { true }), "yield_now keeps work")
+  sma_must(core.md_fresh_chars() == f0 && core.md_ahead.bg_remaining() == MD_SSE_QUEUE_CAP, "yield_now parsed 0 chars")
+
+  // One step obeys MD_STEP_CHARS (at most 2 x ~706 chars <= 2000).
+  let _ = core.md_ahead_step()
+  let step_chars = core.md_fresh_chars() - f0
+  sma_must(step_chars > 0L && step_chars <= MD_STEP_CHARS.to_int64(), "step bounded by MD_STEP_CHARS, got " + step_chars.to_string())
+
+  // Urgent refresh still succeeds even when background SSE queue is at cap.
+  let urgent_t = "urgent during flood **yes**"
+  core.md_ahead.refresh(SMA_ST, 50, urgent_t, store::md_key(urgent_t), "old")
+  sma_must(core.md_ahead.urgent_remaining() == 1, "urgent admitted even when bg queue at cap")
+  let _ = core.md_ahead_step()
+  sma_must(core.md_store_for(SMA_ST).trees().has(urgent_t), "urgent drained ahead of capped flood")
+
+  core.md_ahead_reset()
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.urgent_remaining() == 0 && core.md_ahead.bg_remaining() == 0 && core.md_ahead.pending_threads_remaining() == 0, "reset zeroes all queues")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: rolled-back SSE burst clears burst_eligible_md and enqueues nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-rb")
+  let probe = SmaProbe::new()
+  let core = sma_core(rt, s, "sma-rb", probe)
+  sma_seed_chat(core, 60, "parent-60", 1, false)
+  let rb_text = "**rolled back** SSE body must not enqueue"
+  let ok_text = "**committed** SSE body after rollback"
+  probe.fail_entry_insert = true
+  let res = core.events.apply_sse_batch([sma_thread_ev(60, [sma_msg(60, 2, "message", "agent", rb_text)], "rb.1")])
+  probe.fail_entry_insert = false
+  sma_must(res is sql::SqlResult::Err(_), "injected entry insert error must fail burst")
+  sma_must(core.events.burst_eligible_md.is_none(), "burst_eligible_md cleared on rollback")
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.remaining() == 0 && core.md_ahead.pending_threads_remaining() == 0, "zero items enqueued on rollback")
+  sma_drain_and_flush(core)
+  sma_must(!core.md_store_for(SMA_ST).has(store::md_key(rb_text)), "rolled-back text never persisted to md_kept")
+
+  // Subsequent valid burst still works cleanly.
+  sma_must(core.events.apply_sse_batch([sma_thread_ev(60, [sma_msg(60, 2, "message", "agent", ok_text)], "rb.2")]) is sql::SqlResult::Ok(_), "post-rollback burst succeeds")
+  sma_must(core.events.burst_eligible_md.is_none(), "burst_eligible_md cleared on commit")
+  sma_must(core.md_ahead.remaining() == 1, "post-rollback item enqueued")
+  sma_drain_and_flush(core)
+  sma_must(core.md_store_for(SMA_ST).has(store::md_key(ok_text)), "post-rollback text persisted to md_kept")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: same-burst and cross-burst thread-removed prevent deleted chats from reaching md_kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-rm")
+  let core = sma_core(rt, s, "sma-rm", SmaProbe::new())
+  sma_seed_chat(core, 61, "parent-61", 1, false)
+  sma_seed_chat(core, 62, "parent-62", 1, false)
+  sma_seed_chat(core, 63, "parent-63", 1, false)
+  sma_seed_chat(core, 64, "parent-64", 1, false)
+
+  let rm_ev = fn(th : Int, eid : String) -> wire::Event {
+    wire::Event::{ name: "thread-removed", data: base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(th))])), id: Some(eid) }
+  }
+
+  // Same burst: thread 61 arrives then thread-removed 61 arrives alongside surviving thread 62.
+  let same_rm_text = "**same-burst removed** body"
+  let same_keep_text = "**same-burst kept** body"
+  sma_must(core.events.apply_sse_batch([
+    sma_thread_ev(61, [sma_msg(61, 2, "message", "agent", same_rm_text)], "rm.1"),
+    rm_ev(61, "rm.2"),
+    sma_thread_ev(62, [sma_msg(62, 2, "message", "agent", same_keep_text)], "rm.3"),
+  ]) is sql::SqlResult::Ok(_), "same-burst thread + thread-removed")
+  sma_must(core.md_ahead.remaining() == 1 && core.md_ahead.pending_threads_remaining() == 0, "only surviving thread 62 queued")
+  sma_drain_and_flush(core)
+  let md = core.md_store_for(SMA_ST)
+  sma_must(!md.trees().has(same_rm_text) && !md.has(store::md_key(same_rm_text)), "same-burst removed text never parsed or persisted")
+  sma_must(md.trees().has(same_keep_text) && md.has(store::md_key(same_keep_text)), "same-burst surviving text persisted")
+
+  // Cross burst: threads 63 (direct) and 64 (edit -> scan) commit first, then thread-removed arrives.
+  let cross_direct_text = "**cross-burst removed direct** body"
+  let cross_edit_text = "**cross-burst removed edit** body"
+  sma_must(core.events.apply_sse_batch([
+    sma_thread_ev(63, [sma_msg(63, 2, "message", "agent", cross_direct_text)], "rm.4"),
+    sma_thread_ev(64, [sma_msg(64, 2, "message", "agent", "draft"), sma_edit(64, 3, 2, cross_edit_text)], "rm.5"),
+  ]) is sql::SqlResult::Ok(_), "cross-burst enqueue")
+  sma_must(core.md_ahead.remaining() == 1 && core.md_ahead.pending_threads_remaining() == 1, "direct and scan queued before removal")
+  sma_must(core.events.apply_sse_batch([rm_ev(63, "rm.6"), rm_ev(64, "rm.7")]) is sql::SqlResult::Ok(_), "cross-burst thread-removed")
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.remaining() == 0 && core.md_ahead.pending_threads_remaining() == 0, "cross-burst removal cancelled queued work")
+  sma_drain_and_flush(core)
+  sma_must(!md.trees().has(cross_direct_text) && !md.has(store::md_key(cross_direct_text)), "cross-burst direct removed text never persisted")
+  sma_must(!md.trees().has(cross_edit_text) && !md.has(store::md_key(cross_edit_text)), "cross-burst scan removed text never persisted")
+
+  // Removal with no entry table changes (before_entry == after_entry) still invokes on_sse_md cancellation.
+  let no_entry_text = "**no-entry removed** body"
+  core.md_ahead_on_sse_entries(SMA_ST, [(65, no_entry_text)], [66])
+  sma_must(core.md_ahead.remaining() == 1 && core.md_ahead.pending_threads_remaining() == 1, "queued without entry rows")
+  sma_must(core.events.apply_sse_batch([rm_ev(65, "rm.8"), rm_ev(66, "rm.9")]) is sql::SqlResult::Ok(_), "removal without entry delta")
+  sma_must(!core.md_ahead_has_work(), "on_sse_md cancelled queued work even when entry generation unchanged")
+  sma_drain_and_flush(core)
+  sma_must(!md.has(store::md_key(no_entry_text)), "no-entry removed text never persisted")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: queue and urgent head pointers compact under continuous non-empty traffic without losing items" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-compact")
+  let core = sma_core(rt, s, "sma-compact", SmaProbe::new())
+  sma_seed_chat(core, 68, "parent-68", 1, false)
+  let sb = StringBuilder::new()
+  for _ in 0..<120 { sb.write_string("0123456789") } // 1200 chars -> strictly 1 item per step under MD_STEP_CHARS=2000
+  let pad = sb.to_string()
+
+  let all_bg : Array[String] = []
+  let mut expected_bg : Int64 = 0L
+  let f0 = core.md_fresh_chars()
+  for i in 0..<10 {
+    let t = "bg-c-" + i.to_string() + " " + pad
+    all_bg.push(t)
+    expected_bg += store::utf16_len(t).to_int64()
+    core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:68", text: t, key: store::md_key(t) })
+  }
+  let mut saw_bg_compact = false
+  let mut bg_max_len = core.md_ahead.queue.length()
+  for i in 10..<90 {
+    let t = "bg-c-" + i.to_string() + " " + pad
+    all_bg.push(t)
+    expected_bg += store::utf16_len(t).to_int64()
+    core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:68", text: t, key: store::md_key(t) })
+    sma_must(core.md_ahead_step(), "queue remains non-empty during interleaved step " + i.to_string())
+    sma_must(core.md_ahead.bg_remaining() == 10, "bg remaining stays 10 at step " + i.to_string())
+    if core.md_ahead.queue.length() > bg_max_len { bg_max_len = core.md_ahead.queue.length() }
+    if core.md_ahead.queue_head == 0 { saw_bg_compact = true }
+  }
+  sma_must(saw_bg_compact, "background queue compacted under non-empty traffic")
+  sma_must(bg_max_len < 90, "background queue length stayed bounded, max=" + bg_max_len.to_string())
+  while core.md_ahead_step() { }
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.queue.length() == 0 && core.md_ahead.queue_head == 0, "bg queue drained cleanly")
+  let trees = core.md_store_for(SMA_ST).trees()
+  for t in all_bg {
+    sma_must(trees.has(t), "bg item preserved across compaction")
+  }
+  sma_must(core.md_fresh_chars() - f0 == expected_bg, "every bg item parsed once")
+
+  // Verify urgent queue compaction under the same continuous non-empty pattern.
+  let all_u : Array[String] = []
+  let mut expected_u : Int64 = 0L
+  let fu0 = core.md_fresh_chars()
+  for i in 0..<4 {
+    let t = "urg-c-" + i.to_string() + " " + pad
+    all_u.push(t)
+    expected_u += store::utf16_len(t).to_int64()
+    core.md_ahead.enqueue_urgent(MdAheadItem::{ station: SMA_ST, of_: "t:68", text: t, key: store::md_key(t) })
+  }
+  let mut saw_u_compact = false
+  let mut u_max_len = core.md_ahead.urgent.length()
+  for i in 4..<80 {
+    let t = "urg-c-" + i.to_string() + " " + pad
+    all_u.push(t)
+    expected_u += store::utf16_len(t).to_int64()
+    core.md_ahead.enqueue_urgent(MdAheadItem::{ station: SMA_ST, of_: "t:68", text: t, key: store::md_key(t) })
+    sma_must(core.md_ahead_step(), "urgent queue remains non-empty during step " + i.to_string())
+    sma_must(core.md_ahead.urgent_remaining() == 4, "urgent remaining stays 4 at step " + i.to_string())
+    if core.md_ahead.urgent.length() > u_max_len { u_max_len = core.md_ahead.urgent.length() }
+    if core.md_ahead.urgent_head == 0 { saw_u_compact = true }
+  }
+  sma_must(saw_u_compact, "urgent queue compacted under non-empty traffic")
+  sma_must(u_max_len < 80, "urgent queue length stayed bounded, max=" + u_max_len.to_string())
+  while core.md_ahead_step() { }
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.urgent.length() == 0 && core.md_ahead.urgent_head == 0, "urgent queue drained cleanly")
+  for t in all_u {
+    sma_must(trees.has(t), "urgent item preserved across compaction")
+  }
+  sma_must(core.md_fresh_chars() - fu0 == expected_u, "every urgent item parsed once")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "sse_md_ahead: cancelling an unrelated chat preserves consumed promoted tombstones and skips stale bg duplicates" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("sma-tomb")
+  let core = sma_core(rt, s, "sma-tomb", SmaProbe::new())
+  sma_seed_chat(core, 70, "parent-70", 1, false)
+  sma_seed_chat(core, 71, "parent-71", 1, false)
+  sma_seed_chat(core, 72, "parent-72", 1, false)
+
+  let x_text = "promoted **X** reply"
+  let y_text = "kept **Y** reply"
+  let z_text = "cancelled **Z** reply"
+  let x_key = store::md_key(x_text)
+  let x_id = SMA_ST + "\u{01}" + x_key
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:70", text: x_text, key: x_key })
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:71", text: y_text, key: store::md_key(y_text) })
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:72", text: z_text, key: store::md_key(z_text) })
+  core.md_ahead.refresh(SMA_ST, 70, x_text, x_key, "1.old")
+  sma_must(core.md_ahead.urgent_remaining() == 1 && core.md_ahead.bg_remaining() == 3 && core.md_ahead.promoted.contains(x_id), "X promoted before urgent step")
+
+  // First step consumes X from urgent while leaving X's stale copy in queue alongside Y and Z.
+  let more = core.md_ahead_step()
+  sma_must(more, "bg queue still remains after urgent X")
+  sma_must(core.md_ahead.urgent_remaining() == 0 && core.md_ahead.bg_remaining() == 3 && core.md_ahead.promoted.contains(x_id), "tombstone remains after urgent X consumed")
+  sma_must(core.md_ahead.remaining() == 2, "only Y and Z remain logically queued")
+
+  // Cancel unrelated thread 72 (removes Z, rebuilds bg queue) -> X's consumed promoted tombstone must stay.
+  core.md_ahead_cancel_chat(SMA_ST, 72)
+  sma_must(core.md_ahead.promoted.contains(x_id), "unrelated cancel must preserve consumed promoted tombstone")
+  sma_must(core.md_ahead.bg_remaining() == 2 && core.md_ahead.remaining() == 1, "Y remains logically queued while X stays tombstoned")
+
+  let f_after_urgent = core.md_fresh_chars()
+  while core.md_ahead_step() { }
+  sma_must(!core.md_ahead_has_work() && core.md_ahead.promoted.length() == 0, "stale duplicate skipped and tombstone cleared")
+  let trees = core.md_store_for(SMA_ST).trees()
+  sma_must(trees.has(x_text) && trees.has(y_text) && !trees.has(z_text), "X and Y present, Z cancelled")
+  sma_must(core.md_fresh_chars() - f_after_urgent == store::utf16_len(y_text).to_int64(), "only Y parsed after unrelated cancel")
+
+  // Cancelling the owner of the stale bg copy itself (thread 73) MUST remove its consumed promoted tombstone.
+  let x2_text = "promoted **X2** reply"
+  let y2_text = "kept **Y2** reply"
+  let x2_key = store::md_key(x2_text)
+  let x2_id = SMA_ST + "\u{01}" + x2_key
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:73", text: x2_text, key: x2_key })
+  core.md_ahead.enqueue(MdAheadItem::{ station: SMA_ST, of_: "t:74", text: y2_text, key: store::md_key(y2_text) })
+  core.md_ahead.refresh(SMA_ST, 73, x2_text, x2_key, "1.old2")
+  sma_must(core.md_ahead_step(), "bg queue remains after urgent X2")
+  sma_must(core.md_ahead.promoted.contains(x2_id), "X2 tombstone active")
+  core.md_ahead_cancel_chat(SMA_ST, 73)
+  sma_must(!core.md_ahead.promoted.contains(x2_id) && core.md_ahead.bg_remaining() == 1 && core.md_ahead.remaining() == 1, "cancelling stale bg owner drops its tombstone")
+
+  core.stop()
+  core.db.close()
+  s.dispose()
+}

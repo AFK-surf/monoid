@@ -1,0 +1,60 @@
+import "host_upkeep"
+import "station_sys"
+
+test "Windows cleanup matches only descendants across case and separator changes" {
+  debug_assert(win_path_starts_under("c:/Apps/工具/bin", "C:\\APPS\\工具\\", "win32"), "mixed separators")
+  debug_assert(win_path_starts_under("c:/bin", "C:\\", "win32"), "drive root")
+  debug_assert(win_path_starts_under("/bin", "/", "win32"), "root")
+  debug_assert(!win_path_starts_under("C:/Apps-old/bin", "C:/Apps", "win32"), "sibling")
+  debug_assert(!win_path_starts_under("C:/Apps/", "C:/Apps", "win32"), "empty remainder")
+  debug_assert(!win_path_starts_under("/bin", "", "win32"), "empty directory")
+  debug_assert(!win_path_starts_under("/Apps/bin", "/apps", "linux"), "POSIX case")
+  debug_assert(own_node_link_matches("c:/Data/NODE/dist/node.exe", "C:\\data", "win32"), "owned Node")
+  debug_assert(!own_node_link_matches("c:/Data/node-old/node.exe", "C:\\data", "win32"), "other Node")
+}
+
+test "Windows native Claude uninstall quotes literal paths and removes only links into versions" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-claude-" + station_sys::random_hex(8).unwrap_or("0")
+  let home = root + "/O'Brien工具"
+  let versions = home + "/.local/share/claude/versions"
+  let exe = versions + "/2.0.0/claude.exe"
+  let on_path = home + "/claude.exe"
+  let default_bin = home + "\\.local\\bin\\claude.exe"
+  um_make_exec(exe, "stub")
+  debug_assert(station_sys::mkdir_p(home + "/.local/bin"), "local bin")
+  debug_assert(station_sys::symlink(exe, on_path), "PATH link")
+  debug_assert(station_sys::symlink(exe, default_bin), "installer link")
+  let real = station_sys::realpath(exe).unwrap_or(exe).replace("/claude/versions/", "\\Claude\\Versions\\")
+  let found = Found::{ on_path: on_path, real: real }
+  let quoted_home = root + "/O''Brien工具"
+  let first = "'" + quoted_home + "/claude.exe'"
+  let second = "'" + quoted_home + "\\.local\\bin\\claude.exe'"
+  let dir = "'" + station_sys::realpath(home).unwrap_or(home).replace("O'Brien", "O''Brien") + "/.local/share\\Claude\\Versions'"
+  let start = "$ErrorActionPreference = 'Stop'; "
+  let cleanup = "if (Test-Path -LiteralPath " + dir + ") { Remove-Item -LiteralPath " + dir + " -Recurse -Force }"
+  let script = start +
+  "if (Test-Path -LiteralPath " + first + ") { Remove-Item -LiteralPath " + first + " -Force }; " +
+  "if (Test-Path -LiteralPath " + second + ") { Remove-Item -LiteralPath " + second + " -Force }; " + cleanup
+  expect_win_command(how_to_uninstall_for_os("", home, "", "claude", found, "win32"), "powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+  debug_assert(station_sys::unlink(on_path) && station_sys::unlink(default_bin), "replace links")
+  um_make_exec(on_path, "regular file")
+  debug_assert(station_sys::symlink(on_path, default_bin), "outside link")
+  expect_win_command(how_to_uninstall_for_os("", home, "", "claude", found, "win32"), "powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", start + cleanup])
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(station_sys::lstat_raw(root).is_none(), "remove temp directory")
+}
+
+test "Linux native Claude uninstall keeps the shell arguments" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-claude-linux-" + station_sys::random_hex(8).unwrap_or("0")
+  let versions = root + "/.local/share/claude/versions"
+  let exe = versions + "/2.0.0/claude"
+  let link = root + "/claude"
+  um_make_exec(exe, "stub")
+  debug_assert(station_sys::symlink(exe, link), "PATH link")
+  let found = Found::{ on_path: link, real: station_sys::realpath(exe).unwrap_or(exe) }
+  expect_win_command(how_to_uninstall_for_os("", root, "", "claude", found, "linux"), "/bin/sh", ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", station_sys::realpath(versions).unwrap_or(versions), link])
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(station_sys::lstat_raw(root).is_none(), "remove temp directory")
+}

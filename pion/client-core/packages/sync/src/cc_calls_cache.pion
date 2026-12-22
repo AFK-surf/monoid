@@ -33,10 +33,38 @@ struct CacheUsageGoing {
   mut drive : Int64
   /// How many of `sorted` have their titles read.
   mut titled : Int
+  /// Whether `read`'s pages are all read.
+  mut read_done : Bool
+  /// The chats' files kept read so far, a page a turn (`DriveKept::chat_files_page`), and where the next page begins.
+  chat_files : Array[ChatKept]
+  /// Their ids, so one whose `used` fell between pages is not taken twice.
+  chat_files_seen : Map[String, Bool]
+  mut chat_files_after : Option[(Int64, Int64)]
+  mut chat_files_done : Bool
+  /// Whether `drive` is read.
+  mut drive_done : Bool
+}
+
+fn CacheUsageGoing::new(epoch : Int64, read : store::CacheUsageRead) -> CacheUsageGoing {
+  CacheUsageGoing::{
+    epoch,
+    read,
+    sorted: None,
+    loose: [],
+    drive: 0L,
+    titled: 0,
+    read_done: false,
+    chat_files: [],
+    chat_files_seen: Map::new(),
+    chat_files_after: None,
+    chat_files_done: false,
+    drive_done: false,
+  }
 }
 
 /// What is kept of each chat read whole (`read`'s chats) made `CacheShown`s, each of a station this account may read
-/// with the files of its sessions kept, the one keeping most first; those of no chat known kept apart (`loose`).
+/// with the files of its sessions kept (`chat_files`, read before a page a turn), the one keeping most first; those of no
+/// chat known kept apart (`loose`).
 fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> Unit {
   let chats : Array[CacheShown] = []
   for c in going.read.chats() {
@@ -54,7 +82,8 @@ fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> U
     }
   }
   let loose : Array[base_codec::Json] = []
-  for f in self.drive_kept.chat_files() {
+  sort_chat_kept_ties(going.chat_files)
+  for f in going.chat_files {
     match by_session.get(f.station + "\u{0}" + f.key) {
       Some(c) => c.files.push(f)
       None => if self.can_read_station(f.station) { loose.push(chat_kept_json(f, true)) }
@@ -71,7 +100,9 @@ fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> U
   }
   going.sorted = Some(sorted)
   going.loose = loose
-  going.drive = self.drive_kept.usage()
+  // (what was read only to be sorted let go of before the titles' pages)
+  going.chat_files.clear()
+  going.chat_files_seen.clear()
 }
 
 /// What the files kept of a chat's sessions take.
@@ -221,7 +252,7 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
   let going = match self.cache_usage_read {
     Some(g) if g.epoch == self.account_epoch => g
     _ => {
-      let g = CacheUsageGoing::{ epoch: self.account_epoch, read: store::CacheUsageRead::new(self.db), sorted: None, loose: [], drive: 0L, titled: 0 }
+      let g = CacheUsageGoing::new(self.account_epoch, store::CacheUsageRead::new(self.db))
       self.cache_usage_read = Some(g)
       g
     }
@@ -229,7 +260,26 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
   let sorted = match going.sorted {
     Some(s) => s
     None => {
-      if going.read.step() { self.cache_usage_sort(going) }
+      // (a step a turn: the counts' pages, the chats' files kept a page at a time, the drives' total, then the sort)
+      if !going.read_done {
+        if going.read.step() { going.read_done = true }
+      } else if !going.chat_files_done {
+        let (page, next, done) = self.drive_kept.chat_files_page(going.chat_files_after, DRIVE_CHAT_FILES_STEP)
+        for f in page {
+          let fid = chat_kept_id(f.station, f.key, f.name)
+          if going.chat_files_seen.get(fid).is_none() {
+            going.chat_files_seen.set(fid, true)
+            going.chat_files.push(f)
+          }
+        }
+        going.chat_files_after = next
+        going.chat_files_done = done
+      } else if !going.drive_done {
+        going.drive = self.drive_kept.usage()
+        going.drive_done = true
+      } else {
+        self.cache_usage_sort(going)
+      }
       return true
     }
   }
@@ -277,12 +327,27 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
   }
+  self.forget_chat_held(station, thread, sessions)
+  self.maint_room_back(all=false)
+  let epoch = self.account_epoch
+  self.drive_kept.forget_chat_k(station, sessions, fn() -> Unit {
+    self.cache_answer(id, epoch)
+  })
+  None
+}
+
+/// What was held of chat `thread` of station `station` let go of once what is kept of it is (`forget_chat_kept`
+/// committed): what its pages read of the station, read again as they are shown, and told now.
+fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : Int64, sessions : Array[String]) -> Unit {
   // (what the pages showing all of it read of the station is gone with it: read again as they are shown, and told now)
   for session in sessions {
     self.forget_drawn_file(station, session, None)
     let sk = tk(station, session)
     self.transcripts.timelines.remove(sk)
     self.transcripts.spans.remove(sk)
+    self.transcripts.ends.remove(sk)
+    self.transcripts.unbroken.remove(sk)
+    self.transcripts.probing.remove(sk)
     self.transcripts.histories.remove(sk)
   }
   let th = thread.to_int()
@@ -291,15 +356,131 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
   let tk = station + "\u{1}" + th.to_string()
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
-  self.chat_page_reads.touched = true
+  self.page_thread_changed(station, th, whole=true)
+  match self.chat_pages.get(chat_page_key(station, th)) { Some(p) => self.cancel_older_prefetch(p); None => () }
   self.chat_pages.remove(chat_page_key(station, th))
+  self.close_chat_open_slot(station, th)
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station && !chat_page_topic_names().contains(t.name) })
+  // (its open slot let go of before the pages are said again: a page told now reads it from its station, never an
+  // empty frame first)
+  self.chat_open_forgotten(fn(s : String) -> Bool { s == station }, Some(th))
+  self.push_dirty_pages(false, source=Some(chat_thread_key(self.page_station(station), th)))
+  self.live_forgotten(fn(s : String) -> Bool { s == station }, Some(sessions))
+  // (what its messages were found by searched again: `logs.ts` `tellLog` of `entry`, `#saidRev`)
+  self.search_entries_changed([station])
+}
+
+/// `cache.clearAll` (`cacheClearAll`, `Data.clearAllKept`): what every chat of the account keeps let go of at once, in a
+/// transaction of its own (`store::clear_all_kept`: the tables emptied whole, or with every trigger standing where one
+/// neither core makes is there, `md.copy` under way), or nothing of it and `storage_error`. Then what was held of them
+/// let go of and every page of them told (`clear_all_held`), the room given back (`maint_room_back`), every chat's file
+/// no longer brought, every chat's files kept and those asked to load let go of, then the drives' (`drive.kept.clear`),
+/// but what is being written. Only of an account signed in, every station's.
+fn ClientCore::call_cache_clear_all(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
+  if !self.cache_signed_in() {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  // (every workspace's records with them, in its one transaction: store's clear_all_plan; read again of the stations,
+  // what a read begun before is answered taken as none)
+  match store::clear_all_kept(self.db) {
+    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
+    Ok(plan) => {
+      self.clear_all_held()
+      // (a document from before let go of too, its tables not made yet: what showed it told again all the same, its
+      // stations read again as their links open or they tell of their records)
+      self.ws_records_cleared(read_again=plan.ws_records)
+    }
+  }
+  self.maint_room_back(all=true)
+  self.fill_stop_chats()
   let epoch = self.account_epoch
-  self.drive_kept.forget_chat_k(station, sessions, fn() -> Unit {
-    self.cache_answer(id, epoch)
+  self.drive_kept.clear_chats_k(fn() -> Unit {
+    self.drive_kept.clear_k(fn() -> Unit {
+      self.cache_answer(id, epoch)
+    })
   })
   None
+}
+
+/// What was held of every chat let go of once what they kept is (`clear_all_kept` committed; data.ts `#clearedAll`,
+/// account.ts `clearAllKept`'s memory): the transcripts' reads, the files drawn, the trees and what is read ahead (the
+/// Markdown read again begun anew), what each chat's page read; every chat page open opened again on what is held now
+/// (read again from its station), and every other page of a station told. Only the pages held now, never a walk of
+/// what was kept.
+fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
+  // (the room's wait for what is kept to fall let go of: data.ts `#keptUntil`)
+  self.transcripts.room.kept_until = None
+  self.transcripts.room.kept_at = None
+  self.transcripts.timelines.clear()
+  self.transcripts.spans.clear()
+  self.transcripts.ends.clear()
+  self.transcripts.histories.clear()
+  self.transcripts.probing.clear()
+  self.transcripts.unbroken.clear()
+  self.md_ahead_reset()
+  match self.md_ahead.upgrade {
+    Some(scan) => {
+      scan.station = ""
+      scan.owner = ""
+      scan.before = None
+    }
+    None => ()
+  }
+  self.md_stores.clear_all()
+  self.chat_page_reads.wholes.clear()
+  let deps = self.chat_page_reads.deps
+  let told : Map[String, Bool] = Map::new()
+  let pages : Array[(String, Int)] = []
+  for page_key in self.chat_pages.keys() {
+    let at = page_key.index_of("\u{01}")
+    if at < 0 {
+      continue
+    }
+    match self.chat_pages.get(page_key) {
+      Some(page) => {
+        for k in page.draw.held.keys() {
+          // (`station\u{1}session\u{1}name`: each session's files told once)
+          let a = k.index_of("\u{1}")
+          let rest = if a < 0 { "" } else { k.slice(a + 1, k.length()) }
+          let b = rest.index_of("\u{1}")
+          if a < 0 || b < 0 {
+            continue
+          }
+          let source = self.page_station(k.slice(0, a)) + "\u{1}" + rest.slice(0, b) + "\u{1}"
+          if told.get(source).is_none() {
+            told.set(source, true)
+            deps.changed("files:" + source)
+          }
+        }
+      }
+      None => ()
+    }
+    match base_codec::parse_int64_str(page_key.slice(at + 1, page_key.length())) {
+      Some(th) => pages.push((page_key.slice(0, at), th.to_int()))
+      None => ()
+    }
+  }
+  self.cancel_all_older_prefetches()
+  self.chat_pages.clear()
+  for p in pages {
+    self.page_thread_changed(p.0, p.1, whole=true)
+    self.outbox.tell(CoreEvent::OverlayApplied(p.0, "thread:" + p.1.to_string(), "chat_window"))
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") != "" && !chat_page_topic_names().contains(t.name) })
+  self.chat_open_forgotten(fn(_s : String) -> Bool { true }, None)
+  self.push_dirty_pages(false)
+  self.live_forgotten(fn(_s : String) -> Bool { true }, None)
+  // (every search walked again, what it shows read again, said again where that moved, whatever its station:
+  // `logs.ts` `clearedAll`'s `#saidRev`, `#saidFound`)
+  let again : Map[String, Bool] = Map::new()
+  for topic in self.search_readers() {
+    let key = protocol::topic_key(topic)
+    if search_reads_said(topic) && again.get(key).is_none() {
+      again.set(key, self.search_said_changed(key))
+    }
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { again.get(protocol::topic_key(t)).unwrap_or(false) }, names=Some(SEARCH_TOPICS))
 }
 
 /// A call of what is kept answered once its files are let go: `null`, or `auth_stale` where the account it was asked
@@ -442,6 +623,36 @@ fn ClientCore::push_gone_k(
 /// (`{registration, with: [], lang: null}`) and given to the accounts signed in here (`push_registered_k`), answered
 /// `null` once all were asked, a refusal of one said.
 fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // ActivityKit tokens belong to one explicit selection on one signed-in device. They never
+  // replace the notification credential, go to other accounts, or enter the kept push record.
+  let registration = present::cj_at(params, "registration")
+  if present::cj_string(registration, "kind") == Some("liveactivity") {
+    let sub = present::cj_string(params, "account").unwrap_or("")
+    let ws = present::cj_string(params, "workspace").unwrap_or("")
+    let clear = match present::cj_at(registration, "rows") {
+      base_codec::Json::Arr(xs) => xs.is_empty()
+      _ => false
+    }
+    let still = fn() -> Bool {
+      sub != "" && ws != "" && self.signed_in_here(sub) && (clear || self.workspace_owner(ws) == Some(sub))
+    }
+    if !still() || self.push_console(sub) { return Some(protocol::CoreEvent::Err(id, self.auth_stale_err())) }
+    let exec = match self.cloud_op_exec {
+      Some(f) => f
+      None => return Some(protocol::CoreEvent::Err(id, self.auth_stale_err()))
+    }
+    let body = base_codec::json_obj([
+      ("kind", base_codec::json_str("liveactivity")), ("workspace", base_codec::json_str(ws)),
+      ("revision", present::cj_at(params, "revision")), ("registration", registration),
+    ])
+    exec(sub, "POST", "/v1/push", Some(body), false, still, fn(result : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match result {
+        Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      }
+    })
+    return None
+  }
   let text = fn(v : Option[base_codec::Json]) -> Bool {
     match v {
       Some(base_codec::Json::Str(s)) => s.length() > 0
@@ -509,6 +720,8 @@ fn ClientCore::push_shows(self : ClientCore) -> base_codec::Json {
     ),
     ("preview", base_codec::json_bool(self.notify_preview)),
     ("muted", base_codec::json_arr(muted)),
+    ("dndUntil", base_codec::json_int64(self.notify_rest.dnd_until)),
+    ("suppressWhenActive", base_codec::json_bool(self.notify_rest.suppress_when_active)),
   ])
 }
 
@@ -619,7 +832,7 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       base_codec::Json::Obj(fs) => {
         let out : Array[(String, base_codec::Json)] = []
         for f in fs {
-          if f.0 != "lang" && f.0 != "kinds" && f.0 != "preview" && f.0 != "muted" {
+          if f.0 != "lang" && f.0 != "kinds" && f.0 != "preview" && f.0 != "muted" && f.0 != "dndUntil" && f.0 != "suppressWhenActive" {
             out.push(f)
           }
         }
@@ -707,4 +920,30 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
       Err(e) => self.push_give_k(PushGiving::{ ..g, at: g.at + 1, failed: Some(e) })
     }
   })
+}
+
+/// What was kept of chats let go of (`cache.clear` of `thread`, `cache.clearAll` of every one: `thread` None) on the
+/// stations `at` says: each `chat` page open of them opened again as one never opened (its slot let go of, as its last
+/// subscription leaving lets it go, and made anew as it is answered: its latest read from its station) and told
+/// (`refresh_open_chat_subs`), never left on what is gone, blank at its end. TS station/topics.ts `forgotten`.
+pub fn ClientCore::chat_open_forgotten(self : ClientCore, at : (String) -> Bool, thread : Option[Int]) -> Unit {
+  let gone : Array[(String, Int)] = []
+  for key in self.chat_open_sync.slots.keys() {
+    match self.chat_open_sync.slots.get(key) {
+      Some(s) => {
+        let of_it = match thread {
+          Some(t) => t == s.thread
+          None => true
+        }
+        if of_it && at(s.station) {
+          gone.push((s.station, s.thread))
+        }
+      }
+      None => ()
+    }
+  }
+  for g in gone {
+    self.close_chat_open_slot(g.0, g.1)
+    self.refresh_open_chat_subs(g.0, g.1)
+  }
 }

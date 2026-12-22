@@ -34,8 +34,9 @@ export const VaultLive = Layer.effectDiscard(
     const parts = yield* Parts;
     const plane = yield* ControlPlane;
     const cloud = plane.state;
-    const { hub, remote, cardOutcomes, pages } = yield* Agents;
-    const vaults = vaultStore(store.db);
+    const { hub, remote, cardOutcomes, stationBase } = yield* Agents;
+    const previous = yield* Previous;
+    const vaults = vaultStore(store.db, previous.pid === null);
     // (what the vault's lock where no safe mode is made of besides the person logs: cloud/vault-lock.ts)
     const held = { version: () => vaults.version(), vaults: (w: string) => vaults.vaults(w), boxes: (w: string) => vaults.boxes(w), certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null };
     // The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force where it is in security mode, else its
@@ -46,8 +47,13 @@ export const VaultLive = Layer.effectDiscard(
     };
     // What the process before held may come until it is gone (it gives it as it begins to hand over).
     let coming = true;
-    const previous = yield* Previous;
-    const writes = vaultWriteGate(previous.pid === null ? null : previous.exited);
+    const writes = vaultWriteGate(previous.pid === null ? null : previous.exited, wall.after, () => {
+      try { vaults.retireLegacyVaultTables(); return true; }
+      catch (error) {
+        log.error("vault", "could not finish vault migration", { error: String(error) });
+        return false;
+      }
+    });
     yield* Effect.addFinalizer(() => Effect.sync(() => writes.close()));
     const browsers = yield* Browser;
     // The vault's secrets, asked for by agents and granted from the members' apps.
@@ -72,7 +78,10 @@ export const VaultLive = Layer.effectDiscard(
         revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
         reconcileSignIns: (isActive) => browsers.reconcileSignIns(isActive),
       },
+      station: () => cloud.state?.station ?? null,
     });
+    // (nothing of a grant goes with it: who may see them reads GET vault/grants again)
+    secrets.onGrantsChanged((ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }));
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
@@ -89,9 +98,9 @@ export const VaultLive = Layer.effectDiscard(
       db: store.db, hub, cardOutcomes, now: () => wall.now(), after: (ms, f) => wall.after(ms, f),
       backfill: { previousGone: previous.exited, priority: store.backfillPriority },
       workspace: (session) => store.sessionWs(session) ?? cloud.home(),
-      screenLink: (tab) => {
-        const s = pages();
-        return s ? `${s.origin}/w/${s.workspace}/s/${s.station}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
+      screenLink: (tab, session) => {
+        const base = stationBase(session);
+        return base ? `${base}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
       },
       browser: {
         tabs: (session) => browsers.tabs(session),
@@ -133,7 +142,7 @@ export const VaultLive = Layer.effectDiscard(
     // handover (an update), so no agent asks again.
     parts.carry("vault", () => secrets.carried(), (what) => {
       secrets.carry(what);
-      came();
+      came(true);
     });
     remote.bus.on("vault.", (peer, request, workspace) => secrets.heard(peer, workspace ?? cloud.home() ?? "", request));
     secrets.listen((r) => {
@@ -142,8 +151,10 @@ export const VaultLive = Layer.effectDiscard(
     });
     events.follow({ inVault: (viewer, vault) => secrets.inVault(viewer, vault) });
     // Once nothing more comes, the requests still waiting whose boxes did not come (a restart) get new ones.
-    function came() {
+    function came(carried: boolean) {
       if (!coming) return;
+      try { secrets.finishHandover(carried); }
+      catch (e) { log.warn("vault", "could not record startup", { error: (e as Error).message }); }
       coming = false;
       secrets.reboxed();
       // Reconcile persisted browser sign-ins against the live keeper (handover carry or crash-restart) before
@@ -152,7 +163,7 @@ export const VaultLive = Layer.effectDiscard(
         .catch((e) => log.warn("vault", "browser sign-in reconciliation failed", { error: (e as Error).message }))
         .finally(() => browsers.passkeysAgain());
     }
-    void previous.gone.then(came, came);
+    void previous.gone.then(() => came(false), () => came(false));
     parts.routes([
       ...vaultRoutes({
         vaults,

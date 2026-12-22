@@ -47,7 +47,6 @@ test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEA
     "chat_leave",
     "chat_archive",
     "chat_configure",
-    "project_manage",
   ]
   let speaks_in_writes = "slack_api"
   let asks : Array[String] = [
@@ -62,6 +61,8 @@ test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEA
     "sign_in",
     "login",
     "station_use",
+    "station_enroll",
+    "folders_organize",
     "device_use",
     "phone_use",
     "station_retire",
@@ -76,7 +77,6 @@ test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEA
     "chat_read",
     "session_history",
     "session_usage",
-    "archive_policy",
     "station_list",
     "station_task",
     "station_file",
@@ -86,6 +86,7 @@ test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEA
     "job_list",
     "job_log",
     "job_stop",
+    "job_manage",
     "screen",
     "permissions",
     "computer",

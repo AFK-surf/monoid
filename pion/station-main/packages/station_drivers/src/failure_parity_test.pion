@@ -89,6 +89,38 @@ test "parity(failure): failure_of classifies auth, denied, blocked, refused, rat
   )
   expect(failure_reason_to_str(failure_of("request failed: ECONNRESET", fw)) == "network", "ECONNRESET network")
   expect(
+    failure_reason_to_str(
+      failure_of("⚠ There was a network issue connecting to the server, please try again.", fw),
+    ) == "network",
+    "network issue",
+  )
+  expect(
+    failure_reason_to_str(
+      failure_of("⚠\u{fe0f} There was a network issue connecting to the server, please try again.", fw),
+    ) == "network",
+    "network issue VS16",
+  )
+  expect(
+    failure_reason_to_str(failure_of("⚠ No network issues found.", fw)) == "model",
+    "negated network issues is not network",
+  )
+  expect(
+    failure_reason_to_str(
+      failure_of("⚠ There was a network issue connecting to the server, but it is fixed now.", fw),
+    ) == "model",
+    "prose mentioning network issue is not network",
+  )
+  expect(
+    failure_reason_to_str(
+      failure_of("⚠ There was a network issue connecting to the server, please try again. Fixed.", fw),
+    ) == "model",
+    "notice with trailing prose is not network",
+  )
+  expect(
+    failure_reason_to_str(failure_of("⚠ There was a network issue: 401 unauthorized", fw)) == "auth",
+    "401 wins over network phrase",
+  )
+  expect(
     failure_reason_to_str(failure_of("prompt is too long: 210000 tokens > 200000 maximum", fw)) == "context",
     "prompt too long context",
   )

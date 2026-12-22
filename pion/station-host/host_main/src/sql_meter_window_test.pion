@@ -1,0 +1,206 @@
+// Unit and integration tests for `sql steps` meter fields, periodic 300s flush, and `sql_db::take_meter_snapshot`.
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+struct RecordedSqlLog {
+  level : host_upkeep::LogLevel
+  at : String
+  message : String
+  fields : Array[(String, base_codec::Json)]
+}
+
+fn sql_log_field(rec : RecordedSqlLog, key : String) -> Option[base_codec::Json] {
+  for item in rec.fields {
+    let (k, v) = item
+    if k == key {
+      return Some(v)
+    }
+  }
+  None
+}
+
+fn sql_log_str(rec : RecordedSqlLog, key : String) -> String {
+  match sql_log_field(rec, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn sql_log_i64(rec : RecordedSqlLog, key : String) -> Int64 {
+  match sql_log_field(rec, key) {
+    Some(base_codec::Json::Num(n, repr)) => match sql_db::parse_int64_strict(repr) {
+      Some(v) => v
+      None => n.to_int64()
+    }
+    _ => -1L
+  }
+}
+
+fn sample_meter_snapshot() -> sql_db::MeterTopSnapshot {
+  sql_db::MeterTopSnapshot::{
+    top_by_steps: ["0000000000000001 900st×3 2ms SELECT hot"],
+    top_by_steps_misses: [14L],
+    top_by_ms: ["0000000000000002 10st×1 180ms 750miss SELECT cold"],
+  }
+}
+
+fn empty_meter_snapshot() -> sql_db::MeterTopSnapshot {
+  sql_db::MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [] }
+}
+
+test "sql meter flush emits warn on slow trigger with aligned fields and resets window" {
+  let state = SqlMeterWindow::{ last_take_us: 10000000L }
+  let logs : Array[RecordedSqlLog] = []
+  let mut takes = 0
+  let take_fn = fn(_most : Int) -> sql_db::MeterTopSnapshot {
+    takes += 1
+    sample_meter_snapshot()
+  }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+
+  let flushed = flush_sql_meter_with(state, 35500000L, 1, take_fn, emit_fn)
+  debug_assert(flushed && takes == 1, "slow trigger flushed once")
+  debug_assert(state.last_take_us == 35500000L, "last_take_us updated")
+  debug_assert(logs.length() == 1, "one log emitted")
+  let rec = logs[0]
+  debug_assert(match rec.level { host_upkeep::LogLevel::Warn => true; _ => false }, "slow trigger uses warn")
+  debug_assert(rec.at == "store" && rec.message == "sql steps", "at/message match")
+  debug_assert(sql_log_str(rec, "trigger") == "slow", "trigger=slow")
+  debug_assert(sql_log_i64(rec, "windowSec") == 25L, "windowSec=25")
+  match sql_log_field(rec, "top") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 1 && base_codec::json_eq(a[0], base_codec::json_str("0000000000000001 900st×3 2ms SELECT hot")), "top exact")
+    _ => panic("missing top")
+  }
+  match sql_log_field(rec, "topMisses") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 1 && base_codec::json_eq(a[0], base_codec::json_int64(14L)), "topMisses aligned")
+    _ => panic("missing topMisses")
+  }
+  match sql_log_field(rec, "topByMs") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 1 && base_codec::json_eq(a[0], base_codec::json_str("0000000000000002 10st×1 180ms 750miss SELECT cold")), "topByMs exact")
+    _ => panic("missing topByMs")
+  }
+
+  // Before 300s has passed since the slow flush, periodic tick is a no-op.
+  let skipped = flush_sql_meter_with(state, 35500000L + 299999999L, 0, take_fn, emit_fn)
+  debug_assert(!skipped && takes == 1 && logs.length() == 1, "periodic skipped before 300s")
+}
+
+test "sql meter flush triggers info periodically at 300s and skips empty meter logs" {
+  let state = SqlMeterWindow::{ last_take_us: 0L }
+  let logs : Array[RecordedSqlLog] = []
+  let mut takes = 0
+  let mut next_snap = sample_meter_snapshot()
+  let take_fn = fn(_most : Int) -> sql_db::MeterTopSnapshot {
+    takes += 1
+    next_snap
+  }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+
+  debug_assert(!flush_sql_meter_with(state, 299999999L, 0, take_fn, emit_fn) && takes == 0, "no flush before 300s")
+  debug_assert(flush_sql_meter_with(state, 300000000L, 0, take_fn, emit_fn) && takes == 1, "periodic flush at 300s")
+  debug_assert(state.last_take_us == 300000000L, "last_take_us reset on periodic flush")
+  debug_assert(logs.length() == 1, "one periodic log emitted")
+  let rec = logs[0]
+  debug_assert(match rec.level { host_upkeep::LogLevel::Info => true; _ => false }, "periodic uses info")
+  debug_assert(rec.at == "store" && rec.message == "sql steps", "at/message match")
+  debug_assert(sql_log_str(rec, "trigger") == "periodic", "trigger=periodic")
+  debug_assert(sql_log_i64(rec, "windowSec") == 300L, "windowSec=300")
+
+  // Empty meter on periodic and slow triggers must not emit logs, and still resets last_take_us.
+  next_snap = empty_meter_snapshot()
+  debug_assert(!flush_sql_meter_with(state, 600000000L, 0, take_fn, emit_fn) && takes == 2, "empty periodic takes once and emits none")
+  debug_assert(state.last_take_us == 600000000L && logs.length() == 1, "empty periodic resets last_take_us")
+  debug_assert(!flush_sql_meter_with(state, 601000000L, 0, take_fn, emit_fn) && takes == 2, "no re-take right after empty periodic")
+  debug_assert(!flush_sql_meter_with(state, 599000000L, 1, take_fn, emit_fn) && takes == 3, "empty slow takes once and emits none")
+  debug_assert(logs.length() == 1, "no log emitted for empty slow")
+  debug_assert(sql_meter_window_sec(100L, 500L) == 0L, "backward clock clamps windowSec to 0")
+}
+
+test "supervise_loop_with fires periodic sql meter tick without slow queries" (w : World) {
+  let _ = w
+  let mut clock_us = 0L
+  let state = SqlMeterWindow::{ last_take_us: 0L }
+  let logs : Array[RecordedSqlLog] = []
+  let mut step = 0
+  let take_fn = fn(_most : Int) -> sql_db::MeterTopSnapshot { sample_meter_snapshot() }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+  let res = supervise_loop_with(
+    AtomicInt::new(-1),
+    CpuProfileCoordinator::new(),
+    SuperviseLoopOps::{
+      add_watch: fn(_fd : Int) -> Bool { false },
+      remove_watch: fn(_fd : Int) -> Unit { () },
+      close_watch: fn(_fd : Int) -> Unit { () },
+      clear_watch: fn(_fd : Int) -> Int { 0 },
+      now_us: fn() -> Int64 { clock_us },
+      wait_events: fn(_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] {
+        step += 1
+        if step == 1 {
+          clock_us = 100000000L
+          Ok([host_runtime::Ready::Timeout])
+        } else if step == 2 {
+          clock_us = 300000000L
+          Ok([host_runtime::Ready::Timeout])
+        } else {
+          Ok([host_runtime::Ready::Cancelled])
+        }
+      },
+      on_heartbeat: fn(_seq : Int) -> Result[Bool, String] { Ok(true) },
+      on_channel_ready: fn() -> Result[Bool, String] { Ok(true) },
+      poll_carried: fn(_u : Int64) -> Int64 { 0L },
+      answer_requests: fn() -> Unit { () },
+      log_err: fn(_msg : String) -> Unit { () },
+      log_slow_sql: fn(_win : sql_db::SqlQueryWindow) -> Unit { () },
+    },
+    on_sql_meter_tick=fn(now_us : Int64) -> Unit {
+      let _ = flush_sql_meter_with(state, now_us, 0, take_fn, emit_fn)
+    },
+  )
+  debug_assert(res.is_ok(), "supervise_loop_with ok")
+  debug_assert(logs.length() == 1, "periodic sql steps emitted once at 300s")
+  debug_assert(match logs[0].level { host_upkeep::LogLevel::Info => true; _ => false }, "periodic level is info")
+  debug_assert(sql_log_str(logs[0], "trigger") == "periodic", "periodic trigger")
+  debug_assert(sql_log_i64(logs[0], "windowSec") == 300L, "periodic windowSec")
+}
+
+test "sql_db::take_meter_snapshot captures real sqlite statements once with aligned misses and top_by_ms" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/sf-sql-meter-snap-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".sqlite"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = sql_db::take_meter_snapshot(most=128)
+  debug_assert(db.exec("CREATE TABLE meter_items (id INTEGER PRIMARY KEY, body TEXT)").is_ok(), "create table")
+  debug_assert(db.run("INSERT INTO meter_items (id, body) VALUES (?, ?)", [base_codec::json_int(1), base_codec::json_str("alpha")]).is_ok(), "insert 1")
+  debug_assert(db.run("INSERT INTO meter_items (id, body) VALUES (?, ?)", [base_codec::json_int(2), base_codec::json_str("beta")]).is_ok(), "insert 2")
+  debug_assert(db.all("SELECT id, body FROM meter_items WHERE id = ?", [base_codec::json_int(1)]).is_ok(), "select 1")
+  debug_assert(db.all("SELECT id, body FROM meter_items WHERE id = ?", [base_codec::json_int(2)]).is_ok(), "select 2")
+  let snap = sql_db::take_meter_snapshot(most=8)
+  debug_assert(snap.top_by_steps.length() > 0, "snapshot captured executed statements")
+  debug_assert(snap.top_by_steps_misses.length() == snap.top_by_steps.length(), "misses aligned with top_by_steps")
+  debug_assert(snap.top_by_ms.length() == snap.top_by_steps.length(), "top_by_ms length matches")
+  let mut saw_select = false
+  for line in snap.top_by_steps {
+    if line.contains("SELECT id, body FROM meter_items WHERE id = ?") {
+      saw_select = true
+    }
+  }
+  debug_assert(saw_select, "top_by_steps contains normalized SELECT: " + snap.top_by_steps.join("\n"))
+  for line in snap.top_by_ms {
+    debug_assert(line.contains("miss "), "top_by_ms line carries miss count: " + line)
+  }
+  let after = sql_db::take_meter_snapshot(most=8)
+  debug_assert(after.top_by_steps.length() == 0 && after.top_by_steps_misses.length() == 0 && after.top_by_ms.length() == 0, "single take drained meter")
+  db.close()
+  for suffix in ["", "-wal", "-shm"] {
+    let _ = station_sys::unlink(path + suffix)
+  }
+}

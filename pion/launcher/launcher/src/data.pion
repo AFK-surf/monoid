@@ -1,0 +1,94 @@
+import "json"
+
+fn parse(s : String) -> json::JsonValue {
+  match json::parse(s) {
+    Ok(v) => v
+    Err(_) => json::JsonValue::JNull
+  }
+}
+
+fn get(v : json::JsonValue, k : String) -> json::JsonValue { json::obj_get(v, k).unwrap_or(json::JsonValue::JNull) }
+
+fn str(v : json::JsonValue, k : String) -> String { json::as_str(get(v, k)).unwrap_or("") }
+
+fn num(v : json::JsonValue, k : String) -> Int {
+  let x = json::as_int(get(v, k)).unwrap_or(-1L)
+  if x < 0L || x > 2147483647L { -1 } else { x.to_int() }
+}
+
+fn yes(v : json::JsonValue, k : String) -> Bool { json::as_bool(get(v, k)).unwrap_or(false) }
+
+fn quote(s : String) -> String { json::stringify(json::JsonValue::JStr(s)) }
+
+fn read(w : World, path : String) -> String {
+  match fs_read(w, path) {
+    Ok(s) => s
+    Err(_) => ""
+  }
+}
+
+fn env(w : World, name : String, d : String) -> String {
+  let s = env_get(w, "STILLFAIL_" + name).unwrap_or("")
+  if s == "" { d } else { s }
+}
+
+extern "C" fn put_file(p : Ptr, s : Ptr, n : Int) -> Int = "sf_put"
+fn put(p : String, s : String) -> Bool { put_file(p.as_cstr(), s.as_cstr(), s.length()) == 0 }
+
+fn forget(p : String) -> Unit { let _ = remove_path(p.as_cstr()) }
+
+fn rig(v : json::JsonValue) -> Bool {
+  let r = get(v, "rig")
+  let p = str(r, "person")
+  if str(r, "owner") == "" || p.length() != 64 { return false }
+  let mut i = 0
+  while i < 64 {
+    let c = p.code_unit_at(i)
+    if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    i = i + 1
+  }
+  true
+}
+
+fn enrolled(v : json::JsonValue) -> Bool { str(v, "workspace") != "" && json::obj_get(v, "removed_at").is_none() }
+
+fn role(v : json::JsonValue) -> String {
+  if !enrolled(v) || !rig(v) { return "whole" }
+  for j in json::as_arr(get(v, "joined")).unwrap_or([]) {
+    if str(j, "workspace") != "" && !rig(j) { return "whole" }
+  }
+  "rig"
+}
+
+pub fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder()
+  let b = s.to_bytes()
+  let mut i = 0
+  while i < b.length() {
+    let v = b[i].to_int()
+    if v >= 65 && v <= 90 {
+      sb.write_byte((v + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+pub fn whole(s : String) -> Int {
+  if s.length() == 0 || s.length() > 9 {
+    return -1
+  }
+  let mut n = 0
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return -1
+    }
+    n = n * 10 + c - 48
+    i = i + 1
+  }
+  n
+}

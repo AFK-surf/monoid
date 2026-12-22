@@ -56,7 +56,6 @@ struct Composing {
   taking : signals::Signal[Bool]
   mut cc_open : Bool
   cold_open : signals::Signal[String]
-  mut wanted : Bool
   grounds : collections::OrderedMap[String, Int64]
   corners : sf::LiveMap[String, Double]
 }
@@ -78,10 +77,23 @@ pub fn composer_page_left() -> Unit {
 /// into the one still drawn while the page it was asked for waits to come: that one opened then, to be let go of as the
 /// new one came, was a box set out for nothing.
 pub fn composer_take_focus(drafts? : String) -> Unit {
-  let drafts = match drafts { Some(v) => v, None => "" }
+  let cn = composing_node.untracked()
+  cn.wanted = match drafts {
+    Some(v) if v == new_chat_drafts => Some(.NewChat)
+    Some(v) if v != "" => Some(.Exact(v))
+    _ => Some(.Any)
+  }
+}
 
-  ignore(drafts)
-  composing.wanted = true
+///|
+/// Whether a pending `composer_take_focus` request targets `draft` in window state `cn`.
+fn composer_wanted_for(cn : ComposingNode, draft : String) -> Bool {
+  match cn.wanted {
+    Some(.Any) => true
+    Some(.Exact(target)) => draft == target
+    Some(.NewChat) => draft.starts_with(new_chat_drafts) && !draft.contains(":board:")
+    Option::None => false
+  }
 }
 
 ///|
@@ -131,13 +143,15 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
     }
   }
   if up.length() > 0 {
-    (src.call)("composer.attach", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("files", codec::Json::Array(up))])), fn(_) { })
+    sfbase::writing_attach(src, w, up)
   }
   if lost > 0 {
     sfbase::toast_later(sf::t("web-main.chat.editFilesLost", args=[("n", lost.to_string())]))
   }
+  if !w.field.focused() {
+    composer_take_focus(drafts=key)
+  }
   w.field.focus()
-  composer_take_focus()
   discard()
 }
 
@@ -147,6 +161,7 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
 ///|
 fn composing_reset() -> Unit {
   comment_rows_live.clear()
+  composer_comment_fields.clear()
   composer_foot_way.v = Option::None
   composer_width_last.v = ("", "", 0.0, 0.0)
   composing.let_go.clear(loc="src/sfpages/composer.pion@stillfail")
@@ -162,7 +177,6 @@ fn composing_reset() -> Unit {
   ref_keyed.v = ""
   composing.cc_open = false
   composing.cold_open.set("")
-  composing.wanted = false
   composing.hint_shown.set("")
   composing.taking.set(false)
   composing.corners.clear(loc="src/sfpages/composer.pion@stillfail")
@@ -365,10 +379,11 @@ fn remove_label(v : Option[codec::Json], name : String) -> String {
 }
 
 ///|
-/// How much of a waiting file the station has (its `sent` of its size), once it says.
+/// The fraction of the file the client has sent. The station confirms receipt separately.
 fn gone_up(v : Option[codec::Json]) -> Option[Double] {
+  let size = settings::number(v, "size")
   match settings::field(v, "sent") {
-    Some(codec::Json::Number(sent, _)) => Some(sent / sf::dmax(settings::number(v, "size"), 1.0))
+    Some(codec::Json::Number(sent, _)) if size > 0.0 => Some(sent / size)
     _ => Option::None
   }
 }
@@ -518,10 +533,7 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
       sent_refuse(rk, row)
       return
     }
-    let to = match v.thread {
-      Some(th) => ToThread(th)
-      Option::None => ToSession(r.session)
-    }
+    let to = message_target(v, r.session)
     send_taken(src, r.station, to, collections::opt_unwrap(taken), fn(said) {
       // (in the chat or its outbox: what was changed of its history this round let go of)
       if recalled is Some(_) && !(said is .SentRefused(_)) {

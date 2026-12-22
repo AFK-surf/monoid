@@ -1,0 +1,53 @@
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+// A Codex login handed to this station as its own (station/test/share.test.ts "a Codex login moved to a station with
+// another ChatGPT workspace of its address keeps both"): the same account only where both logins say the same ChatGPT
+// workspace and user, never by the address alone; one asked again under the same id with another login is a second
+// account. All names and accounts are made up.
+
+fn tc_part(t : String) -> String { base_codec::base64url_encode(t.to_bytes()) }
+
+fn tc_login(account : String, sub : String) -> String {
+  "{\"tokens\":{\"account_id\":\"" + account + "\",\"id_token\":\"" + tc_part("{\"alg\":\"none\"}") + "." + tc_part("{\"sub\":\"" + sub + "\",\"email\":\"lin@example.com\"}") + ".sig\",\"refresh_token\":\"refresh-" + account + "\"}}"
+}
+
+fn tc_take(sh : Sharing, id : String, login : String) -> base_codec::Json {
+  let request = share_json("{\"own\":true,\"profileId\":\"" + id + "\",\"email\":\"lin@example.com\",\"profile\":{\"name\":\"ChatGPT\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"env\":{}},\"credentials\":{\"auth.json\":\"" + base_codec::base64_encode(login.to_bytes()) + "\"}}")
+  match sh.take(None, "st-mate", request) { Ok(j) => j; Err(e) => panic("not taken: " + e) }
+}
+
+fn tc_home(root : String, id : String) -> String {
+  match station_sys::read_file_strict(root + "/homes/" + id + "/auth.json") { Ok(b) => b.to_string(); Err(_) => "" }
+}
+
+test "a Codex login is taken as one this station has only where both say the same ChatGPT workspace and user" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/take-codex-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let team = tc_login("acct-team", "user-1")
+  debug_assert(station_sys::mkdir_p(root + "/homes/cx"), "home")
+  debug_assert(station_sys::write_file_atomic(root + "/homes/cx/auth.json", team.to_bytes(), 384), "team login")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[{\"id\":\"cx\",\"name\":\"ChatGPT\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx\",\"env\":{}}]}".to_bytes(), 384), "config")
+  let sh = sp_sharing(root)
+  // Another workspace of the same address: an account of its own, the login there as it was.
+  let personal = tc_login("acct-personal", "user-1")
+  let first = tc_take(sh, "cx", personal)
+  debug_assert(jstr(first, "id") == "cx-2" && !jtrue(first, "had"), base_codec::json_stringify(first))
+  debug_assert(tc_home(root, "cx") == team && tc_home(root, "cx-2") == personal, "both logins whole")
+  // The same workspace and user: the one here, nothing written.
+  let same = tc_take(sh, "theirs", tc_login("acct-team", "user-1").replace("refresh-acct-team", "refresh-other"))
+  debug_assert(jstr(same, "id") == "cx" && jtrue(same, "had") && tc_home(root, "cx") == team, base_codec::json_stringify(same))
+  // The same workspace with another user: another account.
+  let mate = tc_take(sh, "mate", tc_login("acct-team", "user-2"))
+  debug_assert(jstr(mate, "id") == "mate" && !jtrue(mate, "had"), base_codec::json_stringify(mate))
+  // Asked again as it was (its answer lost): the one taken.
+  debug_assert(jstr(tc_take(sh, "cx", personal), "id") == "cx-2", "asked again")
+  // The same id signed in to a third workspace since: a third account, not the one taken before.
+  let third = tc_login("acct-other", "user-1")
+  let again = tc_take(sh, "cx", third)
+  debug_assert(jstr(again, "id") == "cx-3" && tc_home(root, "cx-3") == third && tc_home(root, "cx-2") == personal, base_codec::json_stringify(again))
+  // One saying no workspace and user is never taken as another.
+  let bare = tc_take(sh, "bare", "{\"tokens\":{\"refresh_token\":\"r\"}}")
+  debug_assert(jstr(bare, "id") == "bare" && config_profiles_disk(root).length() == 5, base_codec::json_stringify(bare))
+}

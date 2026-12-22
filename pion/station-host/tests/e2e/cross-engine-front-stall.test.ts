@@ -73,13 +73,13 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Node \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await until(`${at}: the Pion host gone`, () => !alive(pion), s.tail, 30_000, s.exited);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
     assert.ok(gone < 3_000, `${at}: the Pion host gone ${gone} ms after it handed over: ${s.tail()}`);
     const said = s.said.slice(back);
-    assert.match(said, new RegExp(`Node ${pion} handed over and exited with 0`), `${at}: the Pion host exited 0: ${s.tail()}`);
+    assert.match(said, new RegExp(`Pion ${pion} handed over and exited with 0`), `${at}: the Pion host exited 0: ${s.tail()}`);
     assert.doesNotMatch(said, /did not exit within/, `${at}: never killed`);
     await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh + 1], s.tail, 30_000, s.exited);
 
@@ -127,7 +127,7 @@ test("a Pion host handed back to Node while its sessions actor stands still is g
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Node \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await until(`${at}: the Pion host gone`, () => !alive(pion), s.tail, 30_000, s.exited);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
@@ -240,7 +240,7 @@ test("a Pion host whose shutdown worker join hangs still exits before the launch
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Node \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await until(`${at}: the Pion host gone`, () => !alive(pion), s.tail, 35_000, s.exited);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);

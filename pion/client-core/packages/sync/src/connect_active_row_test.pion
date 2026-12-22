@@ -1,0 +1,107 @@
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+// Check every projected column. The primary key makes each expected tuple unique.
+fn ca_check(db : sql::Sql, mirror : sql::Sql, filling : Bool) -> Unit {
+  let prefix = if filling { " AND (station,key) <= (SELECT station,key FROM session_connect_active_fill WHERE k=1)" } else { "" }
+  let expected = "SELECT station,json_extract(summary,'$.connect'),CASE WHEN json_type(summary,'$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary,'$.lastActiveAt') AS REAL) ELSE 0 END,ord,key FROM session WHERE listed=1 AND CASE WHEN json_valid(summary) THEN json_type(summary,'$.connect')='text' END" + prefix
+  let actual = "SELECT station,connect_id,active_at,ord,key FROM session_connect_active_row"
+  mt_must(mt_rows(db, expected + " EXCEPT " + actual).length() == 0, "no missing rows")
+  mt_must(mt_rows(db, actual + " EXCEPT " + expected).length() == 0, "no stale keys")
+  mt_must(mt_rows(db, "SELECT 1 WHERE (SELECT count(*) FROM (" + expected + ")) <> (SELECT count(*) FROM session_connect_active_row)").length() == 0, "exact count")
+  for id in ["a", "b"] {
+    if filling {
+      mt_must(store::connect_page_rows(db, "s", id, None) is None, "never publish the prefix")
+    }
+    csp_compare(mirror, db, id, 0)
+  }
+}
+
+test "active sessions follow both sides of the cursor and publish only at commit" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let name = "acct-active-prefix"
+  let old = css_real_db(sh, name)
+  mt_must(old.verified_tables.contains("session_connect_active_row") && !old.verified_tables.contains("session_connect_active_fill"), "empty account ready")
+  csp_plan(old)
+  let put = "INSERT INTO session(station,key,ord,listed,summary) SELECT 's',value,unicode(value),1,json_object('key',value,'connect','a','lastActiveAt',7) FROM json_each("
+  mt_exec(old, CSP_DROP_ACTIVE)
+  // Apply each edit to a fresh account too. Its completed projection must match
+  // the full-list fallback in the account that still has a cursor.
+  let mirror = css_real_db(sh, "acct-active-mirror")
+  let seed = put + "json_array('b','d','f','h','j','l'))"
+  mt_exec(old, seed)
+  mt_exec(mirror, seed)
+  old.close()
+  let db = css_real_db(sh, name)
+  mt_must(db.verified_tables.contains("session_connect_active_fill") && !store::maint_log_indexes_left(db).contains(store::SESSION_CONNECT_ACTIVE), "incremental upgrade")
+  mt_must(mt_rows(db, "SELECT * FROM session_connect_active_row").length() == 0, "zero rows on open")
+  ca_check(db, mirror, true)
+  mt_must(store::maint_connect_active(db, None, 2) is store::MaintStepped::More(true), "first page")
+  let cursor = "SELECT key FROM session_connect_active_fill WHERE k=1"
+  mt_must(sql::col_text(mt_rows(db, cursor)[0], 0) == "d", "prefix through d")
+  ca_check(db, mirror, true)
+  let edits = [
+    put + "json_array('a','g'))",
+    "DELETE FROM session WHERE key IN ('a','g')",
+    "UPDATE session SET key='z' WHERE key='b'",
+    "UPDATE session SET key='aa' WHERE key='j'",
+    "UPDATE session SET station='r' WHERE key='h'",
+    "UPDATE session SET station='t' WHERE key='h'",
+    "UPDATE session SET listed=0 WHERE key='d'",
+    "UPDATE session SET listed=1 WHERE key='d'",
+    "UPDATE session SET ord=1.25 WHERE key='d'",
+    "UPDATE session SET summary=json_set(summary,'$.lastActiveAt',7.25) WHERE key='d'",
+    "UPDATE session SET summary=json_remove(summary,'$.lastActiveAt') WHERE key='d'",
+    "UPDATE session SET summary=json_set(summary,'$.lastActiveAt','9') WHERE key='d'",
+    "UPDATE session SET summary=json_set(summary,'$.lastActiveAt',0) WHERE key='d'",
+    "UPDATE session SET summary=json_set(summary,'$.connect','b') WHERE key='d'",
+    "UPDATE session SET summary='{' WHERE key='d'",
+    "UPDATE session SET summary=json_object('key','d','connect','b') WHERE key='d'",
+    "BEGIN; DELETE FROM session; ROLLBACK",
+  ]
+  for q in edits {
+    mt_exec(db, q)
+    mt_exec(mirror, q)
+    ca_check(db, mirror, true)
+  }
+  mt_must(store::maint_connect_active(db, Some(sql::budget(steps=Some(1L))), 2) is store::MaintStepped::Out, "interrupt")
+  mt_must(sql::col_text(mt_rows(db, cursor)[0], 0) == "d", "cursor unchanged")
+  ca_check(db, mirror, true)
+  mt_exec(db, "PRAGMA user_version=1000")
+  db.close()
+  let ro = css_real_db(sh, name)
+  mt_must(ro.read_only && store::connect_page_rows(ro, "s", "a", None) is None, "skip partial projection")
+  ro.close()
+  let bare = match sql::Sql::open(sh.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  mt_exec(bare, "PRAGMA user_version=1")
+  bare.close()
+  let next = css_real_db(sh, name)
+  mt_must(sql::col_text(mt_rows(next, cursor)[0], 0) == "d", "resume")
+  for _i in 0..<2 {
+    mt_must(store::maint_connect_active(next, None, 2) is store::MaintStepped::More(true), "full page")
+    ca_check(next, mirror, true)
+  }
+  mt_must(store::maint_connect_active(next, None, 2) is store::MaintStepped::More(false), "empty tail")
+  mt_must(!next.verified_tables.contains("session_connect_active_fill"), "retire cursor")
+  csp_plan(next)
+  ca_check(next, next, false)
+  mirror.close()
+  mt_exec(next, "DELETE FROM session")
+  mt_exec(next, seed)
+  for q in edits {
+    mt_exec(next, q)
+    ca_check(next, next, false)
+  }
+  mt_exec(next, "PRAGMA user_version=1000")
+  next.close()
+  let future = css_real_db(sh, name)
+  mt_must(future.read_only, "read-only steady projection")
+  ca_check(future, future, false)
+  future.close()
+  sh.dispose()
+}

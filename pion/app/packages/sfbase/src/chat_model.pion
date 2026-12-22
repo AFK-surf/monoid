@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "utf16"
@@ -96,6 +97,23 @@ pub fn quote_of(q : codec::Json) -> Quote {
 }
 
 ///|
+/// A placed file and the message's actions open the same copy on its station.
+pub fn attachment_owner(a : Attachment, agent : Option[String], session : String) -> String {
+  if a.owner != "" { a.owner } else { agent.unwrap_or(session) }
+}
+
+///|
+/// Files drawn by the message itself, except those already in its quotes.
+pub fn files_beside_quotes(quotes : Array[Quote], files : Array[Attachment]) -> Array[Attachment] {
+  let own = collections::arr_filter_map(quotes, fn(q) { if q.file == "" { None } else { Some(q.file) } })
+  if own.length() == 0 {
+    files
+  } else {
+    collections::arr_filter(files, fn(a) { !own.contains(a.name) })
+  }
+}
+
+///|
 /// An answer a card offers (DecisionOption).
 
 #derive(Eq)
@@ -131,6 +149,7 @@ pub struct Card {
   pub assignee_text : Option[String]
   pub assignee : String
   pub options : Option[Array[Choice]]
+  pub multiple : Bool
   pub placeholder : String
   pub login : String
   pub station : String
@@ -141,6 +160,52 @@ pub struct Card {
   pub rig : Option[RigAsk]
   pub password : Option[PasswordAsk]
   pub plugin : Option[PluginAsk]
+  pub enroll : Option[EnrollAsk]
+  pub folder_organize : Option[FolderOrganizeAsk]
+}
+
+///|
+/// An agent's proposal to reorganize a member's personal folders and chat pins (FolderOrganizeAsk).
+
+#derive(Eq)
+pub struct FolderOrganizeAsk {
+  pub request : String
+  pub ws : String
+  pub reason : String
+  pub person : String
+  pub create_count : Int
+  pub update_count : Int
+  pub delete_count : Int
+  pub move_count : Int
+  pub creates : Array[String]
+  pub updates : Array[String]
+  pub deletes : Array[String]
+  pub moves : Array[String]
+  pub status : String
+  pub by : String
+  pub created : Int
+  pub updated : Int
+  pub deleted : Int
+  pub applied : Int
+  pub skipped : Int
+  pub failed : Int
+}
+
+///|
+/// An agent's ask to enroll a new station in the workspace, as its card says it (EnrollAsk): its id, workspace,
+/// proposed name, mode (`full` | `tasks`), reason, optional requested approver (`person`), and once decided how
+/// (`status`: approved, denied, expired, withdrawn; `by`: who decided it).
+
+#derive(Eq)
+pub struct EnrollAsk {
+  pub request : String
+  pub ws : String
+  pub name : String
+  pub mode : String
+  pub reason : String
+  pub person : String
+  pub status : String
+  pub by : String
 }
 
 ///|
@@ -312,6 +377,7 @@ pub struct Decision {
   pub dismissed : Bool
   pub text : Option[String]
   pub chosen : Option[String]
+  pub chosen_options : Array[String]
 }
 
 ///|
@@ -434,6 +500,9 @@ pub struct LinkedChat {
   pub archived : Bool
   pub note : String
   pub thread : Option[Double]
+  /// its agents (maker, runtime; maker "" where its model names none), one of each maker in their order, as the core
+  /// says them (its `agents`): the marks its mention leads with
+  pub agents : Array[(String, String)]
 }
 
 ///|
@@ -495,6 +564,7 @@ pub struct Message {
   pub ending : String
   pub elsewhere : Array[Elsewhere]
   pub placed : Array[String]
+  preview_versions : Array[String]
   pub said : Bool
   pub outgoing : String
   pub reportable : Bool
@@ -511,6 +581,7 @@ pub struct Message {
   pub notice_detail : String
   pub notice_count : Int
   pub notice_last_seq : Double
+  pub notice_opened_chat : Bool
   pub notice_short : String
   pub notice_lines : Array[String]
   pub notice_sides : Option[RunSides]
@@ -602,6 +673,7 @@ pub fn message_of(m : codec::Json) -> Message {
         assignee_text: settings::opt_text(c, "assigneeText"),
         assignee: settings::text(c, "assignee"),
         options: choices_of(c, "options"),
+        multiple: settings::flag(c, "multiple"),
         placeholder: settings::text(c, "placeholder"),
         login: settings::text(c, "login"),
         station: settings::text(c, "station"),
@@ -756,6 +828,44 @@ pub fn message_of(m : codec::Json) -> Message {
           })
           _ => Option::None
         },
+        enroll: match settings::field(c, "enrollAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(EnrollAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            name: settings::text(a, "name"),
+            mode: settings::text(a, "mode"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
+          })
+          _ => Option::None
+        },
+        folder_organize: match settings::field(c, "folderOrganizeAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FolderOrganizeAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            create_count: count(a, "createCount"),
+            update_count: count(a, "updateCount"),
+            delete_count: count(a, "deleteCount"),
+            move_count: count(a, "moveCount"),
+            creates: settings::strings(a, "creates"),
+            updates: settings::strings(a, "updates"),
+            deletes: settings::strings(a, "deletes"),
+            moves: settings::strings(a, "moves"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
+            created: count(a, "created"),
+            updated: count(a, "updated"),
+            deleted: count(a, "deleted"),
+            applied: count(a, "applied"),
+            skipped: count(a, "skipped"),
+            failed: count(a, "failed"),
+          })
+          _ => Option::None
+        },
       })
       _ => Option::None
     },
@@ -765,12 +875,14 @@ pub fn message_of(m : codec::Json) -> Message {
         dismissed: settings::flag(d, "dismissed"),
         text: settings::opt_text(d, "text"),
         chosen: settings::opt_text(d, "chosen"),
+        chosen_options: settings::strings(d, "chosenOptions"),
       })
       _ => Option::None
     },
     asked: settings::flag(s, "asked"),
     ending: settings::text(s, "ending"),
     elsewhere: collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of),
+    preview_versions: collections::arr_map(settings::items(s, "attachments"), fn(a) { settings::text(Some(a), "pv") }),
     placed: collections::arr_map(settings::items(s, "placed"), fn(n) {
       match n {
         codec::Json::String(x) => x
@@ -805,6 +917,7 @@ pub fn message_of(m : codec::Json) -> Message {
       Some(n) => n
       Option::None => settings::number(s, "seq")
     },
+    notice_opened_chat: settings::flag(settings::field(s, "notice"), "openedChat"),
     notice_short: settings::text(settings::field(s, "notice"), "short"),
     notice_lines: collections::arr_filter_map(settings::items(settings::field(s, "notice"), "lines"), fn(l) {
       match l {
@@ -826,7 +939,7 @@ pub fn message_of(m : codec::Json) -> Message {
     },
     chats: collections::arr_map(settings::items(s, "chats"), fn(c) -> LinkedChat {
       let c = Some(c)
-      LinkedChat::{ href: settings::text(c, "href"), title: settings::text(c, "title"), archived: settings::flag(c, "archived"), note: settings::text(c, "note"), thread: opt_number(c, "thread") }
+      LinkedChat::{ href: settings::text(c, "href"), title: settings::text(c, "title"), archived: settings::flag(c, "archived"), note: settings::text(c, "note"), thread: opt_number(c, "thread"), agents: linked_agents(c) }
     }),
     proposal: match settings::field(s, "proposal") {
       p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => Some(MessageProposal::{
@@ -900,12 +1013,14 @@ pub struct Agent {
   pub badge : String
   pub status : String
   pub status_text : String
+  pub status_lead : String
   pub cap_queued : Bool
   pub since : Option[Double]
   pub wait : Option[(Double, Option[Double], String)]
   pub started : Bool
   pub last_turn : String
   pub about : Option[Double]
+  pub station_auto : Option[Bool]
 }
 
 ///|
@@ -914,6 +1029,11 @@ pub fn agent_of(a : codec::Json) -> Agent {
   let session = settings::field(s, "session")
   let status = settings::text(s, "status")
   let last_turn = settings::field(session, "lastTurn")
+  let station_auto = match settings::field(s, "stationAuto") {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ => Option::None
+  }
   Agent::{
     key: settings::text(session, "key"),
     runtime: settings::text(session, "runtime"),
@@ -926,12 +1046,14 @@ pub fn agent_of(a : codec::Json) -> Agent {
     badge: settings::text(s, "badge"),
     status: status,
     status_text: settings::text(session, "statusText"),
+    status_lead: settings::text(session, "statusLead"),
     cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
     since: opt_number(s, "since"),
     wait: agent_wait_of(s),
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
+    station_auto: station_auto,
   }
 }
 
@@ -967,15 +1089,168 @@ pub fn agent_json_badge(a : Option[codec::Json]) -> String {
 }
 
 ///|
+/// How far a chat's move to another station has gone in the step it is at (the core's ChatMoving `progress`): what is
+/// done of `total` (`unit` "bytes" or "files", as measured there), and that in the core's words. Never more than the
+/// step's own measure: none where the step measures nothing.
+
+#derive(Eq)
+pub struct MoveProgress {
+  pub done : Double
+  pub total : Double
+  pub unit : String
+  pub text : String
+}
+
+///|
+/// A chat going to another station now (the core's ChatMoving, on its page's view and on its row alike): where it goes
+/// (`to`, by name), what its composer said of it (`text`, from a core before `detail`), whether its agent is held for the
+/// last of it (`held`), the step it is at or what it waits on in words (`detail`, "" where the core says none) and how
+/// far that step is (`progress`). While it is so the chat is read only here: it is browsed, nothing of it is changed.
+
+#derive(Eq)
+pub struct ChatMoving {
+  pub can_move : Bool
+  pub can_pause : Bool
+  pub paused : Bool
+  pub stopping : Bool
+  pub to : String
+  pub text : String
+  pub held : Bool
+  pub detail : String
+  pub progress : Option[MoveProgress]
+}
+
+///|
+/// Its `moving` as the core says it (`m`), None where it says none. A progress with nothing to measure (no total, or
+/// one done past it) is none: no share made up.
+pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
+  guard m is Some(codec::Json::Object(_)) else { return Option::None }
+  let p = settings::field(m, "progress")
+  let progress = match p {
+    Some(codec::Json::Object(_)) => {
+      let done = settings::number(p, "done")
+      let total = settings::number(p, "total")
+      let unit = settings::text(p, "unit")
+      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && done >= 0.0 && done <= total {
+        Some(MoveProgress::{ done, total, unit, text: settings::text(p, "text") })
+      } else {
+        Option::None
+      }
+    }
+    _ => Option::None
+  }
+  Some(ChatMoving::{ can_move: settings::flag(m, "canMove"), can_pause: settings::flag(m, "canPause"), paused: settings::flag(m, "paused"), stopping: settings::flag(m, "stopping"), to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
+}
+
+///|
+/// How far `p` is, 0 to 1.
+pub fn move_progress_share(p : MoveProgress) -> Double {
+  if p.total <= 0.0 {
+    0.0
+  } else {
+    move_clamp01(p.done / p.total)
+  }
+}
+
+///|
+fn move_clamp01(x : Double) -> Double {
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+///|
+#derive(Eq)
+pub struct OpenedSummary {
+  pub count : Int
+  pub led_count : Int
+  pub tone : String
+}
+
+///|
+pub fn ChatView::opened_count(self : ChatView) -> Int {
+  match self.opened_summary { Some(s) => s.count; None => self.opened.length() }
+}
+
+///|
+pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
+  if self.opened_summary is Some(s) { return s.led_count }
+  let mut n = 0
+  for o in self.opened { if o.led { n += 1 } }
+  n
+}
+
+///|
+pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
+  if self.opened_summary is Some(s) { return s.tone }
+  let mut tone = ""
+  for o in self.opened {
+    if !o.led || o.archived { continue }
+    match opened_tone(o) {
+      "alert" => return "fail"
+      "wait" => tone = "need"
+      "busy" if tone != "need" => tone = "run"
+      "waiting" if tone == "" => tone = "waiting"
+      _ => ()
+    }
+  }
+  tone
+}
+
+///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
 #derive(Eq)
+pub struct ChatSwitchTarget {
+  pub id : String
+  pub name : String
+  pub fit : String
+}
+
+///|
+#derive(Eq)
+pub struct ChatSwitchStation {
+  pub session : String
+  pub reason : String
+  pub at : Double
+  pub targets : Array[ChatSwitchTarget]
+}
+
+///|
+fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] {
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let session = settings::text(v, "session")
+  let reason = settings::text(v, "reason")
+  let at = settings::number(v, "at")
+  let targets : Array[ChatSwitchTarget] = []
+  for t in settings::items(v, "targets") {
+    let to = Some(t)
+    let id = settings::text(to, "id")
+    if id != "" {
+      targets.push(ChatSwitchTarget::{ id, name: settings::text(to, "name"), fit: settings::text(to, "fit") })
+    }
+  }
+  if session == "" || targets.length() == 0 {
+    return Option::None
+  }
+  Some(ChatSwitchStation::{ session, reason, at, targets })
+}
+
+///|
+#derive(Eq)
 pub struct ChatView {
   pub title : String
+  /// The thread belongs to a different station from the one the page opened on.
+  pub thread_moved : Bool
   pub thread : Option[Double]
   pub unread : Double
   pub people : Array[Person]
   pub agents : Array[Agent]
+  pub inline_previews : Array[(String, String)]
   pub messages : Array[Message]
   pub elsewhere : Array[Elsewhere]
   pub more : Bool
@@ -994,8 +1269,12 @@ pub struct ChatView {
   pub offline : Bool
   pub offline_note : Option[String]
   pub updating : Bool
-  pub moving : Option[(String, String)]
+  /// Why its station is taken for down, as the device can tell (the core's `link.cause`): `network` (this device off
+  /// the network), `unreached`, `station`, `lock`, `updating`; none while it is not down, or from a core before it.
+  pub link_cause : Option[String]
+  pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
+  pub switch_station : Option[ChatSwitchStation]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -1018,12 +1297,14 @@ pub struct ChatView {
   pub opener : Option[Opener]
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
+  pub opened_summary : Option[OpenedSummary]
   pub opened_text : String
-  pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : Array[String]
   pub projects : Bool
   pub projects_writable : Bool
+  pub folders : Bool
+  pub pinned : Bool
+  pub tags : Array[String]
+  pub pin_folder : Option[String]
 }
 
 ///|
@@ -1076,18 +1357,19 @@ pub fn chat_view_made(v : codec::Json) -> ChatView {
 /// A chat's view as the core gives it, each of its messages read: for view_of_chat alone (chat_read), so no page
 /// works it out of the topic again, each frame.
 fn chat_view(v : codec::Json) -> ChatView {
-  chat_view_of(v, collections::arr_map(settings::items(Some(v), "messages"), message_of), Option::None)
+  chat_view_of(v, collections::arr_map(chat_message_jsons(v), message_of), Option::None)
 }
 
 ///|
 /// Part `name` of a chat's view `v` read by `make`, or as it was read (`kept`, of `was`'s view) where it is the same
 /// JSON as in the value `was` was read from: the core's deltas keep what they do not touch (src/core delta.mbt), so a
-/// patched message reads none of the chat's people, agents, outbox and the rest again.
+/// patched message reads none of the chat's people, agents, outbox and the rest again; a value come whole anew (a
+/// fresh `chat/v`, a page of it opened again) keeps each part written exactly alike as before (json_exact).
 fn chat_part[T](v : codec::Json, was : Option[(codec::Json, ChatView)], name : String, kept : (ChatView) -> T, make : () -> T) -> T {
   match was {
     Some((raw, view)) =>
     match (settings::field(Some(v), name), settings::field(Some(raw), name)) {
-      (Some(a), Some(b)) if physical_equal(a, b) => kept(view)
+      (Some(a), Some(b)) if physical_equal(a, b) || json_exact(a, b) => kept(view)
       (None, None) => kept(view)
       _ => make()
     }
@@ -1130,9 +1412,11 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
   ChatView::{
     title: settings::text(s, "title"),
     thread: opt_number(thread, "id"),
+    thread_moved: settings::flag(s, "threadMoved"),
     unread: settings::number(thread, "unread"),
     people: chat_part(v, was, "people", fn(w) { w.people }, fn() { collections::arr_map(settings::items(s, "people"), person_of) }),
     agents: chat_part(v, was, "agents", fn(w) { w.agents }, fn() { collections::arr_map(settings::items(s, "agents"), agent_of) }),
+    inline_previews: chat_part(v, was, "inlinePreviews", fn(w) { w.inline_previews }, fn() { chat_previews(v) }),
     messages: messages,
     elsewhere: chat_part(v, was, "elsewhere", fn(w) { w.elsewhere }, fn() { collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of) }),
     more: settings::flag(s, "more"),
@@ -1151,14 +1435,13 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     offline: settings::flag(s, "offline"),
     offline_note: settings::opt_text(s, "offlineNote"),
     updating: settings::flag(s, "updating"),
-    moving: match settings::field(s, "moving") {
-      m if (match m { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(m, "to"), settings::text(m, "text")))
-      _ => Option::None
-    },
+    link_cause: settings::opt_text(settings::field(s, "link"), "cause"),
+    moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None
     },
+    switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))
       _ => Option::None
@@ -1176,7 +1459,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     mine_asks: chat_part(v, was, "asks", fn(w) { w.mine_asks }, fn() {
       collections::arr_filter_map(settings::items(s, "asks"), fn(a) { if settings::flag(Some(a), "mine") { Some(settings::number(Some(a), "seq")) } else { Option::None } })
     }),
-    station_update: settings::field(s, "stationUpdate"),
+    station_update: chat_part(v, was, "stationUpdate", fn(w) { w.station_update }, fn() { settings::field(s, "stationUpdate") }),
     me: settings::text(settings::field(s, "me"), "email"),
     pending: settings::flag(s, "pending"),
     key: settings::text(s, "key"),
@@ -1210,7 +1493,9 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
         Some(_) => chat_part(v, was, "openers", fn(w) { w.openers }, fn() { openers_of(s) })
         Option::None =>
         match was {
-          Some((_, w)) if physical_equal(w.opener, o) => w.openers
+          // (what was read of a value that said no `openers` either, its `opener` the same: one that said its chain
+          // says nothing of this one's)
+          Some((raw, w)) if settings::field(Some(raw), "openers") is Option::None && physical_equal(w.opener, o) => w.openers
           _ =>
           match o {
             Some(op) if op.led => [op]
@@ -1220,12 +1505,19 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       }
     },
     opened: chat_part(v, was, "opened", fn(w) { w.opened }, fn() { opened_of(s) }),
-    opened_text: settings::text(s, "openedText"),
-    project: match settings::field(s, "project") {
-      Some(codec::Json::String(p)) => Some(p)
+    opened_summary: match settings::field(s, "openedSummary") {
+      summary if summary is Some(codec::Json::Object(_)) => Some(OpenedSummary::{
+        count: settings::number(summary, "count").to_int(),
+        led_count: settings::number(summary, "ledCount").to_int(),
+        tone: settings::text(summary, "tone"),
+      })
       _ => Option::None
     },
-    project_locked: settings::flag(s, "projectLocked"),
+    opened_text: settings::text(s, "openedText"),
+    projects: settings::flag(s, "projects"),
+    projects_writable: settings::flag(s, "projectsWritable"),
+    folders: settings::flag(s, "folders"),
+    pinned: settings::flag(s, "pinned"),
     tags: chat_part(v, was, "tags", fn(w) { w.tags }, fn() {
       collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
         match t {
@@ -1234,8 +1526,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
         }
       })
     }),
-    projects: settings::flag(s, "projects"),
-    projects_writable: settings::flag(s, "projectsWritable"),
+    pin_folder: settings::opt_text(s, "pinFolder"),
   }
 }
 
@@ -1404,12 +1695,13 @@ pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
 /// it came, a lateness after the rows, put every row over it up by its height in one frame (the owner's, 2026-11-14:
 /// data arriving late is no cause of motion; src/sfapp/chat_opens_whole_wbtest.mbt, chat_rows_open_whole_wbtest.mbt).
 ///
-/// `whole` (where what opens waits for what it shows: gates_opens, MBUI_OPEN_WHOLE): its draft, its workspace's stations
+/// `whole` (where what opens waits for what it shows: gates_opens, STILLFAIL_OPEN_WHOLE): its draft, its workspace's stations
 /// and its jobs' summary too, all its page reads at once as it is first drawn (page_opens), so the composer opens as
 /// tall as its draft and its bar with its jobs' mark, never a frame after.
 pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState, whole? : Bool) -> Bool {
   let whole = match whole { Some(x) => x, None => false }
 
+  let t = ask("chat", chat_params(r))
   // (asked with its view, not after it: all of it asked at once)
   let mut all = true
   if whole {
@@ -1419,7 +1711,6 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
       }
     })
   }
-  let t = ask("chat", chat_params(r))
   if !opens_answered(t) {
     return t.waiting && all
   }
@@ -1428,7 +1719,7 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
   // read of its value once however often what opens waits on it)
   let o = match t.value {
     Some(v) => chat_opening(r.station, r.session, v)
-    Option::None => Opening::{ station: r.station, session: r.session, raw: codec::Json::Null, faces: [], asks: [], posts: [] }
+    Option::None => Opening::{ station: r.station, session: r.session, raw: codec::Json::Null, faces: [], asks: [], posts: [], typed: [] }
   }
   all = pictures_in(opening_pictures.v, o.faces) && all
   for a in o.asks {
@@ -1478,6 +1769,8 @@ struct Opening {
   faces : Array[String]
   asks : Array[OpeningAsk]
   posts : Array[PostOpening]
+  /// Where the chat came typed (chat_opening_typed): the message each of `posts` was read of, in their order.
+  typed : Array[core_bus::TypedChatMsg]
 }
 
 ///|
@@ -1520,6 +1813,12 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
   let faces = collections::arr_map(settings::items(s, "people"), fn(p) { person_of(p).picture })
   let asks : Array[OpeningAsk] = []
   let posts : Array[PostOpening] = []
+  // (a chat handed typed: its posts read of what the core read of them, none read into JSON but those whose words may
+  // link a station's card)
+  match chat_typed_of(v) {
+    Some(snap) => return opening_kept(at, chat_opening_typed(station, session, v, snap, before, faces))
+    Option::None => ()
+  }
   let was = match before {
     Some(o) => o.posts
     Option::None => []
@@ -1545,6 +1844,10 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     // (where the last found was followed, a post of the same key: that post changed, or the value was read whole anew,
     // read again in its place, nothing looked up)
     if post is Option::None && from < was.length() && opening_same_post(was[from].raw, m) {
+      // (a whole value come anew, the post the same as before but not the same JSON: what was read of it kept)
+      if json_exact(was[from].raw, m) {
+        post = Some(PostOpening::{ ..was[from], raw: m })
+      }
       from = from + 1
     } else if post is Option::None && from < was.length() {
       // (none of the posts before left past the last found: one come after them, as posts come, looked up by no key)
@@ -1580,6 +1883,13 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
                 from = at[i] + 1
                 break
               }
+              // (a whole value come anew, the post the same as before but not the same JSON: what was read of it
+              // kept)
+              if json_exact(was[at[i]].raw, m) {
+                post = Some(PostOpening::{ ..was[at[i]], raw: m })
+                from = at[i] + 1
+                break
+              }
             }
           }
           Option::None => ()
@@ -1599,7 +1909,12 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     }
     posts.push(p)
   }
-  let o = Opening::{ station: station, session: session, raw: v, faces: faces, asks: asks, posts: posts }
+  opening_kept(at, Opening::{ station: station, session: session, raw: v, faces: faces, asks: asks, posts: posts, typed: [] })
+}
+
+///|
+/// Opening `o` kept as its chat's (chat_openings), in place of the one before at `at` (-1: none).
+fn opening_kept(at : Int, o : Opening) -> Opening {
   // (the chat's value before let go: one a chat)
   if at >= 0 {
     collections::arr_remove(chat_openings, at) |> ignore
@@ -1610,6 +1925,57 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
   }
   chat_openings.push(o)
   o
+}
+
+///|
+/// chat_opening of a chat handed typed (`snap`, its value `v`, its people's faces `faces`): each post as it was read
+/// where it is the very message read before (`before`'s), else of what the core read of it (post_opening_typed).
+fn chat_opening_typed(station : String, session : String, v : codec::Json, snap : core_bus::TypedChatView, before : Option[Opening], faces : Array[String]) -> Opening {
+  let (was, was_posts) = match before {
+    Some(o) => (o.typed, o.posts)
+    Option::None => ([], [])
+  }
+  let msgs = snap.messages
+  let shift = msgs.length() - was.length()
+  let asks : Array[OpeningAsk] = []
+  let posts : Array[PostOpening] = Array::with_capacity(msgs.length())
+  let typed : Array[core_bus::TypedChatMsg] = Array::with_capacity(msgs.length())
+  for i in 0..<msgs.length() {
+    let m = msgs[i]
+    opening_looks.v += 1
+    let p = if i < was.length() && physical_equal(was[i], m) {
+      was_posts[i]
+    } else if i - shift >= 0 && i - shift < was.length() && physical_equal(was[i - shift], m) {
+      was_posts[i - shift]
+    } else {
+      post_opening_typed(station, m)
+    }
+    match p.face {
+      Some(f) => faces.push(f)
+      Option::None => ()
+    }
+    for a in p.asks {
+      asks.push(a)
+    }
+    posts.push(p)
+    typed.push(m)
+  }
+  Opening::{ station, session, raw: v, faces, asks, posts, typed }
+}
+
+///|
+/// post_opening of message `m` handed typed: of what the core read of it (its face, its login's card), read whole
+/// (post_opening of its JSON) only where its words may link a station's card.
+fn post_opening_typed(station : String, m : core_bus::TypedChatMsg) -> PostOpening {
+  if m.opening_links_maybe {
+    return post_opening(station, chat_typed_json(m))
+  }
+  let asks : Array[OpeningAsk] = []
+  match m.opening_login {
+    Some((st, id)) => asks.push(.LoginAsk(card_login_station(station, st), id))
+    Option::None => ()
+  }
+  PostOpening::{ raw: codec::Json::Null, face: m.opening_face, asks }
 }
 
 ///|
@@ -1737,6 +2103,13 @@ pub fn machine_logins_ask(station : String) -> (String, collections::OrderedMap[
 /// workspace is shown, held across a switch. Asked of the one shown, each switch asked another, sent whole (24.6 KB of
 /// the real-size two) for what it said of the others alone.
 pub fn marks_asked() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("summary", codec::Json::True)])
+}
+
+///|
+/// The core's marks with every workspace's full attention `items[]`, read only while 待处理's panel/page or a
+/// phone's review bar needs the rows.
+pub fn marks_items_asked() -> collections::OrderedMap[String, codec::Json] {
   collections::ordered_map_new()
 }
 
@@ -1827,4 +2200,27 @@ pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
 /// The last part of a station's path, whether it came from Windows or Unix.
 pub fn base_name(path : String) -> String {
   dv_name(path)
+}
+
+///|
+/// A linked chat's agents as the core says them (`agents`: `{runtime, maker?}`), one of each maker (or runtime, where
+/// its model names none) in their order, as agent_groups keeps them.
+fn linked_agents(c : Option[codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for a in settings::items(c, "agents") {
+    let maker = settings::text(Some(a), "maker")
+    let runtime = settings::text(Some(a), "runtime")
+    let key = if maker != "" { maker } else { runtime }
+    let mut has = false
+    for o in out {
+      if (if o.0 != "" { o.0 } else { o.1 }) == key {
+        has = true
+        break
+      }
+    }
+    if !has {
+      out.push((maker, runtime))
+    }
+  }
+  out
 }

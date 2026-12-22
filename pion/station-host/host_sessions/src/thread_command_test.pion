@@ -16,6 +16,7 @@ fn tc_name(c : Option[ThreadCommand]) -> String {
 test "a thread command is read as args.ts threadCommand reads it" {
   // (parity-format-views.test.mjs' cases)
   let cases : Array[(String, String)] = [
+    ("@Bot -compact", "compact"), ("<at id=ou_1></at> -clear", "clear"), ("@Alice (<at id=ou_1></at>) @Bot -stop", "stop"),
     ("-stop", "stop"), (" -STOP ", "stop"), ("<@U1> -compact", "compact"), ("<@U1><@U2>   -clear", "clear"),
     ("<@> -stop", "none"), ("<@U-1> -stop", "none"), ("-stopnow", "none"), ("please -stop", "none"),
     ("<@U1 -stop", "none"), ("-Clear\n", "clear"),
@@ -113,7 +114,8 @@ fn tc_delivered(db : sql_db::Db, key : String, n : Int) -> Bool {
   }
 }
 
-test "a thread's -stop between two messages: the first's turn, then the stop, then the second's, none of it given to the agent" {
+test "a thread's -stop between two messages: the first's turn, then the stop, then the second's, none of it given to the agent" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["say A"])
   let owner = tar_owner(tmp)
   let (p1, c1) = tc_pass(db, owner, key, 2000L)
@@ -138,7 +140,8 @@ test "a thread's -stop between two messages: the first's turn, then the stop, th
   db.close()
 }
 
-test "a thread's -stop after a message not given yet is done at once, the message let go with it; a -compact after one waits for it" {
+test "a thread's -stop after a message not given yet is done at once, the message let go with it; a -compact after one waits for it" (w : World) {
+  station_sys::set_world(w)
   // (A waiting, however its session holds it back: a turn not to be steered, a hold; the stop is read before it)
   let (tmp, db, key, tid) = tc_chat(["say A", "-stop", "say B"])
   let owner = tar_owner(tmp)
@@ -157,7 +160,8 @@ test "a thread's -stop after a message not given yet is done at once, the messag
   db2.close()
 }
 
-test "a thread command not handed on to be done is given back to wait, and taken the next round" {
+test "a thread command not handed on to be done is given back to wait, and taken the next round" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["-stop"])
   let owner = tar_owner(tmp)
   let (_, c1) = tc_pass(db, owner, key, 2000L, hand=false)
@@ -167,7 +171,8 @@ test "a thread command not handed on to be done is given back to wait, and taken
   db.close()
 }
 
-test "a session gone from the thread or archived hears no thread command" {
+test "a session gone from the thread or archived hears no thread command" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["-stop"])
   let owner = tar_owner(tmp)
   tc_must(db.run("UPDATE thread_sessions SET left_at=1500 WHERE session=?1 AND thread=?2", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "left")
@@ -179,7 +184,8 @@ test "a session gone from the thread or archived hears no thread command" {
   db.close()
 }
 
-test "a thread's -stop lets go of what waited as it came, never what came after; a stop from the pages lets all go" {
+test "a thread's -stop lets go of what waited as it came, never what came after; a stop from the pages lets all go" (w : World) {
+  station_sys::set_world(w)
   let (_, db, key, tid) = tc_chat(["say A2", "-stop", "say B"])
   tc_must(drop_pending(db, key, 4000L, upto=thread_command_bound(db, tid, 2L)) is Ok(true), "A2 and the stop let go")
   tc_must(tc_delivered(db, key, 1) && tc_delivered(db, key, 2) && !tc_delivered(db, key, 3), "only up to the stop")
@@ -187,7 +193,8 @@ test "a thread's -stop lets go of what waited as it came, never what came after;
   db.close()
 }
 
-test "a thread's -compact alone starts no turn and is done once" {
+test "a thread's -compact alone starts no turn and is done once" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["<@U1> -compact"])
   let owner = tar_owner(tmp)
   let (p1, c1) = tc_pass(db, owner, key, 2000L)
@@ -198,7 +205,8 @@ test "a thread's -compact alone starts no turn and is done once" {
   db.close()
 }
 
-test "a thread's -clear or -stop with nothing under way marks its session active, as any message does" {
+test "a thread's -clear or -stop with nothing under way marks its session active, as any message does" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["-clear"])
   let owner = tar_owner(tmp)
   let active = fn() -> Int64 {
@@ -220,7 +228,8 @@ test "a thread's -clear or -stop with nothing under way marks its session active
   db.close()
 }
 
-test "a thread command asked of the actor waits undelivered until done, and is done once however often asked" {
+test "a thread command asked of the actor waits undelivered until done, and is done once however often asked" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["-stop"])
   let owner = tar_owner(tmp)
   // A round asks it; the process could end here: the stop still waits to be delivered, for the next.
@@ -238,7 +247,8 @@ test "a thread command asked of the actor waits undelivered until done, and is d
   db.close()
 }
 
-test "a thread command the actor cannot take is neither done nor followed by another round of delivering" {
+test "a thread command the actor cannot take is neither done nor followed by another round of delivering" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["-stop"])
   let owner = tar_owner(tmp)
   let (_, asked) = tc_ask(db, owner, key, 2000L)
@@ -287,7 +297,8 @@ fn tc_show(commands : Array[(String, Int64)], given : Array[Int64]) -> String {
   "commands [" + cs.join(", ") + "], deliveries [" + gs.join(", ") + "]"
 }
 
-test "a thread's -stop is read past a command held behind messages, so a turn that cannot take them is stopped" {
+test "a thread's -stop is read past a command held behind messages, so a turn that cannot take them is stopped" (w : World) {
+  station_sys::set_world(w)
   // (a) a message, then a -clear held behind it, then a -stop: the held -clear before the -stop, deliveries cleared.
   let (tmp, db, key, _) = tc_chat(["say M", "-clear", "-stop"])
   let owner = tar_owner(tmp)
@@ -329,16 +340,16 @@ test "a thread's -stop is read past a command held behind messages, so a turn th
   db6.close()
 }
 
-test "a thread's held -clear before -stop on a non-steerable turn posts busy once, -stop cancels the run and drops M1, and M2 stays undelivered" {
+test "a thread's held -clear before -stop on a non-steerable turn posts busy once, -stop cancels the run and drops M1, and M2 stays undelivered" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["say M1", "-clear", "-stop", "say M2"])
   tc_must(db.run("UPDATE sessions SET runtime_session_id='rs-1', running=1 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "session context")
   tc_must(db.run("UPDATE threads SET home=?1 WHERE id=?2", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "thread home")
-  tc_must(db.run("INSERT INTO turns(id,session_key,kind,thread,started_at) VALUES('t-compact',?1,'compact',?2,1500)", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "active turn")
   let owner = tar_owner(tmp)
   let run_stop = host_runtime::CancelToken::new()
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let input_box = match made { Ok(m) => m; Err(e) => panic(e) }
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: run_stop, turn: "t-compact", thread_id: tid, trigger_ts: "", opening: false })
+  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: run_stop, turn: "t-compact", thread_id: tid, trigger_ts: "", opening: false, direct_ack: 0, compact: true })
   let jobs = station_jobs::JobManager::new(tmp, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let queue : Array[(String, Int64, Int64)] = []
   let prompts : Array[String] = []
@@ -401,4 +412,13 @@ test "a thread's held -clear before -stop on a non-steerable turn posts busy onc
   // (iii) M2 after -stop stays undelivered (delivered_at IS NULL).
   tc_must(!tc_delivered(db, key, 4), "M2 after -stop stays undelivered")
   db.close()
+}
+
+test "thread commands leave model requests to the agent" {
+  for text in ["-model","-model claude","@Bot -model x","<@A> -MODEL","<at id=ou_1></at> -model"] {
+    tc_must(thread_command(text).is_none(),text)
+  }
+  tc_must(thread_command("@Bot -stop") is Some(Stop),"stop")
+  tc_must(thread_command("@Bot -compact") is Some(Compact),"compact")
+  tc_must(thread_command("@Bot -clear") is Some(Clear),"clear")
 }

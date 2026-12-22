@@ -47,7 +47,8 @@ fn gs_wait_dead(pid : Int, max_ms : Int) -> Bool {
   !pid_is_alive(pid)
 }
 
-test "parity(adb-servers-reap): left-behind adb servers are reaped by start time; mismatched or missing start-time is left alone and retained" {
+test "parity(adb-servers-reap): left-behind adb servers are reaped by start time; mismatched or missing start-time is left alone and retained" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let dir = gs_make_tmpdir("reap")
   let record = dir + "/adb-servers.json"
@@ -202,7 +203,8 @@ test "parity(adb-servers-reap): left-behind adb servers are reaped by start time
   gs_cleanup_dir(dir, [record, rec2, foreign_rec, corrupt_rec, blank_rec])
 }
 
-test "parity(adb-servers-reap): servers stopped together write record atomically via unique temp files" {
+test "parity(adb-servers-reap): servers stopped together write record atomically via unique temp files" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let dir = gs_make_tmpdir("concurrent")
   let record = dir + "/adb-servers.json"
@@ -239,7 +241,8 @@ test "parity(adb-servers-reap): servers stopped together write record atomically
   gs_cleanup_dir(dir, [record, adb])
 }
 
-test "parity(adb-servers-reap): first written() waits while rename is held, self-completes on release, and propagates errors" {
+test "parity(adb-servers-reap): first written() waits while rename is held, self-completes on release, and propagates errors" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let dir = gs_make_tmpdir("held-rename")
   let record = dir + "/adb-servers.json"
@@ -289,7 +292,8 @@ test "parity(adb-servers-reap): first written() waits while rename is held, self
   gs_cleanup_dir(dir, [record, err_record, adb])
 }
 
-test "parity(adb-servers-reap): ensure does not cache null when adb is missing and starts once adb appears" {
+test "parity(adb-servers-reap): ensure does not cache null when adb is missing and starts once adb appears" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let dir = gs_make_tmpdir("missing")
   let adb = gs_fake_adb(dir)
@@ -313,7 +317,8 @@ test "parity(adb-servers-reap): ensure does not cache null when adb is missing a
   gs_cleanup_dir(dir, [adb])
 }
 
-test "parity(adb-servers-reap): ensure evicts failed lookup error and retries cleanly on the same grant" {
+test "parity(adb-servers-reap): ensure evicts failed lookup error and retries cleanly on the same grant" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let dir = gs_make_tmpdir("reject")
   let adb = gs_fake_adb(dir)

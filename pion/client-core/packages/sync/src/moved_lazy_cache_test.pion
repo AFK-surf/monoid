@@ -1,0 +1,167 @@
+// Where a chat's opened chats are now (`moved_stations_cached`, `cc_moved_cached.pion`) on real SQLite (`sqlite_shell`)
+// where `moved` holds 3,000 rows: each station asked read whole where it holds few moves, the rest asked by key once
+// (the steps those of a table three times as large),
+// never the table read whole, as `store::moved_stations_for` answers (none moved, one hop, two, a loop); asked again,
+// no statement; a move written or taken back asked again; past `MOVED_CACHE_LIMIT` still answered whole; a read that
+// fails holds nothing of what it asked.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn mlz_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("moved lazy cache: " + what)
+  }
+}
+
+fn mlz_steps(s : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut n = 0L
+  for i in from..<s.ran_steps.length() { n += s.ran_steps[i] }
+  n
+}
+
+fn mlz_truth(core : ClientCore, keys : Array[(String, String)]) -> String {
+  match store::moved_stations_for(core.db, keys) {
+    sql::SqlResult::Ok(m) => mlz_text(m, keys)
+    sql::SqlResult::Err(e) => panic("moved lazy cache: truth: " + e.message)
+  }
+}
+
+fn mlz_text(m : Map[String, String], keys : Array[(String, String)]) -> String {
+  let out : Array[String] = []
+  for pair in keys {
+    let k = pair.0 + "\u{1}" + pair.1
+    out.push(k + "=" + m.get(k).unwrap_or("-"))
+  }
+  out.join(",") + "#" + m.length().to_string()
+}
+
+test "moved lazy cache: 3,000 moves kept, five chats asked by key at the cost of a few rows', never read whole; again none" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mlz_moved_core(rt, s, "mlc-big", 3000)
+  let keys = mlz_moved_keys()
+  let from = s.ran.length()
+  let got = core.moved_stations_cached(keys)
+  let asked = s.ran.length() - from
+  // (the stations asked read whole where they hold few, `ws/m3` holding more; those reaching a station not held walked
+  // by key)
+  let walked = asked == 2 && s.ran[from] == store::sql_moved_station_snapshots() && s.ran[from + 1].starts_with("WITH RECURSIVE opened_path(")
+  let big_steps = mlz_steps(s, from)
+  mlz_must(mlz_text(got, keys) == mlz_truth(core, keys), "as moved_stations_for: " + mlz_text(got, keys))
+  mlz_must(got.get("ws/a\u{1}hop1") == Some("ws/b") && got.get("ws/a\u{1}hop2") == Some("ws/c") && got.get("ws/m3\u{1}other-3") == Some("ws/n3"), "hops followed")
+  mlz_must(got.get("ws/a\u{1}never").is_none() && got.get("ws/a\u{1}loop").is_none(), "none moved and a loop: none")
+  mlz_must(walked, "stations read whole, the rest walked by key: " + asked.to_string())
+  mlz_must(co_ran(s, 0, store::sql_moved_all_bounded()) == 0, "moved never read whole")
+  // (the same reads of a table three times as large: the same steps, at most 65 rows of a station read whole)
+  let rt2 = effect::Runtime::new()
+  let s2 = sqlite_shell::SqliteShell::new(rt2)
+  let larger = mlz_moved_core(rt2, s2, "mlc-larger", 9000)
+  let from2 = s2.ran.length()
+  let _ = larger.moved_stations_cached(keys)
+  let larger_steps = mlz_steps(s2, from2)
+  mlz_must(larger_steps <= big_steps + big_steps / 10L && big_steps < 1500L, "steps not of the table's rows: " + big_steps.to_string() + " vs " + larger_steps.to_string())
+  s2.dispose()
+  // (asked again, and a list of some of them: nothing asked)
+  let from3 = s.ran.length()
+  let again = core.moved_stations_cached(keys)
+  let part = core.moved_stations_cached([keys[1], keys[0]])
+  mlz_must(s.ran.length() == from3, "again: no statement")
+  mlz_must(mlz_text(again, keys) == mlz_text(got, keys) && part.length() == 1 && part.get("ws/a\u{1}hop1") == Some("ws/b"), "again: the same")
+  s.dispose()
+}
+
+test "moved lazy cache: a move written or taken back asks again, as moved_stations_for answers" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mlz_moved_core(rt, s, "mlc-moves", 3000)
+  let keys = mlz_moved_keys()
+  let _ = core.moved_stations_cached(keys)
+  match store::put_moved(core.db, "ws/a", "never", Some(store::MovedTo::{ station: "ws/z", thread: None, there: None, at: Some(3L), came: false })) {
+    sql::SqlResult::Err(e) => panic("moved lazy cache: move: " + e.message)
+    _ => ()
+  }
+  let from = s.ran.length()
+  let moved = core.moved_stations_cached(keys)
+  mlz_must(co_ran(s, from, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from, store::sql_moved_all_bounded()) == 0, "a move: asked again by key")
+  mlz_must(moved.get("ws/a\u{1}never") == Some("ws/z") && mlz_text(moved, keys) == mlz_truth(core, keys), "a move: where it is now")
+  match store::put_moved(core.db, "ws/b", "hop2", None) {
+    sql::SqlResult::Err(e) => panic("moved lazy cache: take back: " + e.message)
+    _ => ()
+  }
+  let back = core.moved_stations_cached(keys)
+  mlz_must(back.get("ws/a\u{1}hop2") == Some("ws/b") && mlz_text(back, keys) == mlz_truth(core, keys), "a hop taken back: one hop")
+  s.dispose()
+}
+
+test "moved lazy cache: past MOVED_CACHE_LIMIT chats, each list still answered whole and at most the limit held" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mlz_moved_core(rt, s, "mlc-limit", 3000)
+  let keys : Array[(String, String)] = []
+  for i in 0..<(store::MOVED_CACHE_LIMIT + 200) {
+    keys.push(("ws/m" + (i % 37).to_string(), "other-" + i.to_string()))
+  }
+  for k in mlz_moved_keys() { keys.push(k) }
+  let got = core.moved_stations_cached(keys)
+  mlz_must(mlz_text(got, keys) == mlz_truth(core, keys), "past the limit: as moved_stations_for")
+  mlz_must(got.length() == 3000 + 2, "every move found: " + got.length().to_string())
+  mlz_must(core.moved_cache.resolved.length() <= store::MOVED_CACHE_LIMIT, "at most the limit held")
+  let again = core.moved_stations_cached(keys)
+  mlz_must(mlz_text(again, keys) == mlz_truth(core, keys), "again: as moved_stations_for")
+  mlz_must(core.moved_cache.resolved.length() <= store::MOVED_CACHE_LIMIT, "again: at most the limit held")
+  s.dispose()
+}
+
+test "moved lazy cache: a read that fails says so and holds nothing of what it asked" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mlz_moved_core(rt, s, "mlc-fail", 30)
+  let keys = mlz_moved_keys()
+  let _ = core.moved_stations_cached([keys[1]])
+  s.refuse.set("sql.all", "disk gone")
+  let failed = [false]
+  let got = core.moved_stations_cached(keys, failed=Some(failed))
+  s.refuse.remove("sql.all")
+  mlz_must(failed[0] && got.length() == 0, "failed, none answered")
+  mlz_must(core.moved_cache.resolved.length() == 1, "nothing held of what failed")
+  let failed2 = [false]
+  let from = s.ran.length()
+  let after = core.moved_stations_cached(keys, failed=Some(failed2))
+  mlz_must(!failed2[0] && co_ran(s, from, "WITH RECURSIVE opened_path(") == 1, "asked again after")
+  mlz_must(mlz_text(after, keys) == mlz_truth(core, keys), "after: as moved_stations_for")
+  s.dispose()
+}
+
+/// A core on real SQLite whose `moved` holds `rows` moves of other chats and the walks `mlz_moved_keys` asks.
+fn mlz_moved_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, rows : Int) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("moved lazy cache: open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  match core.db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?) INSERT INTO moved (station, session, there_station, at, came) SELECT 'ws/m' || (i % 37), 'other-' || i, 'ws/n' || (i % 5), 1, 0 FROM n",
+    params=[base_codec::json_int(rows)],
+  ) {
+    sql::SqlResult::Err(e) => panic("moved lazy cache: moved rows: " + e.message)
+    _ => ()
+  }
+  for mv in [("ws/a", "hop1", "ws/b"), ("ws/a", "hop2", "ws/b"), ("ws/b", "hop2", "ws/c"), ("ws/a", "loop", "ws/b"), ("ws/b", "loop", "ws/a")] {
+    match store::put_moved(core.db, mv.0, mv.1, Some(store::MovedTo::{ station: mv.2, thread: None, there: None, at: Some(2L), came: false })) {
+      sql::SqlResult::Err(e) => panic("moved lazy cache: move: " + e.message)
+      _ => ()
+    }
+  }
+  core
+}
+
+/// A chat's opened list of five: never moved, one hop, two hops, a loop and one of the thousands.
+fn mlz_moved_keys() -> Array[(String, String)] {
+  [("ws/a", "never"), ("ws/a", "hop1"), ("ws/a", "hop2"), ("ws/a", "loop"), ("ws/m3", "other-3")]
+}

@@ -141,17 +141,17 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
   //    closes fd 3 in leader, prints stderr, and exits 1. run_stdio_server must report "exited with code 1: helper-err"
   //    AND terminate the helper so `cat "$fifo"` observes "ready" followed by EOF within 2 s.
   let fifo = root + "/helper.fifo"
-  let opts = proc::SpawnOptions::{ cwd: "", env_set: Map::new(), env_unset: [], clear_env: false }
+  let opts = proc::spawn_options()
   match proc::child_spawn(w, ["mkfifo", fifo], opts) {
     Ok(mk) => {
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("mkfifo failed: " + e)
+    Err(e) => return Err("mkfifo failed: " + e.to_string())
   }
   let reader = match proc::child_spawn(w, ["cat", fifo], opts) {
     Ok(c) => c
-    Err(e) => return Err("cat fifo failed: " + e)
+    Err(e) => return Err("cat fifo failed: " + e.to_string())
   }
   let helper_script = root + "/pgid-helper-mcp.sh"
   fs_write(
@@ -265,11 +265,11 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("mkfifo7 failed: " + e)
+    Err(e) => return Err("mkfifo7 failed: " + e.to_string())
   }
   let reader7 = match proc::child_spawn(w, ["cat", fifo7], opts) {
     Ok(c) => c
-    Err(e) => return Err("cat fifo7 failed: " + e)
+    Err(e) => return Err("cat fifo7 failed: " + e.to_string())
   }
   let close_script = root + "/close-pgid-helper-mcp.sh"
   fs_write(
@@ -293,7 +293,7 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
       host_upkeep::run_stdio_server(w, "close-helper", 1, cfg_close, asks7, told7, stop7)
     })
     match told7.recv_timeout(5000L) {
-      Ok(Some(Ready(_, _, _))) => got_ready7 = true
+      Ok(Some(Ready(_, _, _, _))) => got_ready7 = true
       _ => ()
     }
     let tc0 = clock_monotonic_us()
@@ -337,7 +337,7 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("mkfifo8 failed: " + e)
+    Err(e) => return Err("mkfifo8 failed: " + e.to_string())
   }
   let close_reap_script = root + "/reap-close-mcp.sh"
   fs_write(
@@ -376,7 +376,7 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
       )
     })
     match told8a.recv_timeout(5000L) {
-      Ok(Some(Ready(_, _, _))) => got_ready8a = true
+      Ok(Some(Ready(_, _, _, _))) => got_ready8a = true
       _ => ()
     }
     let _ = asks8a.send(host_upkeep::StdioAsk::Close)
@@ -477,13 +477,13 @@ fn mcp_stdio_epipe_case(w : World, root : String) -> Result[Unit, String] {
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("mkfifo8c failed: " + e)
+    Err(e) => return Err("mkfifo8c failed: " + e.to_string())
   }
   let cancel_script = root + "/reap-cancel-child.sh"
   fs_write(w, cancel_script, "#!/bin/sh\nIFS= read -r _go <\"" + release8c + "\"\nexit 0\n")?
   let cancel_child = match proc::child_spawn(w, ["/bin/sh", cancel_script], opts) {
     Ok(c) => c
-    Err(e) => return Err("cancel_child spawn failed: " + e)
+    Err(e) => return Err("cancel_child spawn failed: " + e.to_string())
   }
   let stop8c = host_runtime::CancelToken::new()
   host_runtime::cancel(stop8c)

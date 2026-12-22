@@ -404,6 +404,7 @@ fn param_is(pairs : Array[(String, String)], name : String, want : String) -> Bo
 pub fn chats_read(
   pairs : Array[(String, String)],
   viewer : base_codec::Json,
+  slim~ : Bool = false,
 ) -> Option[(String, base_codec::Json)] {
   let mut some = false
   let sessions : Array[base_codec::Json] = []
@@ -449,15 +450,7 @@ pub fn chats_read(
     ))
   }
   if param_is(pairs, "shared", "1") {
-    let args = if some {
-      scoped
-    } else {
-      base_codec::json_obj([
-        ("viewer", viewer),
-        ("sessions", base_codec::json_null()),
-        ("threads", base_codec::json_null()),
-      ])
-    }
+    let args = if some { scoped } else { shared_args(viewer, pairs, slim) }
     return Some(("sharedChats", args))
   }
   if some {
@@ -474,12 +467,22 @@ pub fn chats_read(
   Some(("chats", base_codec::json_obj(fields)))
 }
 
+// Keep the query out of the projection choice for scoped and archived reads.
+fn shared_args(viewer : base_codec::Json, pairs : Array[(String, String)], slim : Bool) -> base_codec::Json {
+  let fields = [("viewer", viewer), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())]
+  if slim && !has_chat_scope_param(pairs) && !param_is(pairs, "archived", "1") {
+    fields.push(("slim", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
+}
+
 /// Route a GET path under `/admin/api` (`serve.mbt:815`).
 pub fn route_read(
   route : String,
   pairs : Array[(String, String)],
   viewer : base_codec::Json,
   lang : String,
+  slim~ : Bool = false,
 ) -> Route {
   let parts = split_ascii(route, 47)
   if parts.length() < 4 || parts[0] != "" || parts[1] != "admin" || parts[2] != "api" {
@@ -488,7 +491,7 @@ pub fn route_read(
   let l = base_codec::json_str(lang)
   let n = parts.length()
   if n == 4 && parts[3] == "chats" {
-    match chats_read(pairs, viewer) {
+    match chats_read(pairs, viewer, slim~) {
       Some((op, args)) => Route::Read(op, args)
       None => Route::Not
     }
@@ -539,14 +542,22 @@ pub fn route_read(
       Some(c) => base_codec::json_str(c)
       None => base_codec::json_null()
     }
-    Route::Read(
-      "threads",
-      base_codec::json_obj([
-        ("viewer", viewer),
-        ("session", sess),
-        ("lang", l),
-      ]),
-    )
+    let fields : Array[(String, base_codec::Json)] = [
+      ("viewer", viewer),
+      ("session", sess),
+      ("lang", l),
+    ]
+    // `archived=0`: only the threads a live chat is in (station/src/api/routes/sessions.ts `threadsOf`).
+    if param_is(pairs, "archived", "0") {
+      fields.push(("archived", base_codec::json_bool(false)))
+    }
+    // `page` (an empty one too: the first page): the list a page at a time, `{ rows, next }` (readops_views
+    // `thread_list_of`); a station from before answers the list whole.
+    match find_param(pairs, "page") {
+      Some(p) => fields.push(("page", base_codec::json_str(p)))
+      None => ()
+    }
+    Route::Read("threads", base_codec::json_obj(fields))
   } else if n == 5 && parts[3] == "threads" {
     Route::Read(
       "thread",
@@ -607,6 +618,7 @@ pub fn changed_read(
   lang : String,
   body : Bytes,
   runtimes : Array[String],
+  slim~ : Bool = false,
 ) -> Route {
   let list = if route == "/admin/api/changed/chats" {
     "chats"
@@ -663,13 +675,14 @@ pub fn changed_read(
     }
     base_codec::json_obj(fields)
   } else if list == "sharedChats" {
-    base_codec::json_obj([
-      ("viewer", viewer),
-      ("sessions", base_codec::json_null()),
-      ("threads", base_codec::json_null()),
-    ])
+    shared_args(viewer, pairs, slim)
   } else {
-    match route_read("/admin/api/" + list, pairs, viewer, lang) {
+    // (a changed list is the whole list's: never a page of it)
+    let unpaged : Array[(String, String)] = []
+    for i in 0..<pairs.length() {
+      if pairs[i].0 != "page" { unpaged.push(pairs[i]) }
+    }
+    match route_read("/admin/api/" + list, unpaged, viewer, lang) {
       Route::Read(_, a) => a
       _ => return Route::Not
     }
@@ -793,19 +806,24 @@ fn is_allowed_quote_role(u : Array[Int]) -> Bool {
   s == "agent" || s == "person" || s == "page" || s == "image" || s == "pdf" || s == "file"
 }
 
+pub let MAX_QUOTES : Int = 20
+
 /// `routes/hub.ts quotesOf` with injectable number formatter and localized fallback author.
+/// Rejects inputs with more than `MAX_QUOTES` items instead of silently truncating.
 pub fn quotes_of_with(
   given : Option[js_json::JValue],
   fmt_num : (Double) -> String,
   default_author : String = "消息",
-) -> Array[js_json::JValue] {
+) -> Result[Array[js_json::JValue], String] {
   let list = match given {
     Some(js_json::JValue::Arr(a)) => a
-    _ => return []
+    _ => return Ok([])
+  }
+  if list.length() > MAX_QUOTES {
+    return Err("station.admin.tooManyQuotes")
   }
   let out : Array[js_json::JValue] = []
-  let limit = if list.length() > 20 { 20 } else { list.length() }
-  for k in 0..<limit {
+  for k in 0..<list.length() {
     let o = match list[k] {
       js_json::JValue::Obj(entries) => js_json::JValue::Obj(entries)
       _ => js_json::JValue::Obj([])
@@ -846,14 +864,14 @@ pub fn quotes_of_with(
       out.push(js_json::JValue::Obj(quote))
     }
   }
-  out
+  Ok(out)
 }
 
-/// `routes/hub.ts quotesOf`: at most 20 quotes, each field cut via `js_json::chars`, empty text dropped (`serve.mbt:1743`).
+/// `routes/hub.ts quotesOf`: at most 20 quotes (more is refused), each field cut via `js_json::chars`, empty text dropped (`serve.mbt:1743`).
 pub fn quotes_of(
   given : Option[js_json::JValue],
   default_author : String = "消息",
-) -> Array[js_json::JValue] {
+) -> Result[Array[js_json::JValue], String] {
   quotes_of_with(given, fn(d : Double) -> String { js_json::stringify(js_json::JValue::Num(d)) }, default_author=default_author)
 }
 
@@ -862,7 +880,7 @@ fn quotes_for_say_with(
   words : base_codec::Json,
   lang : String,
   fmt_num : (Double) -> String,
-) -> Array[js_json::JValue] {
+) -> Result[Array[js_json::JValue], String] {
   let default_author = match base_codec::json_get(words, "quoteAuthor") {
     Some(base_codec::Json::Str(w)) if w != "" => w
     _ => if lang == "en" { "Message" } else { "消息" }
@@ -874,7 +892,7 @@ fn quotes_for_say(
   given : Option[js_json::JValue],
   words : base_codec::Json,
   lang : String,
-) -> Array[js_json::JValue] {
+) -> Result[Array[js_json::JValue], String] {
   quotes_for_say_with(given, words, lang, fn(d : Double) -> String { js_json::stringify(js_json::JValue::Num(d)) })
 }
 

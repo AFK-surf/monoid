@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "station_common"
 
 fn android_test_json(raw : String) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
@@ -103,13 +104,14 @@ test "parity(android-screen): asked/interested stays idle before first ask, rele
   let live = AndroidScreen::{
     id: "android:emulator-5554",
     adb: "adb",
-    serial: "emulator-5554",
+    serial: Mutex::new("emulator-5554"),
     title: "pixel · Android 16",
     model: "sdk",
     panels: [],
     size: Mutex::new((1080, 2400)),
     since: 0L,
     stop: host_runtime::CancelToken::new(),
+    presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
   }
   screens.publish([live])
   debug_assert(screens.interested(), "stays interested while a device is shown")
@@ -121,4 +123,270 @@ test "parity(android-screen): asked/interested stays idle before first ask, rele
   debug_assert(screens.interested(), "re-interested when asked again")
   debug_assert(screens.start.try_recv() is Ok(Some(())), "second asked() sends wake signal")
   screens.start.stop()
+}
+
+fn android_test_screen(id : String, serial : String) -> AndroidScreen {
+  AndroidScreen::{
+    id, adb: "adb", serial: Mutex::new(serial), title: id, model: "", panels: [], size: Mutex::new((1080,2400)), since: 0L,
+    stop: host_runtime::CancelToken::new(), presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+  }
+}
+
+fn android_test_present(screen : AndroidScreen) -> AndroidEntry {
+  AndroidEntry::{screen, missing_since: -1L}
+}
+
+// One list as adb says it: `<four hex digits of length><lines>`.
+fn android_test_block(lines : String) -> Bytes {
+  let digits = "0123456789abcdef"
+  let n = lines.length()
+  let head = digits.slice(n/4096%16,n/4096%16+1)+digits.slice(n/256%16,n/256%16+1)+digits.slice(n/16%16,n/16%16+1)+digits.slice(n%16,n%16+1)
+  (head+lines).to_bytes()
+}
+
+test "Android tracking reads lists however they are cut, and drops stray lines up to their end" {
+  let one = android_test_block("emulator-5554\tdevice product:a\n")
+  let two = android_test_block("emulator-5554\tdevice\nR5CT10ABCDE\toffline\n")
+  let all = station_common::bytes_concat_all([one,android_test_block(""),two])
+  let lists : Array[Array[String]] = []
+  let mut carry = Bytes::new(0)
+  for i in 0..<all.length() {
+    let (got,rest,junk,_) = android_track_blocks(station_common::bytes_concat_all([carry,all.slice(i,i+1)]),false)
+    carry = rest
+    for serials in got { lists.push(serials) }
+    debug_assert(junk == 0,"no stray line in a list")
+  }
+  debug_assert(lists == [["emulator-5554"],[],["emulator-5554"]],"the same lists, cut at every byte")
+  debug_assert(carry.length() == 0,"nothing left over")
+  let (whole,_,_,_) = android_track_blocks(all,false)
+  debug_assert(whole == lists,"many lists at once")
+  // Upper case digits are a length too.
+  let upper = "001A".to_bytes()
+  let lower = "001a".to_bytes()
+  let rows = "emulator-5554\tdevice abcd\n".to_bytes()
+  let (up,_,_,_) = android_track_blocks(station_common::bytes_concat_all([upper,rows]),false)
+  let (low,_,_,_) = android_track_blocks(station_common::bytes_concat_all([lower,rows]),false)
+  debug_assert(up == [["emulator-5554"]] && low == up,"hex digits in either case")
+  // Stray lines (adb starting its server, a `0a* ` that is no length) are dropped; the lists after them are read, and a part
+  // of one stays for what follows.
+  let stray = "* daemon not running; starting now at tcp:5037\n0a* a line\n".to_bytes()
+  let (got,rest,junk,_) = android_track_blocks(station_common::bytes_concat_all([stray,one,one.slice(0,7)]),false)
+  debug_assert(got == [["emulator-5554"]] && junk == 2,"stray lines dropped")
+  debug_assert(rest == one.slice(0,7),"a part of a list waits")
+  let (none,waiting,counted,_) = android_track_blocks("* daemon sta".to_bytes(),false)
+  debug_assert(none.length() == 0 && waiting == "* daemon sta".to_bytes() && counted == 1,"a stray line not ended waits for its end")
+  let (after,empty,once,_) = android_track_blocks("* daemon sta\n0000".to_bytes(),false)
+  debug_assert(after == [[]] && empty.length() == 0 && once == 1,"an empty list after it")
+}
+
+test "Android roster keeps a device away for the moment, the same screen when it is back" {
+  let a = android_test_screen("android:emulator-5554","emulator-5554")
+  let entries : ImmArray[AndroidEntry] = [android_test_present(a)]
+  let (away,none) = android_roster_seen(entries,[],100L)
+  debug_assert(none.length() == 0,"nothing came back")
+  debug_assert(away.length() == 1 && away[0].missing() && away[0].missing_since == 100L,"missing from when adb stopped saying it")
+  debug_assert(!host_runtime::cancelled(a.stop),"its views go on")
+  // (said again while it is away: still missing from the first time)
+  let (still,_) = android_roster_seen(away.to_imm(),[],900L)
+  debug_assert(still[0].missing_since == 100L,"its grace is not renewed by being said away again")
+  let (back,came) = android_roster_seen(still.to_imm(),["emulator-5554"],200L)
+  debug_assert(back.length() == 1 && back[0].missing() && back[0].missing_since == 100L,"listed again is not present until its id is checked")
+  debug_assert(came == ["android:emulator-5554"],"a candidate to look at")
+  let (restored,_) = android_roster_bind(back.to_imm(),android_test_screen("android:emulator-5554","emulator-5554"))
+  debug_assert(restored.length() == 1 && !restored[0].missing(),"present once it was seen to be the same device")
+  debug_assert(restored[0].screen.id == "android:emulator-5554" && !host_runtime::cancelled(restored[0].screen.stop),"the same device, nobody told it gone")
+  let (same,quiet) = android_roster_seen(restored.to_imm(),["emulator-5554"],300L)
+  debug_assert(same[0].missing_since == -1L && quiet.length() == 0,"present stays present")
+}
+
+test "Android roster lets a device go at the end of its grace, not before" {
+  let a = android_test_screen("android:emulator-5554","emulator-5554")
+  let entries : ImmArray[AndroidEntry] = [AndroidEntry::{screen:a,missing_since:1000L},android_test_present(android_test_screen("android:other","other"))]
+  let (kept,gone) = android_roster_expire(entries,1000L+ANDROID_GONE_AFTER_US-1L)
+  debug_assert(kept.length() == 2 && gone.length() == 0,"kept a microsecond before")
+  let (rest,ids) = android_roster_expire(entries,1000L+ANDROID_GONE_AFTER_US)
+  debug_assert(rest.length() == 1 && rest[0].screen.id == "android:other" && ids == ["android:emulator-5554"],"let go at its end, present ones kept")
+  // The roster told its views: out of the list first, then its `stop` (its views are told gone).
+  let views = ScreenViews::new()
+  let screens = match AndroidScreens::new(views) { Ok(s) => s; Err(e) => panic("AndroidScreens::new failed: " + e) }
+  let listed : Array[AndroidEntry] = []
+  for entry in entries { listed.push(entry) }
+  screens.update(fn(_e : ImmArray[AndroidEntry]) -> Array[AndroidEntry] { listed })
+  debug_assert(!host_runtime::cancelled(a.stop),"listed: its views go on")
+  screens.update(fn(e : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    let (kept,_) = android_roster_expire(e,1000L+ANDROID_GONE_AFTER_US)
+    kept
+  })
+  debug_assert(host_runtime::cancelled(a.stop) && screens.shown().length() == 1,"gone to its views once it left the list")
+  screens.start.stop()
+  screens.look_bell.stop()
+}
+
+test "Android roster: adb's tracking ending lets no device go" {
+  let a = android_test_screen("android:emulator-5554","emulator-5554")
+  let b = android_test_screen("android:other","other")
+  let entries : ImmArray[AndroidEntry] = [android_test_present(a),AndroidEntry::{screen:b,missing_since:50L}]
+  let lost = android_roster_lost(entries,500L)
+  debug_assert(lost.length() == 2,"none let go")
+  debug_assert(lost[0].missing_since == 500L && lost[1].missing_since == 50L,"missing from now, one already away from when it was")
+  debug_assert(!host_runtime::cancelled(a.stop) && !host_runtime::cancelled(b.stop),"views go on")
+}
+
+test "Android roster: a device back under a new serial is the same screen; a phone on USB and Wi-Fi is one" {
+  let old = android_test_screen("android:SER","192.168.1.20:5555")
+  old.size.set((5,5))
+  let away : ImmArray[AndroidEntry] = [AndroidEntry::{screen:old,missing_since:10L}]
+  let fresh = AndroidScreen::{..android_test_screen("android:SER","192.168.1.20:41234"),title:"renamed"}
+  let (next,how) = android_roster_bind(away,fresh)
+  debug_assert(how is Rebound && next.length() == 1,"back in place")
+  debug_assert(next[0].screen.serial_now() == "192.168.1.20:41234" && next[0].screen.title == "renamed" && !next[0].missing(),"on its new serial, as looked at")
+  host_runtime::cancel(old.stop)
+  debug_assert(host_runtime::cancelled(next[0].screen.stop),"its stop is the one its views hold")
+  let (w,h) = next[0].screen.size.lock()
+  next[0].screen.size.unlock()
+  debug_assert(w == 1080 && h == 2400,"its size as it was looked at now")
+  let present : ImmArray[AndroidEntry] = [android_test_present(android_test_screen("android:SER","USB"))]
+  let (dup,again) = android_roster_bind(present,fresh)
+  debug_assert(again is Duplicate && dup.length() == 1 && dup[0].screen.serial_now() == "USB","a phone on two serials is one screen")
+  let (added,fresh_one) = android_roster_bind(present,android_test_screen("android:other","other"))
+  debug_assert(fresh_one is Added && added.length() == 2,"a new device is added")
+}
+
+test "Android roster: a closed emulator leaves it at once" {
+  let entries : ImmArray[AndroidEntry] = [android_test_present(android_test_screen("android:emulator-5554","emulator-5554")),android_test_present(android_test_screen("android:other","other"))]
+  let (next,found) = android_roster_forget(entries,"android:emulator-5554")
+  debug_assert(found && next.length() == 1 && next[0].screen.id == "android:other","gone at once")
+  let (same,none) = android_roster_forget(entries,"android:none")
+  debug_assert(!none && same.length() == 2,"another id changes nothing")
+}
+
+test "Android following: kept for good once a device was listed, away ones counted" {
+  let now = 100000000L
+  debug_assert(!android_interested(false,0L,now,0),"idle before the first ask")
+  debug_assert(android_interested(false,now+1L,now,0),"asked: for the while after")
+  debug_assert(!android_interested(false,now,now,0),"the while is over, none listed")
+  debug_assert(android_interested(false,0L,now,1),"a device listed, even one away for the moment")
+  debug_assert(android_interested(true,0L,now,0),"once a device was listed, for good")
+  let away : ImmArray[AndroidEntry] = [AndroidEntry::{screen:android_test_screen("android:a","a"),missing_since:now-5000L}]
+  debug_assert(android_read_ms(away,now) == 500,"adb is waited for 500 ms at most")
+  debug_assert(android_read_ms([AndroidEntry::{screen:android_test_screen("android:a","a"),missing_since:now+300000L-ANDROID_GONE_AFTER_US}],now) == 300,"less where a grace ends sooner")
+  debug_assert(android_read_ms([AndroidEntry::{screen:android_test_screen("android:a","a"),missing_since:now-ANDROID_GONE_AFTER_US-1L}],now) == 1,"at once where it has ended")
+}
+
+test "Android captures that end quickly are met three times, the fourth said; views that die together count once" {
+  let mut state = android_strikes_new()
+  let mut now = 1000000000L
+  let quick = fn() -> Bool {
+    now += 10000000L
+    let (next,again) = android_strike(state,now,now-1000000L,1000000L)
+    state = next
+    again
+  }
+  debug_assert(quick() && quick() && quick(),"three quick ends are met")
+  debug_assert(!quick(),"the fourth is said")
+  debug_assert(quick() && quick() && quick() && !quick(),"and the count starts over")
+  // Two views that opened before the counted end and ended within ANDROID_TOGETHER_US of it are one.
+  let (together,first) = android_strike(android_strikes_new(),5000000L,100L,100L)
+  let (second_state,second) = android_strike(together,5000000L+ANDROID_TOGETHER_US-1L,100L,100L)
+  debug_assert(first && second,"two ends together are one")
+  let (a,_) = android_strike(second_state,20000000L,19000000L,100L)
+  let (b,_) = android_strike(a,30000000L,29000000L,100L)
+  let (c,third) = android_strike(b,40000000L,39000000L,100L)
+  debug_assert(!third,"one end counted for the pair, then two more met")
+  let (_,echo) = android_strike(c,40000000L+ANDROID_TOGETHER_US-1L,100L,100L)
+  debug_assert(!echo,"the verdict of the one counted is the others'")
+  // A view opened after the counted end is its own, however soon it ends.
+  let (own_state,_) = android_strike(android_strikes_new(),100000000L,99000000L,1000000L)
+  let (_,one_more) = android_strike(own_state,100000000L+1L,100000000L+1L,0L)
+  debug_assert(one_more && own_state.ends.length() == 1,"a view opened after the counted end is not merged")
+  let (after,_) = android_strike(own_state,100000000L+1L,100000000L+1L,0L)
+  debug_assert(android_strike_count(after.before,android_strike_groups(after.ends)) == (2,0),"it counted")
+  let (steady,_) = android_strike(android_strikes_new(),1000000000L,999000000L,100L)
+  let (steady2,_) = android_strike(steady,1010000000L,1009000000L,100L)
+  let (steady3,_) = android_strike(steady2,1020000000L,1019000000L,100L)
+  let (lived,one) = android_strike(steady3,1100000000L,1000000000L,ANDROID_STEADY_US)
+  debug_assert(one && android_strike_count(lived.before,android_strike_groups(lived.ends)) == (0,0),"a capture that lived long clears the count")
+  let (next_state,next) = android_strike(lived,1110000000L,1109000000L,100L)
+  debug_assert(next && android_strike_count(next_state.before,android_strike_groups(next_state.ends)) == (1,0),"the count was one again")
+}
+
+test "Android view's end: gone, again, said, quiet, refused or opened once more" {
+  // (started, link broken, device gone, capture failed, strikes allow, device away)
+  debug_assert(android_link_end(true,false,true,true,true,false) is Gone,"its device left: gone, before what the capture says")
+  debug_assert(android_link_end(true,false,false,false,true,false) is Quiet,"the client's link broke: nothing said")
+  debug_assert(android_link_end(true,true,false,true,true,false) is Quiet,"the client left, whatever the capture did")
+  debug_assert(android_link_end(true,false,false,true,true,false) is Again,"its capture ended, strikes allow: finished with no word")
+  debug_assert(android_link_end(true,false,false,true,false,false) is Said,"too many quick ends: said")
+  debug_assert(android_link_end(false,false,false,true,true,true) is Retry,"did not open as its device went away: once more")
+  debug_assert(android_link_end(false,false,false,true,true,false) is Refuse,"did not open, its device on adb: refused")
+  debug_assert(android_link_end(false,true,false,true,true,false) is Quiet,"the client left before it opened")
+}
+
+test "Android roster is published by id: a new serial alone changes no list and cancels nothing" {
+  let views = ScreenViews::new()
+  let screens = match AndroidScreens::new(views) { Ok(s) => s; Err(e) => panic("AndroidScreens::new failed: " + e) }
+  let a = android_test_screen("android:SER","USB")
+  screens.publish([a])
+  let listed = views.change.load()
+  debug_assert(listed > 0,"a device listed changes the list")
+  screens.update(fn(e : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    let (next,_) = android_roster_seen(e,[],10L)
+    next
+  })
+  debug_assert(views.change.load() == listed,"away for the moment: the list is the same")
+  let fresh = AndroidScreen::{..android_test_screen("android:SER","192.168.1.20:5555"),title:"android:SER"}
+  screens.update(fn(e : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    let (next,_) = android_roster_bind(e,fresh)
+    next
+  })
+  debug_assert(views.change.load() == listed,"a new serial alone: the list is the same")
+  debug_assert(!host_runtime::cancelled(a.stop),"its views are not told gone")
+  debug_assert(screens.shown().length() == 1 && screens.shown()[0].serial_now() == "192.168.1.20:5555","shown on its new serial")
+  screens.update(fn(e : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    let (next,_) = android_roster_forget(e,"android:SER")
+    next
+  })
+  debug_assert(views.change.load() > listed && host_runtime::cancelled(a.stop),"let go of: the list changes and its views are told")
+  screens.start.stop()
+  screens.look_bell.stop()
+}
+
+test "Android captures' quick ends are counted by when they came, whichever order they are told in" {
+  // (times in seconds, each an end of its own; more than ANDROID_RESTARTS_MOST of them in a row)
+  for order in [[1L,4L,7L,10L],[4L,1L,7L,10L],[10L,7L,4L,1L],[7L,10L,1L,4L]] {
+    let mut state = android_strikes_new()
+    let told : Array[Bool] = []
+    for at in order {
+      let (next,again) = android_strike(state,at*1000000L,at*1000000L-500000L,500000L)
+      state = next
+      told.push(again)
+    }
+    debug_assert(told == [true,true,true,false],"the fourth told is the one too many")
+  }
+  // two that die together are one, told in either order, others told between them or not
+  for order in [[1000L,1500L,4000L,7000L],[1500L,4000L,1000L,7000L],[7000L,1500L,4000L,1000L]] {
+    let mut state = android_strikes_new()
+    for at in order {
+      let (next,again) = android_strike(state,at*1000L,500L,500000L)
+      state = next
+      debug_assert(again,"three ends in all")
+    }
+    let (_,more) = android_strike(state,10000000L,9500000L,500000L)
+    debug_assert(!more,"one more is too many")
+  }
+  // one that lived ANDROID_STEADY_US starts the count over where it came, told in its turn or after later ones
+  for steady_at in [1,2,3] {
+    let told : Array[(Int64,Int64)] = [(101L,500000L),(104L,500000L),(110L,500000L)]
+    let ends : Array[(Int64,Int64)] = []
+    for i in 0..<told.length() {
+      if i == steady_at { ends.push((107L,ANDROID_STEADY_US)) }
+      ends.push(told[i])
+    }
+    if steady_at == 3 { ends.push((107L,ANDROID_STEADY_US)) }
+    let mut state = android_strikes_new()
+    let said : Array[Bool] = []
+    for end in ends { let (next,again) = android_strike(state,end.0*1000000L,end.0*1000000L-end.1,end.1); state = next; said.push(again) }
+    for at in [113L,116L,119L] { let (next,again) = android_strike(state,at*1000000L,at*1000000L-500000L,500000L); state = next; said.push(again) }
+    debug_assert(said == [true,true,true,true,true,true,false],"only those after the steady one count")
+  }
 }

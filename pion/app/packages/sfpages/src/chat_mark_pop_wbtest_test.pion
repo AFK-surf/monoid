@@ -69,3 +69,196 @@ test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with
     other => { panic("abort: fail at chat_mark_pop_wbtest.mbt:63: expected one final dot rect, got \{repr_array(collections::arr_map(other, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
   }
 }
+
+///|
+test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.box(fn(h) {
+      h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+      chat_mark_node(h, fn() { "busy" })
+    }) |> ignore
+  })
+  t.frame_at(0.0)
+  t.finish_all()
+  t.frame_at(0.0)
+  let icon_pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+  let mut err = ""
+  if icon_pics.length() != 1 { err = "expected 1 busy icon picture, got \{icon_pics.length()}" }
+  else if !t.at_rest() { err = "comma busy mark should settle at rest" }
+  else if t.wanted_after() != dmath::inf() { err = "comma busy mark asked for a frame: \{t.wanted_why()}" }
+  else {
+    let before = t.drawn_instances()
+    t.run_for(1000.0)
+    if !t.at_rest() { err = "comma busy mark stopped resting after 1000ms" }
+    else if t.wanted_after() != dmath::inf() { err = "comma busy mark asked for a frame after 1000ms: \{t.wanted_why()}" }
+    else if t.drawn_instances() != before { err = "comma busy mark changed over 1000ms" }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+  let tg = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
+  tg.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(false)
+    root.box(fn(h) {
+      h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+      chat_mark_node(h, fn() { "busy" })
+    }) |> ignore
+  })
+  tg.frame_at(0.0)
+  let glass_wakes = tg.wanted_after() != dmath::inf()
+  let glass_lines = !tg.drawn_lines().is_empty()
+  tg.dispose()
+  if !glass_lines || !glass_wakes { panic("glass busy mark should still draw animated spokes (lines=\{glass_lines}, wakes=\{glass_wakes})") }
+}
+
+///|
+test "chat_mark_node and lead_icon_node: comma look waiting icon stays static at zero wakeups" {
+  for echoed in [false, true] {
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      sf::set_comma_look(true)
+      root.box(fn(h) {
+        h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+        chat_mark_node(h, fn() { "waiting" }, echoed=fn() { echoed })
+      }) |> ignore
+    })
+    t.frame_at(0.0)
+    t.finish_all()
+    t.frame_at(0.0)
+    let icon_pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+    let mut err = ""
+    if icon_pics.length() != 1 { err = "expected 1 waiting icon picture (echoed=\{echoed}), got \{icon_pics.length()}" }
+    else if !t.at_rest() { err = "comma waiting mark should settle at rest (echoed=\{echoed})" }
+    else if t.wanted_after() != dmath::inf() { err = "comma waiting mark asked for a frame (echoed=\{echoed}): \{t.wanted_why()}" }
+    else {
+      let before = t.drawn_instances()
+      t.run_for(1000.0)
+      if !t.at_rest() { err = "comma waiting mark stopped resting after 1000ms (echoed=\{echoed})" }
+      else if t.wanted_after() != dmath::inf() { err = "comma waiting mark asked for a frame after 1000ms (echoed=\{echoed}): \{t.wanted_why()}" }
+      else if t.drawn_instances() != before { err = "comma waiting mark changed over 1000ms (echoed=\{echoed})" }
+    }
+    t.dispose()
+    sf::set_comma_look(false)
+    if err != "" { panic(err) }
+  }
+  let tl = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
+  tl.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.box(fn(h) {
+      h.width(.Is(Some(40.0))).height(.Is(Some(40.0))) |> ignore
+      lead_icon_node(h, "wait", fn() { 0x333333FFL })
+    }) |> ignore
+  })
+  tl.frame_at(0.0)
+  tl.finish_all()
+  tl.frame_at(0.0)
+  let lead_pics = collections::arr_filter(tl.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+  let mut err = ""
+  if lead_pics.length() != 1 { err = "expected 1 static comma wait lead icon, got \{lead_pics.length()}" }
+  else if !tl.at_rest() || tl.wanted_after() != dmath::inf() { err = "comma wait lead icon asked for a frame: \{tl.wanted_why()}" }
+  else {
+    let before = tl.drawn_instances()
+    tl.run_for(lead_loop_ms)
+    if tl.wanted_after() != dmath::inf() || tl.drawn_instances() != before { err = "comma wait lead icon changed over lead_loop_ms" }
+  }
+  tl.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+  let tg = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
+  tg.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(false)
+    root.box(fn(h) {
+      h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+      chat_mark_node(h, fn() { "waiting" })
+    }) |> ignore
+  })
+  tg.frame_at(0.0)
+  let glass_wakes = tg.wanted_after() != dmath::inf()
+  let glass_pics = collections::arr_filter(tg.drawn_instances(), fn(a) { a[5] == 4.0 }).length()
+  tg.dispose()
+  if !glass_wakes || glass_pics != 0 { panic("glass waiting mark should still breathe a ring (wakes=\{glass_wakes}, pics=\{glass_pics})") }
+}
+
+///|
+fn keyed_mark(row : signals::Signal[(String, String)]) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(h) {
+      h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+      chat_mark_node(h, fn() { row.get().1 }, key=fn() { row.get().0 })
+    }) |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+fn keyed_mark_alpha(t : ui::Tester) -> Int64 {
+  let dots = collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01 })
+  if dots.length() != 1 { panic("expected one chat mark") }
+  dots[0].4 & 0xFFL
+}
+
+///|
+fn check_recycled_mark(t : ui::Tester) -> Unit {
+  let end = t.time() + sf::dur_ms
+  while t.time() <= end {
+    if keyed_mark_alpha(t) != 0xFFL || !t.at_rest() { panic("recycled chat mark must be opaque and at rest") }
+    t.frame_at(t.next_frame_time())
+  }
+}
+
+///|
+test "chat_mark_node: a new key and tone settle together without a fade" {
+  let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+  let t = keyed_mark(row)
+  row.set(("b", "alert"))
+  t.draw()
+  check_recycled_mark(t)
+  t.dispose()
+}
+
+///|
+test "chat_mark_node: a new key cancels a fade with either the same or a different tone" {
+  for tone in ["alert", "wait"] {
+    let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+    let t = keyed_mark(row)
+    row.set(("a", "alert"))
+    t.draw()
+    t.frame_at(t.time() + sf::dur_ms / 3.0)
+    let alpha = keyed_mark_alpha(t)
+    if alpha <= 0L || alpha >= 0xFFL || t.at_rest() { panic("expected a fade in progress") }
+    row.set(("b", tone))
+    t.draw()
+    check_recycled_mark(t)
+    t.dispose()
+  }
+}
+
+///|
+test "chat_mark_node: a tone change on the same key still fades in monotonically" {
+  let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+  let t = keyed_mark(row)
+  row.set(("a", "alert"))
+  t.draw()
+  let end = t.time() + sf::dur_ms
+  let mut previous = 0L
+  let mut steps = 0
+  while t.time() < end {
+    t.frame_at(t.next_frame_time())
+    let alpha = keyed_mark_alpha(t)
+    if alpha < previous { panic("chat mark faded backwards") }
+    if alpha > previous && alpha < 0xFFL { steps += 1 }
+    previous = alpha
+  }
+  if steps < 3 || previous != 0xFFL || !t.at_rest() { panic("expected a full fade to opaque") }
+  t.dispose()
+}

@@ -139,8 +139,9 @@ test("blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anch
     const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     const slackId = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES ('slack:T1', 'C1', '200.1', 'T', 'U1', 1000)").run().lastInsertRowid);
-    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('b1:C1:200.1', 'b1', 'thread', NULL, 'claude', 'p', '/w/1', 't1', 1000, 1000, 'w1')").run();
-    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws, conv) VALUES ('b2:C1:200.1', 'b2', 'thread', NULL, 'claude', 'p', '/w/2', 't2', 2000, 2000, 'w1', 'b1:C1:200.1')").run();
+    const now = Date.now();
+    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('b1:C1:200.1', 'b1', 'thread', NULL, 'claude', 'p', '/w/1', 't1', ?, ?, 'w1')").run(now - 1000, now - 1000);
+    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws, conv) VALUES ('b2:C1:200.1', 'b2', 'thread', NULL, 'claude', 'p', '/w/2', 't2', ?, ?, 'w1', 'b1:C1:200.1')").run(now, now);
     db.prepare("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (?, 'b1:C1:200.1', 'b1', 1000), (?, 'b2:C1:200.1', 'b2', 2000)").run(slackId, slackId);
     const homeTid = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '200.9', 'T', 'lin@example.com', 2000, 'b1:C1:200.1')").run().lastInsertRowid);
     db.prepare("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (?, 'b1:C1:200.1', 'chat', 2000)").run(homeTid);
@@ -260,6 +261,28 @@ test("blackbox HTTP: progress-prefs (GET/PUT /progress rev resolution, isolation
     const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT json FROM progress_prefs WHERE ws = ?1 AND email = ?2 LIMIT 2").all("w1", "lin@example.com") as any[]).map((x) => x.detail).join("\n");
     assert.ok(plan.includes("progress_prefs_by_email"), plan);
     db.close();
+
+    // Inbox state (GET/PUT /inbox-state): LWW merge, 400/413 validation, member & workspace isolation.
+    assert.deepEqual((await s.ask(s.owner, "GET", "/inbox-state")).json, { state: null });
+    assert.equal((await s.ask(s.owner, "PUT", "/inbox-state", { state: { v: 2, dismissed: {}, snoozed: {} } })).status, 400);
+    assert.equal((await s.ask(s.owner, "PUT", "/inbox-state", "x".repeat(65_537))).status, 413);
+    const future = Date.now() + 3_600_000;
+    const is1 = await s.ask(s.owner, "PUT", "/inbox-state", {
+      state: { v: 1, dismissed: { "connect:st/1@e1": { at: 100 } }, snoozed: { "chat:st/1": { until: future, at: 100, wakeSeq: 2 } } },
+    });
+    assert.equal(is1.status, 200, is1.text);
+    assert.equal(is1.json.state.dismissed["connect:st/1@e1"].at, 100);
+    assert.equal(is1.json.state.snoozed["chat:st/1"].until, future);
+    // Isolation across member and workspace.
+    assert.deepEqual((await s.ask(s.member, "GET", "/inbox-state")).json, { state: null });
+    assert.deepEqual((await s.ask(s.joined, "GET", "/inbox-state")).json, { state: null });
+    // LWW merge: newer deleted tombstone wins over older dismiss while preserving existing snooze.
+    const is2 = await s.ask(s.owner, "PUT", "/inbox-state", {
+      state: { v: 1, dismissed: { "connect:st/1@e1": { at: 200, deleted: true } }, snoozed: {} },
+    });
+    assert.equal(is2.status, 200, is2.text);
+    assert.deepEqual(is2.json.state.dismissed["connect:st/1@e1"], { at: 200, deleted: true });
+    assert.equal(is2.json.state.snoozed["chat:st/1"].until, future);
   } finally {
     await s.close();
   }

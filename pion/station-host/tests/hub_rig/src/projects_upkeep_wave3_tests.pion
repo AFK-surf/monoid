@@ -35,7 +35,7 @@ fn wave3_git(w : World, cwd : String, args : Array[String]) -> String {
           Ok(Data(c)) => err.push(c)
           Ok(Timeout) => ()
           Ok(Eof) => err_done = true
-          Err(e) => return Err(e)
+          Err(e) => return Err(e.to_string())
         }
       }
       if !out_done {
@@ -43,14 +43,14 @@ fn wave3_git(w : World, cwd : String, args : Array[String]) -> String {
           Ok(Data(c)) => out.push(c)
           Ok(Timeout) => ()
           Ok(Eof) => out_done = true
-          Err(e) => return Err(e)
+          Err(e) => return Err(e.to_string())
         }
       }
     }
     match proc::child_wait(w, child) {
       Ok(Exited(c)) => { code = c; Ok(()) }
       Ok(_) => { code = 1; Ok(()) }
-      Err(e) => Err(e)
+      Err(e) => Err(e.to_string())
     }
   })
   match ran {
@@ -100,8 +100,8 @@ fn suite_wave3_upkeep_state_and_foreign_worktrees(w : World) -> Unit {
     let lock = Mutex::new(0)
     let r1_measured : Array[String] = []
     let owner1 = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r1_measured.push(k); Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r1_measured.push(k); Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let c1 = host_upkeep::ArchiveCadence::new(t0)
@@ -126,8 +126,8 @@ fn suite_wave3_upkeep_state_and_foreign_worktrees(w : World) -> Unit {
     let t1 = t0 + 60000L + 600000L
     let r2_measured : Array[String] = []
     let owner2 = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r2_measured.push(k); Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r2_measured.push(k); Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let c2 = host_upkeep::ArchiveCadence::new(t1)
@@ -170,8 +170,8 @@ fn suite_wave3_reclaim_rebuildable_orphans(w : World) -> Unit {
     let stop = host_runtime::CancelToken::new()
     let lock = Mutex::new(0)
     let owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let cleaned = match host_upkeep::clean_idle_custom(w, stop, db, dir, now, 24L * hour, 16, owner, lock, None) {
@@ -196,7 +196,8 @@ fn suite_wave3_reclaim_rebuildable_orphans(w : World) -> Unit {
     let p3 = match cadence.pack_unfinished_archived_limit(w, stop, db, dir, -1L, 2, owner) { Ok(n) => n; Err(e) => panic("p3: " + e) }
     rig_assert(p1 == 2 && p2 == 2 && p3 == 0, "cursor packed 2 + 2 + 0, got " + p1.to_string() + "/" + p2.to_string() + "/" + p3.to_string())
 
-    // (c) Orphan room reclamation reclaims rebuildable caches inside unreferenced room while keeping source & live sessions.
+    // (c) A day-old room no session names goes whole (the upkeep's daily orphan rooms, Node's pruneOrphanRooms),
+    //     the live sessions' rooms kept.
     let orphan_room = dir + "/sessions/cl/orphan-gone/workspace"
     let _ = station_sys::mkdir_p(orphan_room + "/node_modules/pkg")
     rig_assert(station_sys::write_file_atomic(orphan_room + "/node_modules/pkg/index.js", "1".to_bytes()), "orphan nm")
@@ -206,14 +207,13 @@ fn suite_wave3_reclaim_rebuildable_orphans(w : World) -> Unit {
       None => panic("stat orphan-gone failed")
     }
     let orphan_now = orphan_mtime + 86400000L * 10L
-    let orphan_reclaimed = match host_upkeep::reclaim_orphans(w, stop, db, dir, orphan_now, fn(_k : String, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) }) {
-      Ok(n) => n
-      Err(e) => panic("reclaim_orphans: " + e)
+    let gone = match host_upkeep::prune_orphan_rooms_now(w, stop, db, dir, orphan_now, fn(_k : String, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) }) {
+      Ok(g) => g
+      Err(e) => panic("prune_orphan_rooms_now: " + e)
     }
-    rig_assert(orphan_reclaimed >= 1, "reclaim_orphans reclaimed orphan rebuildable cache, got " + orphan_reclaimed.to_string())
-    rig_assert(station_sys::lstat_raw(orphan_room + "/node_modules").is_none(), "orphan node_modules directory actually deleted")
-    rig_assert(station_sys::lstat_raw(orphan_room + "/keep.txt").is_some(), "orphan non-rebuildable file preserved")
-    rig_assert(station_sys::lstat_raw(ws_new + "/keep.ts").is_some(), "live session preserved by reclaim_orphans")
+    rig_assert(gone.contains("cl/orphan-gone"), "the orphan room let go of, got " + gone.length().to_string())
+    rig_assert(station_sys::lstat_raw(dir + "/sessions/cl/orphan-gone").is_none(), "the orphan room removed whole")
+    rig_assert(station_sys::lstat_raw(ws_new + "/keep.ts").is_some() && station_sys::lstat_raw(ws_old + "/keep.ts").is_some(), "live sessions' rooms kept")
 
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -268,7 +268,7 @@ fn suite_wave3_reclaim_storage(w : World) -> Unit {
     rig_assert(!wt_list.contains("demo-wt"), "stale worktree registration pruned: " + wt_list)
 
     let lock = Mutex::new(0)
-    let pass_res = host_upkeep::run_upkeep_pass(w, stop, rig.data, 1800000000000L, lock)
+    let pass_res = host_upkeep::run_upkeep_pass(w, stop, rig.data, 1800000000000L, lock, host_upkeep::PassGate::new())
     rig_assert(pass_res.is_ok(), "run_upkeep_pass ok")
     rig.close()
   })
@@ -300,6 +300,25 @@ fn suite_wave3_repo_branch_cleanup(w : World) -> Unit {
 
     let stop = host_runtime::CancelToken::new()
     let now = 1700000000000L + 86400000L * 30L
+    let gate = host_upkeep::PassGate::new()
+    let lock = Mutex::new(0)
+    gate.clones.store(1)
+    let busy = host_upkeep::run_upkeep_pass(w, stop, dir, now, lock, gate)
+    rig_assert(busy.is_ok() && wave3_git(w, repo, ["branch", "--list"]).contains("feat/stale-merged"), "daily branch cleanup yields to active clones")
+    let packs = host_upkeep::RepoPackState::new()
+    let _ = host_upkeep::run_repo_packs_upkeep(w, stop, packs, dir, now, true, lock, fn(_e : String) -> Unit {},
+      clones_active=fn() -> Bool { gate.clones.load() > 0 },
+      repo_git=Some(fn(_dir : String, _args : Array[String], _ms : Int64, _bg : Bool, _input : String) -> (Bool, String) { panic("pack maintenance during an active clone") }))
+    let marked = fn() -> Bool {
+      match station_sys::read_file_strict(dir + "/upkeep-state.json") {
+        Ok(bytes) => bytes.to_string().contains("lastRepoBranchesAt")
+        Err(_) => false
+      }
+    }
+    rig_assert(!marked(), "no daily stamp when an active clone deferred the scan")
+    gate.clones.store(0)
+    let retry = host_upkeep::run_upkeep_pass(w, stop, dir, now + 600000L, lock, gate)
+    rig_assert(retry.is_ok() && marked() && !wave3_git(w, repo, ["branch", "--list"]).contains("feat/stale-merged"), "the next round retries and records the daily scan")
     let summaries = match host_upkeep::prune_repo_branches_all(w, stop, dir, now) {
       Ok(xs) => xs
       Err(e) => panic("prune_repo_branches_all: " + e)
@@ -398,8 +417,7 @@ fn suite_wave3_storage_classes(w : World) -> Unit {
 }
 
 // 6. projects-classification.test.ts:
-// <workspace-projects> header injection & truncation, chat_configure project/tags,
-// chat_list project/offset/compact pagination, and reader thread/entries reflection.
+// Only tags reach the agent, even when a legacy project catalog exists.
 fn suite_wave3_projects_classification(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s)
@@ -413,43 +431,39 @@ fn suite_wave3_projects_classification(w : World) -> Unit {
     rig_assert(station_sys::write_file_atomic(proj_dir + "/PROJECTS.jsonl", lines.to_bytes(), mode=420), "write PROJECTS.jsonl")
 
     let (k1, tid1) = rig.open_chat(runtime="claude", title="proj-1")
-    let (_k2, _tid2) = rig.open_chat(runtime="claude", title="proj-2")
+    let (_k2, tid2) = rig.open_chat(runtime="claude", title="proj-2")
+    let seed = rig.db()
+    rig_assert(seed.run("UPDATE threads SET tags='[\"release\"]', project='Project-00' WHERE id=?1", [base_codec::json_str(tid2)]).is_ok(), "seed legacy thread")
+    seed.close()
     rig_assert(rig.send_message(tid1, "classify this").status == 200, "send classify")
     let t1 = rig.wait_turn()
     t1.mark_written()
-    rig_assert(t1.prompt.contains("<workspace-projects>"), "prompt contains <workspace-projects> header: " + t1.prompt)
+    rig_assert(t1.prompt.contains("<workspace-tags>") && t1.prompt.contains("release") && !t1.prompt.contains("<workspace-projects>") && !t1.prompt.contains("Projects:") && !t1.prompt.contains("Project-00"), "only tags reach the prompt")
 
-    // Configure project & tags via MCP chat_configure.
     let cfg_rep = rig.mcp_ok(t1.credential, "chat_configure", base_codec::json_obj([
-      ("project", base_codec::json_str("Project-00")),
       ("tags", base_codec::json_arr([base_codec::json_str("backend")])),
     ]))
     rig_assert(cfg_rep.status == 200, "chat_configure 200")
-
-    // chat_list filtered by project + compact + offset.
-    let list_p = rig.mcp_ok(t1.credential, "chat_list", base_codec::json_obj([
-      ("project", base_codec::json_str("Project-00")),
-      ("compact", base_codec::json_bool(true)),
-    ]))
-    rig_assert(list_p.body.contains("proj-1") && !list_p.body.contains("proj-2"), "chat_list project filter: " + list_p.body)
-    let list_off = rig.mcp_ok(t1.credential, "chat_list", base_codec::json_obj([
-      ("project", base_codec::json_str("Project-00")),
-      ("offset", base_codec::json_int(1)),
-      ("compact", base_codec::json_bool(true)),
-    ]))
-    rig_assert(!list_off.body.contains("proj-1"), "chat_list offset=1 skips first match: " + list_off.body)
+    let page = fn(offset : Int) -> String {
+      rig.mcp_ok(t1.credential, "chat_list", base_codec::json_obj([
+        ("limit", base_codec::json_int(1)),
+        ("offset", base_codec::json_int(offset)),
+        ("compact", base_codec::json_bool(true)),
+      ])).body
+    }
+    let first = page(0)
+    let second = page(1)
+    rig_assert(first.contains("proj-1") != second.contains("proj-1") && first.contains("proj-2") != second.contains("proj-2"), "compact pages differ: " + first + second)
+    rig_assert((first + second).contains("[#backend]") && (first + second).contains("[#release]") && !(first + second).contains("Project-00"), "compact tags: " + first + second)
 
     let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("classified"))]))
     t1.complete()
     rig.wait_idle(k1)
 
     let db = rig.db()
-    let proj_val = match db.first("SELECT project FROM threads WHERE id=?1", [base_codec::json_str(tid1)]) {
-      Ok(Some(r)) => match sql_db::row_val(r, "project") { Str(v) => v; _ => "" }
-      _ => ""
-    }
+    let saved = db.first("SELECT id FROM threads WHERE id=?1 AND project IS NULL AND json_extract(tags,'$[0]')='backend'", [base_codec::json_str(tid1)])
     db.close()
-    rig_assert(proj_val == "Project-00", "thread project persisted: " + proj_val)
+    rig_assert(saved is Ok(Some(_)), "only tags persisted")
     rig.close()
   })
 }

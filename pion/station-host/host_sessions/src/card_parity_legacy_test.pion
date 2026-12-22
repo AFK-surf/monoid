@@ -1,3 +1,4 @@
+import "station_sys"
 // Phase2-Card parity tests for:
 // - station/test/card-answers-legacy-edits.test.ts
 // - station/test/card-pending-legacy-edit.test.ts
@@ -12,9 +13,10 @@ import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cl_tmp_path(name : String) -> String {
-  "/tmp/pion_card_legacy_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_legacy_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn cl_setup_old_answers(path : String, size : Int, prepared : Bool) -> (sql_db::Db, Int64) {
@@ -95,7 +97,8 @@ fn cl_is_legacy_pending_json(res : Result[base_codec::Json, readops_core::ReadEr
   }
 }
 
-test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on" {
+test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on" (w : World) {
+  host_shim::set_world(w)
   // 1. Long unprepared & prepared-with-dirty lookups (80 & 400) return 503, then succeed after edits_step.
   for prepared in [false, true] {
     for size in [80, 400] {
@@ -200,7 +203,8 @@ test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent 
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord" {
+test "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord" (w : World) {
+  host_shim::set_world(w)
   // 1. Long unprepared lookup (80 & 400) -> 503 on both card_at and review_pending_card; succeeds after edits_step.
   for size in [80, 400] {
     let (db, tid, _) = cl_setup_old_card(":memory:", size)
@@ -366,8 +370,8 @@ test "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64
   // Symlink directory regression (reproduces macOS /tmp -> /private/tmp on Linux):
   // register coordinator via symlink path while DB is opened via real path.
   let sym_stamp = host_shim::wall_ms().to_string()
-  let real_dir = "/tmp/pion_card_sym_real_" + sym_stamp
-  let link_dir = "/tmp/pion_card_sym_link_" + sym_stamp
+  let real_dir = station_sys::tmpdir() + "/pion_card_sym_real_" + sym_stamp
+  let link_dir = station_sys::tmpdir() + "/pion_card_sym_link_" + sym_stamp
   debug_assert(station_sys::mkdir_p(real_dir), "mkdir real_dir")
   debug_assert(station_sys::symlink(real_dir, link_dir, is_dir=true), "symlink link_dir -> real_dir")
   let real_db = real_dir + "/stillfail.db"

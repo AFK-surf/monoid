@@ -298,3 +298,91 @@ test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estima
   keep_all_shared_clone_packs(fs, "/data", false, now, Map::new(), fn() -> Bool { false }, rgf_git_log(calls, [true], false))
   expect(calls.length() == 1 && rgf_verb(calls[0]) == "gc", "SHA-256 loose objects past limit trigger maintenance")
 }
+
+fn rgf_index(v2 : Bool, width : Int, large : Int, extra : Int) -> Bytes {
+  let start = if v2 { 1032 } else { 1028 }
+  let size = start + 3 * width + (if v2 { 8 } else { 0 }) + large + extra
+  let data = Bytes::new(size)
+  if v2 {
+    data[0] = 255.to_byte()
+    data[1] = 116.to_byte()
+    data[2] = 79.to_byte()
+    data[3] = 99.to_byte()
+    data[7] = 2.to_byte()
+    if large > 0 { data[start + width + 4] = 128.to_byte() }
+  }
+  data[if v2 { 1031 } else { 1023 }] = 1.to_byte()
+  for i in 0..<width { data[start + i] = 255.to_byte() }
+  data
+}
+
+test "pack index IDs require a valid version, monotone fanout and exact length" {
+  for variant in 0..<4 {
+    let v2 = variant != 0
+    let width = if variant == 2 { 32 } else { 20 }
+    let large = if variant == 3 { 8 } else { 0 }
+    let idx = rgf_index(v2, width, large, 0)
+    let ids = parse_pack_index_oids(idx).unwrap_or([])
+    let mut expected = ""
+    for _ in 0..<width { expected = expected + "ff" }
+    expect(ids.length() == 1 && ids[0] == expected, "object ID")
+    expect(parse_pack_index_oids(idx.slice(0, idx.length() - 1)).is_none(), "truncated")
+    expect(parse_pack_index_oids(rgf_index(v2, width, large, 1)).is_none(), "extra byte")
+    idx[103] = 2.to_byte()
+    expect(parse_pack_index_oids(idx).is_none(), "decreasing fanout")
+    if v2 {
+      idx[103] = 0.to_byte()
+      idx[7] = 3.to_byte()
+      expect(parse_pack_index_oids(idx).is_none(), "bad version")
+      idx[7] = 2.to_byte()
+      idx[0] = 0.to_byte()
+      expect(parse_pack_index_oids(idx).is_none(), "bad magic")
+    }
+  }
+}
+
+test "old git rejects stdin-packs once across both groups" {
+  let mem = MemFs::new(1L)
+  let fs = mem.to_port()
+  let dir = "/demo/.git/objects/pack/pack-"
+  rgf_packs(mem, "/demo", 4, 1L)
+  for i in 0..<4 {
+    let base = dir + (1000 + i).to_string()
+    if i < 2 { mem.put_file(base + ".promisor", "") }
+    expect((fs.write_file_mode)(base + ".idx", rgf_index(true, 20, 0, 0), 420, false), "index")
+  }
+  let calls = [0, 0]
+  let git = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, input : String) -> (Bool, String) {
+    if args.contains("--stdin-packs") {
+      calls[0] = calls[0] + 1
+      return (false, "usage: pack-objects --stdin-packs")
+    }
+    if !args.contains("pack-objects") { return (true, "") }
+    expect(!args.contains("--unpacked") && input.length() == 82, "two IDs, duplicates allowed")
+    calls[1] = calls[1] + 1
+    let name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + calls[1].to_string()
+    mem.put_file(dir + name + ".pack", "pack")
+    mem.put_file(dir + name + ".idx", "index")
+    (true, name)
+  }
+  let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
+  expect(ok && calls[0] == 1 && calls[1] == 2, "two groups, one probe: " + err)
+}
+
+test "a pack failure other than option rejection keeps the packs without retry" {
+  let mem = MemFs::new(1L)
+  let fs = mem.to_port()
+  rgf_packs(mem, "/demo", 2, 1L)
+  let calls : Array[Array[String]] = []
+  let git = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    calls.push(args)
+    (false, "fatal: out of memory")
+  }
+  let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
+  expect(!ok && err == "fatal: out of memory", "keep the original error")
+  expect(calls.length() == 1 && calls[0].contains("pack-objects") && calls[0].contains("--stdin-packs"), "one attempt")
+  for base in ["pack-1000", "pack-1001"] {
+    let path = "/demo/.git/objects/pack/" + base
+    expect((fs.stat)(path + ".pack").is_some() && (fs.stat)(path + ".idx").is_some(), "keep " + base)
+  }
+}

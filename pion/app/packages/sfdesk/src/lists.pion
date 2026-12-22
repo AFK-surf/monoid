@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,10 +18,12 @@ import "view"
 
 ///|
 /// What is wrong with the stations of the workspace in view, as the foot's band says it (lists_foot_node's): None
-/// where nothing is, or with the bell in the rail (its panel says it).
+/// where nothing is, or with the old bell in the rail (its panel says it); while 收件箱 is on always here (the inbox
+/// lists no station down).
 fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[codec::Json] {
   match workspace() {
-    Some(w) if !rail_items(src, w.id).contains("attention") =>
+    // (none where the workspace's org hid its stations from the person: nowhere for it to lead)
+    Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "stations") =>
     match settings::field(sfbase::chats_topic(src, w.id).value, "trouble") {
       t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => t
       _ => Option::None
@@ -30,29 +33,89 @@ fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Worksp
 }
 
 ///|
-/// How many the workspace in view has left up long, as the foot's band's 运行中 N says it (lists_foot_node's): the
-/// viewer's own and the others' (nothing kept from where there is no bell), those stopped here aside; none with the
-/// bell in the rail (its panel lists them).
+/// How many the workspace in view has left up long, as the foot's band's 运行中 N says it (lists_foot_node's), those
+/// stopped here aside: the viewer's own alone, with 收件箱 on or with no bell in the rail (another member's emulator left
+/// up on a shared station is theirs to watch, never a chip on every member's foot), as many as the panel it opens
+/// lists (never the bell's: bell_lit).
 fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Int {
   match workspace() {
-    Some(w) if !rail_items(src, w.id).contains("attention") =>
-    open_jobs_count(open_jobs_groups(src, w, "groups")) + open_jobs_count(open_jobs_groups(src, w, "otherGroups"))
+    // (the viewer's own alone, as the panel it opens lists them: the others' are on the jobs' page)
+    // (none where the workspace's org hid 后台任务 from the person)
+    Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "jobs") => open_jobs_count(open_jobs_groups(src, w, "groups"))
     _ => 0
   }
 }
+
+///|
+/// Whether 远程 shows in the workspace in view (none in view: it does), as the foot's live line asks.
+fn foot_remote_ok(workspace : () -> Option[sfbase::Workspace]) -> Bool {
+  match workspace() {
+    Some(w) => sfbase::workspace_feature_allowed(w.id, "remote")
+    Option::None => true
+  }
+}
+
+///|
+/// The chats' view of the workspace in view as its list shown reads it (the foot's line of chats cut off by restarts,
+/// lists_foot_node's: their stations and how many, the list's own topic, no other read).
+fn foot_chats_view(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[sfbase::ChatsView] {
+  match workspace() {
+    Some(w) => sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0
+    Option::None => Option::None
+  }
+}
+
+///|
+/// How many chats restarts cut off that wait in the foot's line, as it says them (lists_foot_node's): 0 where none.
+fn foot_restart_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Int {
+  sfpages::restart_interrupted_total(foot_chats_view(src, workspace))
+}
+
+///|
+/// Smoothstep top scroll-edge fade span on the sidebar foot's topmost band. Kept strictly shorter than `foot_band`'s
+/// `pt = S4` (16pt) so the scrim reaches 100% opacity 4pt above the 32pt foot pills and scrolled chat rows never
+/// bleed through the semi-transparent `运行中 N` or station trouble controls.
+let foot_fade_top : Double = 12.0
 
 ///|
 /// How tall the lists' foot band is where it shows (lists_foot_node's: foot_band's room round its line, the trouble's
 /// row or the chip, the taller), none where it does not: what the lists under it leave clear at their foot, their last
 /// row and their bar.
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Double {
-  let trouble = foot_trouble_of(src, workspace) is Some(_)
-  let jobs = foot_jobs_of(src, workspace) > 0
-  if !trouble && !jobs {
+  if sfbase::local_space_alone(src) { return sf::theme().chat_list.band_h + foot_sign_in_under }
+  let live = foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
+  let restart = foot_restart_of(src, workspace) > 0
+  let band = foot_trouble_of(src, workspace) is Some(_) || foot_jobs_of(src, workspace) > 0
+  let rows = (if live { 1 } else { 0 }) + (if restart { 1 } else { 0 }) + (if band { 1 } else { 0 })
+  if rows == 0 {
     return 0.0
   }
-  let line = if trouble { ui::Space::S8.px() } else { ui::Space::S6.px() }
-  2.0 * ui::Space::S2.px() + line
+  // Topmost foot row carries `pt=S4` (16pt) so its 12pt scroll fade finishes 4pt clear of the 32pt control row;
+  // each row stacked underneath omits top padding (`pt=0`) and shares one continuous opaque ground.
+  let top_row = ui::Space::S4.px() + ui::Space::S8.px() + ui::Space::S2.px()
+  top_row + (rows - 1).to_double() * (ui::Space::S8.px() + ui::Space::S2.px())
+}
+
+///|
+/// Under the sign-in's row at the lists' foot: its mark concentric with the settings' key beside it in the rail.
+let foot_sign_in_under : Double = 11.5
+
+///|
+/// Nobody signed in: the way to, at the foot of the lists as a row of the band is (its mark, its words), what it is for
+/// in its tip. While the browser has the page, its words say so and a press opens it again.
+fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
+  let l = "src/sfdesk/lists.pion@stillfail"
+  let words = fn() { sfpages::local_sign_in_words(src) }
+  foot.box(fn(line) {
+    sf::style_node(line, fn() { band_new_pane(at=side_band_at(at(), false)) }, loc=l)
+    line.width_share(.Is(1.0), loc=l).padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), foot_sign_in_under)), loc=l).ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc=l) |> ignore
+    sf::band_row_node(line, fn() { false }, words, fn() { sfpages::local_sign_in(src) }, side_list_at(signals::untracked(at)), fn(b) {
+      sf::icon_node(b, "user", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(band_icon_ink(b, fn() { false })), loc=l) |> ignore
+      sf::nav_words_node(b, words, loc=l)
+      sf::tip_node(tips, b, fn() { sfpages::local_sign_in_tip(src) }, side=.Top) |> ignore
+    }, loc=l)
+  }, loc=l)
+  |> ignore
 }
 
 ///|
@@ -61,54 +124,238 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 /// to them), and 运行中 N (OpenJobsChip: the services left up long, their panel over it, wide.jobs_open). Nothing when
 /// neither is, nor with the bell in the rail (they are in its panel). On the sidebar's own ground, whole, as the band
 /// over the lists (the closed bar's as it closes, where `at` says the block has it).
-fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool) -> Unit {
+fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
+  o.show(at_once=true, fn() { sfbase::local_space_alone(src) }, fn(foot) { foot_sign_in_node(foot, src, at, scrim_active, tips) }, loc="src/sfdesk/lists.pion@stillfail")
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
-  o.show(at_once=true, fn() { trouble() is Some(_) || jobs() > 0 }, fn(band) {
-    sf::style_node(band, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar)))) }, loc="src/sfdesk/lists.pion@stillfail")
-    band.fades(.Is((0.0, 14.0, 0.0, 0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    band.box(fn(scrim) {
-      scrim
-      .over(.Is(true), loc="src/sfdesk/lists.pion@stillfail")
-      .width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
-      .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+  let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
+  let restart_shows = fn() { foot_restart_of(src, workspace) > 0 }
+  let band_shows = fn() { trouble() is Some(_) || jobs() > 0 }
+  // Keep the optional foot rows grouped in one child of `o` (whose `lies_along(.Between)` separates top band and foot).
+  o.show(at_once=true, fn() { live_shows() || restart_shows() || band_shows() }, fn(foot) {
+    foot.width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    // (a sign-in waited for, an agent driving a screen (远程's tabs and windows that want the person), a line of its own
+    // over the band, the lists left clear over it: lists_foot_h; the rest the rail's 远程's count says, quietly)
+    // (the new 远程's alone: 实验性功能's remoteWorkspace)
+    foot.show(at_once=true, live_shows, fn(line) {
+      sf::style_node(line, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() || restart_shows() { 0.0 } else { side_foot_inset(at().bar) })))) }, loc="src/sfdesk/lists.pion@stillfail")
+      line.fades(.Is((0.0, foot_fade_top, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      line.box(fn(scrim) {
+        scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        signals::untracked(fn() { scrim.pointed() }) |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
-      signals::untracked(fn() { scrim.pointed() }) |> ignore
-      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      foot_live_node(line, src)
     }, loc="src/sfdesk/lists.pion@stillfail")
-    |> ignore
-    band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
-      k.drawn_clear_of(band) |> ignore
-      // (what the band's row leaves to the chip at its end is the trouble's: its row w=Full in it, as the old foot's)
-      k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-      let words = fn() { settings::text(trouble(), "text") }
-      // (@sf.count_chip_node's Row: the stations' glyph and the words, red while one fails, the pointer's ground under
-      // the hand)
-      sf::count_chip_node(k, words, fn(_) { sfbase::go_place("stations", kept=true) |> ignore }, lead=fn(r) {
-        sf::station_glyph_node(r, fn() {
-          match workspace() {
-            Some(w) => sfbase::stations_at_glance(src, w.id).0
-            Option::None => sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }
-          }
-        }, foot_glyph, fn() { sf::theme().p.text }, fn() { sf::theme().p.red }, loc="src/sfdesk/lists.pion@stillfail")
+    // (chats a restart cut off, waiting to be taken up or let be: a line of its own, what it opens over it)
+    foot.show(at_once=true, restart_shows, fn(line) {
+      sf::style_node(line, fn() {
+        let base = if live_shows() { foot_band().then(ui::style(pt=sf::room_of(0.0))) } else { foot_band() }
+        base.then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() { 0.0 } else { side_foot_inset(at().bar) }))))
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      line.fades(.By(fn() { (0.0, if live_shows() { 0.0 } else { foot_fade_top }, 0.0, 0.0) }), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      line.box(fn(scrim) {
+        scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        signals::untracked(fn() { scrim.pointed() }) |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      |> ignore
+      foot_restart_node(line, src, workspace)
+    }, loc="src/sfdesk/lists.pion@stillfail")
+    foot.show(at_once=true, band_shows, fn(band) {
+      sf::style_node(band, fn() {
+        let base = if live_shows() || restart_shows() {
+          foot_band().then(ui::style(pt=sf::room_of(0.0)))
+        } else {
+          foot_band()
+        }
+        base.then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      band.fades(.By(fn() { (0.0, if live_shows() || restart_shows() { 0.0 } else { foot_fade_top }, 0.0, 0.0) }), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      band.box(fn(scrim) {
+        scrim
+        .over(.Is(true), loc="src/sfdesk/lists.pion@stillfail")
+        .width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+        .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
         |> ignore
-      }, alarm=fn() { settings::text(trouble(), "state") == "error" }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail")
+        signals::untracked(fn() { scrim.pointed() }) |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/lists.pion@stillfail")
-    band.show(at_once=true, fn() { jobs() > 0 }, fn(k) {
-      k.drawn_clear_of(band) |> ignore
-      // (@sf.count_chip_node's Small, a plain button: its press opens or closes the 运行中 list beside it, presented
-      // over it; its dot the online green)
-      let chip = sf::count_chip_node(k, fn() { sf::t("web-main.jobs.chip", args=[("n", jobs().to_string())]) }, fn(_) { wide.jobs_open.set(!wide.jobs_open.untracked()) }, dot=fn() { "online" }, look=.Small, named=fn() { sf::t("web-main.jobs.long") }, loc="src/sfdesk/lists.pion@stillfail")
-      open_jobs_pop_node(chip, src, workspace)
+      // 运行中 N always leads the foot band on the left so its position and popover anchor never jump when
+      // transient station trouble appears or clears on the right.
+      band.show(at_once=true, fn() { jobs() > 0 }, fn(k) {
+        k.drawn_clear_of(band) |> ignore
+        k.shrink(.Is(0.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        // (@sf.count_chip_node's Small, a plain button: its press opens or closes the 运行中 list beside it, presented
+        // over it; its dot the online green)
+        let chip = sf::count_chip_node(k, fn() { sf::t("web-main.jobs.chip", args=[("n", jobs().to_string())]) }, fn(_) { wide.jobs_open.set(!wide.jobs_open.untracked()) }, dot=fn() { "online" }, look=.Small, named=fn() { sf::t("web-main.jobs.long") }, loc="src/sfdesk/lists.pion@stillfail")
+        open_jobs_pop_node(chip, src, workspace)
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
+        k.drawn_clear_of(band) |> ignore
+        // (what the band's row leaves after 运行中 N is the trouble's: flush right beside the chip, or full width from
+        // the left when no 运行中 chip is shown)
+        k
+        .row(.Is(true), loc="src/sfdesk/lists.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail")
+        .lies_along(.By(fn() { if jobs() > 0 { view::Lies::End } else { view::Lies::Start } }), loc="src/sfdesk/lists.pion@stillfail")
+        |> ignore
+        let words = fn() { settings::text(trouble(), "text") }
+        // (@sf.count_chip_node's Row: the stations' glyph and the words, red while one fails, the pointer's ground under
+        // the hand)
+        sf::count_chip_node(k, words, fn(_) { sfbase::go_place("stations", kept=true) |> ignore }, lead=fn(r) {
+          sf::station_glyph_node(r, fn() {
+            match workspace() {
+              Some(w) => sfbase::stations_at_glance(src, w.id).0
+              Option::None => sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }
+            }
+          }, foot_glyph, fn() { sf::theme().p.text }, fn() { sf::theme().p.red }, loc="src/sfdesk/lists.pion@stillfail")
+          |> ignore
+        }, alarm=fn() { settings::text(trouble(), "state") == "error" }, look=sf::ChipLook::Row, hugs=fn() { jobs() > 0 }, loc="src/sfdesk/lists.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
     }, loc="src/sfdesk/lists.pion@stillfail")
   }, loc="src/sfdesk/lists.pion@stillfail")
 }
 
 ///|
-/// The foot's 运行中 list (open_jobs_node) presented over its chip `chip` as wide.jobs_open comes to say so: a panel 280
-/// wide, its end at the chip's, scrolling in itself past 420 or 60% of the window; said closed as it closes for anything
-/// else (Escape, a press outside it and its chip), closed with the chip let go.
+/// What wants the person in the foot's line `line` (lists_foot_node's: sfpages' remote_urgent_rows, a sign-in waited
+/// for, a screen an agent drives): its mark (in the accent) and its words (sfpages' remote_live_words: its name, or how
+/// many), pressed the one come back to, or their list over it (from its line, as wide as the sidebar), and the one's ×
+/// closing it.
+fn foot_live_node(line : view::View, src : sfbase::Source) -> Unit {
+  let rows = fn() { sfpages::remote_urgent_rows(src) }
+  let shown : signals::Ref[Int] = signals::ref_new(0)
+  let chip : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  line.box(fn(k) {
+    k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    chip.v = Some(sf::count_chip_node(k, fn() { sfpages::remote_live_words(rows) }, fn(_) {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        sfpages::remote_live_open_one(src, rows)
+        return
+      }
+      let from : sf::Anchor = match chip.v {
+        Some(c) if c.alive() => .Node(c)
+        _ => .Unanchored
+      }
+      sf::panel_nodes(sf::t("web-pages.remote.live.heading"), fn(v, close) {
+        let tips = match sf::panel_tips_of(v) {
+          Some(t) => t
+          Option::None => sf::TipLayer::new(fn() { Option::None })
+        }
+        sfpages::remote_live_list_node(v, src, rows, tips, close)
+        // (none open any more: nothing left to show)
+        v.reacts(fn() { rows().is_empty() }, at_start=false, fn(none) {
+          if none && shown.v > 0 {
+            sf::close_presented_of(shown.v)
+          }
+        })
+      }, from=from, w=foot_live_list_w, side=view::Side::Top, along=.Start, offset=6.0, hugs=true, gone=fn() { shown.v = 0 })
+      shown.v = sf::last_presented()
+    }, lead=fn(r) {
+      sf::icon_node(r, "monitor", foot_glyph, .By(fn() { if sfpages::remote_live_lit(rows) { sf::theme().p.primary } else { sf::theme().p.text } }), name_now=fn() { sfpages::remote_live_icon(rows) }, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail"),)
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  |> ignore
+  // (the one's ×, always there: nothing else closes it here)
+  // (its end on its way: a ring in the ×'s place, as wide)
+  let ending_doing = fn() { sfpages::remote_live_ending(src, rows) }
+  line.show(ending_doing, fn(x) {
+    x.width(.Is(Some(ui::Space::S8.px())), loc="src/sfdesk/lists.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    sf::spinner_node(x, size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  line.show(fn() { rows().length() == 1 && !ending_doing() }, fn(x) {
+    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, disabled=ending_doing, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  line.owns(fn() {
+    if shown.v > 0 {
+      sf::close_presented_of(shown.v)
+    }
+  })
+  |> ignore
+}
+
+///|
+/// The list of what is open now from the sidebar's foot: about as wide as the sidebar.
+let foot_live_list_w : Double = 280.0
+
+///|
+/// The foot's line of chats restarts cut off (lists_foot_node's) in `line`: the amber mark and how many (the cards'
+/// summary), pressed the panel over it of each station's (sfpages' restart_interrupted_panel_node: its chats, each
+/// taken up or let be, and all of them at once), closed as the last is gone.
+fn foot_restart_node(line : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Unit {
+  let shown : signals::Ref[Int] = signals::ref_new(0)
+  let chip : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  // (how many its panel's acts left of each station, with the station's own count as it was then: said in place of
+  // the station's till the station says another)
+  let left_here : signals::Signal[Array[(String, Int, Int)]] = signals::signal([])
+  let total = fn() {
+    let here = left_here.get()
+    let mut n = 0
+    for item in sfpages::restart_interrupted_left(foot_chats_view(src, workspace)) {
+      let one = match collections::arr_iter(here).find_first(fn(h) { h.0 == item.station && h.2 == item.count }) {
+        Some(h) => h.1
+        Option::None => item.count
+      }
+      n += one
+    }
+    n
+  }
+  let tell = fn(station : String, left : Int) {
+    let count = match collections::arr_iter(sfpages::restart_interrupted_left(signals::untracked(fn() { foot_chats_view(src, workspace) }))).find_first(fn(i) { i.station == station }) {
+      Some(i) => i.count
+      Option::None => -1
+    }
+    let rest = collections::arr_filter(left_here.untracked(), fn(h) { h.0 != station })
+    rest.push((station, left, count))
+    left_here.set(rest)
+  }
+  line.box(fn(k) {
+    k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    chip.v = Some(sf::count_chip_node(k, fn() { sf::t("web-main.restartInterrupted.title", args=[("count", total().to_string())]) }, fn(_) {
+      if shown.v > 0 {
+        sf::close_presented_of(shown.v)
+        return
+      }
+      let from : sf::Anchor = match chip.v {
+        Some(c) if c.alive() => .Node(c)
+        _ => .Unanchored
+      }
+      sf::panel_nodes("", fn(v, _) {
+        sfpages::restart_interrupted_panel_node(v, src, fn() { foot_chats_view(src, workspace) }, said=tell)
+        // (none left to take up or let be: nothing left to show)
+        v.reacts(fn() { foot_restart_of(src, workspace) <= 0 }, at_start=false, fn(none) {
+          if none && shown.v > 0 {
+            sf::close_presented_of(shown.v)
+          }
+        })
+      }, from=from, w=foot_live_list_w, heads_itself=true, side=view::Side::Top, along=.Start, offset=6.0, hugs=true, gone=fn() { shown.v = 0 })
+      shown.v = sf::last_presented()
+    }, lead=fn(r) { sfpages::restart_interrupted_mark_node(r, foot_glyph) }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail"),)
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  |> ignore
+  line.owns(fn() {
+    if shown.v > 0 {
+      sf::close_presented_of(shown.v)
+    }
+  })
+  |> ignore
+}
+
+///|
+/// The foot's ×'s cross.
+let foot_live_close_icon : Double = 14.0
+
+///|
+/// The foot's 运行中 list (open_jobs_alone_node) presented over its chip `chip` as wide.jobs_open comes to say so: a
+/// panel 360 wide, scrolling in itself past 420 or 60% of the window, its foot (open_jobs_all_node) under a rule, never
+/// scrolled away. Because the chip always leads the foot band on the left, its start is always at the chip's, clear of
+/// the rail and its settings, its end out over the page beside. Said closed as it closes for anything else (Escape, a
+/// press outside it and its chip), closed with the chip let go.
 fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Unit {
   let mine = signals::ref_new(0)
   chip.reacts(fn() { wide.jobs_open.get() }, fn(on) {
@@ -124,7 +371,7 @@ fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () ->
       // (in a box of its own: its rows as far in as their own room says, the dot's column where the headings start; a
       // row pressed closes it as it leads where it is)
       v.box(fn(b) { open_jobs_node(b, src, w, close, alone=true) }, loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    }, most=fn() { sf::dmin(open_jobs_pop_most, chip.window_h() * 0.6) }, from=.Node(chip), w=open_jobs_pop_w, side=view::Side::Top, along=.End, offset=6.0, gone=fn() { wide.jobs_open.set(false) })
+    }, foot=fn(fv, close) { open_jobs_all_node(fv, src, w, close) }, ruled=true, most=fn() { sf::dmin(open_jobs_pop_most, chip.window_h() * 0.6) }, from=.Node(chip), w=open_jobs_pop_w, side=view::Side::Top, along=.Start, offset=6.0, gone=fn() { wide.jobs_open.set(false) })
     mine.v = sf::last_presented()
   })
   chip.reacts(fn() { sf::presented_open_now(mine.v) }, fn(shown) {
@@ -152,13 +399,12 @@ fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () ->
 
 ///|
 /// An archived chat's page beside the list: over the archive, in place of another's.
-fn archive_open(it : codec::Json) -> Unit {
-  let v = Some(it)
+fn archive_open(it : core_bus::TypedArchiveItem) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{
-    station: settings::text(v, "station"),
-    session: settings::text(v, "session"),
-    title: settings::text(v, "title"),
-    station_name: settings::text(v, "place"),
+    station: it.station,
+    session: it.session,
+    title: it.title,
+    station_name: it.place,
   }
   sfbase::history_push()
   match sfbase::app.nav.top() {
@@ -169,23 +415,19 @@ fn archive_open(it : codec::Json) -> Unit {
 }
 
 ///|
-/// Deleted for good, once said so (its 删除, under the pointer or in its menu).
-fn archive_delete(src : sfbase::Source, it : codec::Json) -> Unit {
-  let v = Some(it)
-  sf::confirm(sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), settings::text(v, "title"))], fn() {
-    sfbase::act(src, sf::t("common.delete"), "", "session.delete", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))])), done=sf::t("web-pages.archive.deleted"))
+/// Deleted for good, once said so (its 删除, under the pointer or in its menu): with the sub-chats it leads where the
+/// person chose so (`sfbase::archive_delete_confirm_item`).
+fn archive_delete(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
+  sfbase::archive_delete_confirm_item(it, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
+    sfbase::act(src, sf::t("common.delete"), "", "session.delete", params, done=sf::t("web-pages.archive.deleted"))
   })
 }
 
 ///|
 /// Put back in the list (`chat.archive` with archived false), said done as it is asked: the core shows it back at once.
-fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
-  let v = Some(it)
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session"))), ("archived", codec::Json::False)])
-  match settings::field(v, "thread") {
-    Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
-    _ => ()
-  }
+fn archive_restore(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(it.station)), ("session", codec::Json::String(it.session)), ("archived", codec::Json::False)])
+  if it.thread is Some(n) { p.set("thread", codec::Json::Number(n, Option::None)) }
   sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"), at_once=true)
 }
 
@@ -257,19 +499,38 @@ fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bo
 ///|
 /// How many are in 待处理 in every workspace (the core's marks' items), less those let go in its panel.
 fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
+  if attention.panels_open.get() <= 0 {
+    let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
+    let mut n = 0
+    match settings::field(marks, "workspaces") {
+      Some(codec::Json::Object(by)) => {
+        let it = collections::ordered_map_iter_lazy(by)
+        while true {
+          match (it.next)() {
+            Some((_, mark)) => if attention_heard(Some(mark)) { n += attention_mark_count(Some(mark)) }
+            Option::None => break
+          }
+        }
+      }
+      _ => ()
+    }
+    return n
+  }
   collections::arr_fold(attention_groups(src, w, true), 0, fn(n, g) { n + g.2.length() })
 }
 
 ///|
-/// Whether 待处理 is under 新建对话: no bell in the rail, and something there (or its panel open).
+/// Whether 待处理 is under 新建对话: no bell in the rail, and something there; never while 收件箱 is on (its bell is over
+/// the rail's places).
 fn todo_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   // (待处理 a tab of the system's: rail_native.mbt)
   !sf::native_on() &&
+  !sfbase::inbox_on(src) &&
   !rail_items(src, w.id).contains("attention") && (attention_any(src) || wide.attention_open.get())
 }
 
 ///|
-/// The band's height over the lists: its top row, 新建对话's (6 + a row + 2; in the closed bar 6 + a row + 6), 待处理's
+/// The band's height over the lists: its top row, 新建对话's (6 + a row + 6; in the closed bar 6 + a row + 6), 待处理's
 /// when there (2 + a row + 8), plus the fixed active filter bar when projects are enabled and filters are active
 /// (excluded in archive mode); a row as high as the theme's band (32; touch's the search field's 38).
 fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive? : Bool) -> Double {
@@ -288,7 +549,7 @@ fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive?
 }
 
 ///|
-/// 新建对话's row's room under it (2), and in the closed bar from its side and under it (6: Sidebar.css.ts navNew, closed).
+/// 新建对话's row's room under it (6), and in the closed bar from its side and under it (6: Sidebar.css.ts navNew, closed).
 // moved to 00_init_order.pion: side_new_under
 
 ///|

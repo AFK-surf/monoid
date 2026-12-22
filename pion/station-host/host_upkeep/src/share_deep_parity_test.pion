@@ -20,7 +20,8 @@ fn sd_jwt(exp_secs : Int64) -> String {
   "e30." + base_codec::base64url_encode(payload.to_bytes()) + ".s"
 }
 
-test "parity(share): key profile copy, host edits, hostOff/paused preservation, offline catchup, and unshare removal" {
+test "parity(share): key profile copy, host edits, hostOff/paused preservation, offline catchup, and unshare removal" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -105,7 +106,8 @@ test "parity(share): key profile copy, host edits, hostOff/paused preservation, 
   mesh.cleanup()
 }
 
-test "parity(share): allow-list exclusion, forgotten-told revoke convergence, and unknown-roster retention of paused copy" {
+test "parity(share): allow-list exclusion, forgotten-told revoke convergence, and unknown-roster retention of paused copy" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -163,7 +165,8 @@ test "parity(share): allow-list exclusion, forgotten-told revoke convergence, an
   mesh.cleanup()
 }
 
-test "parity(share): joinedWorkspaces fanout, allow_among per-workspace isolation, withheld home workspace, and unknown-roster refusal" {
+test "parity(share): joinedWorkspaces fanout, allow_among per-workspace isolation, withheld home workspace, and unknown-roster refusal" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let h_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let o_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
@@ -223,7 +226,8 @@ test "parity(share): joinedWorkspaces fanout, allow_among per-workspace isolatio
   mesh.cleanup()
 }
 
-test "parity(share): move_host transfers shared credentials, preserves resetKeys dedup, handles id collision, and refuses machine/borrowed" {
+test "parity(share): move_host transfers shared credentials, preserves resetKeys dedup, handles id collision, and refuses machine/borrowed" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -290,7 +294,7 @@ test "parity(share): an allowlist requires the current policy fingerprint" {
   let current = base_codec::json_obj([("modelPolicy", base_codec::json_str("allowlist")),
     ("allowedModels", base_codec::json_arr([base_codec::json_str("OpenAI/GPT-OSS-120B")]))])
   let fingerprint = "0552d9506334fea312a75cffd28da7b1a7d11ba5cf12713ab99231eb2388da31"
-  let capable = base_codec::json_obj([("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(fingerprint))])
+  let capable = base_codec::json_obj([("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(fingerprint))])
   if !policy_allows_request(current, capable) { panic("accept the same allowlist from either engine") }
   if policy_allows_request(current, base_codec::json_obj([])) { panic("refuse a legacy borrower") }
   let changed = base_codec::json_obj([("modelPolicy", base_codec::json_str("allowlist")), ("allowedModels", base_codec::json_arr([]))])
@@ -299,7 +303,8 @@ test "parity(share): an allowlist requires the current policy fingerprint" {
   if !(jget(legacy, "enabled") is Bool(false)) { panic("mark the copy off for legacy borrowers") }
 }
 
-test "parity(share): HOST_DISABLED refuses slotClaim and evicts borrowed Codex/Agy logins, unreachable short-circuits slotClaim, late failure ignored" {
+test "parity(share): HOST_DISABLED refuses slotClaim and evicts borrowed Codex/Agy logins, unreachable short-circuits slotClaim, late failure ignored" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

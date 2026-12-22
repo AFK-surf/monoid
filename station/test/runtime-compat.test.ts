@@ -6,8 +6,8 @@ import { Admin } from "../src/api/admin.ts";
 import { runtimeCompatible, clientRuntimes } from "../src/api/runtime-compat.ts";
 import { json, type Request } from "../src/api/request.ts";
 import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
-import { SHAPES } from "../../client/core-ts/src/shapes/schema.ts";
-import { conform } from "../../client/core-ts/src/conform.ts";
+import { SHAPES } from "../../shared/shapes/schema.ts";
+import { conform } from "../../shared/conform.ts";
 import { changedOf, digest } from "./reference/digest.ts";
 const viewer = { sub: "u", email: "u@x", name: "", role: "owner", workspace: "w", device: "d" };
 const request = (path: string, headers: Record<string,string> = {}, method = "GET", body: unknown = {}): Request => ({ path, headers, method, query: [], body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" });
@@ -226,20 +226,15 @@ test("runtime-compat projects overview-patch identically to full overview for pr
     const vPatch = { ...viewer, device: `dev-patch-${label}` };
     const vFull = { ...viewer, device: `dev-full-${label}` };
 
-    const rawPatch = await events.open(vPatch, "en", false, [], [], null, false, [], false, null, true);
-    const rawFull = await events.open(vFull, "en", false, [], [], null, false, [], false, null, false);
+    const rawPatch = await events.open(vPatch, "en", false, [], [], null, false, [], false, null);
     const compatPatch = runtimeCompatible(request("/events", headers), rawPatch);
-    const compatFull = runtimeCompatible(request("/events", headers), rawFull);
     const rPatch = readFrames(compatPatch.body as AsyncIterable<Buffer>);
-    const rFull = readFrames(compatFull.body as AsyncIterable<Buffer>);
 
     // 1. Baseline full overview
     events.overviewChanged();
     await settle();
     const baseFromPatch = rPatch.got.find((e) => e.event === "overview")?.data;
-    const baseFromFull = rFull.got.find((e) => e.event === "overview")?.data;
-    assert.ok(baseFromPatch && baseFromFull, `${label}: baseline overviews delivered`);
-    assert.equal(JSON.stringify(baseFromPatch), JSON.stringify(baseFromFull), `${label}: baseline byte-identical`);
+    assert.ok(baseFromPatch, `${label}: baseline overview delivered`);
 
     // 2. Mutate profiles (add another kiro + claude profile), logins, disabledRuntimes, counts, and delete `move`
     const updated = baseOverview();
@@ -256,12 +251,19 @@ test("runtime-compat projects overview-patch identically to full overview for pr
     await settle();
 
     const patches = rPatch.got.filter((e) => e.event === "overview-patch");
+    assert.equal(patches.length, 1, `${label}: the client received overview-patch`);
+
+    // 3. Another device of the same core reading afresh is told the same overview whole.
+    const rawFull = await events.open(vFull, "en", false, [], [], null, false, [], false, null);
+    const rFull = readFrames(runtimeCompatible(request("/events", headers), rawFull).body as AsyncIterable<Buffer>);
+    events.overviewChanged();
+    await settle();
     const fulls = rFull.got.filter((e) => e.event === "overview");
-    assert.equal(patches.length, 1, `${label}: opted-in client received overview-patch`);
-    assert.equal(fulls.length, 2, `${label}: legacy full client received second full overview`);
+    assert.equal(fulls.length, 1, `${label}: a device read afresh is told it whole`);
+    assert.equal(rPatch.got.filter((e) => e.event === "overview-patch").length, 1, `${label}: nothing moved for the first`);
 
     const applied = applyPatch(baseFromPatch, patches[0]!.data);
-    const fullAfter = fulls[1]!.data;
+    const fullAfter = fulls[0]!.data;
     assert.equal(JSON.stringify(applied), JSON.stringify(fullAfter), `${label}: patched overview is byte-for-byte identical to full projected overview`);
     assert.ok(!JSON.stringify(applied).includes('"kiro"'), `${label}: kiro runtime is completely filtered out`);
 

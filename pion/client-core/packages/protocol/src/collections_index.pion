@@ -17,24 +17,46 @@ fn KeyCounts::add(self : KeyCounts, key : String, step : Int) -> Unit {
 }
 
 // Each cached list belongs to its field or keyed item. A skipped sibling keeps its
-// counts; removing the field or item releases its whole branch.
+// counts; removing the field or item releases its whole branch. (Its map of children is made only as a keyed one is
+// first kept: an unkeyed diff never makes one.)
 struct DiffIndex {
   mut list : Option[KeyCounts]
-  children : Map[String, DiffIndex]
+  mut children : Option[Map[String, DiffIndex]]
 }
 
 fn DiffIndex::new() -> DiffIndex {
-  DiffIndex::{ list: None, children: Map::new() }
+  DiffIndex::{ list: None, children: None }
+}
+
+/// Lets go of every child kept.
+fn DiffIndex::clear_children(self : DiffIndex) -> Unit {
+  self.children = None
+}
+
+/// Lets go of the child kept for `key`, if one is.
+fn DiffIndex::remove_child(self : DiffIndex, key : String) -> Unit {
+  match self.children {
+    Some(m) => m.remove(key)
+    None => ()
+  }
 }
 
 fn DiffIndex::child(self : DiffIndex, key : String, spec : Option[KeyedSpec]) -> DiffIndex {
   // Unkeyed descendants never consult or modify the index.
   if spec.is_none() { return self }
-  match self.children.get(key) {
+  let m = match self.children {
+    Some(m) => m
+    None => {
+      let m : Map[String, DiffIndex] = Map::new()
+      self.children = Some(m)
+      m
+    }
+  }
+  match m.get(key) {
     Some(node) => node
     None => {
       let node = DiffIndex::new()
-      self.children.set(key, node)
+      m.set(key, node)
       node
     }
   }
@@ -53,19 +75,19 @@ pub fn DiffWork::new() -> DiffWork {
 
 fn DiffWork::clear(self : DiffWork) -> Unit {
   self.root.list = None
-  self.root.children.clear()
+  self.root.clear_children()
 }
 
 fn DiffWork::list(self : DiffWork, node : DiffIndex, rows : Array[base_codec::Json], fields : Array[String]) -> KeyCounts {
-  let shape = key_text(fields_json(fields))
+  let shape = fields_text(fields)
   match node.list {
     Some(was) => if was.fields == shape && physical_equal(was.rows, rows) { return was }
     None => ()
   }
-  node.children.clear()
+  node.clear_children()
   let keys = KeyCounts::{ fields: shape, rows: rows, counts: Map::new(), duplicates: 0 }
   for row in rows {
-    keys.add(key_text(key_of(row, fields)), 1)
+    keys.add(key_text_of(row, fields), 1)
     self.indexed += 1
   }
   node.list = Some(keys)

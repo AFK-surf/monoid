@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_runtime"
@@ -80,7 +81,8 @@ test "station_task auto: which calls are placed, and what of them pion/sched tak
   sched_must(named == "{\"action\":\"run\",\"key\":\"k1\",\"command\":\"true\",\"require\":{\"gpu\":true},\"station\":\"node-gpu-b\"}", "sent as one named: " + named)
 }
 
-test "station_task auto with no policy: pion/sched's built-in rule over what the stations say, never a kept machine" {
+test "station_task auto with no policy: pion/sched's built-in rule over what the stations say, never a kept machine" (w : World) {
+  station_sys::set_world(w)
   let place = fn(more : String) -> TaskPlaced { task_placed_by(default_policy(), "builtin", task_rows(), task_call(more)) }
   // the general Linux station, though the GPU machine, the Mac, the task-only one and the one out of memory are idler
   let plain = task_ok(place("\"require\":{\"os\":\"linux\"}"))
@@ -108,7 +110,8 @@ test "station_task auto with no policy: pion/sched's built-in rule over what the
   sched_must(field(explained, "station") == "node-linux-a" && field(prop(explained, "trace"), "matchedRuleId") == "builtin:compute_task" && values(prop(prop(explained, "trace"), "filteredOut")).length() > 0, "explained: " + base_codec::json_stringify(explained))
 }
 
-test "station_task auto under a policy in force: its pools, its spillover and its tolerations alone" {
+test "station_task auto under a policy in force: its pools, its spillover and its tolerations alone" (w : World) {
+  station_sys::set_world(w)
   let policy = match sched_kept(TASK_T_POLICY).enforced() { Some(p) => p; None => panic("in force") }
   let place = fn(rows : Array[base_codec::Json], more : String) -> TaskPlaced { task_placed_by(policy, "workspace", rows, task_call(more)) }
   let plain = task_ok(place(task_rows(), ""))
@@ -149,7 +152,8 @@ test "station_task auto: the workspace's policy in force, the built-in one for n
   broken.close()
 }
 
-test "station_task auto: a stopping station answers the call, and the tool's schema carries what is placed by" {
+test "station_task auto: a stopping station answers the call, and the tool's schema carries what is placed by" (w : World) {
+  station_sys::set_world(w)
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   box.stop()

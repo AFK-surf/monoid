@@ -37,7 +37,8 @@ fn nr_notices(db : sql_db::Db, key : String) -> Int {
   }
 }
 
-test "net retry: a model not reached waits 30 s then 60 s, told once; another failure, or past the most, fails as before" {
+test "net retry: a model not reached waits 30 s then 60 s, told once; another failure, or past the most, fails as before" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, owner, engine) = nr_setup("wait")
   let now : Int64 = 1_800_000_000_000L
   let mono : Int64 = 50_000L
@@ -136,7 +137,8 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
   debug_assert(owner.waiting.get("s3").is_none(), "no wait past the most")
 }
 
-test "net retry: one session of a runtime tries at a time; a turn reaching its model wakes the others 2 s apart" {
+test "net retry: one session of a runtime tries at a time; a turn reaching its model wakes the others 2 s apart" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, owner, engine) = nr_setup("gate")
   let now : Int64 = 1_800_000_000_000L
   let mono : Int64 = 50_000L
@@ -168,7 +170,8 @@ test "net retry: one session of a runtime tries at a time; a turn reaching its m
   debug_assert(net_try_now(owner, "b", "claude", 600L, mono + 42_000L), "b tries")
 }
 
-test "net retry: a held start is not made again once a turn of its own began, or ended for another reason, since" {
+test "net retry: a held start is not made again once a turn of its own began, or ended for another reason, since" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, owner, engine) = nr_setup("drop")
   let now : Int64 = 1_800_000_000_000L
   let mono : Int64 = 50_000L

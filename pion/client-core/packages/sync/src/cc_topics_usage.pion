@@ -2,7 +2,6 @@
 // 1:1 with `client/core-ts/src/views/views.ts` (`#usage`, `#usageWorkload`, `#agentRates`, `#fleet`, `#chatJobs`, `#longJobs`).
 
 import "base_codec"
-import "effect"
 import "i18n"
 import "present"
 import "protocol"
@@ -58,18 +57,42 @@ fn cctu_parse_or_null(raw : String) -> base_codec::Json {
   }
 }
 
-fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool) -> UsageDocCached {
+fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool, offline : Bool = false) -> UsageDocCached {
   if can_trust_gen {
     match self.usage_memo.get_doc(st) {
-      Some(hit) => return hit
+      Some(hit) => return usage_doc_ensure_index(hit)
       None => ()
     }
+  }
+  match self.daily_control(st) {
+    Some(index) if present::cj_is_obj(index) => {
+      match self.daily_details(st, index, offline) {
+        Some(doc) => {
+          self.usage_memo.next_rev += 1L
+          let entry = usage_doc_cached_make(None, doc, self.usage_memo.next_rev)
+          if can_trust_gen && j_bool(index, "complete") { self.usage_memo.put_doc(st, entry) }
+          return entry
+        }
+        // Offline before the first generation came whole: what the whole read kept stands (`usage-days.ts` `usageDetails`).
+        // Never memoized: the same station online waits for its blocks.
+        None if offline => match store::get_station_doc(self.db, st, kind="usage") {
+          sql::SqlResult::Ok(Some(row)) => {
+            self.usage_memo.next_rev += 1L
+            return usage_doc_cached_make(None, cctu_parse_or_null(row.json), self.usage_memo.next_rev)
+          }
+          _ => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+        }
+        None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+      }
+    }
+    None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+    _ => ()
   }
   match store::get_station_doc(self.db, st, kind="usage") {
     sql::SqlResult::Ok(Some(row)) => {
       if !can_trust_gen {
         match self.usage_memo.get_doc(st) {
-          Some(hit) if hit.raw_json == Some(row.json) => return hit
+          Some(hit) if hit.raw_json == Some(row.json) => return usage_doc_ensure_index(hit)
           _ => ()
         }
       }
@@ -101,7 +124,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
   let ad_gen = self.db.table_generation("account_doc")
   if can_trust_gen {
     match self.usage_memo.ws_usage_doc {
-      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(cached)
+      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(usage_doc_ensure_index(cached))
       _ => ()
     }
   }
@@ -109,7 +132,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
     sql::SqlResult::Ok(Some(raw)) => {
       if !can_trust_gen {
         match self.usage_memo.ws_usage_doc {
-          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(cached)
+          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(usage_doc_ensure_index(cached))
           _ => ()
         }
       }
@@ -149,6 +172,7 @@ fn ClientCore::collect_usage_sources(
   include_workspace_doc : Bool,
   online_only_values : Bool = false,
   rollup_day : Option[(String, Int)] = None,
+  rollup_days : Int = 7,
 ) -> (Array[present::UsageSource], Array[Option[present::StationUsageIndex]], String, Option[Int64]) {
   let can_trust_gen = self.ensure_usage_memo_synced()
   let sources : Array[present::UsageSource] = []
@@ -168,13 +192,14 @@ fn ClientCore::collect_usage_sources(
     }
   }
   let mem_hits : Map[String, UsageDocCached] = Map::new()
-  let batch_rollups : Map[String, String] = Map::new()
-  let has_local_usage : Map[String, Bool] = Map::new()
+  let mut batch_rollups : Map[String, String] = Map::new()
+  let mut has_local_usage : Map[String, Bool] = Map::new()
   let mut rollup_key_opt : Option[String] = None
   match rollup_day {
     Some((rday, roff)) => {
-      let rkey = present::usage_rollup_key(roff)
+      let rkey = present::usage_rollup_key(roff, days=rollup_days)
       rollup_key_opt = Some(rkey)
+      let check_local = self.can_backfill_usage_rollup(rkey)
       let db_fetch_addrs : Array[String] = []
       for i in 0..<briefs.length() {
         let b = briefs[i]
@@ -183,9 +208,13 @@ fn ClientCore::collect_usage_sources(
         if !allowed || (online_only_values && !on) || self.usage_error_now(b.address).is_some() {
           continue
         }
+        if can_trust_gen && check_local && self.usage_memo.absent_usage.contains(b.address) && !self.usage_memo.is_rollup_fallback(b.address, roff, rday) {
+          self.usage_memo.remember_absent(b.address)
+          continue
+        }
         let mut hit_in_mem = false
         if can_trust_gen {
-          match self.usage_memo.get_rollup(b.address) {
+          match self.usage_memo.get_rollup(b.address, rkey) {
             Some((k, hit)) if k == rkey && present::rollup_covers_today(hit.raw_doc, rday) => {
               mem_hits.set(b.address, hit)
               hit_in_mem = true
@@ -198,34 +227,38 @@ fn ClientCore::collect_usage_sources(
         }
       }
       if db_fetch_addrs.length() > 0 {
-        match store::get_usage_rollups_batch(self.db, db_fetch_addrs, rkey) {
-          sql::SqlResult::Ok(m) => {
-            for k in m.keys() {
-              match m.get(k) {
-                Some(v) => batch_rollups.set(k, v)
-                None => ()
-              }
+        let mut summaries_ok = false
+        match store::usage_summaries(self.db, db_fetch_addrs, ws=ws_scope) {
+          sql::SqlResult::Ok(summaries) => {
+            summaries_ok = true
+            for st in summaries.keys() {
+              let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
+              let rollup = present::cj_at(summary, "rollup")
+              let hit = if j_int(summary, "tz") == roff && present::is_usage_rollup(rollup) && present::rollup_covers_today(rollup, rday) {
+                self.memo_daily_summary(st, rollup, roff)
+              } else { self.station_usage_doc_cached(st, can_trust_gen) }
+              mem_hits.set(st, hit)
             }
           }
           _ => ()
         }
-        if self.can_backfill_usage_rollup() {
-          let check_local_addrs : Array[String] = []
-          for a in db_fetch_addrs {
-            if !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
-              check_local_addrs.push(a)
-            }
-          }
-          if check_local_addrs.length() > 0 {
-            match store::stations_with_usage(self.db, check_local_addrs) {
-              sql::SqlResult::Ok(m) => {
-                for k in m.keys() {
-                  has_local_usage.set(k, true)
+        let need_rollup_addrs : Array[String] = []
+        for a in db_fetch_addrs {
+          if !mem_hits.contains(a) { need_rollup_addrs.push(a) }
+        }
+        match store::usage_rollups_with_local_batch(self.db, need_rollup_addrs, rkey, check_local) {
+          sql::SqlResult::Ok((rollups, local)) => {
+            batch_rollups = rollups
+            has_local_usage = local
+            if can_trust_gen && check_local && summaries_ok {
+              for a in need_rollup_addrs {
+                if !rollups.contains(a) && !local.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
+                  self.usage_memo.remember_absent(a)
                 }
               }
-              _ => ()
             }
           }
+          sql::SqlResult::Err(_) => ()
         }
       }
     }
@@ -245,7 +278,7 @@ fn ClientCore::collect_usage_sources(
         None => {
           let cached = match (rollup_day, rollup_key_opt) {
             (Some((rday, roff)), Some(rkey)) => self.station_usage_rollup_from_batch(b.address, rday, roff, rkey, can_trust_gen, mem_hits, batch_rollups, has_local_usage, pending_rollups)
-            _ => self.station_usage_doc_cached(b.address, can_trust_gen)
+            _ => self.station_usage_doc_cached(b.address, can_trust_gen, offline=!on)
           }
           note_max(cached.index)
           let vs = match cached.read {
@@ -339,45 +372,39 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let allowed : Map[String, Bool] = Map::new()
+  for b in briefs {
+    if scope_ok && self.can_read_station_key(b.address, "chats:" + b.address) {
+      allowed.set(b.address, b.online)
+    }
+  }
+  self.rows_memo.begin_fleet(self.db, allowed, self.auth.auth_gen_of(topic))
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, indexes, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
   }
-  let (ws_doc, _) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
+  let (ws_doc, members_rev) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
   let members = present::cj_arr(ws_doc, "members")
-  let me = self.viewer_me_json()
-  let usage = present::usage_view(
-    sources,
-    7,
-    now_ms,
-    offset,
-    me,
-    members,
-    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
-    accounts=[],
-    lang=self.lang,
-    indexes=indexes,
-  )
+  let usage = self.fleet_usage_view(ws_scope, topic, sources, indexes, sources_sig, now_ms, offset, members, members_rev)
   if present::cj_true(usage, "detailsPreparing") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let profiles = if scope_ok {
-    match self.profile_items(ws_scope, scope_ok) {
-      sql::SqlResult::Ok(items) => items
-      sql::SqlResult::Err(_) => []
-    }
-  } else {
-    []
+  // (the accounts as `profilesOverview` makes them, of the stations' parts the lists already read: none read again)
+  let infos = if scope_ok && ws_scope.length() > 0 { self.page_stations(id, ws_scope) } else { Err(protocol::CoreEvent::Waiting(id)) }
+  let profiles = match infos {
+    Ok(xs) => match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, xs, true) { Ok(kept) => present::cj_arr(kept.listed, "items"); Err(_) => [] }
+    Err(_) if scope_ok => match self.profile_items(ws_scope, scope_ok) { sql::SqlResult::Ok(items) => items; sql::SqlResult::Err(_) => [] }
+    Err(_) => []
   }
   let (_, today_from) = usage_day_of(now_ms, offset)
   let today_to = today_from + 86400000L
   let synthetic_clock = raw_now < 946684800000L
   let fleet_stations : Array[present::FleetStation] = []
   // (the chats the running jobs ran from name, of every station, read together before the view asks: `job_chats`)
-  let job_chats = self.job_chats()
+  let job_chats = self.job_chats("fleet")
   let fleet_here : Map[String, Bool] = Map::new()
   for b in briefs {
     fleet_here.set(b.address, true)
@@ -385,51 +412,41 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let st = b.address
-    let st_ok = scope_ok && self.can_read_station_key(st, "chats:" + st)
-    let running_ids : Array[String] = []
+    let st_ok = allowed.contains(st)
+    let mut running = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { 0 }
+    let deleted : Map[String, Bool] = Map::new()
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
-      match self.db.all(views::sql_fleet_running(), params=[base_codec::json_str(st)]) {
-        sql::SqlResult::Ok(rrows) => {
-          for r_i in 0..<rrows.length() {
-            let cid = sql::col_text(rrows[r_i], 0)
-            if cid.length() > 0 {
-              running_ids.push(cid)
-            }
-          }
-        }
-        _ => ()
-      }
       let active_from = if synthetic_clock { 1L } else { today_from }
-      match self.db.all(views::sql_fleet_active_today(), params=[base_codec::json_str(st), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
-        sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
-        _ => ()
-      }
+      had_today = self.rows_memo.fleet_active_today(self.db, st, active_from, today_to)
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
-      if self.archive_rows_confirmed(st) {
-        match self.db.all(
-          views::sql_fleet_archived_days(),
-          params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
-        ) {
-          sql::SqlResult::Ok(arows) => {
-            for r_i in 0..<arows.length() {
-              let row = arows[r_i]
-              match sql::col_opt_int64(row, 0) {
-                Some(day_idx) => {
-                  let cnt = sql::col_int(row, 1)
-                  if cnt > 0 {
-                    let raw_at = day_idx * 86400000L - off_ms + 43200000L
-                    let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-                    archived_days.push((eff_at, cnt))
-                  }
-                }
-                None => ()
+      // Keep the shared fleet memo authoritative. Subtract just the rows still present beneath pending deletions.
+      let removed : Map[Int64, Int] = Map::new()
+      for ov in self.local_outbox.overlays_at.values(st) {
+        if !is_delete_overlay(ov) { continue }
+        let _ = self.db.query_each("SELECT id, archived, archived_at, state, archived_mark FROM chat WHERE station = ?1 AND (id = ?2 OR session = ?2 OR thread = ?3)", [sql::SqlParam::Text(st), sql::SqlParam::Text(ov.resolved_session.unwrap_or(ov.chat_id)), sql::SqlParam::Int(ov.resolved_thread.unwrap_or(-1))], fn(r : sql::SqlRow) -> Bool {
+          let cid = r.col_text(0)
+          if !deleted.contains(cid) {
+            deleted.set(cid, true)
+            if r.col_int(1) == 1 {
+              if r.col_int(4) == 1 && r.col_opt_int64(2) is Some(at) && at >= arch_from {
+                let day = (at + off_ms) / 86400000L
+                removed.set(day, removed.get(day).unwrap_or(0) + 1)
               }
-            }
+            } else if running > 0 && r.col_opt_text(3) == Some("run") { running -= 1 }
           }
-          _ => ()
+          true
+        })
+      }
+      if self.archive_rows_confirmed(st) {
+        for day in self.rows_memo.fleet_archived_days(self.db, st, off_ms, arch_from) {
+          let (day_idx, cnt) = day
+          let raw_at = day_idx * 86400000L - off_ms + 43200000L
+          let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+          let shown = cnt - removed.get(day_idx).unwrap_or(0)
+          if shown > 0 { archived_days.push((eff_at, shown)) }
         }
       }
     }
@@ -456,10 +473,11 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       station: st,
       online: b.online,
       today: had_today,
-      running: running_ids,
+      running_count: running,
+      is_running: fn(cid : String) -> Bool { running > 0 && !deleted.contains(cid) && self.rows_memo.fleet_member(self.db, st, cid) },
       chat_of: fn(sess : String) -> Option[String] {
         match job_chats.of(st, sess) {
-          Some((cid, _, _, _)) => Some(cid)
+          Some((cid, _, _, _, _)) => if deleted.contains(cid) { None } else { Some(cid) }
           None => None
         }
       },
@@ -473,6 +491,96 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   let res = present::fleet_view(fleet_stations, profiles, Some(usage), now_ms=now_ms, offset_min=offset, lang=self.lang)
   // (as output.ts conforms every topic's value to `present.shapeOf`: `FleetView` keeps its absent options as null)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("FleetView", res), None))
+}
+
+/// The week's usage a `fleet` value is made of (`present::usage_view` of every station's, `all`, no accounts), kept as
+/// the `usage` topic keeps its own (`usage_core_kept`), so the minute's making again (whose clock words are
+/// `fleet_view`'s own) reads no station's days again.
+fn ClientCore::fleet_usage_view(
+  self : ClientCore,
+  ws_scope : String,
+  topic : protocol::Topic,
+  sources : Array[present::UsageSource],
+  indexes : Array[Option[present::StationUsageIndex]],
+  sources_sig : String,
+  now_ms : Int64,
+  offset : Int,
+  members : Array[base_codec::Json],
+  members_rev : Int64,
+) -> base_codec::Json {
+  let today = present::usage_local_day(now_ms, offset)
+  let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
+  let account_meta_sig = present::usage_account_meta_sig([])
+  let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
+  let view = self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+    present::usage_view_core(
+      sources,
+      7,
+      now_ms,
+      offset,
+      self.viewer_me_json(),
+      members,
+      pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
+      accounts=[],
+      lang=self.lang,
+      indexes=indexes,
+    )
+  })
+  let core = view.core
+  present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances([], core.spent_by, self.lang)))
+}
+
+/// A usage view's core as kept for `vkey` (`usage_memo.view_cache`, the last 8 made), made again by `make` only as what
+/// it is made of moves: the days asked, the local day, the offset, the language, the viewer, the members, the accounts
+/// and every source (`sources_sig`). Of the clock the view reads only its local day (`usage_view_core`'s `day_list`).
+fn ClientCore::usage_core_kept(
+  self : ClientCore,
+  vkey : String,
+  days : Int,
+  today : String,
+  offset : Int,
+  me_sig : String,
+  members_rev : Int64,
+  account_meta_sig : String,
+  sources_sig : String,
+  make : () -> present::UsageViewCore,
+) -> UsageViewKept {
+  match self.usage_memo.view_cache.get(vkey) {
+    Some(kept) if kept.days == days &&
+    kept.today == today &&
+    kept.offset == offset &&
+    kept.lang == self.lang &&
+    kept.me_sig == me_sig &&
+    kept.members_rev == members_rev &&
+    kept.account_meta_sig == account_meta_sig &&
+    kept.sources_sig == sources_sig => {
+      self.usage_memo.view_cache.remove(vkey)
+      self.usage_memo.view_cache.set(vkey, kept)
+      return kept
+    }
+    _ => ()
+  }
+  let built = make()
+  if self.usage_memo.view_cache.get(vkey).is_some() {
+    self.usage_memo.view_cache.remove(vkey)
+  } else if self.usage_memo.view_cache.length() >= 8 {
+    let ks = self.usage_memo.view_cache.keys()
+    if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
+  }
+  let entry = UsageViewKept::{
+    days,
+    today,
+    offset,
+    lang: self.lang,
+    me_sig,
+    members_rev,
+    account_meta_sig,
+    sources_sig,
+    core: built,
+    allowances_kept: None,
+  }
+  self.usage_memo.view_cache.set(vkey, entry)
+  entry
 }
 
 /// The usage value includes the account allowances and scale inputs used inside the core.
@@ -507,9 +615,9 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let use_rollup = !want_prices && days == 7 && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
+  let use_rollup = !want_prices && (days == 7 || days == 30) && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
   let rollup_day = if use_rollup { Some((present::usage_local_day(raw_now, offset), offset)) } else { None }
-  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day, rollup_days=days)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -522,69 +630,63 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let ws_name = present::cj_string(ws_doc, "name").unwrap_or("")
   // (the workspace's accounts as its accounts' page lists them, `#profilesView`, of the rows its stations keep: none
   // while its stations are not read)
-  let accounts = if scope_ok {
+  let rows = if scope_ok {
     match self.page_stations(0L, ws_scope) {
       Ok(infos) =>
-      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
-        Ok(kept) => present::cj_arr(kept.listed, "items")
-        Err(_) => []
+      match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
+        Ok(kept) => Some(kept)
+        Err(_) => None
       }
-      Err(_) => []
+      Err(_) => None
     }
   } else {
-    []
+    None
   }
+  let accounts = match rows { Some(k) => present::cj_arr(k.listed, "items"); None => [] }
   let today = present::usage_local_day(now_ms, offset)
   let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
-  let account_meta_sig = present::usage_account_meta_sig(accounts)
-  let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
-  let core = match self.usage_memo.view_cache.get(vkey) {
-    Some(kept) if kept.days == days &&
-    kept.today == today &&
-    kept.offset == offset &&
-    kept.lang == self.lang &&
-    kept.me_sig == me_sig &&
-    kept.members_rev == members_rev &&
-    kept.account_meta_sig == account_meta_sig &&
-    kept.sources_sig == sources_sig => {
-      self.usage_memo.view_cache.remove(vkey)
-      self.usage_memo.view_cache.set(vkey, kept)
-      kept.core
-    }
-    _ => {
-      let built = present::usage_view_core(
-        sources,
-        days,
-        now_ms,
-        offset,
-        self.viewer_me_json(),
-        members,
-        pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
-        accounts=accounts,
-        lang=self.lang,
-        indexes=indexes,
-      )
-      if self.usage_memo.view_cache.get(vkey).is_some() {
-        self.usage_memo.view_cache.remove(vkey)
-      } else if self.usage_memo.view_cache.length() >= 8 {
-        let ks = self.usage_memo.view_cache.keys()
-        if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
+  let account_meta_sig = match rows {
+    Some(k) =>
+    match k.usage_meta_sig {
+      Some(sig) => sig
+      None => {
+        let sig = present::usage_account_meta_sig(accounts)
+        k.usage_meta_sig = Some(sig)
+        sig
       }
-      self.usage_memo.view_cache.set(vkey, UsageViewKept::{
-        days,
-        today,
-        offset,
-        lang: self.lang,
-        me_sig,
-        members_rev,
-        account_meta_sig,
-        sources_sig,
-        core: built,
-      })
-      built
     }
+    None => ""
   }
-  let base_view = present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances(accounts, core.spent_by, self.lang)))
+  let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
+  let view = self.usage_core_kept(vkey, days, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+    present::usage_view_core(
+      sources,
+      days,
+      now_ms,
+      offset,
+      self.viewer_me_json(),
+      members,
+      pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
+      accounts=accounts,
+      lang=self.lang,
+      indexes=indexes,
+    )
+  })
+  // A quota can move without changing the billing signature. Reuse allowances
+  // only for this spend calculation and the very same list of accounts.
+  let allowances = match rows {
+    Some(k) if accounts.length() > 0 =>
+    match view.allowances_kept {
+      Some((listed, lang, value)) if physical_equal(listed, k.listed) && lang == self.lang => value
+      _ => {
+        let made = base_codec::json_arr(present::usage_allowances(accounts, view.core.spent_by, self.lang))
+        view.allowances_kept = Some((k.listed, self.lang, made))
+        made
+      }
+    }
+    _ => base_codec::json_arr([])
+  }
+  let base_view = present::cj_with(view.core.view, "accounts", allowances)
   let brand = self.brand_name_now()
   let summary_opt = match self.usage_memo.summary_cache.get(ws_scope) {
     Some(kept) if kept.today == today &&
@@ -698,6 +800,13 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
   let (sources, _, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  for src in sources {
+    match src.value {
+      present::UsageRead::Said(v) if j_bool(v, "detailsPreparing") && self.daily_control(src.address).unwrap_or(base_codec::Json::Null) is base_codec::Json::Obj(_) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unavailable", message: i18n::tr(self.lang, "core-views.usage.note.reading") }))
+      _ => ()
+    }
+  }
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -705,7 +814,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let members = present::cj_arr(ws_doc, "members")
   let accounts = match self.page_stations(0L, ws_scope) {
     Ok(infos) =>
-    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+    match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
       Ok(kept) => present::cj_arr(kept.listed, "items")
       Err(_) => []
     }
@@ -750,16 +859,20 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let now_ms = self.rt.now()
   let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min, offset_at=self.utc_offset_at)
+  if scope_ok && briefs.length() > 0 {
+    self.preload_station_workloads_from_db(ws_scope, win.from_ms, win.to_ms, win.step_ms)
+  }
   if self.live && scope_ok {
     for i in 0..<briefs.length() {
       let b = briefs[i]
       if b.online && self.can_read_station_key(b.address, "chats:" + b.address) {
-        if self.get_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms).is_none() {
-          self.fetch_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
+        if self.station_workloads_live.get(workload_cache_key_cc(b.address, win.from_ms, win.to_ms, win.step_ms)).is_none() {
+          self.want_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
         }
       }
     }
   }
+  let nearest = if scope_ok && !win.day_picked { Some(self.nearest_station_workloads(ws_scope, briefs, win.from_ms, win.to_ms, win.step_ms)) } else { None }
   match views::project_usage_workload(
     self.db,
     ws_scope,
@@ -775,10 +888,71 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
       self.get_station_workload(st, f_ms, t_ms, s_ms)
     }),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    nearest=nearest,
   ) {
     sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+/// The `usageRecap` topic: personal full-year recap aggregated across stations.
+fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let year_raw = match topic.param("year") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 2026
+  }
+  let year = if year_raw >= 2000 && year_raw <= 2100 { year_raw } else { 2026 }
+  let tz = self.utc_offset_min
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
+  let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (
+    !scope_ok || (briefs.length() == 0 && (!ws_doc_ok || !present::cj_is_obj(self.workspace_doc_json(ws_scope))))
+  )
+  if scope_ok && briefs.length() > 0 {
+    self.preload_station_recaps_from_db(ws_scope, year, tz)
+  }
+  let sources : Array[present::UsageRecapSource] = []
+  for i in 0..<briefs.length() {
+    let b = briefs[i]
+    let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
+    if !allowed {
+      continue
+    }
+    let k = recap_cache_key_cc(b.address, year, tz)
+    if self.live && b.online {
+      if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
+        self.want_station_recap(b.address, year, tz, false)
+      }
+    }
+    let refused_code = self.station_recaps_refused.get(k)
+    let refused_404 = refused_code == Some(404)
+    let failed = match refused_code {
+      Some(code) => code != 404
+      None => false
+    }
+    let is_live = self.station_recaps_live.get(k) == Some(true)
+    let loading = self.live && b.online && !is_live && !refused_404 && !failed
+    sources.push(present::UsageRecapSource::{
+      station: b.address,
+      online: b.online,
+      doc: self.station_recaps.get(k),
+      refused_404,
+      failed,
+      loading,
+    })
+  }
+  let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
+  let view = if stations_pending {
+    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "reading", base_codec::json_bool(true)))
+  } else {
+    raw_view
+  }
+  Some(protocol::CoreEvent::Value(id, view, None))
 }
 
 /// The `agentRates` topic (`views.ts` `#agentRates` + `agent-rates.ts`).
@@ -791,7 +965,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let sources : Array[present::RateSource] = []
   // (every rated agent's chat, of every station, read together before the view names the first: `job_chats`)
-  let job_chats = self.job_chats()
+  let job_chats = self.job_chats("agentRates")
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let addr = b.address
@@ -809,7 +983,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
         match job_chats.of(addr, key) {
-          Some((cid, title, _, _)) => (title, None, Some(cid))
+          Some((cid, title, _, _, _)) => (title, None, Some(cid))
           None => (None, None, None)
         }
       },
@@ -821,8 +995,16 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
 
 /// A session's held jobs can change before the station has sent a jobs list.
 fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : String) -> Unit {
-  let depends : Map[Int, Bool] = Map::new()
-  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+  let owners = JobOwners::new()
+  owners.add(station, key)
+  self.push_subs_where(self.chat_jobs_changed(owners))
+}
+
+fn ClientCore::chat_jobs_changed(self : ClientCore, owners : JobOwners) -> (protocol::Topic) -> Bool {
+  // Resolve the changed agents once per station. Only a missing binding
+  // needs the subscribed chat's own agents, once per thread during backfill.
+  let affected : Map[String, (Map[Int, Bool], Map[String, Bool])] = Map::new()
+  fn(topic : protocol::Topic) -> Bool {
     if topic.name != "chatJobs" { return false }
     let asked = topic_text(topic, "station")
     let named = self.membership.canonicalize(if asked.length() == 0 { self.station } else { asked }, fallback_ws=self.workspace)
@@ -841,39 +1023,49 @@ fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : Stri
       Ok(t) => t
       Err(_) => return false
     }
-    if st != station || !self.can_read_station(named) || !self.can_read_station(st) { return false }
-    if sk == Some(key) { return true }
-    let id = match th {
-      Some(t) => t
-      None => match sk {
-        Some(s) => match self.lookup_thread_for_session(st, s) { Some(t) => t; None => return false }
-        None => return false
-      }
-    }
-    match depends.get(id) {
-      Some(hit) => hit
+    let keys = match owners.keys.get(st) { Some(xs) => xs; None => return false }
+    if !self.can_read_station(named) || !self.can_read_station(st) { return false }
+    if keys.contains(sk.unwrap_or("")) { return true }
+    let (threads, unresolved) = match affected.get(st) {
+      Some(ts) => ts
       None => {
-        let hit = match store::get_chat_by_thread(self.db, st, id) {
-          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-            base_codec::JsonParseResult::Ok(doc) => {
-              let mut found = false
-              for agent in present::cj_arr(doc, "agents") {
-                if present::cj_string(agent, "key") == Some(key) {
-                  found = true
-                  break
-                }
-              }
-              found
-            }
-            _ => false
+        let ts : Map[Int, Bool] = Map::new()
+        let missing : Map[String, Bool] = Map::new()
+        let aliases : Array[String] = []
+        for agent in keys.keys() {
+          let id = match self.lookup_thread_for_session(st, agent) {
+            Some(t) => t
+            None => { missing.set(agent, true); continue }
           }
-          _ => false
+          if !ts.contains(id) {
+            ts.set(id, true)
+            if store::chat_jobs_target_by_thread(self.db, st, id) is sql::SqlResult::Ok(Some((cid, session, agents))) {
+              aliases.push(cid)
+              if session is Some(k) { aliases.push(k) }
+              for k in agents { aliases.push(k) }
+            }
+          }
         }
-        depends.set(id, hit)
-        hit
+        for k in aliases { keys.set(k, true) }
+        affected.set(st, (ts, missing))
+        (ts, missing)
       }
     }
-  })
+    if keys.contains(sk.unwrap_or("")) { return true }
+    let t = match th { Some(id) => id; None => return false }
+    if threads.get(t) is Some(hit) { return hit }
+    if unresolved.is_empty() { return false }
+    let mut hit = false
+    if store::get_chat_by_thread(self.db, st, t) is sql::SqlResult::Ok(Some(row)) {
+      if base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(doc) {
+        for agent in present::cj_arr(doc, "agents") {
+          if present::cj_string(agent, "key") is Some(key) && unresolved.contains(key) { hit = true; break }
+        }
+      }
+    }
+    threads.set(t, hit)
+    hit
+  }
 }
 
 /// The `chatJobs` topic.
@@ -951,9 +1143,18 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
   if !self.can_read_station(st) || !self.can_read_station(final_st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let eff_th = match final_th_opt {
-    Some(t) => t
-    None => match final_sess_opt {
+  let loaded = match (final_th_opt, final_sess_opt) {
+    (None, Some(sk)) => match store::chat_jobs_target_by_active_key(self.db, final_st, sk) {
+      sql::SqlResult::Ok(v) => v
+      _ => None
+    }
+    _ => None
+  }
+  let preloaded = match loaded { Some((_, chat, sess, keys)) => Some((chat, sess, keys)); None => None }
+  let eff_th = match (loaded, final_th_opt) {
+    (Some(row), _) => row.0
+    (_, Some(t)) => t
+    (_, None) => match final_sess_opt {
       Some(sk) => match self.lookup_thread_for_session(final_st, sk) {
         Some(t) => t
         None => {
@@ -977,12 +1178,12 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let resolved_sess = match final_sess_opt {
-    Some(s) => if s.length() > 0 { Some(s) } else { self.lookup_session_for_thread(final_st, eff_th) }
-    None => self.lookup_session_for_thread(final_st, eff_th)
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
   }
   // (the chat's agents' jobs as their details hold them, a job's event putting it in place: `views.ts` `chatJobs` of
   // the `chat` topic's agents, `jobs.ts` `chatJobs`)
-  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, [], resolved_sess, false, summary_flag))
+  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, [], resolved_sess, false, summary_flag, preloaded_target=preloaded))
 }
 
 fn ClientCore::answer_collected_chat_jobs(
@@ -994,10 +1195,17 @@ fn ClientCore::answer_collected_chat_jobs(
   session : Option[String],
   authoritative : Bool,
   summary : Bool,
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> protocol::CoreEvent {
-  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative) {
+  let agents : Array[String] = []
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~, agents_out=agents) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
+      if !authoritative && !agents.is_empty() && self.has_remote_jobs_for_chat(station, agents) {
+        let ws = choose_scope_of(station)
+        let briefs = self.confirmed_station_briefs(ws, key_prefix="jobs:", is_online=self.choose.online)
+        self.append_remote_jobs(station, agents, jobs, briefs)
+      }
       let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)
       // (made again as what it says of its jobs changes by the clock: `views.ts` `chatJobs`' `#againIn(next)`)
       match next {
@@ -1007,364 +1215,6 @@ fn ClientCore::answer_collected_chat_jobs(
       protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
     }
     sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-  }
-}
-
-/// The `longJobs` topic (`views.ts` `#longJobs` + `jobs.ts` `longJobs`).
-fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
-  let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:", is_online=self.choose.online)
-  if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
-    self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="jobs:")
-    if briefs.length() == 0 {
-      return Some(protocol::CoreEvent::Waiting(id))
-    }
-  }
-  let several = briefs.length() > 1
-  let ws_doc = self.workspace_doc_json(ws_scope)
-  let members = present::cj_arr(ws_doc, "members")
-  let multi = members.length() > 1
-  let viewer_em = present::mn_lower(self.viewer_marks.me)
-  // (every chat the view names, of every station up: its jobs' chats or sessions, its terminals' chats, the chats the
-  // jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
-  let job_chats = self.job_chats()
-  let listed_here : Map[String, Bool] = Map::new()
-  for b in briefs {
-    listed_here.set(b.address, true)
-  }
-  let held : Array[(views::StationBrief, Array[base_codec::Json], Array[base_codec::Json])] = []
-  for b in briefs {
-    if !b.online {
-      continue
-    }
-    let addr = b.address
-    let (raw_jobs, _) = self.jobs_for_station(addr)
-    for j in raw_jobs {
-      let sess = present::cj_string(j, "session").unwrap_or("")
-      match base_codec::json_get(j, "chat") {
-        Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
-        _ => job_chats.want(addr, sess)
-      }
-      match present::remote_owner(sess) {
-        Some((owner_st, owner_sess)) => if listed_here.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
-        None => ()
-      }
-    }
-    let held_tm = self.station_memory_effective_list("terminals", addr)
-    for item in held_tm {
-      job_chats.want(addr, present::cj_string(item, "chat").unwrap_or(""))
-    }
-    held.push((b, raw_jobs, held_tm))
-  }
-  job_chats.read()
-
-  let named_job = fn(addr : String, j : base_codec::Json) -> base_codec::Json {
-    match base_codec::json_get(j, "chat") {
-      Some(base_codec::Json::Obj(cfs)) => {
-        let _ = cfs
-        if !multi {
-          return j
-        }
-        let cid = present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")
-        let mine = match job_chats.of(addr, cid) {
-          Some((_, _, _, m)) => m
-          None => false
-        }
-        return present::cj_with(j, "mine", base_codec::json_bool(mine))
-      }
-      _ => ()
-    }
-    let sess = present::cj_string(j, "session").unwrap_or("")
-    let found = job_chats.of(addr, sess)
-    let mine = !multi || (match found { Some((_, _, _, m)) => m; None => false })
-    let mut out = match found {
-      Some((cid, ctitle, arch, _)) =>
-      present::cj_with(
-        j,
-        "chat",
-        base_codec::json_obj([
-          ("id", base_codec::json_str(cid)),
-          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-          ("archived", base_codec::json_bool(arch)),
-        ]),
-      )
-      None => j
-    }
-    if !mine {
-      out = present::cj_with(out, "mine", base_codec::json_bool(false))
-    }
-    out
-  }
-
-  let open_list : Array[(String, Option[String], Array[base_codec::Json])] = []
-  let screens_list : Array[present::HeldScreens] = []
-  let terminals_list : Array[present::HeldTerminals] = []
-
-  for h in held {
-    let (b, raw_jobs, held_tm) = h
-    let addr = b.address
-    let sname_opt = if several { Some(if b.name.length() > 0 { b.name } else { addr }) } else { None }
-    let decorated_jobs : Array[base_codec::Json] = []
-    for rj in raw_jobs {
-      decorated_jobs.push(named_job(addr, rj))
-    }
-    open_list.push((addr, sname_opt, decorated_jobs))
-
-    let held_sc = self.station_memory_effective_list("screens", addr)
-    screens_list.push(present::HeldScreens::{
-      address: addr,
-      name: sname_opt,
-      screens: held_sc,
-      own: !multi,
-    })
-
-    let dec_tm : Array[base_codec::Json] = []
-    for item in held_tm {
-      let chat_id = present::cj_string(item, "chat").unwrap_or("")
-      let found_c = job_chats.of(addr, chat_id)
-      let recorded = present::cj_string(item, "byEmail")
-      let by = present::cj_string(item, "by")
-      let opener : Option[String] = match recorded {
-        Some(r_em) => if r_em.length() > 0 { Some(r_em) } else { None }
-        None => match by {
-          Some(by_s) => if by_s.length() > 0 {
-            let matched_ems : Array[String] = []
-            for m in members {
-              let m_nm = present::cj_string(m, "name").unwrap_or("")
-              let m_em = present::cj_string(m, "email").unwrap_or("")
-              let display = if m_nm.length() > 0 { m_nm } else { m_em }
-              if display == by_s && m_em.length() > 0 {
-                matched_ems.push(m_em)
-              }
-            }
-            if matched_ems.length() == 1 { Some(matched_ems[0]) } else { None }
-          } else {
-            None
-          }
-          None => None
-        }
-      }
-      let mine_tm = members.length() <= 1 || (viewer_em.length() > 0 && match opener { Some(op_em) => present::mn_lower(op_em) == viewer_em; None => false })
-      let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(mine_tm))
-      match found_c {
-        Some((fc_id, fc_title, fc_arch, _)) => {
-          t_out = present::cj_with(
-            t_out,
-            "chatObj",
-            base_codec::json_obj([
-              ("id", base_codec::json_str(fc_id)),
-              ("title", match fc_title { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-              ("archived", base_codec::json_bool(fc_arch)),
-            ]),
-          )
-        }
-        None => ()
-      }
-      dec_tm.push(t_out)
-    }
-    terminals_list.push(present::HeldTerminals::{
-      address: addr,
-      name: sname_opt,
-      terminals: dec_tm,
-    })
-  }
-
-  let prefs = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(_) => base_codec::json_obj([])
-  }
-  let bell_on = match base_codec::json_get(present::cj_at(prefs, "badgeKinds"), "services") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
-  let seen_ids : Array[String] = []
-  match base_codec::json_get(prefs, "jobsSeen") {
-    Some(base_codec::Json::Obj(js_map)) => {
-      for kv in js_map {
-        if kv.0 == ws_scope {
-          match kv.1 {
-            base_codec::Json::Arr(xs) => {
-              for x in xs {
-                match x {
-                  base_codec::Json::Str(s) => seen_ids.push(s)
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  let now_ms = self.rt.now()
-  let now_d = now_ms.to_double()
-  // (`every`: the 后台任务 page's, each running job and watch whatever its age: `views.ts` `longJobs`)
-  let every = match topic.param("every") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  // (keyed apart: the bell's and 后台任务's next moments differ, so neither's drops the other's)
-  let deadline_key = long_jobs_deadline_key(ws_scope, every)
-  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list, every=every) {
-    Some(wait_d) => {
-      let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
-      self.station_usage.long_jobs_deadlines.set(deadline_key, now_ms + delay_ms)
-    }
-    None => self.station_usage.long_jobs_deadlines.remove(deadline_key)
-  }
-  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(deadline_key))
-
-  // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
-  let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
-  let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
-    let (owner_st, owner_sess) = match present::remote_owner(sess) {
-      Some(p) => p
-      None => return None
-    }
-    let mut st_name : Option[String] = None
-    for i in 0..<briefs.length() {
-      if briefs[i].address == owner_st {
-        st_name = Some(if briefs[i].name.length() > 0 { briefs[i].name } else { owner_st })
-        break
-      }
-    }
-    let sname = match st_name {
-      Some(sn) => sn
-      None => return None
-    }
-    let row = job_chats.of(owner_st, owner_sess)
-    let chat_j = match row {
-      Some((cid, ctitle, arch, _)) =>
-      Some(base_codec::json_obj([
-        ("id", base_codec::json_str(cid)),
-        ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-        ("archived", base_codec::json_bool(arch)),
-        ("station", base_codec::json_str(owner_st)),
-      ]))
-      None => None
-    }
-    let mine = !multi || (match row { Some((_, _, _, m)) => m; None => false })
-    Some(present::JobFrom::{ name: sname, chat: chat_j, mine: Some(mine) })
-  }
-  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
-    match ran_from_read.get(sess) {
-      Some(f) => f
-      None => {
-        let f = ran_from_of(sess)
-        ran_from_read.set(sess, f)
-        f
-      }
-    }
-  }
-
-  let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
-  // (its words of the moment its view was last made: made again of now only as what it reads changes, the workspace's
-  // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
-  let res = self.made_value(topic, clock, fn(c : present::PresentClock) -> base_codec::Json {
-    present::long_jobs(
-      open_list,
-      c,
-      from_fn=ran_from,
-      bell_on=bell_on,
-      seen_ids=seen_ids,
-      screens=screens_list,
-      terminals=terminals_list,
-      every=every,
-    )
-  }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
-  // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", res), None))
-}
-
-/// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
-/// were told changed (`views.ts` `longJobs`' `chatOfJob`, reading `listed(station, "chats")`).
-fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
-  let moved : Array[String] = []
-  for b in briefs {
-    if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
-  }
-  base_codec::json_stringify(base_codec::json_arr(members)) + "\u{1}" + moved.join(",")
-}
-
-/// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).
-fn long_jobs_deadline_key(ws : String, every : Bool) -> String {
-  if every { ws + "\u{1}every" } else { ws }
-}
-
-fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
-  let active_scopes : Array[String] = []
-  match keep_scope {
-    Some(ks) => active_scopes.push(ks)
-    None => ()
-  }
-  for t in self.all_active_topics() {
-    if t.name == "longJobs" {
-      let sc = topic_text(t, "scope")
-      let eff = long_jobs_deadline_key(if sc.length() > 0 { sc } else { self.workspace }, t.param("every") is Some(base_codec::Json::Bool(true)))
-      if !active_scopes.contains(eff) {
-        active_scopes.push(eff)
-      }
-    }
-  }
-  let mut earliest : Option[Int64] = None
-  for sc in self.station_usage.long_jobs_deadlines.keys() {
-    if !active_scopes.contains(sc) {
-      self.station_usage.long_jobs_deadlines.remove(sc)
-      continue
-    }
-    match self.station_usage.long_jobs_deadlines.get(sc) {
-      Some(target) =>
-      if target <= now_ms {
-        self.station_usage.long_jobs_deadlines.remove(sc)
-      } else {
-        earliest = match earliest {
-          None => Some(target)
-          Some(cur) => if target < cur { Some(target) } else { Some(cur) }
-        }
-      }
-      None => ()
-    }
-  }
-  match earliest {
-    None => {
-      self.station_usage.cancel_long_jobs_wake()
-      self.station_usage.long_jobs_armed_at = 0L
-      self.station_usage.long_jobs_wake_gen += 1L
-    }
-    Some(target) => {
-      if self.station_usage.long_jobs_armed_at == target && self.station_usage.long_jobs_wake_fiber.is_some() && target > now_ms {
-        return
-      }
-      self.station_usage.cancel_long_jobs_wake()
-      self.station_usage.long_jobs_armed_at = target
-      self.station_usage.long_jobs_wake_gen += 1L
-      let gen = self.station_usage.long_jobs_wake_gen
-      let epoch = self.account_epoch
-      let wait = target - now_ms
-      let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
-      self.station_usage.long_jobs_wake_fiber = Some(self.rt.fork_quiet_named("longJobs:next", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        // timer: earliest `longJobs` deadline across all subscribed workspaces
-        effect::sleep_later_k(delay, true, fn(slept : effect::Exit[Unit]) -> Unit {
-          if slept is effect::Exit::Succeeded(_) &&
-          self.station_usage.long_jobs_wake_gen == gen &&
-          self.account_epoch == epoch {
-            self.station_usage.long_jobs_wake_fiber = None
-            self.station_usage.long_jobs_armed_at = 0L
-            self.device_touch("longJobs")
-            self.station_usage.long_jobs_again = true
-            self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
-            self.station_usage.long_jobs_again = false
-            self.arm_earliest_long_jobs_wake(self.rt.now())
-          }
-          done(slept)
-        })
-      }))
-    }
   }
 }
 

@@ -1,0 +1,180 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+// Admission guards for `handover.rows` (`handover_in.pion`): verifies every incoming row belongs to
+// the sessions or threads of this hand-over, and admits platform threads (`home IS NULL`) only when
+// authorized by `described` platform kinds, `connects`, or a `stoppedFor` connects hold.
+
+fn platform_kinds_of_described(described : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match described {
+    Arr(xs) => {
+      for entry in xs {
+        let kind = jstr(jget(entry, "described"), "kind")
+        if kind != "" && !out.contains(kind) {
+          out.push(kind)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn described_identities_of(described : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match described {
+    Arr(xs) => {
+      for entry in xs {
+        let station = jstr(entry, "station")
+        let known = jget(entry, "known")
+        let origin = jstr(known, "origin")
+        let id = jstr(known, "id")
+        let hub_id = jstr(entry, "hubConnectId")
+        let kind = jstr(jget(entry, "described"), "kind")
+        let ident = station + "|" + origin + "|" + id + "|" + hub_id + "|" + kind
+        if !out.contains(ident) {
+          out.push(ident)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn is_native_surface(surface : String) -> Bool {
+  surface == station_store::STILLFAIL_SURFACE || surface == "stillfail" || surface == "ember"
+}
+
+fn surface_kind(surface : String) -> String {
+  let b = surface.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 58 || c == 64 {
+      return station_common::slice_bytes_str(b, 0, i)
+    }
+  }
+  surface
+}
+
+// Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
+// of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
+fn rows_ours(
+  table : String,
+  rows : Array[Map[String, base_codec::Json]],
+  keys : Array[String],
+  threads : Map[String, Bool],
+  platform_kinds~ : Array[String] = [],
+  allow_platform_connects~ : Bool = false,
+) -> Option[String] {
+  let by_session = match table {
+    "letter_deliveries" | "sessions" | "turns" | "cut_off_let_be" | "runtime_sessions" | "pins" | "deliveries" | "usage" | "usage_files" | "session_usage" => true
+    _ => false
+  }
+  let key_set : Map[String, Bool] = Map::new()
+  for k in keys {
+    key_set.set(k, true)
+  }
+  for r in rows {
+    if table == "threads" {
+      // (a thread of its own chats: their home thread, or an admitted platform thread whose connect moves with it)
+      let surface = match sql_db::row_val(r, "surface") { Str(x) => x; _ => "" }
+      if surface == "" {
+        return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      if is_native_surface(surface) {
+        match sql_db::row_val(r, "home") {
+          Str(h) if key_set.contains(h) => ()
+          _ => return Some("a thread that is not this hand-over's (" + surface + ")")
+        }
+        continue
+      }
+      match sql_db::row_val(r, "home") {
+        Null | Str("") => ()
+        Str(h) if key_set.contains(h) => ()
+        _ => return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      let kind = surface_kind(surface)
+      if kind == "" || is_native_surface(kind) {
+        return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      let admitted = if platform_kinds.length() > 0 {
+        platform_kinds.contains(kind) || allow_platform_connects
+      } else {
+        allow_platform_connects
+      }
+      if !admitted {
+        return Some("a platform thread, whose connect does not move with it")
+      }
+      continue
+    }
+    if table == "thread_sessions" {
+      match sql_db::row_val(r, "session") {
+        Str(k) if key_set.contains(k) => threads.set(base_codec::json_stringify(sql_db::row_val(r, "thread")), true)
+        _ => return Some("a session that is not this hand-over's")
+      }
+      continue
+    }
+    if table == "opened_chats" {
+      let child = sql_db::row_val(r, "child_station") is Str("") && (sql_db::row_val(r, "child") is Str(k) && key_set.contains(k))
+      let parent = sql_db::row_val(r, "parent_station") is Str("") && (sql_db::row_val(r, "parent") is Str(k) && key_set.contains(k))
+      if !child && !parent {
+        return Some("a chat that is not this hand-over's")
+      }
+      continue
+    }
+    if by_session {
+      let col = if table == "sessions" {
+        "key"
+      } else if table == "turns" || table == "runtime_sessions" {
+        "session_key"
+      } else {
+        "session"
+      }
+      match sql_db::row_val(r, col) {
+        Str(k) if key_set.contains(k) => ()
+        _ => return Some("a session that is not this hand-over's")
+      }
+      continue
+    }
+    if !threads.contains(base_codec::json_stringify(sql_db::row_val(r, "thread"))) {
+      return Some("a thread that is not this hand-over's")
+    }
+  }
+  None
+}
+
+fn json_obj_map_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (Obj(fa), Obj(fb)) => {
+      let ma : Map[String, String] = Map::new()
+      for kv in fa { let (k, v) = kv; ma.set(k, base_codec::json_stringify(v)) }
+      let mb : Map[String, String] = Map::new()
+      for kv in fb { let (k, v) = kv; mb.set(k, base_codec::json_stringify(v)) }
+      if ma.length() != mb.length() { return false }
+      for k in ma.keys() {
+        match mb.get(k) {
+          Some(vb) if vb == ma[k] => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+  }
+}
+
+fn str_set_eq(a : Array[String], b : Array[String]) -> Bool {
+  let sa : Map[String, Bool] = Map::new()
+  for x in a { sa.set(x, true) }
+  let sb : Map[String, Bool] = Map::new()
+  for x in b { sb.set(x, true) }
+  if sa.length() != sb.length() { return false }
+  for k in sa.keys() {
+    if !sb.contains(k) { return false }
+  }
+  true
+}

@@ -1,17 +1,21 @@
-// Writes the preview host's files (src/preview.ts) to dist/cloud-preview, for the static Worker stillfail-preview, with
-// the page marking (web/src/annotate/frame.ts) bundled into one script.
-//   node cloud/build-static.ts
+// Finish the static sites after Vite releases the web and admin builds. Write the preview host's files and
+// compress the web app's boot files for the static Worker.
+//   node cloud/build-static.ts               both: the preview host, then the web app's boot files
+//   node cloud/build-static.ts --preview     the preview host alone (dist/cloud-preview; dist/cloud-web not read)
+//   node cloud/build-static.ts --pack-web    the web app's boot files alone (no annotate bundle built)
+// deploy.py builds only the sites a deploy takes (static_build_commands): an admin or preview deploy builds no web app.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { build } from "vite";
-import { previewFiles } from "./src/preview.ts";
 
 const root = join(import.meta.dirname, "..");
-const bundled = await build({
-  configFile: false, logLevel: "warn",
-  build: { write: false, minify: true, lib: { entry: join(root, "web/src/annotate/frame.ts"), formats: ["iife"], name: "stillfailAnnotateBundle" } },
-});
-const annotate = (Array.isArray(bundled) ? bundled[0]! : bundled as { output: { type: string; code?: string }[] }).output.find((o) => o.type === "chunk")!.code!;
+const args = process.argv.slice(2);
+const unknown = args.filter((a) => a !== "--preview" && a !== "--pack-web");
+if (unknown.length) {
+  console.error(`build-static: unknown argument ${unknown.join(" ")} (usage: node cloud/build-static.ts [--preview] [--pack-web])`);
+  process.exit(2);
+}
+const preview = !args.length || args.includes("--preview");
+const pack = !args.length || args.includes("--pack-web");
 
 function write(out: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) {
@@ -20,8 +24,21 @@ function write(out: string, files: Record<string, string>) {
   }
 }
 
-const preview = join(root, "dist", "cloud-preview");
-const files = previewFiles(annotate);
-write(preview, files);
-console.log(`preview host: ${Object.keys(files).length} files in ${preview}`);
+if (preview) {
+  const { build } = await import("vite");
+  const { previewFiles } = await import("./src/preview.ts");
+  const bundled = await build({
+    configFile: false, logLevel: "warn",
+    build: { write: false, minify: true, lib: { entry: join(root, "web/src/annotate/frame.ts"), formats: ["iife"], name: "stillfailAnnotateBundle" } },
+  });
+  const annotate = (Array.isArray(bundled) ? bundled[0]! : bundled as { output: { type: string; code?: string }[] }).output.find((o) => o.type === "chunk")!.code!;
+  const out = join(root, "dist", "cloud-preview");
+  const files = previewFiles(annotate);
+  write(out, files);
+  console.log(`preview host: ${Object.keys(files).length} files in ${out}`);
+}
 
+if (pack) {
+  const { packWeb } = await import("./pack-web.ts");
+  await packWeb(join(root, "dist", "cloud-web"));
+}

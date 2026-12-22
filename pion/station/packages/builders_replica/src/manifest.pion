@@ -124,6 +124,66 @@ fn sort_manifest_pairs(xs : Array[(String, Double)]) -> Unit {
   }
 }
 
+/// One bucket's leaf, its `keys` (chunk hashes of one bucket, sorted) with their `sizes`: `{"v":1,"files":{...}}`.
+fn manifest_leaf_bytes(keys : Array[String], sizes : Array[Double]) -> Bytes {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"v\":1,\"files\":{")
+  for i in 0..<keys.length() {
+    if i > 0 {
+      sb.write_byte(0x2c as Byte)
+    }
+    sb.write_byte(0x22 as Byte)
+    sb.write_string(keys[i])
+    sb.write_string("\":")
+    sb.write_string(sizes[i].to_int64().to_string())
+  }
+  sb.write_string("}}")
+  js_json::utf8_bytes(sb.to_string())
+}
+
+/// The root naming each non-empty bucket's leaf, `buckets` (name, leaf hash) in bucket order.
+fn manifest_root_bytes(buckets : Array[(String, String)]) -> Bytes {
+  let rsb = StringBuilder::new()
+  rsb.write_string("{\"v\":1,\"buckets\":{")
+  for i in 0..<buckets.length() {
+    if i > 0 {
+      rsb.write_byte(0x2c as Byte)
+    }
+    rsb.write_byte(0x22 as Byte)
+    rsb.write_string(buckets[i].0)
+    rsb.write_string("\":\"")
+    rsb.write_string(buckets[i].1)
+    rsb.write_byte(0x22 as Byte)
+  }
+  rsb.write_string("}}")
+  js_json::utf8_bytes(rsb.to_string())
+}
+
+/// Whether every one of a bucket's `keys` (all starting with `bucket`'s two hex digits) and `sizes` may go in a
+/// manifest as `encode_transcript_manifest` takes them (a chunk hash, a non-negative safe integer).
+fn manifest_bucket_ok(keys : Array[String], sizes : Array[Double]) -> Bool {
+  for i in 0..<keys.length() {
+    if !hash_ok(keys[i]) || !non_neg_safe_int(sizes[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/// The leaf of one bucket of sorted, valid `keys` and `sizes` (`manifest_bucket_ok`): its hash and bytes, as
+/// `encode_transcript_manifest` makes that bucket's.
+fn encode_manifest_leaf(keys : Array[String], sizes : Array[Double], sha256 : (Bytes) -> String) -> (String, Bytes) {
+  let b = manifest_leaf_bytes(keys, sizes)
+  (sha256(b), b)
+}
+
+/// The root of `buckets` (name, leaf hash) in bucket order: its hash and bytes, as `encode_transcript_manifest`
+/// makes it.
+fn encode_manifest_root(buckets : Array[(String, String)], sha256 : (Bytes) -> String) -> (String, Bytes) {
+  let b = manifest_root_bytes(buckets)
+  (sha256(b), b)
+}
+
 /// Encodes `(chunk_hash, comp_size)` pairs into a canonical 2-level 256-bucket manifest.
 /// `sha256` hashes the leaves and root (`transcript_io::sha256_bytes_hex` by default; the export passes the native one).
 pub fn encode_transcript_manifest(
@@ -164,19 +224,13 @@ pub fn encode_transcript_manifest(
     }
     sort_manifest_pairs(list)
     let b = bucket_name(idx)
-    let sb = StringBuilder::new()
-    sb.write_string("{\"v\":1,\"files\":{")
+    let keys : Array[String] = []
+    let sizes : Array[Double] = []
     for i in 0..<list.length() {
-      if i > 0 {
-        sb.write_byte(0x2c as Byte)
-      }
-      sb.write_byte(0x22 as Byte)
-      sb.write_string(list[i].0)
-      sb.write_string("\":")
-      sb.write_string(list[i].1.to_int64().to_string())
+      keys.push(list[i].0)
+      sizes.push(list[i].1)
     }
-    sb.write_string("}}")
-    let leaf_bytes = js_json::utf8_bytes(sb.to_string())
+    let leaf_bytes = manifest_leaf_bytes(keys, sizes)
     total_bytes = total_bytes + leaf_bytes.length()
     if total_bytes > MANIFEST_MAX_BYTES {
       return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")
@@ -185,20 +239,7 @@ pub fn encode_transcript_manifest(
     buckets.push((b, leaf_hash))
     leaves.push((b, leaf_hash, leaf_bytes))
   }
-  let rsb = StringBuilder::new()
-  rsb.write_string("{\"v\":1,\"buckets\":{")
-  for i in 0..<buckets.length() {
-    if i > 0 {
-      rsb.write_byte(0x2c as Byte)
-    }
-    rsb.write_byte(0x22 as Byte)
-    rsb.write_string(buckets[i].0)
-    rsb.write_string("\":\"")
-    rsb.write_string(buckets[i].1)
-    rsb.write_byte(0x22 as Byte)
-  }
-  rsb.write_string("}}")
-  let root_bytes = js_json::utf8_bytes(rsb.to_string())
+  let root_bytes = manifest_root_bytes(buckets)
   total_bytes = total_bytes + root_bytes.length()
   if total_bytes > MANIFEST_MAX_BYTES {
     return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")
@@ -724,9 +765,15 @@ pub fn parse_leaf_manifest(
 }
 
 fn read_manifest_file_checked(files : Files, path : String, remaining_bytes : Int) -> Result[Bytes, String] {
+  // (only one not there is missing: one that cannot be looked at is an error of its own, never taken for gone)
   let size = match files.meta(path) {
     Some((sz, _)) => sz
-    None => return Err("ENOENT: manifest object missing at " + path)
+    None => {
+      if c_missing(path, true) {
+        return Err("ENOENT: manifest object missing at " + path)
+      }
+      return Err("cannot look at manifest object at " + path)
+    }
   }
   if size < 0.0 || size > remaining_bytes.to_double() {
     return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")

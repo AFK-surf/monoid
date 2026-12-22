@@ -22,136 +22,219 @@ pub fn SharedValue::next(self : SharedValue, next : base_codec::Json, spec : Opt
   SharedValue::{ source: next, value: share_node(self.value, self.source, next, spec, work) }
 }
 
+// (each kind matched in turn, `prev`'s, `next`'s and then `source`'s, and a value of no array or object compared with
+// `next` straight away: no triple of them made to match on)
 fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_codec::Json,
   spec : Option[KeyedSpec], work : ShareWork) -> base_codec::Json {
   if same_source(prev, source, next) { return prev }
-  match (prev, source, next) {
-    (base_codec::Json::Arr(old), base_codec::Json::Arr(src), base_codec::Json::Arr(items)) => {
-      work.shared += 1
-      let mut start = 0
-      while start < old.length() && start < items.length() && same_source(old[start], src[start], items[start]) { start += 1 }
-      let mut end_old = old.length()
-      let mut end_new = items.length()
-      while end_old > start && end_new > start && same_source(old[end_old - 1], src[end_old - 1], items[end_new - 1]) {
-        end_old -= 1
-        end_new -= 1
+  match prev {
+    base_codec::Json::Arr(old) => match next {
+      base_codec::Json::Arr(items) => match source {
+        base_codec::Json::Arr(src) => share_arr(prev, old, src, items, spec, work)
+        _ => share_leaf(prev, next)
       }
-      work.same += start + items.length() - end_new
-      if start == end_old && start == end_new { return prev }
-      let fields : Array[String] = match spec { Some(s) => s.key; None => [] }
-      let item_spec = match spec { Some(s) => s.item; None => None }
-      let by_key : Option[Map[String, Int]] = if fields.length() > 0 {
-        let m : Map[String, Int] = Map::new()
-        for i in start..<end_old {
-          m.set(key_text(key_of(old[i], fields)), i)
-          work.shared += 1
-        }
-        Some(m)
-      } else {
-        None
-      }
-      // (made only once what is kept differs from `prev`: until then each item kept is `old`'s at its place, and the
-      // ones before are copied from it then)
-      let mut out : Option[Array[base_codec::Json]] = None
-      let mut equal = old.length() == items.length()
-      if !equal { out = Some(share_items_before(old, start)) }
-      for i in start..<end_new {
-        work.shared += 1
-        let was = match by_key {
-          Some(m) => m.get(key_text(key_of(items[i], fields)))
-          None => if i < old.length() { Some(i) } else { None }
-        }
-        let kept = match was {
-          Some(j) => share_node(old[j], src[j], items[i], item_spec, work)
-          None => items[i]
-        }
-        if equal && !physical_equal(old[i], kept) {
-          equal = false
-          out = Some(share_items_before(old, i))
-        }
-        match out {
-          Some(xs) => xs.push(kept)
-          None => ()
-        }
-      }
-      if equal { return prev }
-      let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new) }
-      for i in end_old..<old.length() { xs.push(old[i]) }
-      base_codec::json_arr(xs)
+      _ => share_leaf(prev, next)
     }
-    (base_codec::Json::Obj(old), base_codec::Json::Obj(src), base_codec::Json::Obj(fields)) => {
-      work.shared += 1
-      // (each field's `old` and `src` are their first of its key, as `json_obj_get` finds them: at the field's own place
-      // while both have the fields' keys in the fields' order and the key was not one before, else looked for; what
-      // is kept made only once it differs from `prev`, the fields before copied then)
-      let mut out : Option[Array[(String, base_codec::Json)]] = None
-      let mut equal = old.length() == fields.length()
-      if !equal { out = Some(Array::with_capacity(fields.length())) }
-      let mut old_lined = true
-      let mut src_lined = true
-      // (a key seen before is told by a 64-bit mask; two keys of one bit are told apart by looking among the fields
-      // before while they are few (at most `SHARE_SCAN_MOST`: nothing made), and past them by a map of the keys
-      // before, made then and kept up after, so a wide object is never looked through again for each field)
-      let mut seen = 0L
-      let mut firsts : Option[Map[String, Int]] = None
-      let mut had_again = false
-      for i in 0..<fields.length() {
-        // (`old`'s values of the fields before, each at its own place)
-        let plain = old_lined && !had_again
-        let field = fields[i]
-        let (key, value) = field
-        let again = match firsts {
-          Some(m) => share_key_again(m, key, i)
-          None => {
-            let bit = 1L << share_key_bit(key)
-            if (seen & bit) != 0L && i <= SHARE_SCAN_MOST {
-              share_key_before(fields, i, key)
-            } else if (seen & bit) != 0L {
-              let m = share_keys_before(fields, i)
-              firsts = Some(m)
-              share_key_again(m, key, i)
-            } else {
-              seen = seen | bit
-              false
-            }
-          }
+    base_codec::Json::Obj(old) => match next {
+      base_codec::Json::Obj(fields) => match source {
+        base_codec::Json::Obj(src) => share_obj(prev, old, src, fields, spec, work)
+        _ => share_leaf(prev, next)
+      }
+      _ => share_leaf(prev, next)
+    }
+    _ => share_leaf(prev, next)
+  }
+}
+
+fn share_leaf(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  if json_equal(prev, next) { prev } else { next }
+}
+
+/// Compare each component as key_text_of writes it. Missing fields count as null.
+/// Number tokens, arrays and objects can have different text even when json_equal holds.
+fn share_key_value(item : base_codec::Json, field : String) -> base_codec::Json {
+  match item {
+    base_codec::Json::Obj(fs) => {
+      let i = obj_find_key(fs, field)
+      if i >= 0 { return fs[i].1 }
+    }
+    _ => ()
+  }
+  base_codec::Json::Null
+}
+
+fn share_same_key(a : base_codec::Json, b : base_codec::Json, fields : Array[String]) -> Bool {
+  for field in fields {
+    let x = share_key_value(a, field)
+    let y = share_key_value(b, field)
+    if physical_equal(x, y) { continue }
+    // A nonfinite number has the same key text as null. Compare unusual tokens in either order.
+    if y is base_codec::Json::Num(n, repr) && !key_num_plain(n, repr) {
+      if key_text(x) != key_text(y) { return false }
+      continue
+    }
+    match x {
+      base_codec::Json::Str(s) => if !(y is base_codec::Json::Str(t) && s == t) { return false }
+      base_codec::Json::Bool(v) => if !(y is base_codec::Json::Bool(w) && v == w) { return false }
+      base_codec::Json::Null => if !(y is base_codec::Json::Null) { return false }
+      base_codec::Json::Num(v, r) if key_num_plain(v, r) => match y {
+        base_codec::Json::Num(w, t) if key_num_plain(w, t) => if v != w { return false }
+        _ => if key_text(x) != key_text(y) { return false }
+      }
+      _ => if key_text(x) != key_text(y) { return false }
+    }
+  }
+  true
+}
+
+/// A short range needs no index. Count the same old items even when there is no lookup.
+fn share_by_key(old : Array[base_codec::Json], start : Int, end_old : Int, end_new : Int, spec : Option[KeyedSpec],
+  work : ShareWork) -> Option[Map[String, Int]] {
+  match spec {
+    Some(s) if s.key.length() > 0 => {
+      work.shared += end_old - start
+      if end_old - start <= 8 || end_new == start { return None }
+      let m : Map[String, Int] = Map::new()
+      for i in start..<end_old {
+        m.set(key_text_of(old[i], s.key), i)
+      }
+      Some(m)
+    }
+    _ => None
+  }
+}
+
+fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array[base_codec::Json],
+  items : Array[base_codec::Json], spec : Option[KeyedSpec], work : ShareWork) -> base_codec::Json {
+  work.shared += 1
+  let mut start = 0
+  while start < old.length() && start < items.length() && same_source(old[start], src[start], items[start]) { start += 1 }
+  let mut end_old = old.length()
+  let mut end_new = items.length()
+  while end_old > start && end_new > start && same_source(old[end_old - 1], src[end_old - 1], items[end_new - 1]) {
+    end_old -= 1
+    end_new -= 1
+  }
+  work.same += start + items.length() - end_new
+  if start == end_old && start == end_new { return prev }
+  let item_spec = match spec { Some(s) => s.item; None => None }
+  let by_key = share_by_key(old, start, end_old, end_new, spec, work)
+  // (made only once what is kept differs from `prev`: until then each item kept is `old`'s at its place, and the
+  // ones before are copied from it then)
+  let mut out : Option[Array[base_codec::Json]] = None
+  let mut equal = old.length() == items.length()
+  if !equal { out = Some(share_items_before(old, start)) }
+  for i in start..<end_new {
+    work.shared += 1
+    // (where in `old` the item was, -1 where it was not)
+    let j = match by_key {
+      Some(m) => share_key_at(m, items[i], spec)
+      None => match spec {
+        Some(s) if s.key.length() > 0 => {
+          // Map.set keeps the last occurrence of a duplicate key.
+          let mut at = end_old - 1
+          while at >= start && !share_same_key(old[at], items[i], s.key) { at -= 1 }
+          if at < start { -1 } else { at }
         }
-        if again { had_again = true }
-        if old_lined && !(i < old.length() && old[i].0 == key) { old_lined = false }
-        if src_lined && !(i < src.length() && src[i].0 == key) { src_lined = false }
-        let was = if old_lined && !again { Some(old[i].1) } else { base_codec::json_obj_get(old, key) }
-        let raw = if src_lined && !again { Some(src[i].1) } else { base_codec::json_obj_get(src, key) }
-        match (was, raw) {
-          (Some(was), Some(raw)) => {
-            let child = match spec { Some(s) => spec_field_get(s, key); None => None }
-            let kept = share_node(was, raw, value, child, work)
-            if equal && !physical_equal(was, kept) {
-              equal = false
-              out = Some(share_fields_before(fields, old, i, plain))
-            }
-            match out {
-              Some(xs) => xs.push((key, kept))
-              None => ()
-            }
-          }
-          _ => {
-            if equal {
-              equal = false
-              out = Some(share_fields_before(fields, old, i, plain))
-            }
-            match out {
-              Some(xs) => xs.push(field)
-              None => ()
-            }
-          }
+        _ => if i < old.length() { i } else { -1 }
+      }
+    }
+    let kept = if j >= 0 { share_node(old[j], src[j], items[i], item_spec, work) } else { items[i] }
+    if equal && !physical_equal(old[i], kept) {
+      equal = false
+      out = Some(share_items_before(old, i))
+    }
+    match out {
+      Some(xs) => xs.push(kept)
+      None => ()
+    }
+  }
+  if equal { return prev }
+  let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new) }
+  for i in end_old..<old.length() { xs.push(old[i]) }
+  base_codec::json_arr(xs)
+}
+
+/// Where `by_key` says `item`'s key was, -1 where nowhere (`spec` keys the items).
+fn share_key_at(by_key : Map[String, Int], item : base_codec::Json, spec : Option[KeyedSpec]) -> Int {
+  match spec {
+    Some(s) => match by_key.get(key_text_of(item, s.key)) {
+      Some(j) => j
+      None => -1
+    }
+    None => -1
+  }
+}
+
+fn share_obj(prev : base_codec::Json, old : Array[(String, base_codec::Json)], src : Array[(String, base_codec::Json)],
+  fields : Array[(String, base_codec::Json)], spec : Option[KeyedSpec], work : ShareWork) -> base_codec::Json {
+  work.shared += 1
+  // (each field's `old` and `src` are their first of its key, as `json_obj_get` finds them: at the field's own place
+  // while both have the fields' keys in the fields' order and the key was not one before, else looked for, by
+  // index, so nothing is made of what is found; what is kept made only once it differs from `prev`, the fields
+  // before copied then)
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  let mut equal = old.length() == fields.length()
+  if !equal { out = Some(Array::with_capacity(fields.length())) }
+  let mut old_lined = true
+  let mut src_lined = true
+  // (a key seen before is told by a 64-bit mask; two keys of one bit are told apart by looking among the fields
+  // before while they are few (at most `SHARE_SCAN_MOST`: nothing made), and past them by a map of the keys
+  // before, made then and kept up after, so a wide object is never looked through again for each field)
+  let mut seen = 0L
+  let mut firsts : Option[Map[String, Int]] = None
+  let mut had_again = false
+  for i in 0..<fields.length() {
+    // (`old`'s values of the fields before, each at its own place)
+    let plain = old_lined && !had_again
+    let key = fields[i].0
+    let again = match firsts {
+      Some(m) => share_key_again(m, key, i)
+      None => {
+        let bit = 1L << share_key_bit(key)
+        if (seen & bit) != 0L && i <= SHARE_SCAN_MOST {
+          share_key_before(fields, i, key)
+        } else if (seen & bit) != 0L {
+          let m = share_keys_before(fields, i)
+          firsts = Some(m)
+          share_key_again(m, key, i)
+        } else {
+          seen = seen | bit
+          false
         }
+      }
+    }
+    if again { had_again = true }
+    if old_lined && !(i < old.length() && old[i].0 == key) { old_lined = false }
+    if src_lined && !(i < src.length() && src[i].0 == key) { src_lined = false }
+    let old_i = if old_lined && !again { i } else { obj_find_key(old, key) }
+    let src_i = if old_i < 0 { -1 } else if src_lined && !again { i } else { obj_find_key(src, key) }
+    if old_i >= 0 && src_i >= 0 {
+      let was = old[old_i].1
+      let child = match spec { Some(s) => spec_field_get(s, key); None => None }
+      let kept = share_node(was, src[src_i].1, fields[i].1, child, work)
+      if equal && !physical_equal(was, kept) {
+        equal = false
+        out = Some(share_fields_before(fields, old, i, plain))
       }
       match out {
-        Some(xs) if !equal => base_codec::json_obj(xs)
-        _ => prev
+        Some(xs) => xs.push((key, kept))
+        None => ()
+      }
+    } else {
+      if equal {
+        equal = false
+        out = Some(share_fields_before(fields, old, i, plain))
+      }
+      match out {
+        Some(xs) => xs.push(fields[i])
+        None => ()
       }
     }
-    _ => if json_equal(prev, next) { prev } else { next }
+  }
+  match out {
+    Some(xs) if !equal => base_codec::json_obj(xs)
+    _ => prev
   }
 }
 
@@ -173,10 +256,11 @@ fn share_fields_before(fields : Array[(String, base_codec::Json)], old : Array[(
       out.push((key, old[i].1))
       continue
     }
-    match base_codec::json_obj_get(old, key) {
-      Some(v) => out.push((key, v))
-      None => panic("share_fields_before: a field kept had no value before")
+    let j = obj_find_key(old, key)
+    if j < 0 {
+      panic("share_fields_before: a field kept had no value before")
     }
+    out.push((key, old[j].1))
   }
   out
 }

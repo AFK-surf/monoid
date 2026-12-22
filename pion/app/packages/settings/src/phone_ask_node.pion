@@ -89,10 +89,24 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
     }
   }
   let can_deny = fn() { answers() && card().ended is Option::None }
-  vault_pass_card_node(v, fn(k) {
+  // (Comma's look: 拒绝 in its foot beside 允许; the × only where its foot has no buttons, a station from before)
+  let comma = sf::comma_look_now()
+  let top_deny = fn() {
+    can_deny() &&
+    (!comma ||
+      (match core {
+        Some(c) =>
+        match phone_lacks(c, card().request) {
+          Some((_, false)) => true
+          _ => false
+        }
+        Option::None => true
+    }))
+  }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
-      what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
         head.box(fn(title_col) {
@@ -106,7 +120,7 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
         |> ignore
         match core {
           Some(c) =>
-          ask_top_dismiss_node(head, can_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { phone_decide(c, station, card, fn() { "" }, false) })
+          ask_top_dismiss_node(head, top_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { phone_decide(c, station, card, fn() { "" }, false) }, comma_pad=comma)
           Option::None => ()
         }
       }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
@@ -123,11 +137,11 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
         match (here, core) {
           (true, Some(core)) =>
           answered_in_place_node(p, fn() { collections::opt_map(card().ended, fn(e) { (e.0 == "granted", [text::span(phone_outcome_words(e.0, e.1, e.2))]) }) }, fn(a) {
-            ask_tray_node(a, fn(tray) { phone_foot_node(tray, core, station, card, how) })
+            ask_tray_node(a, words_in=comma, fn(tray) { phone_foot_node(tray, core, station, card, how, comma=comma) })
           })
           _ =>
-          ask_tray_node(p, fn(tray) {
-            ask_tray_note_node(tray, fn() { card().who.unwrap_or("") }, standalone=fn() { true })
+          ask_tray_node(p, words_in=comma, fn(tray) {
+            ask_tray_note_node(tray, fn() { card().who.unwrap_or("") }, standalone=fn() { true }, words_in=comma)
           })
         }
       }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
@@ -137,7 +151,7 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
 
 ///|
 /// What stands in the way of allowing it here, as the core's `adbShare` has the request now (phone_foot's): a station
-/// from before signatures, this device not approved by its person's trusted devices (`join`: 查看步骤 in 允许's place),
+/// from before signatures, this device not approved by its person's trusted devices (`join`: 去批准这台设备 in 允许's place),
 /// else None.
 fn phone_lacks(core : Core, request : String) -> Option[(String, Bool)] {
   let row = phone_row(core, request)
@@ -153,9 +167,11 @@ fn phone_lacks(core : Core, request : String) -> Option[(String, Bool)] {
 ///|
 /// Its answer tray in `v` (phone_foot's, as nodes), as the card and the core say it now: 允许 (for the length chosen)
 /// and the length's choice (deny lives in the card's top-right `×`); where it cannot be allowed here yet, why, and
-/// 查看步骤 (`how`) in 允许's place for a device to be approved. Pressed, the one pressed turns and neither takes a
-/// press till the core has it.
-fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> PhoneCard, how : () -> Unit) -> Unit {
+/// 去批准这台设备 (`how`) in 允许's place for a device to be approved. Pressed, the one pressed turns and neither takes a
+/// press till the core has it. `comma`: Comma's look, as vault_foot_node's: how long at the start, 拒绝 and 允许 together
+/// at the end.
+fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> PhoneCard, how : () -> Unit, comma? : Bool) -> Unit {
+  let comma = match comma { Some(c) => c, None => false }
   // (whether this device lends its own adb: asked of its host as the answer is made, phone_lends_said reads it)
   adb_phone_node(v) |> ignore
   let key = fn() { "phone/" + card().request }
@@ -170,7 +186,7 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
   }
   let pending = fn() { vault_pending.get(key()) }
   let under = fn() { pending() is Option::Some(_) || is_doing(core, ["adb.decide"], [("station", station), ("request", card().request)]) }
-  // (0: 允许; 1: 查看步骤; 2: neither, a station from before)
+  // (0: 允许; 1: 去批准这台设备; 2: neither, a station from before)
   let first = fn() {
     match lacks() {
       Option::None => 0
@@ -180,9 +196,13 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
   }
   v.show(fn() { lacks() is Some(_) }, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
-    ask_tray_note_node(s, fn() { fill("android-misc.adb.ask.first", [("step", collections::opt_map(lacks(), fn(l) { l.0 }).unwrap_or(""))]) }, standalone=fn() { first() == 2 })
+    ask_tray_note_node(s, fn() { fill("android-misc.adb.ask.first", [("step", collections::opt_map(lacks(), fn(l) { l.0 }).unwrap_or(""))]) }, standalone=fn() { first() == 2 }, words_in=comma)
   }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
   let picks = fn() { scopes().length() >= 2 && lacks() is Option::None }
+  if comma {
+    phone_foot_comma(v, core, station, card, how, scope_, scopes, under, pending, first, picks)
+    return
+  }
   let allow_btn = fn(p : view::View) {
     sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { phone_decide(core, station, card, scope_, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
     |> ignore
@@ -199,7 +219,7 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
         if allow {
           allow_btn(p)
         } else {
-          sf::button_node(p, fn() { tr("android-misc.adb.ask.how") }, how, tone=.Primary, card_words=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
+          sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, how, tone=.Primary, card_words=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
     }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
@@ -233,6 +253,35 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
         }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
         |> ignore
       }
+    }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+  }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+}
+
+///|
+/// Its answer tray's row in Comma's look (phone_foot_node's, `comma`): how long at the start where it is chosen, and at
+/// the end 拒绝 then 允许 (or 去批准这台设备), with the shared action padding and minimum width; none where neither can be pressed (a station
+/// from before, its card's × the way out).
+fn phone_foot_comma(v : view::View, core : Core, station : String, card : () -> PhoneCard, how : () -> Unit, scope_ : () -> String, scopes : () -> Array[String], under : () -> Bool, pending : () -> Option[Bool], first : () -> Int, picks : () -> Bool) -> Unit {
+  let key = fn() { "phone/" + card().request }
+  v.show(fn() { first() != 2 }, fn(act) {
+    act.width_share(.Is(1.0), loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
+    let choice = fn(c : view::View) {
+      sf::foot_chooser_node(c, fn() { tr("android-settings.vault.scope." + scope_()) }, fn() { collections::arr_map(scopes(), fn(x) { (x, tr("android-settings.vault.scope." + x)) }) }, scope_, fn(x) { vault_picked.put(signals::untracked(key), x) }, flush=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+      |> ignore
+    }
+    act.pick(picks, fn(row, has_choice) {
+      comma_ask_foot(row, if has_choice { Some(choice) } else { Option::None }, fn(g) {
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { phone_decide(core, station, card, fn() { "" }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+        |> ignore
+        g.pick(fn() { first() == 0 }, fn(p, allow) {
+          if allow {
+            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { phone_decide(core, station, card, scope_, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+            |> ignore
+          } else {
+            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, how, tone=.Primary, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+      })
     }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
   }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
 }

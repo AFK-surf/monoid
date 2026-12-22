@@ -208,11 +208,10 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   let state_file = dir + "/installed.txt"
   let mode_file = dir + "/ps_mode.txt"
   let last_script = dir + "/last_script.txt"
+  let install_enc_file = dir + "/install.enc"
   let hung_pid_file = dir + "/hung.pid"
-  let hung_fifo = dir + "/hung.fifo"
   let _ = fs_write(w, state_file, "0")
   let _ = fs_write(w, mode_file, "install_ok")
-  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", hung_fifo], 5000)?
 
   let fake_svc = svc_dir + "/stillfail-screen-svc.exe"
   let svc_sh =
@@ -225,6 +224,7 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   ssr_write_exec(w, fake_svc, svc_sh)?
 
   let fake_ps = ps_dir + "/powershell.exe"
+  // Match the install command from Part 1 before Python starts. Identity probes still decode their script.
   let ps_sh =
   "#!/bin/sh\n" +
   "enc=\"\"\n" +
@@ -232,6 +232,11 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   "  if [ \"$1\" = \"-EncodedCommand\" ]; then shift; enc=\"$1\"; break; fi\n" +
   "  shift\n" +
   "done\n" +
+  "IFS= read -r mode < '" + mode_file + "' || :\n" +
+  "if [ \"$mode\" = \"hang\" ] && IFS= read -r want_enc < '" + install_enc_file + "' && [ \"$enc\" = \"$want_enc\" ]; then\n" +
+  "  printf '%s' \"$$\" > '" + hung_pid_file + ".tmp' && mv '" + hung_pid_file + ".tmp' '" + hung_pid_file + "' || exit 1\n" +
+  "  exec sleep 60\n" +
+  "fi\n" +
   "script=$(python3 -c 'import base64,sys; print(base64.b64decode(sys.argv[1]).decode(\"utf-16-le\"), end=\"\")' \"$enc\")\n" +
   "case \"$script\" in\n" +
   "  *WindowsIdentity*)\n" +
@@ -240,8 +245,8 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   "    ;;\n" +
   "esac\n" +
   "printf '%s' \"$script\" > '" + last_script + "'\n" +
-  "mode=$(cat '" + mode_file + "' 2>/dev/null)\n" +
   "if [ \"$mode\" = \"install_ok\" ]; then\n" +
+  "  printf '%s\\n' \"$enc\" > '" + install_enc_file + "' || exit 1\n" +
   "  printf '1' > '" + state_file + "'\n" +
   "  printf '0\\n'\n" +
   "  exit 0\n" +
@@ -249,10 +254,6 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   "  printf '0' > '" + state_file + "'\n" +
   "  printf '0\\n'\n" +
   "  exit 0\n" +
-  "elif [ \"$mode\" = \"hang\" ]; then\n" +
-  "  printf '%s' \"$$\" > '" + hung_pid_file + "'\n" +
-  "  printf 'ready\\n' > '" + hung_fifo + "'\n" +
-  "  exec sleep 60\n" +
   "fi\n" +
   "printf '5\\n'\n"
   ssr_write_exec(w, fake_ps, ps_sh)?
@@ -333,10 +334,8 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
         if r_hang.status != 200 {
           err_msg = Some("hang request status != 200: " + r_hang.status.to_string())
         } else {
-          // Consume asking notification and wait for FIFO barrier proving child is running.
+          // Wait for the worker's notifications. The child can time out before it publishes its PID.
           let _ = dirty2.recv_timeout(5000L)
-          let _ = fs_read(w, hung_fifo)
-          // Wait for timeout completion notification.
           if dirty2.recv_timeout(5000L) is Ok(Some(true)) {
             let vt = svc2.view(true)
             if !(base_codec::json_get(vt, "failed") is Some(Str("unanswered"))) || !(base_codec::json_get(vt, "want") is Some(Bool(true))) || !(base_codec::json_get(vt, "on") is Some(Bool(false))) {
@@ -435,7 +434,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
   if !station_sys::mkdir_p(s1_ws) || !station_sys::mkdir_p(data + "/mesh") { return Err("mkdir relay-parity") }
   if !station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"station\":\"st-here\",\"workspace\":\"ws1\"}".to_bytes()) { return Err("write relay cloud.json") }
   let cfg_json =
-  "{\"lang\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
+  "{\"lang\":\"en\",\"autoArchiveDays\":0,\"slackArchiveDays\":0,\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
   "\"connects\":[{\"id\":\"cl\",\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-relay\",\"appToken\":\"xapp-relay\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}},\"bind\":{\"runtime\":\"claude\"}}]}"
   if !station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()) { return Err("write relay config") }
 
@@ -504,9 +503,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
             ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UANN\",\"profile\":{\"display_name\":\"ann\",\"real_name\":\"Ann Lee\",\"image_72\":\"https://img/ann.png\"}},{\"id\":\"UZW\",\"profile\":{\"display_name\":\"zanwei.guo\",\"real_name\":\"Zanwei.Guo \"}},{\"id\":\"UOUT\",\"profile\":{\"real_name\":\"Not there\"}}],\"response_metadata\":{\"next_cursor\":\"u2\"}}")
           }
         } else if target == "/conversations.join" {
-          let j = joined_channels.lock()
-          j.push(body)
-          joined_channels.unlock()
+          joined_channels.with_lock(fn(j) { j.push(body) })
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"channel\":{\"id\":\"C9\"}}")
         } else if target == "/auth.test" {
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"url\":\"https://acme.slack.com/\",\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\"}")
@@ -517,16 +514,12 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
             ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":false,\"error\":\"users_not_found\"}")
           }
         } else if target == "/chat.postMessage" {
-          let pb = posted_bodies.lock()
-          pb.push(body)
-          posted_bodies.unlock()
+          posted_bodies.with_lock(fn(pb) { pb.push(body) })
           let seq = post_seq.fetch_add(1) + 1
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"ts\":\"1800.00000" + seq.to_string() + "\"}")
         } else if target == "/chat.update" {
           let _ = update_calls.fetch_add(1)
-          let ub = updated_bodies.lock()
-          ub.push(body)
-          updated_bodies.unlock()
+          updated_bodies.with_lock(fn(ub) { ub.push(body) })
           if drop_on_update.load() == 1 {
             drop_on_update.store(0)
             host_runtime::cancel(stop_actor)
@@ -569,7 +562,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       host_sessions::wake()
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue") }
-      let viewer = host_mesh::Viewer::{ sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
       let mut next_tok = 200L
       let ask_member = fn(method : String, path : String, body : String) -> Result[(Int, String), String] {
@@ -614,9 +607,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       if st3 != 400 || !b3.contains("not in C9") {
         return Err("expected 400 not in C9 without join:true, got " + st3.to_string() + ": " + b3)
       }
-      let j0 = joined_channels.lock()
-      let jn0 = j0.length()
-      joined_channels.unlock()
+      let jn0 = joined_channels.with_lock(fn(j0) { j0.length() })
       if jn0 != 0 { return Err("conversations.join called without join:true") }
 
       // 4) POST /threads/:id/relay to C9 WITH join:true and @Ann Lee / @Bo -> joins C9 and resolves <@UANN>/<@UBO>.
@@ -624,13 +615,9 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       if st4 != 200 || !b4.contains("\"place\":\"#general\"") {
         return Err("POST /relay join:true mismatch (" + st4.to_string() + "): " + b4)
       }
-      let j1 = joined_channels.lock()
-      let joined_c9 = j1.length() == 1 && j1[0].contains("channel=C9")
-      joined_channels.unlock()
+      let joined_c9 = joined_channels.with_lock(fn(j1) { j1.length() == 1 && j1[0].contains("channel=C9") })
       if !joined_c9 { return Err("expected 1 conversations.join for C9") }
-      let pb1 = posted_bodies.lock()
-      let post_c9 = if pb1.length() > 0 { pb1[pb1.length() - 1] } else { "" }
-      posted_bodies.unlock()
+      let post_c9 = posted_bodies.with_lock(fn(pb1) { if pb1.length() > 0 { pb1[pb1.length() - 1] } else { "" } })
       if !post_c9.contains("UADA") || !post_c9.contains("UANN") || !post_c9.contains("UBO") {
         return Err("C9 opening missing @mention resolution: " + post_c9)
       }

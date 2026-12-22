@@ -345,18 +345,26 @@ test("blackbox HTTP: workspace vault discovery shows minimal metadata, closes PU
     const bobPendingUnderCancels: JoinAsk = sig.bob.doSign({ v: 1 as const, ws, vault: wsVaultId, sub: "bob", device: dev.bob, box: sig.bob.box.pub, state: "pending" as const, at: 1000005 }, TAG.join);
     assert.equal((await call("bob", "PUT", "/vault/joins", bobPendingUnderCancels)).status, 200);
     const vaultBody = JSON.stringify(vaults.vault(ws, wsVaultId)!);
-    for (const [i, c] of cancellers.entries()) {
-      vaults.putJoinIf(c.s.doSign({ v: 1 as const, ws, vault: wsVaultId, sub: c.sub, device: c.device, box: c.s.box.pub, state: "cancelled" as const, at: 2000000 + i }, TAG.join), vaultBody, null, false);
-    }
+    db.exec("BEGIN");
+    try {
+      for (const [i, c] of cancellers.entries()) {
+        vaults.putJoinIf(c.s.doSign({ v: 1 as const, ws, vault: wsVaultId, sub: c.sub, device: c.device, box: c.s.box.pub, state: "cancelled" as const, at: 2000000 + i }, TAG.join), vaultBody, null, false);
+      }
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
     const underCancels = await call("alice", "GET", "/vault/joins");
     assert.ok(underCancels.body.joins.some((j: JoinAsk) => j.sub === "bob" && j.state === "pending" && j.at === 1000005), `70 newer cancelled tombstones must not starve the pending ask: ${underCancels.text.slice(0, 400)}`);
     assert.ok(underCancels.body.joins.some((j: JoinAsk) => j.state === "cancelled" && j.sub.startsWith("canc_")), "the cancelled ones told too");
 
     // 9. Discovery passes over 80 personal vaults to the newest workspace vault.
-    for (let i = 0; i < 80; i++) {
-      const pid = `v_01HZZZZZZZZZZZZZZZZZZZ${i.toString(36).toUpperCase().padStart(2, "0").replace(/O/g, "8").replace(/I/g, "9").replace(/L/g, "7").replace(/U/g, "6")}`;
-      vaults.putVault(sig.alice.doSign({ v: 1 as const, ws, id: pid, seq: 0, owner: "alice", name: `Personal ${i}`, members: ["alice"], epoch: 0, keys: [], at: 100 + i }, TAG.vault));
-    }
+    db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 80; i++) {
+        const pid = `v_01HZZZZZZZZZZZZZZZZZZZ${i.toString(36).toUpperCase().padStart(2, "0").replace(/O/g, "8").replace(/I/g, "9").replace(/L/g, "7").replace(/U/g, "6")}`;
+        vaults.putVault(sig.alice.doSign({ v: 1 as const, ws, id: pid, seq: 0, owner: "alice", name: `Personal ${i}`, members: ["alice"], epoch: 0, keys: [], at: 100 + i }, TAG.vault));
+      }
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
     const newerWsId = "v_01JZZZZZZZZZZZZZZZZZZZZZ99";
     vaults.putVault(sig.alice.doSign({ v: 1 as const, ws, id: newerWsId, seq: 0, owner: "alice", name: "Newer Team Vault", scope: "workspace" as const, members: ["alice"], epoch: 0, keys: [], at: 300 }, TAG.vault));
     const bobDiscMany = await call("bob", "GET", "/vault/discover");
@@ -364,10 +372,14 @@ test("blackbox HTTP: workspace vault discovery shows minimal metadata, closes PU
     assert.equal(bobDiscMany.body.discoverable[0].id, newerWsId, "the newest workspace vault not crowded out by 80 personal vaults");
 
     // 10. Dismisses page past 64 by dismissAfterVault/dismissAfterSub.
-    for (let i = 0; i < 68; i++) {
-      const sub = `user_${String(i).padStart(3, "0")}`;
-      const dm: JoinDismiss = sig.alice.doSign({ v: 1 as const, ws, vault: wsVaultId, sub, upTo: 500 + i, at: 500 + i }, TAG.joinDismiss);
-      assert.equal((await call("alice", "PUT", "/vault/joins/dismiss", dm)).status, 200);
+    for (let base = 0; base < 68; base += 8) {
+      const batch = Array.from({ length: Math.min(8, 68 - base) }, (_, k) => {
+        const i = base + k;
+        const sub = `user_${String(i).padStart(3, "0")}`;
+        const dm: JoinDismiss = sig.alice.doSign({ v: 1 as const, ws, vault: wsVaultId, sub, upTo: 500 + i, at: 500 + i }, TAG.joinDismiss);
+        return call("alice", "PUT", "/vault/joins/dismiss", dm);
+      });
+      for (const r of await Promise.all(batch)) assert.equal(r.status, 200);
     }
     const page1 = await call("alice", "GET", "/vault/joins");
     assert.equal(page1.body.dismisses.length, 64);

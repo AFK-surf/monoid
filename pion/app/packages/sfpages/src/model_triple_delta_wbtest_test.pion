@@ -1,0 +1,170 @@
+import "codec"
+import "collections"
+import "signals"
+import "sf"
+import "sfbase"
+import "ui"
+import "view"
+
+///|
+test "model search reuses only unchanged options under the same makers" {
+  let maker = fn(title : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("m")), ("title", codec::Json::String(title))]))
+  }
+  let makers = [maker("First")]
+  let option = fn(name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("maker", makers[0]), ("name", codec::Json::String(name))]))
+  }
+  let a = option("One")
+  let b = option("Two")
+  let index = triple_build_search_index([a, b], makers, None)
+  let replacement = option("Two")
+  let next = triple_build_search_index([a, replacement], makers, Some(index))
+  if !physical_equal(index.entries[0], next.entries[0]) || !physical_equal(next.entries[1].option, replacement) {
+    panic("search returned a stale model")
+  }
+  let changed = triple_build_search_index([replacement, a], [maker("Second")], Some(next))
+  if changed.entries[0].maker_title != "second" || changed.entries[1].name != "one" || !physical_equal(changed.entries[0].option, replacement) {
+    panic("search missed a new maker or moved model")
+  }
+}
+
+///|
+test "model name width reserves the unselected hint when borrowing and follows font scale" {
+  let o = codec::Json::Object(collections::ordered_map_from_array([
+    ("model", codec::Json::String("a")), ("name", codec::Json::String("A")),
+    ("usualMost", codec::Json::String("a long description of the usual effort")),
+  ]))
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = triple_motion_tester(fn(root) { node.v = Some(root) })
+  let v = collections::opt_unwrap(node.v)
+  let width = fn(id : String, borrow : Bool) { triple_names_w(v, [o], id, borrow, [], []) }
+  let local = width("a", false)
+  let borrowed = width("a", true)
+  if local <= 0.0 || borrowed <= local || borrowed != width("b", false) { panic("wrong selected model width") }
+  t.set_font_scale(1.3)
+  t.draw()
+  if width("a", true) <= borrowed || width("a", true) != width("b", false) { panic("scaled model width") }
+  t.set_font_scale(1.0)
+  t.draw()
+  if width("a", false) != local { panic("width did not return to the original size") }
+}
+
+test "pick effort note opens from the footer only when there are no levels" {
+  for phone in [false, true] {
+    for scale in [1.0, 1.3] {
+      for lang in ["zh", "en"] {
+        let zh = lang == "zh"
+        for mode in ["probe", "conflict", "empty", "coexist", "long", "levels"] {
+          let note = if mode == "conflict" {
+            if zh { "所选 2 个账号没有共同的思考深度" } else { "The 2 selected accounts share no effort level" }
+          } else if mode == "empty" || mode == "coexist" {
+            if zh { "该模型在 AGY 下无可调思考深度" } else { "This model has no adjustable effort levels in AGY" }
+          } else {
+            if zh { "Station 拉取 AGY 模型目录失败" } else { "Station could not load the AGY model catalog" }
+          }
+          let rows = [
+            (if zh { "站点" } else { "Station" }, if mode == "conflict" { "Willow · Codex" } else { "Willow · AGY" }),
+            (if zh { "模型" } else { "Model" }, if mode == "long" { "gemini4neonabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" } else if mode == "conflict" { "gpt-6.1-terra" } else { "gemini-4-neon" }),
+          ]
+          if mode == "conflict" {
+            rows.push(("Account A", "low / medium"))
+            rows.push(("Account B", "high"))
+          } else {
+            rows.push((if zh { "账号" } else { "Account" }, if zh { "Example（借自 Host-A）" } else { "Example (borrowed from Host-A)" }))
+            if mode == "empty" || mode == "coexist" {
+              rows.push((if zh { "目录" } else { "Catalog" }, if zh { "目录已返回 · 该模型 0 档" } else { "Catalog returned · 0 levels for this model" }))
+            } else {
+              rows.push((if zh { "探测" } else { "Probe" }, if mode == "long" { "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" } else { "agy acp did not answer in time" }))
+            }
+          }
+          let levels = mode == "levels"
+          sf::presenters_reset()
+          sfbase::reset()
+          triple_reset()
+          let raw = #|{"option":"gemini-4-neon","options":[{"model":"gemini-4-neon","name":"Gemini 4 Neon","runtimes":["agy"]}],"draft":{"model":"gemini-4-neon","runtime":"agy","effort":"high"},"accounts":[{"id":"a","name":"Example"}],"who":"Example","efforts":[]}
+          let pick = match codec::parse_json(raw) {
+            Ok(codec::Json::Object(o)) => {
+              o.set("effortNote", codec::Json::String(note))
+              o.set("effortDetails", codec::Json::Array(collections::arr_map(rows, fn(pair) {
+                codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(pair.0)), ("value", codec::Json::String(pair.1))]))
+              })))
+              if mode == "coexist" {
+                o.set("fastAvailable", codec::Json::True)
+                o.set("contextNow", codec::Json::String("128000"))
+                o.set("contexts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("128000")), ("text", codec::Json::String("128K"))]))]))
+              }
+              if levels { o.set("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high")])) }
+              Some(codec::Json::Object(o))
+            }
+            _ => panic("invalid pick")
+          }
+          let src = sfbase::made_source(topic=fn(topic, _) { if topic == "pick" { pick } else { None } })
+          let t = ui::Tester::new(fn(_) { }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 })
+          sf::set_words(sfbase::fill)
+          sf::set_language(Some(lang))
+          sf::set_dark(Some(scale > 1.0))
+          t.set_font_scale(scale)
+          ui::set_tree_theme(sf::ui_theme_now)
+          ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+          t.draw()
+          open_triple_panel(src, "ws/s1", "new", .At(120.0, 500.0, 120.0, 36.0))
+          t.run_for(ui::move_most_ms)
+          let title = if lang == "zh" { "思考深度" } else { "Effort" }
+          if t.find(title).is_none() { panic("missing title " + title) }
+          if t.find(note).is_some() { panic("effort note shown before pressing the chip") }
+          if t.audit() != [] { panic("closed: " + t.audit().join("; ")) }
+          let visible = fn(words : String) {
+            let tree = collections::opt_unwrap(ui::view_tree())
+            guard collections::arr_last(collections::arr_filter(tree.drawn(), fn(d) { d.words.replace("\u{200B}", "") == words && d.alpha > 0.0 })) is Some(d) else { panic("missing " + words) }
+            let w = if phone { 390.0 } else { 1280.0 }
+            let h = if phone { 844.0 } else { 800.0 }
+            if d.w <= 0.0 || d.h <= 0.0 || d.x < 0.0 || d.y < 0.0 || d.x + d.w > w || d.y + d.h > h { panic("outside viewport: " + words) }
+            let clip = tree.draw_clip_bounds(d.id)
+            if d.x < clip.0 || d.y < clip.1 || d.x + d.w > clip.2 || d.y + d.h > clip.3 { panic("clipped: " + words) }
+            d
+          }
+          if levels {
+            if t.query(.Button, label=title).is_some() || t.find("High").is_none() { panic("expected effort choices only") }
+          } else {
+            visible(title) |> ignore
+            let chip = t.get(.Button, label=title).rect
+            let separate = fn(label : String) {
+              let r = t.get(.Button, label=label).rect
+              if r.0 < chip.0 + chip.2 && chip.0 < r.0 + r.2 && r.1 < chip.1 + chip.3 && chip.1 < r.1 + r.3 { panic("chip overlaps " + label) }
+            }
+            separate(if phone { sf::t("web-main.model.runSettings") } else { "Example" })
+            if mode == "coexist" {
+              visible(sf::t("web-main.model.speed")) |> ignore
+              visible(sf::t("web-main.model.context")) |> ignore
+            } else if !phone && t.get(.Dialog).rect.2 >= 2.0 * triple_models_least {
+              panic("note opened an extra column")
+            }
+            t.click(.Button, label=title)
+            t.run_for(ui::move_most_ms)
+            let text = visible(note)
+            for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+              if d.words == title && d.alpha > 0.0 && d.y < text.y + text.h && text.y < d.y + d.h && d.x < text.x + text.w && text.x < d.x + d.w {
+                panic("title overlaps effort note")
+              }
+            }
+            let mut bottom = text.y + text.h
+            for pair in rows {
+              let label = visible(pair.0)
+              let value = visible(pair.1)
+              if label.y < bottom || value.y < bottom || label.x + label.w > value.x { panic("overlap: " + pair.0) }
+              bottom = sf::dmax(label.y + label.h, value.y + value.h)
+            }
+            if t.audit() != [] { panic("open: " + t.audit().join("; ")) }
+          }
+          sf::close_all_presented()
+          t.run_for(ui::move_most_ms)
+        }
+      }
+    }
+  }
+  sf::set_language(None)
+  sf::set_dark(None)
+  sfbase::reset()
+  triple_reset()
+}

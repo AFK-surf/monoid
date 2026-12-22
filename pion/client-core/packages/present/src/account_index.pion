@@ -49,9 +49,10 @@ pub fn account_share_of(listed : Array[base_codec::Json]) -> AccountShare {
 }
 
 /// Whether a listed copy is left out of the workspace's accounts: its share's host not seen, yet the host is up and its
-/// overview read (`hostUp`: a copy whose host hosts it no more).
+/// overview read (`hostUp`: a copy whose host hosts it no more). A pool's copy is never dropped here.
 pub fn account_dropped(p : base_codec::Json, share : Option[AccountShare], host_up_read : Bool) -> Bool {
-  if cj_string(cj_at(p, "share"), "role") != Some("user") {
+  let sh = cj_at(p, "share")
+  if cj_string(sh, "role") != Some("user") || ps_pooled(sh) {
     return false
   }
   match share {
@@ -62,12 +63,16 @@ pub fn account_dropped(p : base_codec::Json, share : Option[AccountShare], host_
 
 /// The key of the account a listed profile of station `address` is (`workspaceProfiles`' `key`).
 pub fn account_key(p : base_codec::Json, address : String, share : Option[AccountShare]) -> String {
+  let sh = cj_at(p, "share")
+  if ps_pooled(sh) {
+    return "pool:" + cj_string(sh, "id").unwrap_or("")
+  }
   match share {
     Some(i) => {
       let shared = if i.host { i.account } else if i.copies.length() == 1 { Some(i.copies[0]) } else { None }
       match shared {
         Some(a) => a
-        None => "share:" + cj_string(cj_at(p, "share"), "id").unwrap_or("")
+        None => "share:" + cj_string(sh, "id").unwrap_or("")
       }
     }
     None =>
@@ -75,25 +80,6 @@ pub fn account_key(p : base_codec::Json, address : String, share : Option[Accoun
       Some(a) => a
       None => address + "/" + wp_js(cj_at(p, "id"))
     }
-  }
-}
-
-/// A member's rank as an account's row picks the copy that stands for it (`items.push`' `rank`): an owning copy usable
-/// without trouble, else usable, else on a station up, else any; a borrowed one last. `stations` holds `s` and the
-/// host its copy borrows from (where it borrows).
-pub fn account_member_rank(stations : Array[ProfilesStation], s : ProfilesStation, p : base_codec::Json, lang : String, origin : String) -> Int {
-  let cx = WpCtx::new(stations, lang, origin, overview_only=true)
-  let m = cx.member(s, p)
-  if cj_string(m, "role") == Some("user") {
-    0
-  } else if cj_true(m, "usable") && !cj_is_obj(cj_at(p, "trouble")) {
-    4
-  } else if cj_true(m, "usable") {
-    3
-  } else if cj_true(m, "online") {
-    2
-  } else {
-    1
   }
 }
 
@@ -161,6 +147,12 @@ pub fn account_place_row(share : base_codec::Json, x : ProfilesStation) -> base_
 /// its rows of.
 pub fn account_item(stations : Array[ProfilesStation], key : String, list : Array[(ProfilesStation, base_codec::Json)], lang : String, origin : String) -> base_codec::Json {
   WpCtx::new(stations, lang, origin).item(key, list)
+}
+
+/// `account_item` and `account_member_ranks` of the same account at once, each member made once: what counting an
+/// account again writes of it.
+pub fn account_item_ranks(stations : Array[ProfilesStation], key : String, list : Array[(ProfilesStation, base_codec::Json)], lang : String, origin : String) -> (base_codec::Json, Array[Int]) {
+  WpCtx::new(stations, lang, origin).item_ranks(key, list)
 }
 
 /// Where an account's item stands in the list's order (`wp_order`), as numbers and words SQLite orders as the list

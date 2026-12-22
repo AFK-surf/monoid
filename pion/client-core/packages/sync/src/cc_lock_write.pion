@@ -28,6 +28,9 @@ struct LockWrites {
   turns : Map[String, LockTurn]
   mut person_pulling : Bool
   mut person_again : Bool
+  // the heads the cloud told of the person's lock while it was read, each looked at again after it
+  // (`personal_lock_notified`)
+  mut person_again_heads : Array[base_codec::Json]
   mut on_person_lock_pinned : Option[(String, Array[base_codec::Json], (Bool) -> Unit) -> Unit]
   // the person's own lock as pinned here written to the host (`keptAs`), by person: one write at a time, the latest
   // after it, kept across account switches (a write begun for one account still writes that person's latest)
@@ -35,7 +38,23 @@ struct LockWrites {
   // the genesis kept as not known taken (`genesisAs`) written by person, one write at a time in the order asked
   person_genesis : Map[String, PersonGenesisWrite]
   ws_pulling : Map[String, Bool]
-  ws_again : Map[String, Bool]
+  // the heads the cloud told of each workspace's lock while it was read, each looked at again after it
+  // (`workspace_lock_head_told`)
+  ws_again : Map[String, Array[base_codec::Json]]
+  // the reads waiting on each workspace's `pull_workspace_lock` out, told as it ends however it ends, and whether it
+  // brought the cloud's chain
+  // (`cc_lock_read_cloud.pion`)
+  ws_pull_waiters : Map[String, Array[(Bool) -> Unit]]
+  // the number of each workspace's `pull_workspace_lock` out: only its own answer tells the reads that wait on it
+  ws_plain_pull_no : Map[String, Int]
+  // (a moved chain's return read of the cloud, `workspace_lock_told`: the newest head told meanwhile, read after it, and
+  // the number of the read under way, whose answer alone lets `ws_pulling` go)
+  ws_again_head : Map[String, base_codec::Json]
+  ws_pull_no : Map[String, Int]
+  // (`lock.returnToLinear` under way, by person and workspace; and the chain of its own each workspace went back to
+  // here, by its genesis: `cc_lock_return_linear.pion`)
+  return_going : Map[String, Bool]
+  returned_to : Map[String, String]
   // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
   // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
   // fence: any later move takes the authorization past it)
@@ -64,6 +83,8 @@ struct LockWrites {
   reads : Map[String, LockReadPart]
   // (how far the cloud's lock went as each workspace's view said it last, read for: `readSaid`'s `readAt`)
   said_read : Map[String, String]
+  // the lock POSTs out and the heads the cloud told of them meanwhile (`cc_lock_echo.pion`)
+  echo : LockEcho
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
   // in-flight `bindPerson` / `keepToPerson` dedup sets (`views/lock.ts` `binding`, `keeping`)
@@ -83,9 +104,6 @@ struct LockWrites {
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
   own_tried : Map[String, Bool]
-  // whether what is pending in each workspace's lock is being brought to its stations now (`deliver`), by run token, and asked again meanwhile
-  delivering : Map[String, (Int64, Bool)]
-  mut deliver_seq : Int64
   // the asks to be let in last read of each workspace, of an owner's or admin's device, and the base this device asked
   // to be let into each with (`cc_lock_newcomers.pion`)
   newcomer_requests : Map[String, Array[base_codec::Json]]
@@ -103,11 +121,18 @@ fn LockWrites::new() -> LockWrites {
     turns: Map::new(),
     person_pulling: false,
     person_again: false,
+    person_again_heads: [],
     on_person_lock_pinned: None,
     person_writes: Map::new(),
     person_genesis: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
+    ws_pull_waiters: Map::new(),
+    ws_plain_pull_no: Map::new(),
+    ws_again_head: Map::new(),
+    ws_pull_no: Map::new(),
+    return_going: Map::new(),
+    returned_to: Map::new(),
     last_gen_move: Map::new(),
     calm_gen_moves: Map::new(),
     drafts: Map::new(),
@@ -123,6 +148,7 @@ fn LockWrites::new() -> LockWrites {
     verified: vault_core::VerifiedCache::new(),
     reads: Map::new(),
     said_read: Map::new(),
+    echo: LockEcho::new(),
     moving: Map::new(),
     binding: Map::new(),
     keeping: Map::new(),
@@ -132,8 +158,6 @@ fn LockWrites::new() -> LockWrites {
     seen_of: Map::new(),
     owning: Map::new(),
     own_tried: Map::new(),
-    delivering: Map::new(),
-    deliver_seq: 0L,
     newcomer_requests: Map::new(),
     newcomer_asked: Map::new(),
     newcomer_said: Map::new(),
@@ -146,6 +170,7 @@ fn LockWrites::new() -> LockWrites {
 fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.person_pulling = false
   self.person_again = false
+  self.person_again_heads = []
   self.ws_pulling.clear()
   self.ws_again.clear()
   self.last_gen_move.clear()
@@ -169,8 +194,8 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.seen_of.clear()
   self.reads.clear()
   self.said_read.clear()
+  self.echo.posts.clear()
   self.moving.clear()
-  self.delivering.clear()
   self.binding.clear()
   self.keeping.clear()
   self.bound_by.clear()
@@ -789,15 +814,6 @@ fn ClientCore::lock_signed_k(
       return
     }
   }
-  if tries == 0 {
-    match self.lock_pending_repeat_row(ws, kind, body) {
-      Some(row) => {
-        k(Ok(base_codec::json_obj([("pending", row)])))
-        return
-      }
-      None => ()
-    }
-  }
   let now_ms = self.rt.now().to_double()
   let now = now_ms / 1000.0
   let key = self.device_sign_key.unwrap_or("")
@@ -1303,7 +1319,13 @@ fn ClientCore::bring_lock_k(
                   ])
                 }
               }
-              effect::Exit::Failed(e) => base_codec::json_obj([("error", base_codec::json_str(effect_error_text(e)))])
+              effect::Exit::Failed(e) => {
+                let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+                  Some(ce) => ce.message
+                  None => effect_error_text(e)
+                }
+                base_codec::json_obj([("error", base_codec::json_str(msg))])
+              }
               effect::Exit::Interrupted => base_codec::json_obj([("error", base_codec::json_str("interrupted"))])
             }
             once(v)

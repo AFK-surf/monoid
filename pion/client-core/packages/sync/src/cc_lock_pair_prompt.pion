@@ -160,17 +160,24 @@ fn pair_own_request(a : PairAsking) -> Bool {
 }
 
 /// Turned away here (`deny`): the new device is told at once (`no denied`) and nothing is signed.
-fn ClientCore::pair_deny(self : ClientCore, device : String) -> Unit {
+fn ClientCore::pair_deny(self : ClientCore, device : String) -> Result[Unit, String] {
   let all : Array[PairAsking] = []
   for i in 0..<self.pair.askings.length() {
     all.push(self.pair.askings[i])
   }
   for i in 0..<all.length() {
     if all[i].device == device && all[i].epoch == self.account_epoch {
+      if all[i].pending_id is Some(id) {
+        match self.pair_pending_dismiss(id) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
+      }
       let f = all[i].on_away
       f()
     }
   }
+  Ok(())
 }
 
 /// Its prompt closed (`hide`): no longer shown, the code good until it is typed, turned away, or too old.
@@ -200,10 +207,34 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
     }
   }
   if self.moved_held(ws).is_some() {
-    self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
-    self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
+    self.pair_read_lock_station_k(ws, done)
     return
   }
+  // (the cloud's chain pulled as it told of it, out now: read again only where what it brought is still behind the view)
+  if self.lock_writes.ws_pull_waiters.get(ws).is_some() {
+    let f = self.lock_read_fence(ws)
+    self.after_ws_pull(ws, fn(brought : Bool) -> Unit {
+      // (the account, its access or the workspace gone meanwhile: nothing read for it)
+      if !self.lock_read_stands(f) || sub != self.membership.effective_sub() {
+        done()
+        return
+      }
+      // A linear lock still needs its cloud chain. A shared pull can supply it without a second GET.
+      if self.moved_held(ws).is_some() {
+        self.pair_read_lock_station_k(ws, done)
+      } else if !brought || self.lock_cloud_ahead(ws) {
+        self.pair_read_lock_cloud_k(sub, ws, epoch, done)
+      } else {
+        self.pair_read_lock_person_logs_k(ws, done)
+      }
+    })
+    return
+  }
+  self.pair_read_lock_cloud_k(sub, ws, epoch, done)
+}
+
+/// `pair_read_lock_k`'s read of the cloud.
+fn ClientCore::pair_read_lock_cloud_k(self : ClientCore, sub : String, ws : String, epoch : Int64, done : () -> Unit) -> Unit {
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
     if self.account_epoch != epoch || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
       done()
@@ -217,11 +248,24 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
       }
       CloudLockStep::Refused(_, _, _) => ()
     }
-    if self.moved_held(ws).is_some() {
-      self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
-      self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
-      return
-    }
-    done()
+    self.pair_read_lock_person_logs_k(ws, done)
   })
+}
+
+/// Read the station logs after the cloud read, where those logs can change the effective lock.
+fn ClientCore::pair_read_lock_person_logs_k(self : ClientCore, ws : String, done : () -> Unit) -> Unit {
+  if self.moved_held(ws).is_some() {
+    self.pair_read_lock_station_k(ws, done)
+  } else if self.lock_binds_held(ws) {
+    // The cloud chain was already read. This read only needs what the stations know of the bound logs.
+    self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+    self.read_lock_of_k(ws, self.lock_stations(ws), fn(_ : LockReadOut) -> Unit { done() })
+  } else {
+    done()
+  }
+}
+
+fn ClientCore::pair_read_lock_station_k(self : ClientCore, ws : String, done : () -> Unit) -> Unit {
+  self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+  self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
 }

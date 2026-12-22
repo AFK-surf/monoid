@@ -117,3 +117,97 @@ test "core-flows: a need followed by a new message remains marked at its post" {
   ch_must(messages.length() == 2 && ch_s(messages[0], "seq") == "3" && ch_s(messages[0], "asked") == "true",
     "the posted request carries the ask marker")
 }
+
+fn flow_decision_overlays(core : ClientCore, station : String) -> Int {
+  let mut n = 0
+  for ov in core.local_outbox.queued_overlays.values() {
+    if ov.station == station && ov.op_kind == "decision.dismiss" { n += 1 }
+  }
+  n
+}
+
+test "core-flows: a card let go stays let go while another chat of its station moves first, until its own row catches up" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let card_a = fn(seq : Int) -> String {
+    "{\"id\":\"ka\",\"session\":\"ka\",\"thread\":7,\"decision\":{\"seq\":" + seq.to_string() +
+    ",\"options\":[{\"label\":\"Yes\"}],\"message\":{\"seq\":" + seq.to_string() +
+    ",\"ts\":\"9.0\",\"text\":\"Merge it?\",\"authorName\":\"Example\"},\"before\":[]}}"
+  }
+  flow_decision_row(core, addr, card_a(4))
+  flow_decision_row(core, addr, #|{"id":"kb","session":"kb","thread":8,"title":"Other"}
+  )
+  let _ = ch_call(core, 1, "decision.dismiss", "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":4}")
+  let _ = rt.run_ready()
+  station.answer("PUT", "/threads/7/dismissed", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(flow_decision_overlays(core, addr) == 1, "the station took the let-go card")
+
+  // B's row moves first (twice): A's row still asks seq 4, so its let-go stays.
+  flow_decision_row(core, addr, #|{"id":"kb","session":"kb","thread":8,"title":"Other moved"}
+  )
+  core.local_outbox.settle_rows_changed(addr)
+  core.local_outbox.settle_rows_changed(addr)
+  ch_must(flow_decision_overlays(core, addr) == 1, "another chat's row moving first never lets A's card back")
+
+  // A newer card (seq 8) on A's row: the let-go of seq 4 is done with, and the new card asks.
+  flow_decision_row(core, addr, card_a(8))
+  core.local_outbox.settle_rows_changed(addr)
+  ch_must(flow_decision_overlays(core, addr) == 0, "A's own row past the card lets the overlay go")
+}
+
+test "core-flows: a card let go is let go of once its own row no longer asks it" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  flow_decision_row(core, addr, #|{"id":"ka","session":"ka","thread":7,"decision":{"seq":4,"options":[{"label":"Yes"}],"message":{"seq":4,"ts":"9.0","text":"Merge it?","authorName":"Example"},"before":[]}}
+  )
+  let _ = ch_call(core, 1, "decision.dismiss", "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":4}")
+  let _ = rt.run_ready()
+  station.answer("PUT", "/threads/7/dismissed", 200, "{}")
+  let _ = rt.run_ready()
+  core.local_outbox.settle_rows_changed(addr)
+  ch_must(flow_decision_overlays(core, addr) == 1, "kept while A's row still asks seq 4")
+  flow_decision_row(core, addr, #|{"id":"ka","session":"ka","thread":7,"title":"Answered"}
+  )
+  core.local_outbox.settle_rows_changed(addr)
+  ch_must(flow_decision_overlays(core, addr) == 0, "A's row without the card lets the overlay go")
+}
+
+test "core-flows: a watching chat keeps its watch state line in the chat topic" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  let addr = ch_st("st1")
+  let agent = #|{"key":"k1","runtime":"agy","profile":"p1","process":"cold","pending":0,"watch":{"names":["periodic-reflect"],"since":1000,"at":2000},"lastTurn":{"id":"turn","kind":"input","startedAt":1500,"endedAt":2500,"outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"next review","waitWatch":true}}
+  db.sessions.set(addr + ":k1", agent)
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Watch","last":3,"read":3}
+  )
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "]}")
+  let view = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+  ch_must(ch_s(view, "stateLead") == "watch" && ch_s(view, "stateText") != "" && ch_s(view, "stateRest") == ch_s(view, "stateText"),
+    "watching chat topic must emit watch footer: " + ch_s(view, "stateLead") + " / " + ch_s(view, "stateText"))
+}
+
+test "core-flows: an open need stays shown when a sibling agent is waiting on background work" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  let addr = ch_st("st1")
+  let blocked = #|{"key":"k1","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Approve merge"}}
+  let waiting = #|{"key":"k2","runtime":"agy","profile":"p2","process":"cold","pending":0,"lastTurn":{"id":"t2","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"CI"}}
+  db.sessions.set(addr + ":k1", blocked)
+  db.sessions.set(addr + ":k2", waiting)
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"},{"session":"k2"}],"title":"Multi","last":3,"read":0}
+  )
+  let need = #|{"seq":3,"message":{"seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Approve merge","attachments":[],"quotes":[],"createdAt":1},"before":[]}
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + blocked + "," + waiting + "],\"need\":" + need + "}")
+  let view = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+  ch_must(ch_s(view, "stateLead") == "need" && ch_s(view, "stateAsk") == "3",
+    "waiting sibling must not suppress open need footer: " + ch_s(view, "stateLead"))
+}

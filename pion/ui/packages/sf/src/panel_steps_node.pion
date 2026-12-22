@@ -297,7 +297,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           base * dclamp((0.35 - split) / 0.35, 0.0, 1.0)
         }
         d.box(fn(bo) {
-          let d_in = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          let d_in = dialog_corner_key_inset()
           bo
           .over(.Is(true), from_top=true, loc="src/controls/panel_steps_node.pion@ui")
           .width(.Is(Some(d_in + dialog_corner_key_side)), loc="src/controls/panel_steps_node.pion@ui")
@@ -528,7 +528,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
       }
       line.box(fn(l) {
         style_node(l, fn() {
-          let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          let d = dialog_corner_key_inset()
           let drop = head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side)
           dialog_title_line().then(ui::style(mt=room(d - dialog_pad + drop)))
         }, in_row=true, loc="src/controls/panel_steps_node.pion@ui")
@@ -557,7 +557,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
             return Option::None
           }
           let sw = w()
-          let d_in = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          let d_in = dialog_corner_key_inset()
           let l_start = if has_own_back { d_in + dialog_corner_key_side + ui::Space::S2_5.px() } else { dialog_pad + words_in }
           let safe_left = if has_own_back { d_in + dialog_corner_key_side + 4.0 } else { 0.0 }
           let safe_right = sw - d_in - dialog_corner_key_side - 8.0
@@ -619,6 +619,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
   match nodes.foot {
     Some(f) =>
     page.box(made_for=loc, fn(fv) {
+      px.bind_foot(fv)
       style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
       fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
       fv.box(fn(row) {

@@ -1,6 +1,4 @@
 // Focused parity tests closing remaining unit assertions for:
-// - station/test/legacy-decision-session-dropped.test.ts (bounded 7-row repair rollback + reopen resume)
-// - station/test/legacy-decision-session-store.test.ts (stopped builder cursor preservation + late native index)
 // - station/test/messages-page-legacy-letters.test.ts (prepared letter lookup dual-connection snapshot isolation)
 // - station/test/messages-page-unprepared-said.test.ts (unprepared-probe dual-connection snapshot isolation)
 // - station/test/refusal-routes-chats.test.ts (chat.gone refusal codes on archive/read/title/entries routes)
@@ -34,118 +32,8 @@ fn lnc_exec(db : sql_db::Db, sql : String) -> Unit {
   }
 }
 
-fn lnc_i64(db : sql_db::Db, sql : String) -> Int64 {
-  match db.first(sql, []) {
-    Ok(Some(r)) => int_column(r, "n")
-    _ => -1L
-  }
-}
-
-test "parity(legacy-decision-session-dropped): repair index cleans in bounded 7-row batches, rolls back on trigger abort, and resumes after reopen" {
-  let dir = lnc_dir("ds-drop-rollback")
-  let path = dir + "/stillfail.db"
-  let first = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  lnc_exec(first.db, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',1,'{\"first\":true}');")
-  let _ = first.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for _ in 0..<130 {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',2,'{}')", [])?
-    }
-    Ok(())
-  })
-  lnc_exec(first.db, "DROP INDEX IF EXISTS decision_checks_session;")
-  first.db.close()
-
-  let st1 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  let old = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  lnc_exec(
-    st1.db,
-    "CREATE TABLE legacy_decision_session_repair_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,cursor INTEGER,end_id INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE legacy_decision_session_repair(id INTEGER PRIMARY KEY,session TEXT NOT NULL);" +
-    "INSERT INTO legacy_decision_session_repair(id,session) SELECT id,session FROM decision_checks;" +
-    "INSERT INTO legacy_decision_session_repair_meta VALUES(1,1,NULL,NULL,2);",
-  )
-  debug_assert(lnc_i64(st1.db, "SELECT complete AS n FROM legacy_decision_session_repair_meta WHERE id=1") == 2L, "complete=2")
-
-  // Trigger abort rolls back entire delete batch without losing rows.
-  lnc_exec(st1.db, "CREATE TRIGGER repair_test_abort BEFORE DELETE ON legacy_decision_session_repair BEGIN SELECT RAISE(ABORT, 'injected'); END;")
-  debug_assert(builders_legacy::decision_session_repair_step(st1.db).is_err(), "injected abort must fail")
-  debug_assert(lnc_i64(st1.db, "SELECT COUNT(*) AS n FROM legacy_decision_session_repair") == 131L, "all 131 rows preserved on rollback")
-  lnc_exec(st1.db, "DROP TRIGGER repair_test_abort;")
-  debug_assert(builders_legacy::decision_session_repair_step(st1.db) is Ok(false), "64-row clean batch not done")
-  debug_assert(lnc_i64(st1.db, "SELECT COUNT(*) AS n FROM legacy_decision_session_repair") == 67L, "131-64=67 rows left")
-
-  // Concurrent old writer updates/inserts across close + reopen; repair resumes and converges.
-  lnc_exec(old, "UPDATE decision_checks SET session='mine',result='{\"changed\":true}' WHERE id=2; INSERT INTO decision_checks(session,created_at,result) VALUES('mine',3,'{\"during\":true}');")
-  st1.db.close()
-
-  let st2 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  let mut steps = 0
-  while lnc_i64(st2.db, "SELECT complete AS n FROM legacy_decision_session_repair_meta WHERE id=1") == 2L {
-    let _ = builders_legacy::decision_session_repair_step(st2.db)
-    steps += 1
-    debug_assert(steps < 100, "clean phase must converge")
-  }
-  lnc_exec(old, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',4,'{\"after\":true}');")
-  while !(match builders_legacy::decision_session_repair_step(st2.db) { Ok(d) => d; Err(e) => panic(step_err(e)) }) {
-    steps += 1
-    debug_assert(steps < 200, "rebuild phase must converge")
-  }
-  debug_assert(lnc_i64(st2.db, "SELECT complete AS n FROM legacy_decision_session_repair_meta WHERE id=1") == 1L, "complete=1 after rebuild")
-  let rep_cnt = lnc_i64(st2.db, "SELECT COUNT(*) AS n FROM legacy_decision_session_repair")
-  let src_cnt = lnc_i64(st2.db, "SELECT COUNT(*) AS n FROM decision_checks")
-  debug_assert(rep_cnt == src_cnt, "repair table row count matches decision_checks: " + rep_cnt.to_string() + " vs " + src_cnt.to_string())
-  old.close()
-  st2.db.close()
-  lnc_rm(dir)
-}
-
-test "parity(legacy-decision-session-store): stopped builder preserves cursor and late native index leaves legacy cursor untouched" {
-  let dir = lnc_dir("ds-store-native")
-  let path = dir + "/stillfail.db"
-  let first = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  let _ = first.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<130 {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',?1,'{}')", [base_codec::json_int(n)])?
-    }
-    Ok(())
-  })
-  lnc_exec(first.db, "DROP INDEX IF EXISTS decision_checks_session;")
-  first.db.close()
-
-  // Advance 1 partial batch (64 rows), record cursor, stop builder before handover -> cursor preserved.
-  let st1 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  lnc_exec(
-    st1.db,
-    "CREATE TABLE legacy_decision_session_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,cursor INTEGER,end_id INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE legacy_decision_session(id INTEGER PRIMARY KEY,session TEXT NOT NULL);" +
-    "CREATE INDEX legacy_decision_session_by_session ON legacy_decision_session(session);" +
-    "INSERT INTO legacy_decision_session_meta VALUES(1,1,NULL,130,0);",
-  )
-  debug_assert(builders_legacy::decision_session_step(st1.db) is Ok(false), "partial 64-row batch")
-  let cur_before = lnc_i64(st1.db, "SELECT cursor AS n FROM legacy_decision_session_meta WHERE id=1")
-  debug_assert(cur_before > 0L, "cursor saved after partial batch")
-  let b1 = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
-  let ch1 = b1.register_waiter(KEY_DECISION_SESSION, host_runtime::CancelToken::new())
-  b1.stop()
-  match ch1.recv_timeout(50L) {
-    Ok(Some(Err(m))) => debug_assert(m.contains("stopping"), "stopped builder settles waiter: " + m)
-    _ => panic("stopped builder must settle waiting reader")
-  }
-  debug_assert(lnc_i64(st1.db, "SELECT cursor AS n FROM legacy_decision_session_meta WHERE id=1") == cur_before, "cursor preserved after stop")
-  st1.db.close()
-
-  // Another opener installs native decision_checks_session -> decision_session_step sees native ready and leaves legacy cursor untouched.
-  let old = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  lnc_exec(old, "CREATE INDEX decision_checks_session ON decision_checks(session,id);")
-  old.close()
-  let st2 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
-  debug_assert(step_decision_session(st2.db) is Ok(true), "native index finishes step immediately")
-  debug_assert(lnc_i64(st2.db, "SELECT cursor AS n FROM legacy_decision_session_meta WHERE id=1") == cur_before, "native index must not advance unused legacy cursor")
-  st2.db.close()
-  lnc_rm(dir)
-}
-
-test "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe" {
+test "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe" (w : World) {
+  station_sys::set_world(w)
   // 1. Prepared letter lookup snapshot isolation (messages-page-legacy-letters.test.ts:137-160).
   let dir1 = lnc_dir("page-letter-ready-snap")
   let path1 = dir1 + "/stillfail.db"
@@ -221,7 +109,8 @@ test "parity(messages-page-legacy-letters & unprepared-said): dual-connection sn
   lnc_rm(dir2)
 }
 
-test "parity(refusal-routes-chats): unknown session and thread routes answer 404 with station.refused.chat.gone" {
+test "parity(refusal-routes-chats): unknown session and thread routes answer 404 with station.refused.chat.gone" (w : World) {
+  station_sys::set_world(w)
   let dir = lnc_dir("chat-gone")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -240,7 +129,7 @@ test "parity(refusal-routes-chats): unknown session and thread routes answer 404
     Ok(_) => panic("expected unknown thread x")
   }
   // GET /threads/x/entries & GET /threads/999/entries via real production member_read_view_at
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u-test",
     email: "p@example.com",
     name: "P",

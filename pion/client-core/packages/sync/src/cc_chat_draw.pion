@@ -1,5 +1,6 @@
 // Only the records and file presence needed by this page's last draw. Both a hit and
-// a miss last until the station writes its list or a file is kept or evicted.
+// a miss last until the station writes its list or a file is kept or evicted; file presence is held for every page too
+// (`file_kept_cache`) while `file_kept` stands as read.
 import "base_codec"
 import "i18n"
 import "present"
@@ -7,51 +8,338 @@ import "sql"
 import "store"
 import "views"
 
+/// How many chats any page or opened list of the core was told it names (`NamedFacts::set`), only ever growing: what
+/// a frame's second look for the chats a burst wrote (`event_chat_scope`) compares to skip it where none was since.
+struct NamedSeq {
+  mut n : Int64
+}
+
+fn NamedSeq::new() -> NamedSeq {
+  NamedSeq::{ n: 0L }
+}
+
+/// The chats a page or opened list names, by `station \u{1} asked`: each as found, or none, kept with what finds those a
+/// station's chats written name in as many looks as were written (`forget_drawn_chats_pages`,
+/// `opened_chats_committed`), never every key: those by the id of the chat each found (`by_id`, let go of as the key is
+/// looked at again), and of each station those found none, archived or another chat than asked (`loose`), the only
+/// ones a session written can name anew.
+struct NamedFacts {
+  m : Map[String, Option[store::ChatNamed]]
+  by_id : Map[String, Array[String]]
+  loose : Map[String, Map[String, Bool]]
+}
+
+fn NamedFacts::new() -> NamedFacts {
+  NamedFacts::{ m: Map::new(), by_id: Map::new(), loose: Map::new() }
+}
+
+fn NamedFacts::get(self : NamedFacts, k : String) -> Option[Option[store::ChatNamed]] { self.m.get(k) }
+
+fn NamedFacts::holds(self : NamedFacts, k : String) -> Bool { self.m.contains(k) }
+
+fn NamedFacts::keys(self : NamedFacts) -> Array[String] { self.m.keys() }
+
+// (`station \u{1}` of key `k`, and what it asks)
+fn named_key_parts(k : String) -> (String, String) {
+  let n = k.length()
+  let at = draw_index_from(k, 1, -1, 0, n)
+  if at < 0 { ("", k) } else { (k.slice(0, at + 1), k.slice(at + 1, n)) }
+}
+
+/// Key `k` names `v` (`seq` told).
+fn NamedFacts::set(self : NamedFacts, seq : NamedSeq, k : String, v : Option[store::ChatNamed]) -> Unit {
+  seq.n += 1L
+  self.m.set(k, v)
+  let (prefix, asked) = named_key_parts(k)
+  let direct = match v {
+    Some(hit) => {
+      match self.by_id.get(hit.id) {
+        Some(keys) => if !keys.contains(k) { keys.push(k) }
+        None => self.by_id.set(hit.id, [k])
+      }
+      !hit.archived && hit.id == asked
+    }
+    None => false
+  }
+  match self.loose.get(prefix) {
+    Some(of) => if direct { of.remove(k) } else { of.set(k, true) }
+    None => if !direct {
+      let of : Map[String, Bool] = Map::new()
+      of.set(k, true)
+      self.loose.set(prefix, of)
+    }
+  }
+}
+
+fn NamedFacts::clear(self : NamedFacts) -> Unit {
+  self.m.clear()
+  self.by_id.clear()
+  self.loose.clear()
+}
+
+fn NamedFacts::remove(self : NamedFacts, k : String) -> Unit {
+  self.m.remove(k)
+  match self.loose.get(named_key_parts(k).0) {
+    Some(of) => of.remove(k)
+    None => ()
+  }
+}
+
+/// A copy of what `src` names (`seq` told of each).
+fn NamedFacts::copy_of(src : NamedFacts, seq : NamedSeq) -> NamedFacts {
+  let out = NamedFacts::new()
+  for k in src.m.keys() {
+    match src.m.get(k) {
+      Some(v) => out.set(seq, k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+/// The keys of station `prefix` (`station \u{1}`) asking one of `ids`, or found to be one of them.
+fn NamedFacts::named_by(self : NamedFacts, prefix : String, ids : Map[String, Bool]) -> Array[String] {
+  let out : Array[String] = []
+  for id in ids.keys() {
+    let k = prefix + id
+    if self.m.contains(k) { out.push(k) }
+    match self.by_id.get(id) {
+      Some(keys) => {
+        let held : Array[String] = []
+        for bk in keys {
+          match self.m.get(bk) {
+            Some(Some(hit)) if hit.id == id => {
+              held.push(bk)
+              if bk != k && bk.starts_with(prefix) { out.push(bk) }
+            }
+            _ => ()
+          }
+        }
+        if held.length() == 0 { self.by_id.remove(id) } else if held.length() < keys.length() { self.by_id.set(id, held) }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Whether station `prefix` has a key a session may name anew (found none, archived or another chat), but `but`.
+fn NamedFacts::loose_of(self : NamedFacts, prefix : String, but : Map[String, Bool]) -> Bool {
+  match self.loose.get(prefix) {
+    Some(of) => {
+      for k in of.keys() {
+        if !but.contains(k) && self.m.contains(k) { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// The keys of station `prefix` asking one of `sessions` whose chat is none, archived or another chat than asked.
+fn NamedFacts::loose_asking(self : NamedFacts, prefix : String, sessions : Map[String, Bool]) -> Array[String] {
+  let out : Array[String] = []
+  let of = match self.loose.get(prefix) { Some(m) => m; None => return out }
+  for s in sessions.keys() {
+    let k = prefix + s
+    if !of.contains(k) { continue }
+    match self.m.get(k) {
+      Some(Some(v)) if !v.archived && v.id == s => ()
+      Some(_) => out.push(k)
+      None => ()
+    }
+  }
+  out
+}
+
+struct DrawnFile {
+  ordinal : Int
+  upload : Option[String]
+  owner : Option[String]
+  held : Bool
+}
+
+struct DrawnLink {
+  href : String
+  key : String
+  chat : store::ChatNamed
+  agents : Array[base_codec::Json]
+}
+
+struct DrawnMsgCache {
+  raw : base_codec::Json
+  lang : String
+  files : Array[DrawnFile]
+  links : Array[DrawnLink]
+  item : base_codec::Json
+}
+
 pub struct DrawReads {
-  mut opened : Map[String, Option[store::ChatNamed]]
+  // Each pass replaces its map, retaining at most one window.
+  mut msg_hrefs : Map[Int, (base_codec::Json, String, Array[String])]
+  mut msg_drawn : Map[Int, DrawnMsgCache]
+  mut msg_cards : Map[Int, (base_codec::Json, base_codec::Json, base_codec::Json)]
+  mut msg_placed : Map[Int, PlacedMsgCache]
+  mut opened_summary_stations : Map[String, Bool]
+  mut opened_summary : Map[String, Bool]
+  mut opened : NamedFacts
   mut opened_cache_id : Int64
   mut opened_chat_gen : Int64
-  mut lineage : Map[String, Option[store::ChatNamed]]
-  mut linked : Map[String, Option[store::ChatNamed]]
+  mut lineage : NamedFacts
+  mut linked : NamedFacts
+  // (`chat`'s generation every one of `linked` was read at, -1 where they were not all read at one)
+  mut linked_chat_gen : Int64
+  // (whether `linked` holds the records of the listed ones it names, as the opened list does: `with_records`)
+  mut linked_records : Bool
+  // (what a linked chat's mention says of its agents, by its key in `linked`: the record and language it was made of,
+  // and it; let go of with its key)
+  mut linked_agents : Map[String, (String, String, Array[base_codec::Json])]
+  // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, as it stood at
+  // `linked_meta_gen` of database `linked_meta_db`: none where it keeps nothing of one)
+  linked_meta : Map[String, Option[store::ChatLinkedMeta]]
+  mut linked_meta_gen : Int64
+  mut linked_meta_db : Int
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
+  mut originals : Map[String, String]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new() }
+  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
 }
 
-fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool, failed : Option[Array[Bool]] = None) -> Map[String, store::ChatNamed] {
-  let prior = if links { self.linked } else { self.opened }
-  let next : Map[String, Option[store::ChatNamed]] = Map::new()
+/// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
+/// (their records, an archived one's not) read them, each kept till what it was read of is written. One the other
+/// list holds as read of `chat` as it stands now (`chat_gen`, of `ClientCore::chat_gen_now`; none below 0) is taken
+/// from it, never read again where it says the same: the opened list's every one for the links (its record let go
+/// of), and the links' none or archived one for the opened list (its columns are all that list reads of it), never a
+/// listed one, whose record the links never read.
+/// Both read `chat_opened_named` first (`opened_meta`): the links keep there their columns alone, the opened list a
+/// listed one with its record too (over a links' row of it); the links `with_records` read as the opened list does (a
+/// listed one's slim record too, what a mention says of its chat's agents) and keep it there as it does, and then take
+/// from the opened list, and give it, every one as it is.
+fn DrawReads::named(
+  self : DrawReads,
+  seq : NamedSeq,
+  db : sql::Sql,
+  targets : Array[(String, String)],
+  links : Bool,
+  failed : Option[Array[Bool]] = None,
+  opened_meta : Option[store::OpenedMetaPending] = None,
+  chat_gen : Int64 = -2L,
+  with_records : Bool = false,
+) -> Map[String, store::ChatNamed] {
+  let records = !links || with_records
+  // (the links read before without their records, or with them, hold nothing these would read the same)
+  let prior = if !links { self.opened } else if self.linked_records == records { self.linked } else { NamedFacts::new() }
+  let gen = chat_gen
+  let other : Option[NamedFacts] = if gen < 0L {
+    None
+  } else if links {
+    if self.opened_chat_gen == gen { Some(self.opened) } else { None }
+  } else {
+    if self.linked_chat_gen == gen { Some(self.linked) } else { None }
+  }
+  let next = NamedFacts::new()
   let out : Map[String, store::ChatNamed] = Map::new()
   let missing : Array[(String, String)] = []
+  let mut carried = false
   for pair in targets {
     let (st, id) = pair
     let k = st + "\u{1}" + id
     match prior.get(k) {
-      Some(v) => next.set(k, v)
-      None => missing.push((st, id))
+      Some(v) => {
+        next.set(seq, k, v)
+        carried = true
+      }
+      None => match draw_named_shared(other, k, links, if links { records } else { self.linked_records }) {
+        Some(v) => next.set(seq, k, v)
+        None => missing.push((st, id))
+      }
     }
   }
+  let mut read_all = true
   if missing.length() > 0 {
-    match store::chat_named_many(db, missing, false, columns_only=links) {
+    // (the links with their records read an archived one's too, as they read it: what its agents are)
+    let archived_agents = links && records
+    match store::chat_named_many(db, missing, archived_agents, columns_only=!records, opened_meta=opened_meta, archived_agents~) {
       sql::SqlResult::Ok(read) => { for pair in missing {
         let (st, id) = pair
         let k = st + "\u{1}" + id
-        next.set(k, read.get(k))
+        next.set(seq, k, read.get(k))
       } }
-      sql::SqlResult::Err(_) => match failed {
-        Some(f) => if f.length() > 0 { f[0] = true }
-        None => ()
+      sql::SqlResult::Err(_) => {
+        read_all = false
+        match failed {
+          Some(f) => if f.length() > 0 { f[0] = true }
+          None => ()
+        }
       }
     }
   }
   for k in next.keys() {
     match next.get(k) { Some(Some(hit)) => out.set(k, hit); _ => () }
   }
-  if links { self.linked = next } else { self.opened = next }
+  if links {
+    self.linked = next
+    self.linked_records = records
+    for k in self.linked_agents.keys() {
+      if !next.holds(k) { self.linked_agents.remove(k) }
+    }
+    // (those carried were read at the generation said before, or at another)
+    self.linked_chat_gen = if gen >= 0L && read_all && (!carried || self.linked_chat_gen == gen) { gen } else { -1L }
+  } else {
+    self.opened = next
+  }
   out
+}
+
+/// What the mention of linked chat `k` (its key in `linked`) says of its agents, of its record `json` in `lang`
+/// (present::linked_chat_agents): made again only as its record or the language moved, none for one with no record.
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
+  let raw = match json { Some(j) => j; None => return [] }
+  match self.linked_agents.get(k) {
+    Some((was, in_lang, agents)) if was == raw && in_lang == lang => return agents
+    _ => ()
+  }
+  let agents = match shared { Some(cache) => cache.read(raw, lang); None => present::linked_chat_agents(Some(raw), lang) }
+  self.linked_agents.set(k, (raw, lang, agents))
+  agents
+}
+
+/// What the other list of a page's reads holds of `k` that the one asked (`links`) would read the same: for the
+/// links, the opened list's every one, its record let go of unless the links read records too (never an archived one
+/// for links with records: the opened list reads none of its record); for the opened list, the links' none or archived
+/// one (its record let go of), or every one where they were read with their records (`records`: whether the links
+/// read, or were read, with them).
+fn draw_named_shared(other : Option[NamedFacts], k : String, links : Bool, records : Bool) -> Option[Option[store::ChatNamed]] {
+  let m = match other { Some(m) => m; None => return None }
+  match m.get(k) {
+    Some(None) => Some(None)
+    Some(Some(hit)) => if links {
+      if records && hit.archived && hit.json.is_none() {
+        None
+      } else {
+        Some(Some(if records { hit } else { store::ChatNamed::{ ..hit, json: None } }))
+      }
+    } else if hit.archived {
+      Some(Some(store::ChatNamed::{ ..hit, json: None }))
+    } else if records {
+      Some(Some(hit))
+    } else {
+      None
+    }
+    None => None
+  }
+}
+
+/// `chat`'s write generation as the page reads record it (`station_searches.chat_table_gen`), -2 where its writes
+/// are not observed on this database yet.
+fn ClientCore::chat_gen_now(self : ClientCore) -> Int64 {
+  match self.station_searches.observed_db {
+    Some(db) if physical_equal(db, self.db) => self.station_searches.chat_table_gen.gen
+    _ => -2L
+  }
 }
 
 fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> Map[String, Bool] {
@@ -59,6 +347,15 @@ fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> M
   let touched : Map[String, Bool] = Map::new()
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
+    for k in page.draw.opened_summary_stations.keys() {
+      if k.starts_with(prefix) { page.draw.opened_summary_stations.remove(k) }
+    }
+    for k in page.draw.opened_summary.keys() {
+      if k.starts_with(prefix) {
+        page.draw.opened_summary.remove(k)
+        touched.set(page_key, true)
+      }
+    }
     for facts in [page.draw.opened, page.draw.linked, page.draw.lineage] {
       for key in facts.keys() {
         if key.starts_with(prefix) {
@@ -145,7 +442,67 @@ fn ClientCore::take_pending_drawn_pages(self : ClientCore, st : String) -> Map[S
 /// each ID.
 let CHAT_SESSIONS_OF_IDS : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
 
-fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Array[String]) -> Map[String, Bool] {
+/// What a station's rows told since its last commit said of the chats it wrote (`wire_station_hooks`): their ids,
+/// their sessions before and after, and whether anything else of `chat` was written meanwhile (`unsure`: an archived
+/// row, a write no row told).
+struct ToldSessions {
+  ids : Map[String, Bool]
+  sessions : Map[String, Bool]
+  mut unsure : Bool
+}
+
+fn ToldSessions::new() -> ToldSessions {
+  ToldSessions::{ ids: Map::new(), sessions: Map::new(), unsure: false }
+}
+
+fn ToldSessions::note(self : ToldSessions, row : RowTold) -> Unit {
+  self.ids.set(row.id, true)
+  for doc in [row.before, row.after] {
+    match doc {
+      Some(d) => {
+        let s = j_str(d, "session")
+        if s.length() > 0 { self.sessions.set(s, true) }
+      }
+      None => ()
+    }
+  }
+}
+
+/// The sessions of chats `ids` as committed, where rows told name every one of them and nothing else was written
+/// (what `CHAT_SESSIONS_OF_IDS` reads of them, and those they had before), none else; what was told let go of.
+fn ToldSessions::take(self : ToldSessions, ids : Array[String]) -> Option[Map[String, Bool]] {
+  let mut whole = !self.unsure && ids.length() > 0
+  for id in ids {
+    if !self.ids.contains(id) { whole = false }
+  }
+  let out = if whole { Some(self.sessions.copy()) } else { None }
+  self.ids.clear()
+  self.sessions.clear()
+  self.unsure = false
+  out
+}
+
+/// The sessions of station `st`'s chats `ids` as kept, listed or archived (`CHAT_SESSIONS_OF_IDS`): none where they
+/// could not be read.
+fn ClientCore::chat_sessions_of_ids(self : ClientCore, st : String, ids : Array[String]) -> Option[Map[String, Bool]] {
+  let params : Array[base_codec::Json] = []
+  for id in ids { params.push(kj_str(id)) }
+  match self.db.all(CHAT_SESSIONS_OF_IDS, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
+    sql::SqlResult::Ok(rows) => {
+      let names : Map[String, Bool] = Map::new()
+      for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v, true); None => () } }
+      Some(names)
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// What pages and opened lists hold of station `st`'s chats `ids` let go of (every one of it where none is named): a
+/// key asking one of them or found to be one, and one a session of theirs may name anew (found none, archived or
+/// another chat; a listed chat asked by its id precedes every session). Those sessions are `known_sessions` where the
+/// caller holds them (the rows told: `wire_station_hooks`), else read only where such a key is held. Found by what
+/// `NamedFacts` keeps, never every key of every page.
+fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Array[String], known_sessions : Option[Map[String, Bool]] = None) -> Map[String, Bool] {
   self.rows_memo.archive_counts.remove(st)
   self.rows_memo.archive_search.remove(st)
   let prefix = st + "\u{1}"
@@ -155,90 +512,91 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
   }
   let touched : Map[String, Bool] = Map::new()
   let changed : Map[String, Bool] = Map::new()
-  let params : Array[base_codec::Json] = []
-  for id in ids {
-    changed.set(id, true)
-    params.push(kj_str(id))
+  for id in ids { changed.set(id, true) }
+  let mut sessions = known_sessions
+  let chat_gen = self.chat_gen_now()
+  let k = self.opened_kept
+  for key in k.summaries.keys() {
+    guard k.summaries.get(key) is Some(h) && h.stations.contains(prefix) else { continue }
+    if h.chat_gen != chat_gen { k.drop_summary(key); continue }
+    if sessions.is_none() { sessions = self.chat_sessions_of_ids(st, ids) }
+    guard sessions is Some(names) else { return self.forget_drawn_named_pages(prefix) }
+    let matches = fn(id : String) -> Bool { h.deps.contains(prefix + id) }
+    if (opened_any(ids, matches) || opened_any(names.keys(), matches)) &&
+    (!h.mark_summary(prefix, changed) || !h.mark_summary(prefix, names)) { k.drop_summary(key) }
   }
-  // namedMany.of depends on the row ID and its session. The old winner gives us
-  // deletions and renames. A new session can also replace a miss or an alias.
-  let mut sessions : Option[Map[String, Bool]] = None
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
+    if page.draw.summary_touched(prefix, changed, false) { touched.set(page_key, true) }
+    else if page.draw.opened_summary_stations.contains(prefix) {
+      if sessions.is_none() {
+        match self.chat_sessions_of_ids(st, ids) {
+          Some(names) => sessions = Some(names)
+          None => return self.forget_drawn_named_pages(prefix)
+        }
+      }
+      match sessions {
+        Some(names) if page.draw.summary_touched(prefix, names, false) => touched.set(page_key, true)
+        _ => ()
+      }
+    }
     for facts in [page.draw.opened, page.draw.linked, page.draw.lineage] {
-      for key in facts.keys() {
-        if !key.starts_with(prefix) { continue }
-        let asked = key.slice(prefix.length(), key.length())
-        let hit = facts.get(key).unwrap_or(None)
-        if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
-          facts.remove(key)
-          if physical_equal(facts, page.draw.opened) {
-            page.draw.opened_cache_id = 0L
-          }
-          touched.set(page_key, true)
-          continue
-        }
-        // A listed direct ID precedes every session match.
-        match hit { Some(v) if !v.archived && v.id == asked => continue; _ => () }
+      let hits = facts.named_by(prefix, changed)
+      let hit : Map[String, Bool] = Map::new()
+      for k in hits { hit.set(k, true) }
+      if facts.loose_of(prefix, hit) {
         if sessions.is_none() {
-          let names : Map[String, Bool] = Map::new()
-          match self.db.all(CHAT_SESSIONS_OF_IDS, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
-            sql::SqlResult::Ok(rows) => {
-              for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v,true); None => () } }
-              sessions = Some(names)
-            }
-            sql::SqlResult::Err(_) => return self.forget_drawn_named_pages(prefix)
+          match self.chat_sessions_of_ids(st, ids) {
+            Some(names) => sessions = Some(names)
+            None => return self.forget_drawn_named_pages(prefix)
           }
         }
-        match sessions {
-          Some(names) if names.contains(asked) => {
-            facts.remove(key)
-            if physical_equal(facts, page.draw.opened) {
-              page.draw.opened_cache_id = 0L
-            }
-            touched.set(page_key, true)
-          }
-          _ => ()
+        match sessions { Some(names) => { for k in facts.loose_asking(prefix, names) { hits.push(k) } }; None => () }
+      }
+      if hits.length() > 0 {
+        for k in hits { facts.remove(k) }
+        if physical_equal(facts, page.draw.opened) {
+          page.draw.opened_cache_id = 0L
         }
+        touched.set(page_key, true)
       }
     }
   }
   for okey in self.opened_kept.entries.keys() {
     let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
     if entry.dirty { continue }
-    for key in entry.dep_targets.keys() {
-      if !key.starts_with(prefix) { continue }
-      let asked = key.slice(prefix.length(), key.length())
-      let hit = entry.dep_targets.get(key).unwrap_or(None)
-      if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
-        entry.dirty_targets.set(key, true)
-        continue
-      }
-      match hit { Some(v) if !v.archived && v.id == asked => continue; _ => () }
-      if sessions.is_none() {
-        let names : Map[String, Bool] = Map::new()
-        match self.db.all(CHAT_SESSIONS_OF_IDS, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
-          sql::SqlResult::Ok(rows) => {
-            for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v,true); None => () } }
-            sessions = Some(names)
-          }
-          sql::SqlResult::Err(_) => {
-            self.opened_kept_dirty_prefix(prefix)
-            return touched
-          }
+    let hit : Map[String, Bool] = Map::new()
+    for k in entry.dep_targets.named_by(prefix, changed) {
+      entry.dirty_targets.set(k, true)
+      hit.set(k, true)
+    }
+    if !entry.dep_targets.loose_of(prefix, hit) { continue }
+    if sessions.is_none() {
+      match self.chat_sessions_of_ids(st, ids) {
+        Some(names) => sessions = Some(names)
+        None => {
+          self.opened_kept_dirty_prefix(prefix)
+          return touched
         }
       }
-      match sessions {
-        Some(names) if names.contains(asked) => entry.dirty_targets.set(key, true)
-        _ => ()
-      }
     }
+    match sessions { Some(names) => { for k in entry.dep_targets.loose_asking(prefix, names) { entry.dirty_targets.set(k, true) } }; None => () }
   }
   touched
 }
 
 fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : String, name : Option[String]) -> Unit {
   let prefix = st + "\u{1}" + session + "\u{1}"
+  let deps = self.chat_page_reads.deps
+  let source = self.page_station(st) + "\u{1}" + session + "\u{1}"
+  match name {
+    Some(n) => deps.changed("file:" + source + n)
+    None => deps.changed("files:" + source)
+  }
+  match name {
+    Some(n) => self.file_kept_cache.remove(prefix + n)
+    None => self.file_kept_cache.forget_prefix(prefix)
+  }
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     match name {
@@ -258,7 +616,7 @@ fn draw_index_from(text : String, a : Int, b : Int, from : Int, n : Int) -> Int 
   -1
 }
 
-fn hrefs_in(text : String) -> Array[String] {
+fn hrefs_in(text : String, origin~ : String = "") -> Array[String] {
   let out : Array[String] = []
   if !text.contains("/chats/") && !text.contains("/o/") { return out }
   // (each `](…)` found from where the last one ended, the text never cut but for the link itself)
@@ -271,20 +629,23 @@ fn hrefs_in(text : String) -> Array[String] {
     let end = draw_index_from(text, 41, -1, at, n)
     if end < 0 { break }
     let href = text.slice(at, end)
-    if !tl_has_space(href) && views::is_chat_link(href) && !out.contains(href) { out.push(href); at = end + 1 }
+    if !tl_has_space(href) && views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href); at = end + 1 }
   }
+  if !text.contains("://") { return out }
   for href in views::bare_link_urls(text) {
-    if views::is_chat_link(href) && !out.contains(href) { out.push(href) }
+    if views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href) }
   }
   out
 }
 
 /// Whether a picture of each file the page's messages and outbox hold is kept (`views.ts` `held`), of those the last
-/// draw did not say (`memo.held`): all of them in one statement (`FILE_KEPT_HAS_MANY`), by `station + "\u{1}" + owner +
-/// "\u{1}" + name`; none where nothing is kept yet (no `file_kept`), and nothing said of them where the read failed.
-fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads) -> Map[String, Bool] {
+/// draw did not say (`memo.held`) nor any page found as `file_kept` stands (`file_kept_cache`): all of them in one
+/// statement (`FILE_KEPT_HAS_MANY`), by `station + "\u{1}" + owner + "\u{1}" + name`; none where nothing is kept yet (no
+/// `file_kept`), and nothing said of them where the read failed.
+fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, owner_of : (Option[String], Option[String]) -> Option[String]) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
-  let agents = present::hw_arr(view, "agents")
+  let cache = self.file_kept_cache
+  let usable = cache.settle(self.db)
   let pairs : Array[base_codec::Json] = []
   let keys : Array[String] = []
   for field in ["messages", "outbox"] {
@@ -297,10 +658,18 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
         let p = path.unwrap_or("")
         match present::hw_str(f, "upload") { Some(id) if p == "upload:" + id => continue; _ => () }
         if p.length() == 0 { continue }
-        let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+        let owner = match owner_of(path, author) { Some(s) => s; None => continue }
         let name = views::chat_file_name(p)
         let key = station + "\u{1}" + owner + "\u{1}" + name
         if memo.held.contains(key) || out.contains(key) { continue }
+        // (as every page found it, where `file_kept` stands as it did)
+        match if usable { cache.get(key) } else { None } {
+          Some(b) => {
+            out.set(key, b)
+            continue
+          }
+          None => ()
+        }
         out.set(key, false)
         keys.push(key)
         pairs.push(base_codec::json_arr([kj_str(owner), kj_str(name)]))
@@ -311,7 +680,12 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
   match self.db.all(FILE_KEPT_HAS_MANY, [kj_str(base_codec::json_stringify(base_codec::json_arr(pairs))), kj_str(station)]) {
     sql::SqlResult::Ok(rs) => {
       for r in rs { out.set(station + "\u{1}" + sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), true) }
+      // (held for every page only where what was read stands: no write, rollback or deferred commit lost meanwhile)
+      if usable && cache.is_current(self.db) {
+        for k in keys { cache.put(k, out.get(k).unwrap_or(false)) }
+      }
     }
+    // (none kept yet: said as none, never held)
     sql::SqlResult::Err(e) => if !e.to_string().contains("no such table") {
       for k in keys { out.remove(k) }
     }
@@ -319,107 +693,288 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
   out
 }
 
+fn draw_seq(m : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(m, "seq") {
+    Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn message_hrefs(m : base_codec::Json, origin : String) -> Array[String] {
+  let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=origin)
+  // (a station's notice says its chats in its own words (`已创建对话：[title](href)`): theirs too, each once)
+  match base_codec::json_get(present::hw_at(m, "notice"), "words") {
+    Some(base_codec::Json::Str(w)) => if w.length() > 0 {
+      for href in hrefs_in(w, origin=origin) {
+        if !urls.contains(href) { urls.push(href) }
+      }
+    }
+    _ => ()
+  }
+  urls
+}
+
+fn DrawnMsgCache::same_inputs(self : DrawnMsgCache, files : Array[DrawnFile], links : Array[DrawnLink]) -> Bool {
+  if self.files.length() != files.length() || self.links.length() != links.length() { return false }
+  for i in 0..<files.length() {
+    let a = self.files[i]
+    let b = files[i]
+    if a.ordinal != b.ordinal || a.upload != b.upload || a.owner != b.owner || a.held != b.held { return false }
+  }
+  for i in 0..<links.length() {
+    let a = self.links[i]
+    let b = links[i]
+    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked { return false }
+    if !physical_equal(a.agents, b.agents) && (a.agents.length() != 0 || b.agents.length() != 0) { return false }
+  }
+  true
+}
+
+fn draw_message_fields(m : base_codec::Json, lang : String, files : Array[base_codec::Json], patches : Array[DrawnFile], links : Array[DrawnLink]) -> base_codec::Json {
+  let mut item = m
+  if patches.length() > 0 {
+    let owned = files.copy()
+    for patch in patches {
+      let j = patch.ordinal
+      if patch.upload is Some(uid) { owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid)) }
+      if patch.owner is Some(owner) { owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner)) }
+      if patch.held { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
+    }
+    item = present::cj_with(item, "attachments", base_codec::json_arr(owned))
+  }
+  if links.length() > 0 {
+    let chats : Array[base_codec::Json] = []
+    for link in links {
+      let href = link.href
+      let c = link.chat
+      let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(views::chat_title_or_new(c.title, lang)))]
+      match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
+      if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
+      if link.agents.length() > 0 { fields.push(("agents", base_codec::json_arr(link.agents))) }
+      chats.push(base_codec::json_obj(fields))
+    }
+    item = present::cj_with(item, "chats", base_codec::json_arr(chats))
+  }
+  item
+}
+
+/// The most files `file_kept_cache` holds.
+let FILE_KEPT_HELD : Int = 1024
+
 fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, lang : String) -> base_codec::Json {
-  let agents = present::hw_arr(view, "agents")
+  let owner_of = present::attachment_owner(present::hw_arr(view, "agents"))
   let parts : Array[(String, String)] = []
+  let seen_parts : Map[String, Bool] = Map::new()
   let linked : Map[String, String] = Map::new()
   let stations : Map[String, String] = Map::new()
   let messages = present::hw_arr(view, "messages")
+  let next_hrefs : Map[Int, (base_codec::Json, String, Array[String])] = Map::new()
+  let next_drawn : Map[Int, DrawnMsgCache] = Map::new()
   let refs : Array[Array[String]] = []
-  for m in messages {
-    let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""))
+  // (each link's station and chat as it names them, before where each chat is now: `chatNow`)
+  let named_links : Array[(String, String, String)] = []
+  let mut stable = messages
+  for i in 0..<messages.length() {
+    let m = messages[i]
+    let urls = match draw_seq(m) {
+      Some(seq) if !next_hrefs.contains(seq) => {
+        let prior = memo.msg_hrefs.get(seq)
+        // Cards are resolved after projection and always rebuilt. Restore only exact
+        // copies (including object order and both the number bits and original token).
+        match prior {
+          Some((raw, _, _)) if !physical_equal(raw, m) && base_codec::json_get(m, "card") is Some(base_codec::Json::Obj(_)) && json_exact_eq(raw, m) => {
+            if physical_equal(stable, messages) { stable = messages.copy() }
+            stable[i] = raw
+          }
+          _ => ()
+        }
+        let found = match prior {
+          Some((raw, origin, cached)) if physical_equal(raw, stable[i]) && origin == self.cloud_origin => cached
+          _ => message_hrefs(stable[i], self.cloud_origin)
+        }
+        next_hrefs.set(seq, (stable[i], self.cloud_origin, found))
+        found
+      }
+      _ => message_hrefs(m, self.cloud_origin)
+    }
     refs.push(urls)
     for href in urls {
       if linked.contains(href) { continue }
-      let (origin, id) = match chat_link_target(href, station) { Some(t) => t; None => continue }
+      let (origin, id) = match chat_link_target(href, station, cloud_origin=self.cloud_origin) { Some(t) => t; None => continue }
       let st = match stations.get(origin) {
         Some(s) => s
         None => {
           match memo.stations.get(origin) {
             Some(s) => { stations.set(origin, s); s }
-            None => match views::read_station_now(self.db, origin) {
+            None => match self.station_now_cached(origin) {
               sql::SqlResult::Ok(s) => { stations.set(origin, s); s }
               sql::SqlResult::Err(_) => origin
             }
           }
         }
       }
-      if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
-        linked.set(href, st + "\u{1}" + id)
-        parts.push((st, id))
-      }
+      linked.set(href, "")
+      named_links.push((href, st, id))
     }
   }
-  let found = memo.named(self.db, parts, true)
-  let asked = self.draw_files_kept(view, station, memo)
+  // (a chat handed to another station is read, asked and allowed of the station it is on now)
+  let moved = if named_links.length() == 0 { Map::new() } else {
+    let origins : Array[(String, String)] = []
+    for l in named_links { origins.push((l.1, l.2)) }
+    self.moved_stations_cached(origins)
+  }
+  // (one named by its thread, by where its session went and the thread it has there)
+  let by_thread = self.linked_threads_now(named_links)
+  for l in named_links {
+    let (href, named, asked) = l
+    let (st, id) = match by_thread.get(named + "\u{1}" + asked) {
+      Some(now) => now
+      None => (moved.get(named + "\u{1}" + asked).unwrap_or(named), asked)
+    }
+    if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
+      let key = st + "\u{1}" + id
+      linked.set(href, key)
+      if !seen_parts.contains(key) {
+        seen_parts.set(key, true)
+        parts.push((st, id))
+      }
+    } else {
+      linked.remove(href)
+    }
+  }
+  self.ensure_search_chat_observer()
+  let found = memo.named(self.drawn_named_seq, self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
+  // (those no `chat` row names: as `chat_linked_meta` keeps them, or asked of their stations; none made where all are)
+  if found.length() < parts.length() {
+    let unresolved : Array[(String, String)] = []
+    for p in parts {
+      if !found.contains(p.0 + "\u{1}" + p.1) { unresolved.push(p) }
+    }
+    self.linked_meta_draw(memo, unresolved, found)
+  }
+  let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let mut out = view
   for field in ["messages", "outbox"] {
-    let list = present::hw_arr(view, field)
+    let message = field == "messages"
+    let list = if message { stable } else { present::hw_arr(view, field) }
     // (copied as its first item is drawn anew: a page whose files and links say nothing new copies nothing)
     let mut drawn = list
-    let mut changed = false
+    let mut changed = message && !physical_equal(stable, messages)
     for i in 0..<list.length() {
       let m = list[i]
-      let mut item = m
-      let author = if present::hw_str(m, "authorKind") == Some("agent") { present::hw_str(m, "author") } else { None }
       let files = present::hw_arr(m, "attachments")
-      if files.length() > 0 {
-        let owned = files.copy()
-        let mut files_changed = false
-        for j in 0..<files.length() {
-          let path = present::hw_str(files[j], "path")
-          let p = path.unwrap_or("")
-          let upload = present::hw_str(files[j], "upload")
-          match upload { Some(id) if p == "upload:" + id => continue; _ => () }
-          if p.length() > 0 && upload.is_none() {
-            match self.upload_of(station, p) {
-              Some(uid) if uid.length() > 0 => {
-                owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid))
-                files_changed = true
+      if files.length() == 0 && (!message || refs[i].length() == 0) { continue }
+      let author = if present::hw_str(m, "authorKind") == Some("agent") { present::hw_str(m, "author") } else { None }
+      let patches : Array[DrawnFile] = []
+      for j in 0..<files.length() {
+        let path = present::hw_str(files[j], "path")
+        let p = path.unwrap_or("")
+        let upload = present::hw_str(files[j], "upload")
+        match upload { Some(id) if p == "upload:" + id => continue; _ => () }
+        let uid = if p.length() > 0 && upload.is_none() {
+          match self.upload_of(station, p) { Some(id) if id.length() > 0 => Some(id); _ => None }
+        } else { None }
+        let session = owner_of(path, author)
+        if uid.is_none() && session.is_none() { continue }
+        let mut is_held = false
+        if session is Some(owner) {
+          if p.length() > 0 {
+            let name = views::chat_file_name(p)
+            let key = station + "\u{1}" + owner + "\u{1}" + name
+            // Only the by-session image reader takes attachment flags from
+            // this chat window. Thread pages draw their own full history.
+            let deps = self.chat_page_reads.deps
+            match deps.reading {
+              Some(reader) if reader.name == "imageNear" && reader.immediate => {
+                let source = self.page_station(station) + "\u{1}" + owner + "\u{1}"
+                deps.read("file:" + source + name)
+                deps.read("files:" + source)
               }
               _ => ()
             }
+            let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
+            let current = match was { Some(b) => Some(b); None => asked.get(key) }
+            if current is Some(kept) { held.set(key, kept); is_held = kept }
           }
-          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
-          owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner))
-          files_changed = true
-          if p.length() == 0 { continue }
-          let name = views::chat_file_name(p)
-          let key = station + "\u{1}" + owner + "\u{1}" + name
-          let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
-          let kept = match was {
-            Some(b) => b
-            None => match asked.get(key) { Some(b) => b; None => continue }
-          }
-          held.set(key, kept)
-          if kept { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
         }
-        if files_changed { item = present::cj_with(item, "attachments", base_codec::json_arr(owned)) }
+        patches.push(DrawnFile::{ ordinal: j, upload: uid, owner: session, held: is_held })
       }
-      if field == "messages" && refs[i].length() > 0 {
-        let chats : Array[base_codec::Json] = []
+      let links : Array[DrawnLink] = []
+      if message {
         for href in refs[i] {
           let k = match linked.get(href) { Some(s) => s; None => continue }
           let c = match found.get(k) { Some(c) => c; None => continue }
           if c.archived && !c.marked { continue }
-          let title = c.title.unwrap_or("")
-          let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(if title == "" { i18n::tr(lang, "core-views.new_chat") } else { title }))]
-          match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
-          if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
-          chats.push(base_codec::json_obj(fields))
+          let agents = memo.agents_of(k, c.json, lang, Some(self.linked_agents_cache))
+          links.push(DrawnLink::{ href, key: k, chat: c, agents })
         }
-        if chats.length() > 0 { item = present::cj_with(item, "chats", base_codec::json_arr(chats)) }
+      }
+      if patches.length() == 0 && links.length() == 0 { continue }
+      let seq = if message { draw_seq(m) } else { None }
+      let item = match seq {
+        Some(n) if !next_drawn.contains(n) => {
+          let entry = match memo.msg_drawn.get(n) {
+            Some(prev) if physical_equal(prev.raw, m) && prev.lang == lang && prev.same_inputs(patches, links) => prev
+            _ => DrawnMsgCache::{ raw: m, lang, files: patches, links, item: draw_message_fields(m, lang, files, patches, links) }
+          }
+          next_drawn.set(n, entry)
+          entry.item
+        }
+        _ => draw_message_fields(m, lang, files, patches, links)
       }
       if !physical_equal(item, m) {
-        if !changed { drawn = list.copy() }
+        if physical_equal(drawn, list) { drawn = list.copy() }
         drawn[i] = item
         changed = true
       }
     }
     if changed { out = present::cj_with(out, field, base_codec::json_arr(drawn)) }
   }
+  memo.msg_hrefs = next_hrefs
+  memo.msg_drawn = next_drawn
   memo.stations = stations
   memo.held = held
   out
+}
+
+// A single hop from the origin. A deferred rollback can undo the row a read saw.
+fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::SqlResult[String] {
+  self.station_now_cache.get_or_try(self.db, origin, fn() { views::read_station_now(self.db, origin) })
+}
+
+// A record and the language determine the agent list. Pages keep their own references
+// when the next insertion replaces the oldest entry in this ring.
+struct LinkedAgentsCache {
+  entries : Map[String, Array[base_codec::Json]]
+  mut keys : Array[String]
+  mut next : Int
+}
+
+fn LinkedAgentsCache::new() -> LinkedAgentsCache {
+  LinkedAgentsCache::{ entries: Map::new(), keys: [], next: 0 }
+}
+
+fn LinkedAgentsCache::clear(self : LinkedAgentsCache) -> Unit {
+  self.entries.clear()
+  self.keys = []
+  self.next = 0
+}
+
+fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+  let key = raw + "\u{1}" + lang
+  match self.entries.get(key) {
+    Some(agents) => return agents
+    None => ()
+  }
+  let agents = present::linked_chat_agents(Some(raw), lang)
+  if self.keys.length() < 512 {
+    self.keys.push(key)
+  } else {
+    self.entries.remove(self.keys[self.next])
+    self.keys[self.next] = key
+    self.next = (self.next + 1) % 512
+  }
+  self.entries.set(key, agents)
+  agents
 }

@@ -39,8 +39,8 @@ fn ClientCore::move_former_chat_place(self : ClientCore, st : String, ws : Strin
               ("at", base_codec::json_int(at)),
               ("offset", match offset { Some(n) => base_codec::json_num(n); None => base_codec::Json::Null }),
             ])
-            if store::put_workspace_pref(self.db, ws, pref, base_codec::json_stringify(row)) is sql::SqlResult::Err(_) { return }
-            self.cache_chat_place_lru(key, Some((at, offset)))
+            if self.put_workspace_pref_soon(ws, pref, base_codec::json_stringify(row)) is sql::SqlResult::Err(_) { return }
+            self.note_chat_place(key)
           }
           _ => ()
         }

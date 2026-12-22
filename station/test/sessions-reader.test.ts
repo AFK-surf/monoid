@@ -17,6 +17,7 @@ import {
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { ActorsProgram } from "../src/sessions/mb-actor.ts";
 import { Store } from "../src/store/store.ts";
+import { missing } from "./prereq.ts";
 
 const STATION_DIR = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const required = Boolean(process.env.CI);
@@ -164,7 +165,7 @@ test("--sessions frames: ready, quiet on each db (seen counted from it), a 65-li
   const pion = pionBinary();
   if (pion === null) {
     if (required) assert.fail("stillfail-pion is required in CI");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -189,7 +190,7 @@ test("ActorsProgram.open spawns the station's stillfail-pion, and AgentsHost sha
   const pion = pionBinary();
   if (pion === null) {
     if (required) assert.fail("stillfail-pion is required in CI");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -236,7 +237,7 @@ test("crash recovery: killing the stillfail-pion --sessions PID makes the statio
   const pion = pionBinary();
   if (pion === null) {
     if (required) assert.fail("stillfail-pion is required in CI");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 

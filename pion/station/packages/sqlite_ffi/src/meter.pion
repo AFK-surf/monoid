@@ -1,9 +1,6 @@
 // What each statement cost, by its SQL's fingerprint: a table a connection, kept in C beside the connection
-// (station_sqlite.c `stq_meter_*`: a statement takes its own connection's lock alone), as the shell keeps its own
-// (client/shell/src/sql_meter.rs) and the web its (client/core-ts/src/hosts/sql-meter.ts). The fingerprint is the SQL
-// with every literal and parameter a `?`, never a value it was given, the same in all three (held to
-// client/shell/tests/sql_fingerprints.json). `sql_db` measures every statement into it; a test's shell over SQLite
-// (pion/client-core's sqlite_shell) too.
+// (station_sqlite.c `stq_meter_*`). The station and native apps share this meter. The web (web/src/core/sql-meter.ts)
+// uses the same fingerprints (client/shell/tests/sql_fingerprints.json). Each literal and parameter becomes a `?`.
 
 let METER_TEXT_MOST : Int = 300
 
@@ -39,9 +36,9 @@ fn fp_at(b : Bytes, i : Int) -> Int {
   b[i].to_int() & 0xFF
 }
 
-/// `sql` as its fingerprint reads it (sql_meter.rs `normalize`, byte for byte): comments and runs of white space gone
-/// (one space kept where there was any), each string, number, blob and positional parameter a `?`, a list of them `?+`,
-/// a list of groups of them `(?)+` / `(?+)+`.
+/// `sql` as its fingerprint reads it: comments and runs of white space gone
+/// (one space kept where there was any), each string, number, blob, positional parameter and savepoint name a `?`,
+/// a list of literals or parameters `?+`, a list of groups of them `(?)+` / `(?+)+`.
 pub fn normalize_sql(sql : String) -> String {
   let b = sql.to_bytes()
   let n = b.length()
@@ -172,6 +169,64 @@ pub fn normalize_sql(sql : String) -> String {
     }
     toks.push(token)
     spaced.push(before)
+  }
+  let mut s = 0
+  let total = toks.length()
+  while s < total {
+    let mut paren_depth = 0
+    let mut end = s
+    while end < total {
+      let t = toks[end]
+      if t == "(" {
+        paren_depth += 1
+      } else if t == ")" {
+        if paren_depth > 0 { paren_depth -= 1 }
+      } else if t == ";" && paren_depth == 0 {
+        break
+      } else if t.length() >= 2 && t.starts_with("$") {
+        let mut k = end + 1
+        while k + 1 < total && toks[k] == ":" && !spaced[k] && toks[k + 1].length() >= 2 && toks[k + 1].starts_with(":") && !spaced[k + 1] {
+          k += 2
+        }
+        if k < total && toks[k] == "(" && !spaced[k] {
+          let mut j = k + 1
+          while j < total && toks[j] != ")" {
+            j += 1
+          }
+          end = if j < total { j + 1 } else { total }
+          continue
+        }
+      }
+      end += 1
+    }
+    if s < end {
+      let w0 = fp_upper(toks[s])
+      if w0 == "SAVEPOINT" {
+        if s + 1 < end {
+          toks[s + 1] = "?"
+        }
+      } else if w0 == "RELEASE" {
+        if s + 2 < end && fp_upper(toks[s + 1]) == "SAVEPOINT" {
+          toks[s + 2] = "?"
+        } else if s + 1 < end && fp_upper(toks[s + 1]) != "SAVEPOINT" {
+          toks[s + 1] = "?"
+        }
+      } else if w0 == "ROLLBACK" {
+        let mut j = s + 1
+        if j < end && fp_upper(toks[j]) == "TRANSACTION" {
+          j += 1
+        }
+        if j < end && fp_upper(toks[j]) == "TO" {
+          j += 1
+          if j + 1 < end && fp_upper(toks[j]) == "SAVEPOINT" {
+            toks[j + 1] = "?"
+          } else if j < end && fp_upper(toks[j]) != "SAVEPOINT" {
+            toks[j] = "?"
+          }
+        }
+      }
+    }
+    s = end + 1
   }
   let sb = StringBuilder::new()
   for k in 0..<toks.length() {

@@ -308,3 +308,45 @@ test "a skill gone meanwhile (the station's 404 says so) is told as gone, not as
   if !(collections::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") })) { panic("assertion failed at memory_doc_wbtest.mbt:319: " + t.drawn_text()) }
   if collections::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") }) { panic("assertion failed at memory_doc_wbtest.mbt:320: expected false") }
 }
+
+///|
+test "a skill gone meanwhile, said by the core in the viewer's words with the station's code, is told as gone" {
+  let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "memory.put" {
+        done(Err(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None)), ("message", codec::Json::String("这台 station 上已没有这个 Skill；请返回 Skill 列表")), ("errorCode", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("station.refused.memory.skillGone"))]; collections::ordered_map_from_array(pairs) })))]; collections::ordered_map_from_array(pairs) }))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="发布流程")
+  t.type_text("x")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") })) { panic("gone: " + t.drawn_text()) }
+  if collections::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") }) { panic("not an old station: " + t.drawn_text()) }
+}
+
+///|
+test "a station with no PUT /memory route is told as an old station, whatever its words" {
+  let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "memory.put" {
+        done(Err(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None)), ("message", codec::Json::String("no route PUT /memory"))]; collections::ordered_map_from_array(pairs) }))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="发布流程")
+  t.type_text("x")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") })) { panic("old station: " + t.drawn_text()) }
+  if collections::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") }) { panic("not gone: " + t.drawn_text()) }
+}

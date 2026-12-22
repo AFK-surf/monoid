@@ -745,7 +745,7 @@ test "composer R5: station reconnect, failed alias consolidation, shareIn.open, 
   dt_put_workspace(core2)
   let _ = store::put_draft(core2.db, st, "made2", "{\"text\":\"old words\"}")
   core2.composers.resolve_alias = fn(_, _) { Some(("new:p2", "made2")) }
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  sim.fail_sql_contains = "INSERT INTO draft ("
   let bad_append = bp_call(core2, 1, "composer.append", "{\"key\":\"" + st + ":new:p2\",\"words\":\"new line\"}")
   sim.fail_sql_contains = ""
   bp_must(bad_append.contains("sql_error") && !bad_append.contains("\"ok\""), "failed consolidation must reject append: " + bad_append)
@@ -795,7 +795,7 @@ test "C-P1-5 alias read failure with warm primary preserves composer and draft s
   bp_must(draft_fail.contains("fresh pending edit"), "draft sub must keep warm primary on alias SELECT error: " + draft_fail)
   bp_must(explicit_get.contains("sql_error") && !explicit_get.contains("\"ok\""), "draft.get must still fail closed: " + explicit_get)
   // 2. Consolidation INSERT failure: composer and draft subscriptions both expose the uncommitted text consistently.
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  sim.fail_sql_contains = "INSERT INTO draft ("
   let sub_ins = b6e1a_cm_wire(core, "{\"id\":15,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + st + ":new:pend-1\"}}")
   let draft_ins = b6e1a_cm_wire(core, "{\"id\":16,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"new:pend-1\"}}")
   sim.fail_sql_contains = ""
@@ -912,7 +912,7 @@ test "R2-F2: shareIn.open returns storage error when DB is non-durable, read-onl
   core.db.set_read_only(false)
   bp_must(r_ro.contains("\"code\":\"storage\"") && !r_ro.contains("\"ok\""), "read-only DB must reject shareIn.open with storage: " + r_ro)
   // 3. SQLite INSERT failure must fail with code "storage" rather than silently succeeding.
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  sim.fail_sql_contains = "INSERT INTO draft ("
   let r_err = bp_call(core, 43, "shareIn.open", share_params)
   sim.fail_sql_contains = ""
   bp_must(r_err.contains("\"code\":\"storage\"") && !r_err.contains("\"ok\""), "draft write failure must reject shareIn.open with storage: " + r_err)

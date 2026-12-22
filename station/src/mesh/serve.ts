@@ -8,7 +8,8 @@ import type { HubEventStream } from "../api/events.ts";
 // here: who is let in (the credentials still.fail cloud signs, the locks) and what a request is answered (the routes).
 import type { Admin } from "../api/admin.ts";
 import { langOfCore, queryPairs, refusalFields } from "../api/request.ts";
-import { CodedRefusal, code } from "../ops/notice-code.ts";
+import { applyUniversalS1aGetTag } from "../api/s1a-tag.ts";
+import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 import { BUILD_HEADER, COUNTED_FROM, buildOf, coreTooOld } from "../api/oldest.ts";
 import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE, MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD, SETTINGS_FROM_BUILD } from "../../../shared/moved-from.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
@@ -22,6 +23,8 @@ import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from
 import { foldChain, takeChain } from "./person-sync.ts";
 import { AT_ODDS, PersonFull, isRetiredChain } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
+import { wsRecordsOf } from "./ws-records.ts";
+import { recordsBodyMost, recordsRoute } from "./ws-records-routes.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf, waysRefusalCode } from "./ways.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -126,6 +129,24 @@ const LEFT_OUT = {
   home: "this station's own workspace is locked and this one is not: it takes none of this one's members",
 } as const;
 
+const LEFT_OUT_CODE = {
+  pending: code("station.refused.lock.leftOutPending"),
+  unpinned: code("station.refused.lock.leftOutUnpinned"),
+  home: code("station.refused.lock.leftOutHome"),
+} as const;
+
+const BROKEN_LOCK = "this station's workspace lock is broken; run `stillfail lock reset` on it";
+const NEEDS_PERSON_LOCK = "this device goes by its person's own lock in this workspace, and it brought none";
+
+/// Refusal code for a member-door `LockRefusal` message when it is one of the station's own fixed wordings;
+/// undefined for any other wording (such as variable rules messages) so no generic fallback code is invented.
+export function lockHandshakeRefusalCode(message: string): NoticeCode | undefined {
+  if (message === BROKEN_LOCK) return code("station.refused.lock.broken");
+  if (message === NEEDS_PERSON_LOCK) return code("station.refused.lock.needsPersonLock");
+  if (message === AT_ODDS) return code("station.refused.lock.atOdds");
+  return undefined;
+}
+
 /// Why a credential for a workspace this station joined is refused, when it is as the control plane signs them and that
 /// workspace is left out for a lock (Cloud.leftOut); null otherwise (one that does not check out learns nothing of
 /// the workspaces this station is in).
@@ -151,7 +172,7 @@ function leftOutFor(cloud: Cloud, hello: any, device: string, accepted?: Accepte
 export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, accepted?: Accepted, sub: string | null = null): Record<string, unknown> {
   if (e instanceof LockRefusal) {
     const ws = joinedOf(cloud, claimed(hello));
-    if (e.message === NOT_GIVEN) return { error: e.message, code: "lock_station", why: "waiting" };
+    if (e.message === NOT_GIVEN) return refusalFields(e.message, code("station.refused.lock.notGiven"), { code: "lock_station", why: "waiting" });
     const chains = sub === null ? [] : ownChainsOf(cloud, sub, ws).map(([genesis, entries]) => ({ genesis, entries }));
     const person = chains.length > 0 && JSON.stringify(chains).length <= REFUSAL_PERSON_BYTES ? { person: chains } : {};
     const tail: Entry[] = [];
@@ -163,11 +184,11 @@ export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, 
     }
     const out = sub === null ? null : toldOut(cloud, ws, device, hello);
     const left = sub === null ? null : leftOf(cloud, ws, device, hello, sub);
-    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", code: "lock_station", why: "update" };
-    return { error: e.message, code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
+    if (left?.first && hello?.admitCheck !== true) return refusalFields("Update the app on this device to request approval for its first trusted app.", code("station.refused.lock.updateApp"), { code: "lock_station", why: "update" });
+    return refusalFields(e.message, lockHandshakeRefusalCode(e.message), { code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) });
   }
   const left = leftOutFor(cloud, hello, device, accepted);
-  if (left !== null) return { error: LEFT_OUT[left], code: "lock_station", why: left };
+  if (left !== null) return refusalFields(LEFT_OUT[left], LEFT_OUT_CODE[left], { code: "lock_station", why: left });
   return { error: (e as Error).message };
 }
 
@@ -426,15 +447,17 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // it names says it, as those of before keep no more)
     const head = lockHead(cloud, ws);
     const reset = head === null ? cloud.lockReset(ws) : null;
-    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire", "moved-return"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
   let keep = false;
   let withState: { logs: unknown; bodies: unknown } = { logs: undefined, bodies: undefined };
+  let movedReturn: unknown;
   try {
     const said = JSON.parse(body.toString("utf8") || "{}");
     withState = { logs: said?.logs, bodies: said?.bodies };
+    movedReturn = said?.movedReturn;
     // (`keep`: what is brought was taken by another keeper already, a station the device read it of: kept as a station's
     // would be, also off the chain gone by; else only what goes on from its head, cloud/state.ts `keepLock`)
     keep = said?.keep === true;
@@ -451,10 +474,18 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
   // chain that did not move is pinned (`Cloud.cloudLevel`), a `moved` this station does not keep already, on the chain
   // or aside, is refused before anything is read of it, whoever signed it. Taken, it would make the chain the
   // stations' own to keep level again and part this station from the cloud, which refuses that entry.
-  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` is scripts/e2e-local.sh's stations' alone, for the moved rounds.
-  if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+  if (cloud.cloudLevel?.(ws, false) === true) {
     const had = new Set(cloud.lockKept(ws).map(hashOf));
     if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+  }
+  // A whole chain from another genesis where the one pinned moved (`serves` `moved-return`): taken only as one an owner
+  // said follows it, checked here with the logs and bodies kept (Cloud `acceptMovedReturn`); else kept to try again as
+  // what proves it comes, the moved chain still in force.
+  const pinned = cloud.chain(ws)?.state;
+  const first = entries[0]!;
+  if (pinned?.moved !== undefined && first.seq === 0 && first.kind === "genesis" && hashOf(first) !== pinned.genesis) {
+    if (cloud.acceptMovedReturn(entries as Entry[], ws, movedReturn)) return [200, { taken: entries.length, head: lockHead(cloud, ws) }];
+    return [409, refusalFields("no owner's word that this chain follows the moved one is here yet", undefined, { head: lockHead(cloud, ws) })];
   }
   try {
     if (cloud.chain(ws) === null) {
@@ -465,7 +496,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
         // is that very `moved` (a chain that moved stays at it for good, so a station new to a moved workspace is
         // still pinned). One the plane never said (it has no lock there, another chain, or said nothing yet) is a
         // chain handed over round the cloud, which takes none (`handover_disabled`): refused, nothing pinned.
-        if (cloud.provider() === "stillfail" && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+        if (cloud.provider() === "stillfail") {
           const said = cloud.planeLockHashes?.get(ws ?? "");
           const movedAt = (entries as Entry[]).filter((e) => e.kind === "moved").map(hashOf);
           if (said === undefined || !movedAt.includes(said)) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
@@ -483,7 +514,8 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
       admit(brought, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, nowSecs());
       if (brought.members.get(viewer.sub)?.role !== "owner") return [403, refusalFields("the lock is brought by its owner", code("station.refused.lock.ownerBrings"))];
     }
-    const t = cloud.keepLock(entries as Entry[], ws, keep);
+    // Only the presence socket can supply a competing branch of a cloud-coordinated lock.
+    const t = cloud.keepLock(entries as Entry[], ws, keep && cloud.cloudLevel?.(ws, false) !== true);
     const head = lockHead(cloud, ws);
     const off = t.off.length > 0 ? { off: t.off } : {};
     const h = hashOf(entries.at(-1)!);
@@ -533,7 +565,7 @@ export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, vi
   const ws = viewer.workspace || cloud.home() || "";
   if (!own) return method === "GET" ? [200, { marks: marks.of(ws) }] : [405, { error: "GET" }];
   if (method !== "PUT") return [405, { error: "PUT" }];
-  if (!managesStation(viewer)) return [403, { error: "only the workspace's owners and admins change a station's name and icon" }];
+  if (!managesStation(viewer)) return [403, refusalFields("only the workspace's owners and admins change a station's name and icon", code("station.refused.workspace.managersOnly"))];
   let said: any;
   try {
     said = JSON.parse(body.toString("utf8") || "{}");
@@ -546,7 +578,7 @@ export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, vi
     const was = { name: cloud.membership(ws)?.name || cloud.state?.name || "", emoji: "", icon: "" };
     return [200, marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }, was)];
   } catch (e) {
-    if (e instanceof MarkRefusal) return [400, { error: e.message }];
+    if (e instanceof MarkRefusal) return [400, refusalFields(e.message, e.errorCode)];
     throw e;
   }
 }
@@ -770,7 +802,7 @@ export function inLock(cloud: Cloud, admitted: Admitted, named: string, endpoint
   const ws = admitted.viewer.workspace && admitted.viewer.workspace !== cloud.home() ? admitted.viewer.workspace : null;
   const locked = cloud.locked(ws);
   if (locked === null) return { ...admitted, viewer: { ...admitted.viewer, role: named } };
-  if (locked.state === null) throw new LockRefusal("this station's workspace lock is broken; run `stillfail lock reset` on it");
+  if (locked.state === null) throw new LockRefusal(BROKEN_LOCK);
   // (moved to its people's logs, and the root's log or its `open` not here yet: nobody, until they come)
   if (locked.waiting === true) throw new LockRefusal(NOT_GIVEN);
   const v = admitted.viewer;
@@ -779,7 +811,7 @@ export function inLock(cloud: Cloud, admitted: Admitted, named: string, endpoint
   // the state, which no log it brings can say more of than the log kept here does)
   if (device.kind === "app" && locked.state.persons.has(v.sub) && device.by !== "chain") {
     const person = onPersonalLock(cloud, admitted, named, endpoint, hello);
-    if (person === null) throw new LockRefusal("this device goes by its person's own lock in this workspace, and it brought none");
+    if (person === null) throw new LockRefusal(NEEDS_PERSON_LOCK);
     return person;
   }
   return { ...admitted, viewer: { ...v, role: lowerRole(role, named), lockId: device.id } };
@@ -860,6 +892,8 @@ function onPersonalLock(cloud: Cloud, admitted: Admitted, named: string, endpoin
 }
 
 export type Members = {
+  darkWake?: () => boolean;
+  onDarkWake?: (cb: (paused: boolean) => void) => () => void;
   leaves?: import("./leaf.ts").LeafAttachments;
   cloud: Cloud;
   admin: Admin;
@@ -888,7 +922,12 @@ export type Members = {
 /// One member's connection: the credential first, nothing served before it checks out; then a request a stream. The
 /// streams are the door's (door.ts); who is let in and what is answered, `admission`'s.
 export function serve(m: Members, conn: Connection): Promise<void> {
-  if (m.cloud.removed()) {
+  if (m.darkWake?.()) {
+    log.info("mesh", "member connection refused during macOS dark wake", { device: conn.remoteId().slice(0, 12) });
+    conn.close(0, "station_sleeping");
+    return Promise.reject(new Error("station_sleeping"));
+  }
+  if (m.cloud.removed() || m.cloud.isRigOnly()) {
     conn.close(2, "station_removed");
     return Promise.reject(new Error("station removed"));
   }
@@ -900,6 +939,11 @@ export function serve(m: Members, conn: Connection): Promise<void> {
 /// what its later lines (renewals) and its requests are answered, and what ends the connection meanwhile.
 function admission(m: Members, device: string): Admit {
   return (hello, conn) => {
+    if (m.darkWake?.()) {
+      conn.close(0, "station_sleeping");
+      throw new Error("station_sleeping");
+    }
+    let offPower: (() => void) | undefined;
     const state = () => m.cloud.state!;
     // Which device this is in the workspace's lock: its base key's proof for this endpoint, said once (cloud/lock.ts).
     const proof = lockProof(hello?.lock);
@@ -998,6 +1042,8 @@ function admission(m: Members, device: string): Admit {
     return {
       line,
       opened: () => {
+        offPower = m.onDarkWake?.((paused) => { if (paused) conn.close(0, "station_sleeping"); });
+        if (m.darkWake?.()) conn.close(0, "station_sleeping");
         // The dial's trace (the device's `mesh.connect`), said on both lines of the connection so the device's record of it
         // and the station's are found together; and the way it came, then the ways it had when it ended (2026-10-30: a
         // phone's handshake with dev-prod went through and nothing came after, and nothing here said what the station saw).
@@ -1042,6 +1088,7 @@ function admission(m: Members, device: string): Admit {
         return (asked) => answerAsked(m, asked, viewer, conn);
       },
       ended: () => {
+        offPower?.();
         expiry?.();
         unlisten();
         told(true);
@@ -1154,12 +1201,12 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
     return socket(m, stream, reader, head, path);
   }
   const pathOnly = path.split("?")[0] ?? path;
-  const maxBody = pathOnly === "/admin/api/lock/device-keys" ? TOFU_MAX_BODY_BYTES : undefined;
+  const maxBody = pathOnly === "/admin/api/lock/device-keys" ? TOFU_MAX_BODY_BYTES : recordsBodyMost(pathOnly);
   let body: Buffer;
   try {
     body = await reader.rest(maxBody);
   } catch (e) {
-    if (e instanceof BodyTooLargeError) return answer(413, { error: "pre-registration payload is too large" });
+    if (e instanceof BodyTooLargeError) return answer(413, { error: pathOnly === "/admin/api/lock/device-keys" ? "pre-registration payload is too large" : "the body is too large" });
     throw e;
   }
   if (path === "/admin/api/mesh/leaf/events" && method === "GET") {
@@ -1190,13 +1237,19 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   if (Buffer.isBuffer(sent.body) && sent.body.length >= SLOW_REPLY_BYTES) slowly(stream, conn, () => `${method} ${route(rest.split("?")[0] ?? rest)}`, sent.body.length, ready - asked, ready);
 }
 
+/// Transport-only header negotiating streaming zstd on `/preview/` responses without colliding with upstream headers.
+export const WIRE_ENCODING = "x-stillfail-wire-encoding";
+
 /// A request's answer as it goes on its stream once its body is in: compressed for a client that asks so (compress.ts),
 /// the locks' and the ways' too (a workspace's devices seen, its people's logs: the largest answers a device reads as it
 /// connects, read at every reconnect); `plain`, the station's own word that it is not started, as it is.
 export async function sentOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ sent: Answer; rest: string; plain?: true }> {
   const { handled, headers, rest, plain } = await handledOf(m, method, path, head, body, viewer, signal);
   if (plain) return { sent: handled, rest, plain };
-  return { sent: await compressed(handled, headers, rest, ["application/vnd.stillfail.batch-lines+json"]), rest };
+  // `handledOf` strips `x-stillfail-*` so upstream preview services never see them; read the wire header from `head`.
+  const wireAsked = Object.entries(head?.headers ?? {}).find(([k, v]) => k.toLowerCase() === WIRE_ENCODING && typeof v === "string")?.[1] as string | undefined;
+  const compressHeaders = wireAsked !== undefined ? { ...headers, [WIRE_ENCODING]: wireAsked } : headers;
+  return { sent: await compressed(handled, compressHeaders, rest, ["application/vnd.stillfail.batch-lines+json"], WIRE_ENCODING, method), rest };
 }
 
 /// A read whose answer is often what the device was answered last (GET /lock/person: a person's chains change seldom,
@@ -1249,18 +1302,27 @@ async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: str
   // The workspace lock (cloud/lock.ts): the station's, here where the device that brings it is known.
   if (route === "/lock") {
     const [status, said] = lockRoute(m.cloud, method, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer);
-    return { handled: await kept(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), await kept(status, said));
+    return { handled, headers, rest };
   }
   // The workspace's ways (mesh/ways.ts): read by its members' devices, changed from the app's 连接方式.
   if (route === "/ways") {
     const [status, said] = waysRoute(m.cloud, method, body, viewer);
-    return { handled: json(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), json(status, said));
+    return { handled, headers, rest };
   }
   // The stations' names and marks (mesh/station-marks.ts): read by its members' devices, this station's own changed.
   if (route === "/station-marks" || route === "/station-mark") {
     const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark");
-    return { handled: json(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), json(status, said));
+    return { handled, headers, rest };
   }
+  // The workspace's records (mesh/ws-records.ts): the 远程 page's folders and bookmarks.
+  // (only for its own routes: a Cloud a test makes may have no `rigIn`, and every other route goes on as before)
+  const records = route.startsWith("/ws-records") && m.cloud.rigIn(viewer.workspace || m.cloud.home() || "") === null
+    ? recordsRoute(wsRecordsOf(m.cloud), method, route, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer, viewer.workspace || m.cloud.home() || "")
+    : null;
+  if (records !== null) return { handled: json(records[0], records[1]), headers, rest };
   const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
     if (lockPart[1] === "device-keys" && (method === "PUT" || method === "DELETE")) {
@@ -1269,7 +1331,8 @@ async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: str
     }
     const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer);
     const handled = await kept(status, said);
-    return { handled: lockPart[1] === "person" && method === "GET" ? tagged(handled, headers) : handled, headers, rest };
+    if (lockPart[1] === "person" && method === "GET") return { handled: tagged(handled, headers), headers, rest };
+    return { handled: applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), handled), headers, rest };
   }
   const handled = await m.admin.handle({
     method,

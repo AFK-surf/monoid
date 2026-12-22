@@ -70,6 +70,7 @@ struct Fill {
   mut poked : Option[() -> Unit]
   /// Waiting for nothing to be waited on a while: what goes on at once (one asked to load).
   mut wake : Option[() -> Unit]
+  mut wait_off : Option[() -> Unit]
   /// Poked since the files were last looked at.
   mut dirty : Bool
   /// An away station came back since `fill_changed()` was last sent.
@@ -98,6 +99,7 @@ fn Fill::new() -> Fill {
     later: Map::new(),
     poked: None,
     wake: None,
+    wait_off: None,
     dirty: false,
     away_changed: false,
     list: [],
@@ -330,20 +332,16 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       list.push(u)
     }
   }
+  let listed : Map[String, Bool] = Map::new()
+  for i in 0..<list.length() {
+    listed.set(list[i].id, true)
+  }
   // the one coming no longer to be (turned off, past the bound now): its part stops, what came of it kept
   match f.going {
-    Some(g) => {
-      let mut still = false
-      for i in 0..<list.length() {
-        if list[i].id == g.id {
-          still = true
-        }
-      }
-      if !still {
-        match f.stop {
-          Some(s) => s(true)
-          None => ()
-        }
+    Some(g) => if !listed.contains(g.id) {
+      match f.stop {
+        Some(s) => s(true)
+        None => ()
       }
     }
     None => ()
@@ -355,6 +353,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       let b = list[i]
       if a.id != b.id || a.have != b.have || a.wanted != b.wanted {
         moved = true
+        break
       }
     }
   }
@@ -363,23 +362,15 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
     f.list.push(list[i])
   }
   // (how fast each came, and what was told of it, kept only while it is listed)
-  let listed = fn(id : String) -> Bool {
-    for i in 0..<list.length() {
-      if list[i].id == id {
-        return true
-      }
-    }
-    false
-  }
   let flow_ids = f.flows.keys()
   for i in 0..<flow_ids.length() {
-    if !listed(flow_ids[i]) {
+    if !listed.contains(flow_ids[i]) {
       f.flows.remove(flow_ids[i])
     }
   }
   let told_ids = f.told.keys()
   for i in 0..<told_ids.length() {
-    if !listed(told_ids[i]) {
+    if !listed.contains(told_ids[i]) {
       f.told.remove(told_ids[i])
     }
   }
@@ -458,6 +449,13 @@ fn ClientCore::fill_stands(self : ClientCore, g : Int, epoch : Int64, authgen : 
   self.station_gen(st) == authgen
 }
 
+fn Fill::stop_waiting(self : Fill) -> Unit {
+  if self.wait_off is Some(off) {
+    self.wait_off = None
+    off()
+  }
+}
+
 /// Once nothing has been waited on a while (or at once, for one asked to load and to be had now): the next part
 /// brought, or, none left, waited for a poke (`#step`).
 fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
@@ -474,6 +472,7 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
   }
   let preempted = f.preempted
   f.preempted = false
+  f.stop_waiting()
   if urgent {
     self.fill_next_part(g)
     return
@@ -487,6 +486,7 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
       return
     }
     once[0] = true
+    f.stop_waiting()
     f.wake = None
     self.fill_yield(false)
     self.fill_next_part(g)
@@ -500,7 +500,17 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
       }
     })
   } else {
-    self.status.waited.idle_k(self.rt, FILL_IDLE_MS, go)
+    let waited = self.status.waited
+    if !f.yielding && list.length() > 0 {
+      // A request may start during the quiet interval, before idle_k checks again.
+      let tok = waited.on_begun(fn() -> Unit {
+        if !once[0] && f.gen == g && f.list.length() > 0 {
+          self.fill_yield(true)
+        }
+      })
+      f.wait_off = Some(fn() -> Unit { waited.off_begun(tok) })
+    }
+    waited.idle_k(self.rt, FILL_IDLE_MS, go)
   }
 }
 
@@ -720,6 +730,7 @@ pub fn ClientCore::fill_bring_now(self : ClientCore, id : String) -> Unit {
   for i in 0..<f.list.length() {
     if f.list[i].id == id {
       found = Some(f.list[i])
+      break
     }
   }
   match found {
@@ -733,9 +744,22 @@ pub fn ClientCore::fill_bring_now(self : ClientCore, id : String) -> Unit {
   }
 }
 
+/// Every chat's file no longer brought (`stopChats`, `cache.clearAll`: what was kept of them goes), the one coming
+/// stopped first.
+pub fn ClientCore::fill_stop_chats(self : ClientCore) -> Unit {
+  let ids : Array[String] = []
+  for f in self.fill.list {
+    if f.id.starts_with("chat\n") {
+      ids.push(f.id)
+    }
+  }
+  self.fill_stop(Some(ids), any_station=true)
+}
+
 /// Not brought any more, what was kept of it kept (`stop`); all of those listed (None: `fill.stopAll`). Only files of
-/// stations of a workspace the account holds.
-pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> Unit {
+/// stations of a workspace the account holds, but where every chat's go (`any_station`: `fill_stop_chats`, every one
+/// listed, as `stopChats` stops them, whatever workspace or station it is of now).
+pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]], any_station : Bool = false) -> Unit {
   let f = self.fill
   let those : Array[String] = []
   match ids {
@@ -752,7 +776,7 @@ pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> 
   }
   for i in 0..<those.length() {
     let id = those[i]
-    if !self.station_is_accounts(fill_station_of(id)) {
+    if !any_station && !self.station_is_accounts(fill_station_of(id)) {
       continue
     }
     match f.going {
@@ -828,6 +852,7 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   f.failed.clear()
   f.later.clear()
   f.poked = None
+  f.stop_waiting()
   f.wake = None
   f.dirty = false
   f.away_changed = false

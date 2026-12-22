@@ -1,3 +1,6 @@
+import "fs"
+import "ioerr"
+
 fn expect(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic(msg)
@@ -202,4 +205,149 @@ test "check_nul_spawn rejects NUL in env value naming only key, never value" {
     },
     "clean SpawnOptions allowed",
   )
+}
+
+test "write_file_atomic without sync replaces the file and leaves no temporary files" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-atomic-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let path = fs::join(root, "item")
+  for text in ["first", "new"] {
+    expect(write_file_atomic(path, text.to_bytes(), sync=false), "publish")
+    let data = match read_file_strict(path) { Ok(b) => b; Err(_) => panic("read item") }
+    expect(data.to_string() == text, "exact contents")
+    let entries = match read_dir_under_nofollow(root, "") { Some(es) => es; None => panic("list") }
+    expect(entries.length() == 1 && entries[0].0 == "item", "no temporary file")
+    if !fs::is_windows() { expect(entries[0].2 == 384, "0600") }
+  }
+  if !fs::is_windows() {
+    let old = match file_open_ro(path) { Ok(f) => f; Err(_) => panic("open item") }
+    expect(write_file_atomic(path, "end".to_bytes(), sync=false), "replace")
+    let before = match old.pread(0L, 3L) { Ok(b) => b; Err(_) => panic("old reader") }
+    expect(old.close() && before.to_string() == "new", "open reader keeps the previous file")
+  }
+  expect(unlink(path) && mkdir_exclusive(path), "directory target")
+  expect(!write_file_atomic(path, "bad".to_bytes(), sync=false), "reject directory")
+  expect(rmdir(path) && rmdir(root), "no temporary files after rejection")
+}
+
+test "Windows atomic rename waits only until the first successful attempt" {
+  let locks = [
+    ioerr::new(ioerr::ErrorKind::PermissionDenied, "denied"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 33, "locked"),
+    ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"),
+  ]
+  let delays = [20, 40, 80, 160]
+  for failures in 0..<5 {
+    let mut calls = 0
+    let waits : Array[Int] = []
+    let result = rename_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+      let i = calls
+      calls = i + 1
+      if i < failures { Err(locks[i]) } else { Ok(()) }
+    }, fn(ms) { waits.push(ms) })
+    expect(result.is_ok() && calls == failures + 1, "stop on success")
+    expect(waits.length() == failures, "one delay per failure")
+    for i in 0..<failures {
+      expect(waits[i] == delays[i], "exact backoff")
+    }
+  }
+}
+
+test "Windows atomic rename exhausts five attempts and removes the temp file" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-lock-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let tmp = root + "/item.part"
+  expect(write_file_mode(tmp, "data".to_bytes()), "create temporary file")
+  let mut calls = 0
+  let waits : Array[Int] = []
+  let lock = ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared")
+  let result = rename_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+    calls = calls + 1
+    Err(lock)
+  }, fn(ms) { waits.push(ms) })
+  expect(result == Err(lock) && calls == 5 && waits.length() == 4, "return last lock")
+  expect(!finish_temp(w, tmp, result.is_ok()) && rmdir(root), "remove failed temporary file")
+}
+
+fn expect_no_retry(windows : Bool, err : ioerr::IoError) -> Unit {
+  let mut calls = 0
+  let result = rename_retrying(windows, fn() -> Result[Unit, ioerr::IoError] {
+    calls = calls + 1
+    Err(err)
+  }, fn(_ms : Int) -> Unit { panic("unexpected wait") })
+  expect(result == Err(err) && calls == 1, "return first error")
+}
+
+test "Windows atomic rename rejects permanent errors immediately" {
+  for kind in [ioerr::ErrorKind::NotFound, ioerr::ErrorKind::IsADirectory, ioerr::ErrorKind::FilesystemLoop] {
+    expect_no_retry(true, ioerr::new(kind, "permanent"))
+  }
+  expect_no_retry(true, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 170, "busy"))
+}
+
+test "Unix atomic rename never retries Windows lock codes" {
+  expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"))
+  expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "busy"))
+}
+
+test "env_homedir_of uses USERPROFILE only on Windows when HOME is empty or missing" {
+  let profile = Some("C:/Users/lin")
+  expect(env_homedir_of("linux", Some("/home/lin"), profile) == "/home/lin", "POSIX HOME")
+  expect(env_homedir_of("linux", None, profile) == "", "POSIX ignores USERPROFILE")
+  expect(env_homedir_of("darwin", Some(""), profile) == "", "empty POSIX HOME")
+  expect(env_homedir_of("win32", Some("D:/home"), profile) == "D:/home", "Windows prefers HOME")
+  expect(env_homedir_of("win32", Some(""), profile) == "C:/Users/lin", "empty HOME")
+  expect(env_homedir_of("win32", None, profile) == "C:/Users/lin", "missing HOME")
+  expect(env_homedir_of("win32", None, Some("")) == "", "empty USERPROFILE")
+  expect(env_homedir_of("win32", None, None) == "", "missing USERPROFILE")
+}
+
+test "realpath normalizes Windows drive and UNC paths" {
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:\\Users\\alice\\data") == "C:/Users/alice/data", "drive")
+  expect(normalize_realpath_for_os(true, "\\\\?\\c:\\") == "c:/", "drive root")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:") == "C:", "bare drive")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:\\a/b\\c") == "C:/a/b/c", "mixed separators")
+  expect(normalize_realpath_for_os(true, "\\\\?\\UNC\\server\\share\\dir") == "//server/share/dir", "UNC")
+  expect(normalize_realpath_for_os(true, "\\\\?\\unc\\srv\\sh") == "//srv/sh", "lowercase UNC")
+  expect(normalize_realpath_for_os(true, "\\\\?\\Unc\\srv\\sh\\f") == "//srv/sh/f", "mixed case UNC")
+  expect(normalize_realpath_for_os(true, "C:\\Users\\alice\\data") == "C:/Users/alice/data", "plain drive")
+  expect(normalize_realpath_for_os(true, "\\\\server\\share\\dir") == "//server/share/dir", "plain UNC")
+  expect(normalize_realpath_for_os(true, "C:/already/norm") == "C:/already/norm", "normalized")
+}
+
+test "realpath preserves Windows device and incomplete paths" {
+  expect(normalize_realpath_for_os(true, "\\\\?\\UNC\\") == "\\\\?\\UNC\\", "\\\\?\\UNC\\")
+  expect(normalize_realpath_for_os(true, "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo") == "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo", "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo")
+  expect(normalize_realpath_for_os(true, "\\\\?\\pipe\\sf-ssh-0123") == "\\\\?\\pipe\\sf-ssh-0123", "\\\\?\\pipe\\sf-ssh-0123")
+  expect(normalize_realpath_for_os(true, "\\\\.\\pipe\\sf-ssh-0123") == "\\\\.\\pipe\\sf-ssh-0123", "\\\\.\\pipe\\sf-ssh-0123")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:rel") == "\\\\?\\C:rel", "\\\\?\\C:rel")
+}
+
+test "realpath preserves backslashes outside Windows" {
+  expect(normalize_realpath_for_os(false, "/tmp/a\\b") == "/tmp/a\\b", "/tmp/a\\b")
+  expect(normalize_realpath_for_os(false, "\\\\?\\C:\\Users\\a") == "\\\\?\\C:\\Users\\a", "\\\\?\\C:\\Users\\a")
+  expect(normalize_realpath_for_os(false, "\\\\?\\UNC\\s\\d") == "\\\\?\\UNC\\s\\d", "\\\\?\\UNC\\s\\d")
+}
+
+test "absolute paths follow the host platform" {
+  for p in ["/", "/tmp", "//server/share"] {
+    expect(is_abs_path_for(false, p) && is_abs_path_for(true, p), p)
+    expect(resolve_under_for(false, "/base", p) == p, p)
+  }
+  for p in ["\\", "\\root", "C:/", "d:\\file", "\\\\server\\share", "\\\\?\\C:\\file", "\\\\.\\pipe\\name"] {
+    expect(is_abs_path_for(true, p) && !is_abs_path_for(false, p), p)
+    expect(resolve_under_for(true, "D:/base", p) == p, p)
+    expect(resolve_under_for(false, "/base", p) == "/base/" + p, p)
+  }
+  for win in [false, true] {
+    for p in ["", "relative", "./file", "C:", "C:rel", "1:/file", "a-/"] {
+      expect(!is_abs_path_for(win, p), p)
+    }
+    expect(resolve_under_for(win, "base", "") == "base", "empty path")
+    expect(resolve_under_for(win, "", "file") == "file", "empty base")
+    expect(resolve_under_for(win, "", "") == "", "both empty")
+    expect(resolve_under_for(win, "base", "sub/file") == "base/sub/file", "relative")
+    expect(resolve_under_for(win, "base", "C:rel") == "base/C:rel", "drive relative")
+  }
 }

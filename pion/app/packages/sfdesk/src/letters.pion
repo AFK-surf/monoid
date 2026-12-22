@@ -39,9 +39,9 @@ pub fn letters_open_at(r : sfbase::ChatRef, key : String) -> Unit {
 
 ///|
 /// Chats that wrote each other, made up, for what the tab shows while they are read (its list in its bones).
-fn letters_sample() -> Array[codec::Json] {
+fn letters_sample() -> Array[sfbase::LetterChat] {
   collections::arr_mapi([(8, 18), (6, 22), (10, 14), (7, 20)], fn(i, n) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string())), ("title", codec::Json::String(sf::sample_words(n.0))), ("last", codec::Json::String(sf::sample_words(n.1))), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(sf::sample_words(3)))])))])))]; collections::ordered_map_from_array(pairs) }))
+    sfbase::LetterChat::{ key: "sample" + i.to_string(), title: sf::sample_words(n.0), link: "", last: sf::sample_words(n.1), ago: sf::sample_words(3), messages: sfbase::LetterMessages::Json([]) }
   })
 }
 
@@ -58,10 +58,10 @@ enum LettersState {
 
 ///|
 fn letters_state(v : Option[codec::Json]) -> LettersState {
-  let chats = settings::items(v, "chats")
-  if !(v is Some(codec::Json::Object(_))) || (chats.length() == 0 && !settings::flag(v, "whole")) {
+  let count = sfbase::letters_count_of(v)
+  if !(v is Some(codec::Json::Object(_))) || (count == 0 && !settings::flag(v, "whole")) {
     .LettersWaiting
-  } else if chats.length() == 0 {
+  } else if count == 0 {
     .LettersNone
   } else {
     .LettersShown
@@ -119,7 +119,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // that cause, the sheet going on from as tall as it is seen then, @sf.panel_reshaped_node; made before what it shows,
   // so it is said before that is made anew)
   if panel {
-    v.reacts(at_start=false, fn() { (letters_state(value()), settings::items(value(), "chats").length(), letters_opened.get(key)) }, fn(_) {
+    v.reacts(at_start=false, fn() { (letters_state(value()), sfbase::letters_count_of(value()), letters_opened.get(key)) }, fn(_) {
       sf::panel_reshaped_node(v)
     })
     |> ignore
@@ -131,7 +131,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       sf::waiting_node(p, fn(w) {
         w.box(fn(l) {
           sf::style_node(l, fn() { if panel { letters_list_panel() } else { letters_list() } }, loc="src/sfdesk/letters.pion@stillfail")
-          l.each(letters_sample, fn(ch) { settings::text(Some(ch), "key") }, at_once=true, fn(row, ch) {
+          l.each(letters_sample, fn(ch) { ch.key }, at_once=true, fn(row, ch) {
             letters_chat_node(row, fn() { Some(ch.get()) }, fn() { }, panel=panel)
           }, loc="src/sfdesk/letters.pion@stillfail")
         }, loc="src/sfdesk/letters.pion@stillfail")
@@ -145,8 +145,10 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       LettersNone =>
       sf::empty_node(p, fn(e) { sf::words_node(e, fn() { sf::t("web-main.letters.none") }, fn() { letters_none }, loc="src/sfdesk/letters.pion@stillfail") |> ignore }, loc="src/sfdesk/letters.pion@stillfail")
       LettersShown => {
-        let chats = fn() { settings::items(value(), "chats") }
-        let chat_of = fn(k : String) { collections::arr_iter(chats()).find_first(fn(ch) { settings::text(Some(ch), "key") == k }) }
+        // (its chats read once a value: typed, no JSON made of them; a letter read into JSON only as it shows)
+        let read = signals::computed(fn(_) { sfbase::letters_chats_of(value()) }, loc="src/sfdesk/letters.pion@stillfail")
+        let chats = fn() { read.get() }
+        let chat_of = fn(k : String) { collections::arr_iter(chats()).find_first(fn(ch) { ch.key == k }) }
         // (the chat opened, where it is one of them: "" the list)
         let opened = signals::computed(fn(_) {
           match letters_opened.get(key) {
@@ -168,9 +170,21 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// Chat `r`'s letters' list in `q` (letters_tab_node's), `at` the chat opened ("" none): the chats it wrote with, or
 /// that one's head and its letters; more to come at its foot while not all of it is read. Laid out by the room it is
 /// given (its letters' width).
-fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, tips : sf::TipLayer, value : () -> Option[codec::Json], chats : () -> Array[codec::Json], chat_of : (String) -> Option[codec::Json], at : String, panel : Bool) -> Unit {
+fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, tips : sf::TipLayer, value : () -> Option[codec::Json], chats : () -> Array[sfbase::LetterChat], chat_of : (String) -> Option[sfbase::LetterChat], at : String, panel : Bool) -> Unit {
   let key = sfpages::chat_key(r)
-  let letters = fn() { settings::items(chat_of(at), "letters") }
+  let count = fn() {
+    match chat_of(at) {
+      Some(c) => c.letter_count()
+      Option::None => 0
+    }
+  }
+  // (its letter `i` as JSON as its row is made, that one alone read)
+  let letter_of = fn(i : Int) {
+    match signals::untracked(fn() { chat_of(at) }) {
+      Some(c) => c.letter_at(i)
+      Option::None => Option::None
+    }
+  }
   // (what its notices keep while it shows: which are open, when each said 已复制)
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
@@ -178,11 +192,11 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     let out : Array[LettersRow] = []
     if at == "" {
       for ch in chats() {
-        out.push(.LettersChat(settings::text(Some(ch), "key")))
+        out.push(.LettersChat(ch.key))
       }
     } else {
       out.push(.LettersHead)
-      for i in 0..<letters().length() {
+      for i in 0..<count() {
         out.push(.LettersOne(i))
       }
     }
@@ -211,7 +225,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           .LettersChat(ck) => letters_chat_node(row, fn() { chat_of(ck) }, fn() { letters_opened.set(key, ck) }, panel=true)
           .LettersHead => letters_head_node(row, fn() { chat_of(at) }, tips, fn() { letters_opened.remove(key, loc="src/sfdesk/letters.pion@stillfail") }, panel=true)
           .LettersOne(i) =>
-          match collections::arr_get(signals::untracked(letters), i) {
+          match letter_of(i) {
             Some(m) =>
             row.box(fn(s) {
               sf::style_node(s, fn() { letters_message_panel().then(sf::panel_words_in_node(s)) }, loc="src/sfdesk/letters.pion@stillfail")
@@ -266,7 +280,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }
         .LettersHead => letters_head_node(row, fn() { chat_of(at) }, tips, fn() { letters_opened.remove(key, loc="src/sfdesk/letters.pion@stillfail") })
         .LettersOne(i) =>
-        match collections::arr_get(signals::untracked(letters), i) {
+        match letter_of(i) {
           Some(m) =>
           row.box(fn(s) {
             sf::style_node(s, fn() { letters_message() }, loc="src/sfdesk/letters.pion@stillfail")
@@ -293,23 +307,25 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// last letter in brief under them; the pointer's ground on it; pressed, `press` (opened in the tab). `panel`: in a
 /// panel's body, its words on its words' line, its ground a panel's row's (panel_row_in_node: round where it stands in
 /// from the panel's sides, square across a sheet).
-fn letters_chat_node(row : view::View, chat : () -> Option[codec::Json], press : () -> Unit, panel? : Bool) -> Unit {
+fn letters_chat_node(row : view::View, chat : () -> Option[sfbase::LetterChat], press : () -> Unit, panel? : Bool) -> Unit {
   let panel = match panel { Some(v) => v, None => false }
 
-  sf::action_box_node(row, fn() { settings::text(chat(), "title") }, fn(_) { press() }, fn(b) {
+  sf::action_box_node(row, fn() { letters_title(chat()) }, fn(_) { press() }, fn(b) {
     sf::style_node(b, fn() { if panel { letters_row_panel().then(sf::panel_row_in_node(b)) } else { letters_row() } }, loc="src/sfdesk/letters.pion@stillfail")
     sf::hover_ground_node(b)
     b.box(fn(h) {
       sf::style_node(h, fn() { letters_row_head() }, loc="src/sfdesk/letters.pion@stillfail")
       h.box(fn(g) {
         sf::style_node(g, fn() { letters_grow() }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
-        sf::words_node(g, fn() { settings::text(chat(), "title") }, fn() { letters_row_title }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
+        sf::words_node(g, fn() { letters_title(chat()) }, fn() { letters_row_title }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
       }, loc="src/sfdesk/letters.pion@stillfail")
       |> ignore
       sf::words_node(h, fn() {
-        let cv = chat()
-        let n = sf::t("web-main.letters.count", args=[("n", settings::items(cv, "letters").length().to_string())])
-        let ago = settings::text(settings::field(settings::field(cv, "time"), "lastActiveAt"), "ago")
+        let (n, ago) = match chat() {
+          Some(c) => (c.letter_count(), c.ago)
+          Option::None => (0, "")
+        }
+        let n = sf::t("web-main.letters.count", args=[("n", n.to_string())])
         if ago == "" {
           n
         } else {
@@ -320,16 +336,39 @@ fn letters_chat_node(row : view::View, chat : () -> Option[codec::Json], press :
       |> ignore
     }, loc="src/sfdesk/letters.pion@stillfail")
     |> ignore
-    sf::words_node(b, fn() { settings::text(chat(), "last") }, fn() { letters_row_last }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
+    sf::words_node(b, fn() {
+      match chat() {
+        Some(c) => c.last
+        Option::None => ""
+      }
+    }, fn() { letters_row_last }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
   }, loc="src/sfdesk/letters.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A chat's title ("" none).
+fn letters_title(c : Option[sfbase::LetterChat]) -> String {
+  match c {
+    Some(x) => x.title
+    Option::None => ""
+  }
+}
+
+///|
+/// A chat's link ("" none).
+fn letters_link(c : Option[sfbase::LetterChat]) -> String {
+  match c {
+    Some(x) => x.link
+    Option::None => ""
+  }
 }
 
 ///|
 /// The chat opened's head (lettersHead) in `row`, `chat` as it is now: back to the list (`back`), and its title, which
 /// opens that chat as a link where it is one (underlined under the hand); `panel`: in a panel's body, on its words'
 /// line.
-fn letters_head_node(row : view::View, chat : () -> Option[codec::Json], tips : sf::TipLayer, back : () -> Unit, panel? : Bool) -> Unit {
+fn letters_head_node(row : view::View, chat : () -> Option[sfbase::LetterChat], tips : sf::TipLayer, back : () -> Unit, panel? : Bool) -> Unit {
   let panel = match panel { Some(v) => v, None => false }
 
   sf::style_node(row, fn() {
@@ -346,16 +385,16 @@ fn letters_head_node(row : view::View, chat : () -> Option[codec::Json], tips : 
   // (in a panel's body the sheet's back, a chevron: a step back in it; beside the chat, an arrow)
   sf::icon_button_node(row, if panel { "chevron-left" } else { "arrow-left" }, fn() { sf::t("web-main.letters.back") }, back, tips=tips, loc="src/sfdesk/letters.pion@stillfail")
   |> ignore
-  row.pick(fn() { settings::text(chat(), "link") != "" }, fn(p, links) {
+  row.pick(fn() { letters_link(chat()) != "" }, fn(p, links) {
     p.row(.Is(true), loc="src/sfdesk/letters.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/letters.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/letters.pion@stillfail") |> ignore
     if links {
       p.box(fn(n) {
         sf::style_node(n, fn() { letters_name_box() }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
-        n.says(.By(fn() { Some(view::said(.Link, label=settings::text(chat(), "title"))) }), loc="src/sfdesk/letters.pion@stillfail") |> ignore
-        sf::presses_node(n, fn() { sfbase::open_link(settings::text(signals::untracked(chat), "link")) })
+        n.says(.By(fn() { Some(view::said(.Link, label=letters_title(chat()))) }), loc="src/sfdesk/letters.pion@stillfail") |> ignore
+        sf::presses_node(n, fn() { sfbase::open_link(letters_link(signals::untracked(chat))) })
         n.box(fn(w) {
           w
-          .words_runs(.By(fn() { [text::span(settings::text(chat(), "title"), underline=sf::lit_node(n))] }), loc="src/sfdesk/letters.pion@stillfail")
+          .words_runs(.By(fn() { [text::span(letters_title(chat()), underline=sf::lit_node(n))] }), loc="src/sfdesk/letters.pion@stillfail")
           .words_look(.By(fn() { ui::style_words(letters_name) }), loc="src/sfdesk/letters.pion@stillfail")
           .ink(.By(fn() { ui::style_ink(letters_name) }), loc="src/sfdesk/letters.pion@stillfail")
           .allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail")
@@ -365,7 +404,7 @@ fn letters_head_node(row : view::View, chat : () -> Option[codec::Json], tips : 
       }, loc="src/sfdesk/letters.pion@stillfail")
       |> ignore
     } else {
-      sf::words_node(p, fn() { settings::text(chat(), "title") }, fn() { letters_name }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
+      sf::words_node(p, fn() { letters_title(chat()) }, fn() { letters_name }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
     }
   }, loc="src/sfdesk/letters.pion@stillfail")
 }

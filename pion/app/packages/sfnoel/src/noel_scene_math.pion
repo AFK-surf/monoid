@@ -1,0 +1,598 @@
+// Pure math, geometry, camera, timeline, and tile-trajectory kernel for Monoid Christmas ("Noel").
+// Mirrors the WebGL2 reference prototype (`Monoid-Noel.html`) with zero per-frame allocations.
+
+import "dmath"
+
+let noel_pi : Double = 3.141592653589793
+let noel_tau : Double = 6.283185307179586
+let noel_hr : Double = 2.0 / 46.0
+let noel_tz : Double = -4.0
+let noel_gy : Double = -2.45
+let noel_th : Double = 4.9
+let noel_rb : Double = 1.85
+let noel_ts : Double = 1.9
+let noel_star_y : Double = -2.45 + 4.9 + 0.34
+let noel_d0 : Double = 2.747477419454622 // 1 / tan(20 deg)
+
+let noel_min_pitch : Double = -0.20
+let noel_max_pitch : Double = 0.5
+let noel_min_asp : Double = 0.25
+let noel_max_asp : Double = 4.0
+let noel_portrait_asp_min : Double = 0.60
+let noel_max_dist_o : Double = 4.5
+
+let noel_t_enter : Double = 3.3
+let noel_t_frost0 : Double = 3.35
+let noel_t_frost1 : Double = 8.4
+let noel_t_shatter : Double = 8.6
+let noel_t_land0 : Double = 12.4
+let noel_t_fold0 : Double = 15.4
+let noel_t_fold1 : Double = 20.0
+let noel_t_imp : Double = 27.05
+let noel_t_dive0 : Double = 28.18
+let noel_t_burst : Double = 29.05
+let noel_t_melt0 : Double = 30.6
+let noel_t_melt1 : Double = 32.6
+let noel_plane_hide_t : Double = noel_t_shatter + noel_max_dist_o * 0.55 + 0.45 + 0.05
+
+fn noel_clamp(x : Double, lo : Double, hi : Double) -> Double {
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn noel_mix(a : Double, b : Double, t : Double) -> Double {
+  a + (b - a) * t
+}
+
+fn noel_ss(a : Double, b : Double, x : Double) -> Double {
+  let t = noel_clamp((x - a) / (b - a), 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+fn noel_sm(a : Double, b : Double, x : Double) -> Double {
+  let t = noel_clamp((x - a) / (b - a), 0.0, 1.0)
+  t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn noel_fract(x : Double) -> Double {
+  x - dmath::floor(x)
+}
+
+fn noel_mod(x : Double, y : Double) -> Double {
+  x - y * dmath::floor(x / y)
+}
+
+fn noel_tan(x : Double) -> Double {
+  dmath::sin(x) / dmath::cos(x)
+}
+
+// Matches `noel_hash12` in `noel_scene_shaders.pion` so plane cutout and flying tiles hand off in sync.
+fn noel_hash12(x : Double, y : Double) -> Double {
+  let mut p3x = noel_fract(x * 0.1031)
+  let mut p3y = noel_fract(y * 0.1031)
+  let mut p3z = noel_fract(x * 0.1031)
+  let d = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33)
+  p3x = p3x + d
+  p3y = p3y + d
+  p3z = p3z + d
+  noel_fract((p3x + p3y) * p3z)
+}
+
+struct NoelRng {
+  mut state : Int64
+}
+
+fn NoelRng::new(seed : Int64) -> NoelRng {
+  NoelRng::{ state: (seed ^ 0x5DEECE66DL) & 0x7FFFFFFFL }
+}
+
+fn NoelRng::next(self : NoelRng) -> Double {
+  self.state = (self.state * 1103515245L + 12345L) & 0x7FFFFFFFL
+  (self.state >> 7).to_double() / 16777216.0
+}
+
+fn noel_tree_r(h : Double) -> Double {
+  let one_minus_h = if h < 1.0 { 1.0 - h } else { 0.0 }
+  let f = noel_fract(one_minus_h * 4.2 + 0.15)
+  let tier = 0.72 + 0.28 * dmath::pow(if f > 0.0 { f } else { 0.0 }, 0.8)
+  noel_rb * dmath::pow(one_minus_h, 0.9) * tier + 0.04
+}
+
+fn noel_fold_h(s : Double) -> Double {
+  let x = noel_clamp((s - noel_t_fold0) / (noel_t_fold1 - noel_t_fold0), 0.0, 1.0)
+  if x < 0.5 {
+    2.0 * x * x
+  } else {
+    let k = -2.0 * x + 2.0
+    1.0 - k * k * 0.5
+  }
+}
+
+fn noel_to_plane(nx : Double, ny : Double, asp : Double) -> (Double, Double) {
+  ((nx - 0.5) * 2.0 * asp, (0.5 - ny) * 2.0)
+}
+
+fn noel_hex_center(q : Double, r : Double, hr : Double) -> (Double, Double) {
+  (hr * (1.7320508075688772 * q + 0.8660254037844386 * r), hr * 1.5 * r)
+}
+
+struct NoelCell {
+  cx : Double
+  cy : Double
+  h : Double
+  h2 : Double
+  h3 : Double
+  tx : Double
+  ty : Double
+  tz : Double
+  th : Double
+  th_norm : Double
+  dep : Double
+  arr : Double
+  t_land : Double
+  t_i0 : Double
+  t_i1 : Double
+}
+
+struct NoelGarlandPt {
+  u : Double
+  x : Double
+  y : Double
+  z : Double
+}
+
+struct NoelOrnament {
+  a0 : Double
+  fx : Double
+  fy : Double
+  fz : Double
+  tx : Double
+  ty : Double
+  tz : Double
+  col_idx : Int
+}
+
+struct NoelCam {
+  ex : Double
+  ey : Double
+  ez : Double
+  rx : Double
+  ry : Double
+  rz : Double
+  ux : Double
+  uy : Double
+  uz : Double
+  fx : Double
+  fy : Double
+  fz : Double
+  tan_h : Double
+  asp : Double
+  focus : Double
+}
+
+struct NoelTilePose {
+  visible : Bool
+  px : Double
+  py : Double
+  pz : Double
+  yaw : Double
+  pitch : Double
+  roll : Double
+  scl : Double
+  lit : Double
+  flash : Double
+}
+
+fn noel_v3_norm(x : Double, y : Double, z : Double) -> (Double, Double, Double) {
+  let len = dmath::sqrt(x * x + y * y + z * z)
+  let inv = if len > 1.0e-12 { 1.0 / len } else { 1.0 }
+  (x * inv, y * inv, z * inv)
+}
+
+fn noel_asp_supported(asp : Double) -> Bool {
+  asp >= noel_min_asp && asp <= noel_max_asp
+}
+
+fn noel_build_cells(asp : Double, orig_x : Double, orig_y : Double) -> Array[NoelCell] {
+  let safe_asp = if asp != asp { 1.6 } else { noel_clamp(asp, noel_min_asp, noel_max_asp) }
+  let r_max = dmath::floor(1.0 / (1.5 * noel_hr)).to_int() + 3
+  let q_max = dmath::floor(safe_asp / (1.7320508075688772 * noel_hr)).to_int() + r_max + 3
+  let raw_q : Array[Int] = []
+  let raw_r : Array[Int] = []
+  let raw_cx : Array[Double] = []
+  let raw_cy : Array[Double] = []
+  let mut r = -r_max
+  while r <= r_max {
+    let mut q = -q_max
+    while q <= q_max {
+      let (cx, cy) = noel_hex_center(q.to_double(), r.to_double(), noel_hr)
+      if cx.abs() <= safe_asp + noel_hr && cy.abs() <= 1.0 + noel_hr {
+        raw_q.push(q)
+        raw_r.push(r)
+        raw_cx.push(cx)
+        raw_cy.push(cy)
+      }
+      q = q + 1
+    }
+    r = r + 1
+  }
+  let n = raw_q.length()
+  let rng = NoelRng::new(7L)
+  let keys = FixedArray::make(n, 0.0)
+  let order = FixedArray::make(n, 0)
+  let mut i = 0
+  while i < n {
+    keys[i] = -raw_cy[i] + (rng.next() - 0.5) * 0.25
+    order[i] = i
+    i = i + 1
+  }
+  noel_sort_asc(order, keys, n)
+  let out : Array[NoelCell] = []
+  let nf = if n > 0 { n.to_double() } else { 1.0 }
+  i = 0
+  while i < n {
+    let idx = order[i]
+    let qd = raw_q[idx].to_double()
+    let rd = raw_r[idx].to_double()
+    let cx = raw_cx[idx]
+    let cy = raw_cy[idx]
+    let h_norm = 1.0 - dmath::sqrt((i.to_double() + 0.5) / nf)
+    let th = i.to_double() * 2.39996323 + 0.3
+    let rr = noel_tree_r(h_norm) - rng.next() * 0.10
+    let tx = dmath::sin(th) * rr
+    let ty = noel_gy + h_norm * noel_th
+    let tz = noel_tz + dmath::cos(th) * rr
+    let h = noel_hash12(qd + 37.0, rd + 17.0)
+    let h2 = noel_hash12(qd + 54.0, rd + 12.0)
+    let h3 = noel_hash12(qd + 28.0, rd + 48.0)
+    let dist_o = noel_clamp(
+      dmath::sqrt((cx - orig_x) * (cx - orig_x) + (cy - orig_y) * (cy - orig_y)),
+      0.0,
+      noel_max_dist_o,
+    )
+    let dep = noel_t_shatter + dist_o * 0.55 + h * 0.45
+    let arr = noel_t_burst + dist_o * 0.42 + h * 0.30
+    let t_land = noel_t_land0 + h_norm * 2.0 + h2 * 0.5
+    let t_i0 = noel_t_imp + h * 0.35
+    let t_i1 = t_i0 + 0.75
+    out.push(
+      NoelCell::{
+        cx,
+        cy,
+        h,
+        h2,
+        h3,
+        tx,
+        ty,
+        tz,
+        th,
+        th_norm: h_norm,
+        dep,
+        arr,
+        t_land,
+        t_i0,
+        t_i1,
+      },
+    )
+    i = i + 1
+  }
+  out
+}
+
+fn noel_build_garland(n : Int) -> Array[NoelGarlandPt] {
+  let out : Array[NoelGarlandPt] = []
+  let denom = if n > 1 { (n - 1).to_double() } else { 1.0 }
+  let mut i = 0
+  while i < n {
+    let u = i.to_double() / denom
+    let th = u * noel_tau * 6.5 + 1.0
+    let r = noel_tree_r(u) + 0.09
+    out.push(NoelGarlandPt::{ u, x: dmath::sin(th) * r, y: noel_gy + u * noel_th, z: noel_tz + dmath::cos(th) * r })
+    i = i + 1
+  }
+  out
+}
+
+fn noel_build_snow(n : Int) -> FixedArray[Double] {
+  let rng = NoelRng::new(42L)
+  let out = FixedArray::make(n * 4, 0.0)
+  let mut i = 0
+  while i < n * 4 {
+    out[i] = rng.next()
+    i = i + 1
+  }
+  out
+}
+
+fn noel_cam_at(s : Double, a : Double, uyaw : Double, upitch : Double, asp : Double) -> NoelCam {
+  let pull = noel_sm(8.9, 14.2, s)
+  let ret = noel_sm(noel_t_dive0, noel_t_burst, s)
+  let k = pull * (1.0 - ret)
+  let push = 1.0 - 0.035 * noel_ss(noel_t_frost0, noel_t_frost1, s) * (1.0 - pull)
+  let pex = 0.0
+  let pey = 0.0
+  let pez = noel_d0 * push
+  let angle = -0.5 + 0.085 * (a - 9.0) + uyaw
+  let wrapped = if s > noel_t_dive0 {
+    let turns = dmath::floor((angle - 0.085 * (s - noel_t_dive0)) / noel_tau + 0.5)
+    angle - noel_tau * turns
+  } else {
+    angle
+  }
+  let yaw = k * wrapped
+  let safe_pitch = if upitch != upitch { 0.0 } else { noel_clamp(upitch, noel_min_pitch, noel_max_pitch) }
+  let pit = safe_pitch * k
+  let tgx = 0.0
+  let tgy = -0.18
+  let tgz = noel_tz
+  let dist = 13.45
+  let hgt = 0.55
+  let cp = dmath::cos(pit)
+  let oex = tgx + dmath::sin(yaw) * dist * cp
+  let oey = hgt + dmath::sin(pit) * dist
+  let oez = tgz + dmath::cos(yaw) * dist * cp
+  let ex = noel_mix(pex, oex, k)
+  let ey = noel_mix(pey, oey, k)
+  let ez = noel_mix(pez, oez, k)
+  let tx = noel_mix(0.0, tgx, k)
+  let ty = noel_mix(0.0, tgy, k)
+  let tz = noel_mix(0.0, tgz, k)
+  let fov = noel_mix(40.0, 34.0, k) * noel_pi / 180.0
+  let (fx, fy, fz) = noel_v3_norm(tx - ex, ty - ey, tz - ez)
+  // r = normalize(cross(f, (0, 1, 0))) = normalize((-fz, 0, fx))
+  let (rx, ry, rz) = noel_v3_norm(-fz, 0.0, fx)
+  // u = cross(r, f)
+  let ux = ry * fz - rz * fy
+  let uy = rz * fx - rx * fz
+  let uz = rx * fy - ry * fx
+  let portrait_scale = if asp > 0.0 && asp < noel_portrait_asp_min {
+    noel_portrait_asp_min / asp
+  } else {
+    1.0
+  }
+  let tan_h = noel_tan(fov * 0.5) * noel_mix(1.0, portrait_scale, k)
+  let focus = (tx - ex) * fx + (ty - ey) * fy + (tz - ez) * fz
+  NoelCam::{ ex, ey, ez, rx, ry, rz, ux, uy, uz, fx, fy, fz, tan_h, asp, focus }
+}
+
+fn noel_project(cam : NoelCam, wx : Double, wy : Double, wz : Double) -> (Bool, Double, Double, Double) {
+  let dx = wx - cam.ex
+  let dy = wy - cam.ey
+  let dz = wz - cam.ez
+  let depth = dx * cam.fx + dy * cam.fy + dz * cam.fz
+  if depth <= 0.05 {
+    return (false, 0.0, 0.0, depth)
+  }
+  let vx = dx * cam.rx + dy * cam.ry + dz * cam.rz
+  let vy = dx * cam.ux + dy * cam.uy + dz * cam.uz
+  let ndc_x = vx / (depth * cam.tan_h * cam.asp)
+  let ndc_y = vy / (depth * cam.tan_h)
+  (true, ndc_x, ndc_y, depth)
+}
+
+fn noel_ray_dir(cam : NoelCam, nx : Double, ny : Double) -> (Double, Double, Double) {
+  let x = nx * 2.0 - 1.0
+  let y = 1.0 - ny * 2.0
+  let sx = x * cam.tan_h * cam.asp
+  let sy = y * cam.tan_h
+  noel_v3_norm(cam.fx + cam.rx * sx + cam.ux * sy, cam.fy + cam.ry * sx + cam.uy * sy, cam.fz + cam.rz * sx + cam.uz * sy)
+}
+
+fn noel_tree_hit(cam : NoelCam, dx : Double, dy : Double, dz : Double) -> (Double, Double, Double) {
+  let mut s = 0.5
+  while s < 40.0 {
+    let px = cam.ex + dx * s
+    let py = cam.ey + dy * s
+    let pz = cam.ez + dz * s
+    if py >= noel_gy && py <= noel_gy + noel_th {
+      let h = (py - noel_gy) / noel_th
+      let rdx = px
+      let rdz = pz - noel_tz
+      let rr = dmath::sqrt(rdx * rdx + rdz * rdz)
+      let rad = noel_tree_r(h)
+      if rr < rad * 0.97 {
+        let k = (rad + 0.05) / (if rr > 1.0e-6 { rr } else { 1.0 })
+        return (rdx * k, py, noel_tz + rdz * k)
+      }
+    }
+    s = s + 0.02
+  }
+  // Miss: closest approach to the tree axis, clamped onto the tree's skin
+  let mut best_x = 0.0
+  let mut best_y = noel_gy + noel_th * 0.5
+  let mut best_z = noel_tz + 0.5
+  let mut best_d = 1.0e9
+  s = 0.5
+  while s < 40.0 {
+    let px = cam.ex + dx * s
+    let py = cam.ey + dy * s
+    let pz = cam.ez + dz * s
+    let dd = dmath::sqrt(px * px + (pz - noel_tz) * (pz - noel_tz))
+    if dd < best_d {
+      best_d = dd
+      best_x = px
+      best_y = py
+      best_z = pz
+    }
+    s = s + 0.05
+  }
+  let y = noel_clamp(best_y, noel_gy + 0.3, noel_gy + noel_th - 0.5)
+  let h = (y - noel_gy) / noel_th
+  let rdx = best_x
+  let rdz = best_z - noel_tz
+  let rr = dmath::sqrt(rdx * rdx + rdz * rdz)
+  let inv = if rr > 1.0e-6 { 1.0 / rr } else { 1.0 }
+  let rad = noel_tree_r(h) + 0.05
+  (rdx * inv * rad, y, noel_tz + rdz * inv * rad)
+}
+
+fn noel_eval_tile_pose(
+  c : NoelCell,
+  t : Double,
+  orig_x : Double,
+  orig_y : Double,
+  star_x : Double,
+  star_y : Double,
+  star_z : Double,
+  fh : Double,
+) -> NoelTilePose {
+  if t < c.dep || t > c.arr || (t > c.t_i1 && t < noel_t_burst) {
+    return NoelTilePose::{
+      visible: false,
+      px: 0.0,
+      py: 0.0,
+      pz: 0.0,
+      yaw: 0.0,
+      pitch: 0.0,
+      roll: 0.0,
+      scl: 1.0,
+      lit: 0.0,
+      flash: 0.0,
+    }
+  }
+  let tilt = 0.36
+  if t < c.t_land {
+    let sp0 = noel_clamp((t - c.dep) / 0.35, 0.0, 1.0)
+    let om = 1.0 - sp0
+    let sp = 1.0 - om * om * om
+    let p0z = 0.20 * sp
+    let denom = if c.t_land - c.dep - 0.25 > 0.01 { c.t_land - c.dep - 0.25 } else { 0.01 }
+    let s = noel_clamp((t - c.dep - 0.25) / denom, 0.0, 1.0)
+    let e = s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
+    let r0x = c.cx
+    let r0z = p0z - noel_tz
+    let r0 = dmath::sqrt(r0x * r0x + r0z * r0z)
+    let th0 = dmath::atan2(r0x, r0z)
+    let r1x = c.tx
+    let r1z = c.tz - noel_tz
+    let r1 = dmath::sqrt(r1x * r1x + r1z * r1z)
+    let dth = noel_mod(c.th - th0, noel_tau) + noel_tau
+    let th = th0 + dth * e
+    let sin_pe = dmath::sin(noel_pi * e)
+    let r = noel_mix(r0, r1, e) + sin_pe * (0.8 + 1.6 * c.h)
+    let y = noel_mix(c.cy, c.ty, e) + sin_pe * (1.2 * c.h2 - 0.3)
+    let px = dmath::sin(th) * r
+    let pz = noel_tz + dmath::cos(th) * r
+    let yaw = th * noel_ss(0.0, 0.45, e)
+    let pitch = -tilt * e + sin_pe * (c.h - 0.5) * 5.0
+    let roll = sin_pe * (c.h2 - 0.5) * 7.0 + sp * (c.h3 - 0.5) * 0.6 * (1.0 - e)
+    let scl = noel_mix(1.0, noel_ts, e)
+    NoelTilePose::{ visible: true, px, py: y, pz, yaw, pitch, roll, scl, lit: 0.0, flash: 0.0 }
+  } else if t < c.t_i0 {
+    let dt = t - c.t_land
+    let bounce = 0.06 * dmath::exp(-dt * 5.0) * dmath::sin(dt * 18.0)
+    let px = c.tx + dmath::sin(c.th) * bounce
+    let pz = c.tz + dmath::cos(c.th) * bounce
+    let lit = noel_ss(0.0, 0.04, fh - c.th_norm)
+    let diff = if fh > c.th_norm { fh - c.th_norm } else { 0.0 }
+    let flash = dmath::exp(-diff * 45.0) * lit
+    NoelTilePose::{ visible: true, px, py: c.ty, pz, yaw: c.th, pitch: -tilt, roll: 0.0, scl: noel_ts, lit, flash }
+  } else if t < c.t_i1 {
+    let s = (t - c.t_i0) / (c.t_i1 - c.t_i0)
+    let e = s * s
+    let relx = c.tx
+    let relz = c.tz - noel_tz
+    let ang = e * e * 2.5
+    let ca = dmath::cos(ang)
+    let sa = dmath::sin(ang)
+    let rx = ca * relx + sa * relz
+    let rz = -sa * relx + ca * relz
+    let px = noel_mix(rx, star_x, e)
+    let py = noel_mix(c.ty, star_y, e)
+    let pz = noel_mix(noel_tz + rz, star_z, e)
+    let yaw = c.th + ang
+    let pitch = -tilt * (1.0 - e)
+    let roll = e * (c.h - 0.5) * 6.0
+    let scl = noel_mix(noel_ts, 0.15, e)
+    NoelTilePose::{ visible: true, px, py, pz, yaw, pitch, roll, scl, lit: 1.0, flash: e * 1.5 }
+  } else {
+    let denom = if c.arr - noel_t_burst > 0.01 { c.arr - noel_t_burst } else { 0.01 }
+    let s = noel_clamp((t - noel_t_burst) / denom, 0.0, 1.0)
+    let om = 1.0 - s
+    let e = 1.0 - om * om * om
+    let px = noel_mix(orig_x, c.cx, e)
+    let py = noel_mix(orig_y, c.cy, e)
+    let pz = dmath::sin(noel_pi * s) * (0.25 + 0.4 * c.h)
+    let roll = (1.0 - e) * (c.h - 0.5) * 9.0
+    let pitch = (1.0 - e) * (c.h2 - 0.5) * 5.0
+    let yaw = (1.0 - e) * (c.h3 - 0.5) * 4.0
+    let scl = noel_mix(0.25, 1.0, e)
+    NoelTilePose::{ visible: true, px, py, pz, yaw, pitch, roll, scl, lit: 1.0 - e, flash: 0.0 }
+  }
+}
+
+// Rotate local 3D vector (lx, ly, 0) by R = rotY(yaw) * rotX(pitch) * rotZ(roll), and also return rotated normal (0, 0, 1).
+fn noel_rot_basis(yaw : Double, pitch : Double, roll : Double) -> (Double, Double, Double, Double, Double, Double, Double, Double, Double) {
+  let cy = dmath::cos(yaw)
+  let sy = dmath::sin(yaw)
+  let cx = dmath::cos(pitch)
+  let sx = dmath::sin(pitch)
+  let cz = dmath::cos(roll)
+  let sz = dmath::sin(roll)
+  // Matches GLSL column-major:
+  // rotX(a) = col0(1,0,0), col1(0,c,s), col2(0,-s,c)
+  // rotY(a) = col0(c,0,-s), col1(0,1,0), col2(s,0,c)
+  // rotZ(a) = col0(c,s,0), col1(-s,c,0), col2(0,0,1)
+  // M = rotY * rotX * rotZ
+  // First RXZ = rotX * rotZ:
+  // col0 = (cz, cx*sz, sx*sz)
+  // col1 = (-sz, cx*cz, sx*cz)
+  // col2 = (0, -sx, cx)
+  // Then M = rotY * RXZ:
+  // col0 = (cy*cz + sy*sx*sz, cx*sz, -sy*cz + cy*sx*sz)
+  // col1 = (-cy*sz + sy*sx*cz, cx*cz, sy*sz + cy*sx*cz)
+  // col2 = (sy*cx, -sx, cy*cx)
+  let c0x = cy * cz + sy * sx * sz
+  let c0y = cx * sz
+  let c0z = -sy * cz + cy * sx * sz
+  let c1x = -cy * sz + sy * sx * cz
+  let c1y = cx * cz
+  let c1z = sy * sz + cy * sx * cz
+  let c2x = sy * cx
+  let c2y = -sx
+  let c2z = cy * cx
+  (c0x, c0y, c0z, c1x, c1y, c1z, c2x, c2y, c2z)
+}
+
+// Zero-allocation in-place Shellsort ascending by `keys[idx[k]]`.
+fn noel_sort_asc(idx : FixedArray[Int], keys : FixedArray[Double], n : Int) -> Unit {
+  let gaps : FixedArray[Int] = [701, 301, 132, 57, 23, 10, 4, 1]
+  let mut g = 0
+  while g < gaps.length() {
+    let gap = gaps[g]
+    let mut i = gap
+    while i < n {
+      let cur = idx[i]
+      let kv = keys[cur]
+      let mut j = i
+      while j >= gap && keys[idx[j - gap]] > kv {
+        idx[j] = idx[j - gap]
+        j = j - gap
+      }
+      idx[j] = cur
+      i = i + 1
+    }
+    g = g + 1
+  }
+}
+
+// Zero-allocation in-place Shellsort descending by `keys[idx[k]]` (back-to-front painter's order).
+fn noel_sort_desc(idx : FixedArray[Int], keys : FixedArray[Double], n : Int) -> Unit {
+  let gaps : FixedArray[Int] = [701, 301, 132, 57, 23, 10, 4, 1]
+  let mut g = 0
+  while g < gaps.length() {
+    let gap = gaps[g]
+    let mut i = gap
+    while i < n {
+      let cur = idx[i]
+      let kv = keys[cur]
+      let mut j = i
+      while j >= gap && keys[idx[j - gap]] < kv {
+        idx[j] = idx[j - gap]
+        j = j - gap
+      }
+      idx[j] = cur
+      i = i + 1
+    }
+    g = g + 1
+  }
+}

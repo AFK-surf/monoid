@@ -1,0 +1,37 @@
+import "codec"
+import "core_bus"
+import "signals"
+
+test "workload heads resolve through the host, a value read as JSON alike" {
+  let value = "{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":9},false,{\"mem\":0}]}"
+  let snap = core_bus::typed_workload_from_base(tt_base(value))
+  let head = tt_codec("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[]}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::UsageWorkload(snap)) } else { Option::None } }
+  let plain = workload_buckets_of(Some(tt_codec(value)))
+  if plain.length() != 3 || plain[0].mem != None || plain[2].mem != Some(0.0) || plain != workload_buckets_of(Some(head)) { panic("typed and JSON fields") }
+  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
+  if workload_buckets_held(last, Some(head)) != plain { panic("held typed") }
+  chats_typed_lookup.v = was
+  // (its view let go of, the head kept by whoever showed it still reads the buckets read of it)
+  if workload_buckets_held(last, Some(head)) != plain { panic("held head lost its buckets") }
+  if workload_buckets_held(last, Some(tt_codec("{\"buckets\":[{\"label\":\"x\"}]}")))[0].label != "x" || workload_buckets_held(last, Option::None).length() != 0 { panic("another head") }
+  if workload_typed_of(head) is Some(_) || workload_buckets_of(Some(head)).length() != 0 { panic("a head no longer typed reads none") }
+}
+
+test "workload heads alike are not the same where either came typed: its buckets may differ" {
+  let a = tt_codec("{\"reading\":true}")
+  let b = tt_codec("{\"reading\":true}")
+  let ta = core_bus::typed_workload_from_base(tt_base("{\"reading\":true,\"buckets\":[{\"label\":\"x\"}]}"))
+  let tb = core_bus::typed_workload_from_base(tt_base("{\"reading\":true,\"buckets\":[{\"label\":\"y\"}]}"))
+  if !workload_same(Some(a), Some(b)) || !workload_same(Option::None, Option::None) || workload_same(Some(a), Option::None) { panic("plain") }
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, a) { Some(core_bus::TypedView::UsageWorkload(ta)) } else if physical_equal(v, b) { Some(core_bus::TypedView::UsageWorkload(tb)) } else { Option::None }
+  }
+  let same_ab = workload_same(Some(a), Some(b))
+  let same_aa = workload_same(Some(a), Some(a))
+  let half = workload_same(Some(a), Some(tt_codec("{\"reading\":true}")))
+  chats_typed_lookup.v = was
+  if same_ab || !same_aa || half { panic("typed heads alike taken as the same") }
+}

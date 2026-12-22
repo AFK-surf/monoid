@@ -1,6 +1,6 @@
 // A station's overview is parsed again only as its own row moves (`OverviewCache::kept`): a new chat's page made again
-// over twelve stations parses the one whose overview was written, none for a write of another table or a profile's
-// models shown as asked, and never answers what was parsed of a row that moved behind the handle, was deleted, or is
+// over twelve stations parses none, the one whose overview was written taken of what its stream holds (`sync`'s
+// `warm_overview_fields`), none for a write of another table or a profile's models shown as asked, and never answers what was parsed of a row that moved behind the handle (the handle told), was deleted, or is
 // another workspace's. What is kept stays within its budget, letting go of the overviews read least lately;
 // a row longer than the budget alone is not kept, and lets go of none of the others.
 
@@ -16,8 +16,7 @@ fn rok_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-/// `n` stations of `IT_WS1`, each up with an overview of its own and none on the automatic assignment's allowlist, so
-/// a new chat's page reads every station's overview (`choose_auto_pool`).
+/// All stations are online. With no automatic assignment, the page reads only the first full overview.
 fn rok_setup(n : Int) -> (Harness, RuntimeSession, Array[String]) {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -72,13 +71,14 @@ test "runtime: an overview is parsed again only as its own row moves" {
   let first = rok_new_chat(h, sess, 2)
   rok_must(present::cj_text(present::cj_at(first, "station"), "station") == Some(stations[0]), "the page starts on the first station: " + base_codec::json_stringify(first))
 
+  rok_read_all(sess, stations)
   // One station's overview written (as a station says what it runs), the eleven others as they were.
   rpi_push_overview(sess, stations[0], rpi_overview("st-1", "claude-fable-5-2", "claude", true, 0, 0, "", false, false, false, true))
   rpi_flush(h, sess)
   sess.core.overview_cache.reset_counters()
   let moved = rok_new_chat(h, sess, 3)
   rok_must(sess.core.overview_cache.new_chat_runs >= 1, "the page is made again")
-  rok_must(sess.core.overview_cache.overviews_read == 1, "only the overview written is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+  rok_must(sess.core.overview_cache.overviews_read == 0, "the overview written is taken of its stream, none parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
   rok_must(base_codec::json_stringify(moved).contains("claude-fable-5-2"), "the page shows what was written: " + base_codec::json_stringify(moved))
 
   // Another table written, no overview: nothing parsed again.
@@ -94,9 +94,12 @@ test "runtime: an overview is parsed again only as its own row moves" {
   rok_must(sess.core.overview_cache.overviews_read == 0, "no overview is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
   rok_must(present::cj_eq(moved, same), "the page is as it was")
 
-  // A row written behind the handle (no event, no invalidation): read as written.
+  // A row written behind the handle (no event): read as written once the handle is told its tables moved
+  // (`Sql::invalidate_caches`, as any write of its own moves them), never what was parsed of it before: what is kept
+  // is taken of the row's generation on a trusted handle (`sync`'s `overview_kept.pion`), its one writer.
   let behind = rpi_overview("st-3", "gpt-6.2-astra", "codex", true, 0, 0, "", false, false, false, true)
   h.overviews.set(stations[2], base_codec::json_stringify(behind))
+  sess.core.db.invalidate_caches()
   match sess.core.overview_raw_cached(stations[2]) {
     Some(ov) => rok_must(base_codec::json_stringify(ov).contains("gpt-6.2-astra"), "the row as written behind the handle")
     None => panic("the row written behind the handle is read")
@@ -105,15 +108,35 @@ test "runtime: an overview is parsed again only as its own row moves" {
   // A row deleted: none, never what it parsed to.
   rok_must(sess.core.overview_raw_cached(stations[1]).is_some(), "the second station's overview is read")
   h.overviews.remove(stations[1])
+  sess.core.db.invalidate_caches()
   rok_must(sess.core.overview_raw_cached(stations[1]).is_none(), "a deleted row reads as none")
 
   // The same station of another workspace: its own row (none), never the first's.
   rok_must(sess.core.overview_raw_cached(IT_WS2 + "/st-1").is_none(), "another workspace's station reads its own row")
 }
 
+/// What the stations' streams hold of their rows let go of, so each row is read of SQLite and kept (`OverviewCache::kept`).
+fn rok_unwarm(sess : RuntimeSession) -> Unit {
+  sess.core.events.rd.kept = None
+  for st in sess.core.extra_events.keys() {
+    match sess.core.extra_events.get(st) {
+      Some(ev) => ev.rd.kept = None
+      None => ()
+    }
+  }
+}
+
+/// Exercise the full set explicitly. Reading the scheduling flags no longer fills this cache.
+fn rok_read_all(sess : RuntimeSession, stations : Array[String]) -> Unit {
+  for st in stations {
+    rok_must(sess.core.overview_raw_cached(st).is_some(), "read " + st)
+  }
+}
+
 test "runtime: overviews kept stay within their budget, the least lately read let go of first" {
   let (h, sess, stations) = rok_setup(12)
-  let _ = rok_new_chat(h, sess, 2)
+  rok_unwarm(sess)
+  rok_read_all(sess, stations)
   let one = sess.core.overview_cache.kept_text
   rok_must(one > 0, "the twelve overviews are kept")
   // (room for one workspace's twelve and half as many again)
@@ -122,8 +145,11 @@ test "runtime: overviews kept stay within their budget, the least lately read le
 
   // One workspace alone: made again, it parses nothing again whatever the budget.
   sess.core.overview_cache.reset_counters()
-  let _ = rok_new_chat(h, sess, 3)
+  rok_read_all(sess, stations)
   rok_must(sess.core.overview_cache.overviews_read == 0, "one workspace within the budget parses nothing again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+
+  // Touch the oldest entry so a FIFO cache would evict the wrong one.
+  rok_must(sess.core.overview_raw_cached(stations[0]).is_some(), "touch the first row")
 
   // Another workspace's twelve stations read after it: never more kept than the budget.
   for i in 0..<12 {
@@ -133,14 +159,19 @@ test "runtime: overviews kept stay within their budget, the least lately read le
     rok_must(sess.core.overview_cache.kept_text <= budget, "what is kept stays within the budget (" + sess.core.overview_cache.kept_text.to_string() + " > " + budget.to_string() + ")")
   }
 
-  // The first workspace's page again: those let go of are parsed again, once; made again after, none.
+  // The first row was the most recently read. The second was the least recently read.
   sess.core.overview_cache.reset_counters()
-  let _ = rok_new_chat(h, sess, 4)
+  rok_must(sess.core.overview_raw_cached(stations[0]).is_some() && sess.core.overview_cache.overviews_read == 0, "most recent row kept")
+  rok_must(sess.core.overview_raw_cached(stations[1]).is_some() && sess.core.overview_cache.overviews_read == 1, "oldest row evicted")
+
+  // Read the rest of the first workspace, then read it all again without another parse.
+  sess.core.overview_cache.reset_counters()
+  rok_read_all(sess, stations)
   let again = sess.core.overview_cache.overviews_read
   rok_must(again > 0 && again <= 12, "the overviews let go of are parsed again (got " + again.to_string() + ")")
   rok_must(sess.core.overview_cache.kept_text <= budget, "what is kept stays within the budget")
   sess.core.overview_cache.reset_counters()
-  let _ = rok_new_chat(h, sess, 5)
+  rok_read_all(sess, stations)
   rok_must(sess.core.overview_cache.overviews_read == 0, "made again, nothing is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
   rok_must(stations.length() == 12, "twelve stations")
 }
@@ -167,8 +198,9 @@ test "runtime: a profile's models shown as asked parse no overview again" {
 }
 
 test "runtime: an overview longer than the whole budget is read but not kept, the others kept as they were" {
-  let (h, sess, _stations) = rok_setup(2)
-  let _ = rok_new_chat(h, sess, 2)
+  let (h, sess, stations) = rok_setup(2)
+  rok_unwarm(sess)
+  rok_read_all(sess, stations)
   let two = sess.core.overview_cache.kept_text
   rok_must(two > 0, "the two overviews are kept")
   let budget = two + 16
@@ -192,6 +224,6 @@ test "runtime: an overview longer than the whole budget is read but not kept, th
 
   // The two read again parse nothing again.
   sess.core.overview_cache.reset_counters()
-  let _ = rok_new_chat(h, sess, 3)
+  rok_read_all(sess, stations)
   rok_must(sess.core.overview_cache.overviews_read == 0, "the two kept parse nothing again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
 }

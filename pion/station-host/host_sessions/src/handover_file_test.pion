@@ -1,4 +1,5 @@
 import "base_codec"
+import "job_runs"
 import "builders_replica"
 import "host_passwords"
 import "host_shim"
@@ -16,7 +17,8 @@ fn handover_text(path : String) -> String {
   match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
 }
 
-test "the handover names each session whose runner is left running, in Node's shape, 0600, whole" {
+test "the handover names each session whose runner is left running, in Node's shape, 0600, whole" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-write")
   let runners = data + "/run/runners"
   debug_assert(station_sys::mkdir_p(runners), "runners dir")
@@ -70,7 +72,8 @@ fn claude_runner(key : String) -> String { station_drivers::runner_id(station_dr
 
 fn said_of(claimed : (ClaimedHandover, Option[String])) -> Option[String] { let (_, said) = claimed; said }
 
-test "a handover is claimed and let go once taken up; one that does not read is set aside as Node sets it aside, never followed through a link" {
+test "a handover is claimed and let go once taken up; one that does not read is set aside as Node sets it aside, never followed through a link" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-claim")
   let run = data + "/run"
   debug_assert(station_sys::mkdir_p(run), "run dir")
@@ -97,7 +100,8 @@ test "a handover is claimed and let go once taken up; one that does not read is 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a claim a process that died left is taken up; a living process's claim is never taken" {
+test "a claim a process that died left is taken up; a living process's claim is never taken" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-dead-claim")
   let run = data + "/run"
   debug_assert(station_sys::mkdir_p(run), "run dir")
@@ -116,7 +120,8 @@ test "a claim a process that died left is taken up; a living process's claim is 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a turn left under way is the one the handover names while open, else a running session's latest open one" {
+test "a turn left under way is the one the handover names while open, else a running session's latest open one" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-turns")
   debug_assert(station_sys::mkdir_p(data), "dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -133,7 +138,8 @@ test "a turn left under way is the one the handover names while open, else a run
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a wait the last turn ended in is handed on with what is left of it, none past its end" {
+test "a wait the last turn ended in is handed on with what is left of it, none past its end" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-wait")
   debug_assert(station_sys::mkdir_p(data), "dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -178,7 +184,8 @@ test "an acknowledgement says stdout where its whole lines stand and all of stde
   debug_assert(runner_ack(100L, 50L, 7L) == "{\"op\":\"ack\",\"out\":150,\"err\":7}\n", runner_ack(100L, 50L, 7L))
 }
 
-test "runners of no runtime here are ended as it starts; every runtime's (Codex's app-server too) and terminals' are not" {
+test "runners of no runtime here are ended as it starts; every runtime's (Codex's app-server too) and terminals' are not" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-foreign")
   let runners = data + "/run/runners"
   debug_assert(station_sys::mkdir_p(runners), "runners dir")
@@ -198,7 +205,8 @@ test "runners of no runtime here are ended as it starts; every runtime's (Codex'
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a turn taken up renews on the profile its process was started on, not the one its session moved to since" {
+test "a turn taken up renews on the profile its process was started on, not the one its session moved to since" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-ran-on")
   debug_assert(station_sys::mkdir_p(data), "dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -221,7 +229,8 @@ test "what a taken-up process tells of its allowance is put to no token until th
   debug_assert(own.usage_token() == Some("held"), "a process started here: its token")
 }
 
-test "notices told and not taken go with a handover both ways: a cold session's too, each told again where it is taken up" {
+test "notices told and not taken go with a handover both ways: a cold session's too, each told again where it is taken up" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("handover-notices")
   debug_assert(station_sys::mkdir_p(data + "/run/runners"), "runners dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -245,11 +254,13 @@ test "a session told a notice it has not taken has input pending: its wait is no
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
   let _ = db.run("CREATE TABLE letter_deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
+  debug_assert(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "pending index")
+  debug_assert(db.exec("CREATE INDEX letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL").is_ok(), "pending index")
   let _ = db.run("CREATE TABLE threads (id INTEGER PRIMARY KEY, hidden_by TEXT)", [])
   let _ = db.run("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, left_at INTEGER)", [])
   let n = InboxNotices::new()
   debug_assert(!has_pending_delivery(db, "chat:x", notices=Some(n)), "none at first")
-  n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended" }])
+  n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended", run: "" }])
   debug_assert(has_pending_delivery(db, "chat:x", notices=Some(n)), "a notice waiting is input pending")
   debug_assert(!has_pending_delivery(db, "chat:y", notices=Some(n)), "another's is not")
 }
@@ -264,7 +275,7 @@ test "Round 3 #6: handover strips password item username and custom field values
     "Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED (redacted in output)",
   ].join("\n")
   let n = InboxNotices::new()
-  n.pending.set("chat:pw", [InboxNotice::{ id: 1L, at: 1L, text: raw }])
+  n.pending.set("chat:pw", [InboxNotice::{ id: 1L, at: 1L, text: raw, run: "" }])
   let mapped = pending_notices(n)
   let out = mapped.get("chat:pw").unwrap_or([])
   debug_assert(out.length() == 1, "one notice kept")
@@ -289,7 +300,8 @@ test "Round 3 #6: handover strips password item username and custom field values
   debug_assert(!red_u.contains("ops-user") && !red_u.contains("Injected second line") && !red_u.contains("Injected unicode sep"), "R4 #4: zero username fragments in handover: " + red_u)
 }
 
-test "handover-claim parity: preserves claimed file before settle and on read error, reconciles canonical vs older dead claim by mtime" {
+test "handover-claim parity: preserves claimed file before settle and on read error, reconciles canonical vs older dead claim by mtime" (w : World) {
+  station_sys::set_world(w)
   // 1) Preserves claimed handover file on disk until settle() is called (never deletes before adopt finishes).
   let d1 = scratch("handover-claim-preserve")
   let run1 = d1 + "/run"
@@ -365,7 +377,8 @@ test "handover-claim parity: preserves claimed file before settle and on read er
   let _ = (station_jobs::sys_fs().remove_dir_all)(d4)
 }
 
-test "handover-kept-sends parity: write_handover_file leaves target dir untouched on rename failure with zero .tmp leftovers" {
+test "handover-kept-sends parity: write_handover_file leaves target dir untouched on rename failure with zero .tmp leftovers" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("handover-atomic-dir")
   let run = d + "/run"
   let target_dir = run + "/handover.json"
@@ -387,7 +400,8 @@ test "handover-kept-sends parity: write_handover_file leaves target dir untouche
   let _ = (station_jobs::sys_fs().remove_dir_all)(d)
 }
 
-test "parity(handover-undeclared-end): production MCP chat_state post_state_at rejects late declaration after turn end and preserves DB state" {
+test "parity(handover-undeclared-end): production MCP chat_state post_state_at rejects late declaration after turn end and preserves DB state" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("hue-mcp-late-state")
   let db = wt_setup_db(d)
   let owner = wt_test_owner(d)
@@ -418,7 +432,8 @@ test "parity(handover-undeclared-end): production MCP chat_state post_state_at r
   db.close()
 }
 
-test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, ENOTDIR, EISDIR, and symlink target with zero .tmp leftovers" {
+test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, ENOTDIR, EISDIR, and symlink target with zero .tmp leftovers" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base = scratch("handover-atomic-fail")
   let run = base + "/run"
@@ -479,4 +494,90 @@ test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, E
     None => panic("read_dir run failed")
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(base)
+}
+
+test "a handover keeps the job run each waiting notice carries: said beside its words (noticeRuns), its words as ever" {
+  let n = InboxNotices::new()
+  n.pending.set("chat:j", [
+    InboxNotice::{ id: 1L, at: 1L, text: "reflect says: tick", run: "r1" },
+    InboxNotice::{ id: 2L, at: 2L, text: "a job ended", run: "" },
+  ])
+  let told = pending_notices(n).get("chat:j").unwrap_or([])
+  let snap = left_snapshot("chat:j", "claude", 0L, base_codec::json_null(), None, notices=told)
+  let said = fn(f : String) -> String { match base_codec::json_get(snap, f) { Some(v) => base_codec::json_stringify(v); None => "" } }
+  debug_assert(said("notices") == "[\"reflect says: tick\",\"a job ended\"]", said("notices"))
+  debug_assert(said("noticeRuns") == "[\"r1\",\"\"]", said("noticeRuns"))
+  let back = handed_notices([snap]).get("chat:j").unwrap_or([])
+  debug_assert(back.length() == 2 && job_runs::notice_run_of(back[0]) == ("reflect says: tick", "r1") && job_runs::notice_run_of(back[1]) == ("a job ended", ""), "taken up with its run")
+  // (a station from before says none: its words alone)
+  let plain = left_snapshot("chat:k", "claude", 0L, base_codec::json_null(), None, notices=["a job ended"])
+  debug_assert(base_codec::json_get(plain, "noticeRuns") is None, "no runs said where none is carried")
+}
+
+test "handover shutdown batches sessions and open turns across snapshot sources" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("handover-batch")
+  let runners = data + "/run/runners"
+  debug_assert(station_sys::mkdir_p(runners), "runners")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)").is_ok(), "sessions")
+  debug_assert(db.exec("INSERT INTO sessions VALUES ('live','agy',1,NULL),('stop','codex',2,NULL),('wait','agy',3,NULL),('retry','claude',4,NULL),('notice','','bad',NULL),('fresh','agy',6,NULL),('gone','agy',7,8),('wrong','codex',9,NULL)").is_ok(), "seed")
+  debug_assert(db.exec("CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, declared TEXT, wait_seconds INTEGER, ended_at INTEGER)").is_ok(), "turns")
+  debug_assert(db.exec("INSERT INTO turns VALUES ('open','live','waiting',30,NULL),('ended','stop',NULL,NULL,10)").is_ok(), "seed turns")
+  let id = claude_runner("live")
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", me.to_bytes(), 384, false), "runner")
+  let owner = wt_test_owner(data)
+  let aw = ActorWatch::new()
+  aw.at(STEP_STOPPING)
+  let handed : Map[String, String] = Map::new()
+  handed.set("live", "open")
+  handed.set("stop", "ended")
+  handed.set("wrong", "open")
+  let stops : Map[String, Bool] = Map::new()
+  for key in ["stop", "wrong", "gone", "missing"] { stops.set(key, true) }
+  owner.waiting.set("wait", WaitingTimer::{ due_mono_ms: 50L, seconds: 3L })
+  owner.failover.tools.retry_due.set("retry", PendingToolsRetry::{ key: "retry", due_ms: 60L, thread_id: 1L, trigger_ts: "" })
+  let notices : Map[String, Array[String]] = Map::new()
+  notices.set("notice", ["hello"])
+  for key in ["fresh", "live", "gone", "missing"] { owner.afresh_pending.set(key, true) }
+  let sessions : Map[String, (String, Int64)] = Map::new()
+  let queries : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    queries.push(sql)
+  }))
+  let empty = left_running(db, data, 100L, [], Map::new())
+  debug_assert(empty.length() == 0 && queries.length() == 0, "no candidates, no SQL")
+  let left = left_running(db, data, 100L, [("live", id, "")], handed, now_mono=10L, waiting=Some(owner.waiting), notices=notices, tools=Some(owner.failover.tools), stop_requested=stops, pending=owner.afresh_pending, sessions~, watch=Some(aw))
+  let out = with_afresh_pending(db, left, owner.afresh_pending, 100L, loaded=Some(sessions))
+  db.set_query_observer(None)
+  debug_assert(aw.sub_step.load() == SUB_STOP_HANDOVER_SESSIONS, "snapshot step")
+  debug_assert(queries.length() == 2 && queries[0].contains("FROM sessions") && queries[1].contains("FROM turns"), "one read per table")
+  let snaps : Map[String, base_codec::Json] = Map::new()
+  for snap in out { snaps.set(field(snap, "key"), snap) }
+  debug_assert(out.length() == 7 && !snaps.contains("gone") && !snaps.contains("missing"), "only active sessions, once")
+  for key in handed.keys() {
+    debug_assert(base_codec::json_stringify(prop(snaps[key], "turn")) == base_codec::json_stringify(handed_turn(db, key, handed[key])), key)
+  }
+  debug_assert(field(snaps["live"], "runtime") == "claude" && prop(snaps["live"], "afreshPending") is Bool(true), "runner wins")
+  debug_assert(prop(snaps["stop"], "stopRequested") is Bool(true) && prop(snaps["stop"], "turn") is Null, "ended")
+  debug_assert(prop(snaps["wrong"], "turn") is Null, "foreign turn")
+  debug_assert(base_codec::json_stringify(prop(snaps["wait"], "waitingMs")) == "40", "wait")
+  debug_assert(base_codec::json_stringify(prop(snaps["retry"], "toolsRetryMs")) == "50", "retry")
+  debug_assert(field(snaps["notice"], "runtime") == "claude" && base_codec::json_stringify(prop(snaps["notice"], "idleMs")) == "0", "fallbacks")
+  debug_assert(base_codec::json_stringify(prop(snaps["notice"], "notices")) == "[\"hello\"]", "notices")
+  debug_assert(prop(snaps["fresh"], "afreshPending") is Bool(true), "pending alone")
+  let nul = "live\u{0}suffix"
+  debug_assert(db.run("INSERT INTO sessions VALUES (?1,'codex',11,NULL)", [base_codec::json_str(nul)]).is_ok(), "NUL key")
+  let special : Map[String, Bool] = Map::new()
+  special.set(nul, true)
+  special.set("live", true)
+  let rows : Map[String, (String, Int64)] = Map::new()
+  handover_session_rows(db, special, 100L, rows)
+  let (special_rt, special_at) = rows[nul]
+  debug_assert(rows.length() == 2 && special_rt == "codex" && special_at == 11L, "NUL key stays distinct")
+  debug_assert(hand_over(w, data, db, owner, handed, Map::new(), handing_over=true, watch=Some(aw)), "written")
+  debug_assert(aw.sub_step.load() == SUB_STOP_HANDOVER_MODELS, "close models last")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "motion"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -37,7 +38,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       // on no ground: a signal of its own, so the window's size, which moves `at`, wakes it not)
       let seen = signals::computed(fn(_) { at().seen }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
       side.owns(fn() { seen.dispose() }) |> ignore
-      side.alpha(.By(fn() { if signals::active_sub() is Option::None { at().seen } else { seen.get() } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+      side.alpha(.By(fn() { seen.get_detached() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
       // (where the rail's lit place pressed again finds its list: back_to_top.mbt)
       side_made.v = Some(side)
       side.owns(fn() {
@@ -58,8 +59,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         } else {
           kept_places.untracked()
         }
-        // (a plugin's applet is never parked: left, it is gone, its memory let go of, as nothing follows its plugin then)
-        if !kept.contains(place) && !place.starts_with("plugin:") {
+        // (a plugin's applet and 待处理 are never parked: left, they are gone, releasing plugin/full-marks subscriptions)
+        if !kept.contains(place) && !place.starts_with("plugin:") && place != "attention" {
           kept = kept.copy()
           kept.push(place)
         }
@@ -80,6 +81,16 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           -1
         }
       }, fn(_) { })
+      // Keep the workspace longJobs topic live across desktop sidebar switches when experimental `inbox` is ON
+      // (side_opens pre-subscribes it at cold-open), so parking lists_side_node never flickers the 运行中 N footer chip.
+      side.reacts(fn() {
+        let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+        if ws != "" && sfbase::inbox_on(src) {
+          src.topic("longJobs", sfbase::long_jobs_asked(ws)).get().version
+        } else {
+          -1
+        }
+      }, fn(_) { })
       side
       .width(.By(fn() { Some(at().laid_w) }), loc="src/sfdesk/side_node.pion@stillfail")
       .height(.By(fn() { Some(at().box.3) }), loc="src/sfdesk/side_node.pion@stillfail")
@@ -96,14 +107,16 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           "files" => files_side_node(s, src, tips, at)
           "stations" => stations_side_node(s, src, tips, at)
           "profiles" => profiles_side_node(s, src, tips, at)
-          // (远程's: its band over the remote list, made as the chats' sidebar is)
-          // (远程's: its band over the remote list, made as the chats' sidebar is)
+          // (远程's: its workspace's tabs, as a browser's sidebar holds them)
           "remote" => remote_side_node(s, src, tips, at, ground?=ground)
-          // (a workspace plugin's sidebar applet: plugin_side_node.pion)
-          p if p.starts_with("plugin:") => plugin_side_node(s, src, tips, at, p)
+          // (待处理's list: attention_side_node.pion)
+          "attention" => attention_side_node(s, src, tips, at)
+          // (a workspace plugin's sidebar applet: plugin_side_node.pion; main_page renders bare with no sidebar)
+          p if p.starts_with("plugin:") && !place_bare(p) => plugin_side_node(s, src, tips, at, p)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
-          _ => lists_side_node(s, src, tips, at, ground?=ground)
+          // The cut includes the header and footer, even under a menu. The list itself can extend past it.
+          _ => lists_side_node(s, src, tips, at, fn() { cut.pointer_within() && seen.get() > 0.0 }, ground?=ground)
         }
       }, loc="src/sfdesk/side_node.pion@stillfail")
     }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -121,8 +134,8 @@ fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::Ord
   let list = sfbase::list_opens(src, ws, ask)
   let all = sfbase::chats_all_opens(src, ws, ask)
   let marks = sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))
-  // (the foot's 运行中 reads it where the bell is not in the rail: in its panel then, read as that opens, lists_foot)
-  let long = rail_items(src, ws).contains("attention") ||
+  // (the foot's 运行中 reads it when experimental `inbox` is ON, or where the bell is not in the rail)
+  let long = (!sfbase::inbox_on(src) && rail_items(src, ws).contains("attention")) ||
   sfbase::opens_answered(ask("longJobs", sfbase::long_jobs_asked(ws)))
   list && all && marks && long
 }
@@ -144,8 +157,8 @@ fn side_band_at(a : SideAt, held : Bool) -> BandAt {
 
 ///|
 /// How far the translucent peeking liquid-glass sidebar's list clip reaches into the band / foot padding (6pt matches
-/// `bar_band_in` below `新建对话` and fits inside `foot_band`'s `S2 = 8pt` top padding, so scrolled rows dissolve to 0
-/// right before the controls without ever overlapping `新建对话`, the filter button, or footer chips).
+/// `bar_band_in` below `新建对话` and fits well inside `foot_band`'s `S4 = 16pt` top padding, so scrolled rows dissolve
+/// to 0 right before the controls without ever overlapping `新建对话`, the filter button, or footer chips).
 // moved to 00_init_order.pion: side_glass_cut_in
 
 ///|
@@ -155,7 +168,7 @@ fn side_band_at(a : SideAt, held : Bool) -> BandAt {
 
 ///|
 /// Effective neutral surface tone of the translucent peeking liquid-glass drawer (`liquid_drawer_glass` 80% tint over
-/// `p.bg`, matching dark glass surface lift). Used for grouped sticky headings, their narrow clip-to-edge cap, and
+/// `p.bg`, matching dark glass surface lift). Used for the list's headings, their narrow clip-to-edge cap, and
 /// avatar separator rings while the drawer is glass so none of them paint opaque warm-paper `p.bg` (`#F6F4F0`).
 fn drawer_glass_ground() -> Int64 {
   let tint = if sf::theme().dark { 0x2A2A2CFFL } else { 0xFDFCFDFFL }
@@ -164,7 +177,7 @@ fn drawer_glass_ground() -> Int64 {
 
 ///|
 /// Whether the sidebar's top/foot bands paint the progressive tinted scroll-edge scrim: true on opaque sidebars
-/// (docked open, Medium tape, or `MBUI_GLASS=solid`), false on the translucent peeking liquid-glass drawer
+/// (docked open, Medium tape, or `INVAR_GLASS=solid`), false on the translucent peeking liquid-glass drawer
 /// (matching `dock_node`'s `at().glass > 0.001` glass condition).
 fn side_glass_scrim_active(a : SideAt, v : view::View) -> Bool {
   a.tape || v.glass_solid() || a.glass <= 0.001
@@ -174,7 +187,7 @@ fn side_glass_scrim_active(a : SideAt, v : view::View) -> Bool {
 /// The chats' sidebar (lists_side's) in node `s` as wide as the sidebar: the lists (sfpages' chats_lists_node: 全部,
 /// 我参与的, 监控中, then 已归档 on its track: archive_pane_node) under the band (新建对话 and the filter: lists_band_node)
 /// and over the foot (lists_foot_node).
-fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, hovered : () -> Bool, ground? : () -> Int64) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   // (the tape's side column or one beside the page: the block's, each its own sidebar made once)
   let list_at = side_list_at(signals::untracked(at))
@@ -201,13 +214,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   // bindings on the top band, `frame.ground` (avatar rings / sticky headers), or `clip_c`.
   let scrim_active_c = signals::computed(fn(_) { side_glass_scrim_active(at(), s) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { scrim_active_c.dispose() }) |> ignore
-  let scrim_active = fn() {
-    if signals::active_sub() is Option::None {
-      side_glass_scrim_active(at(), s)
-    } else {
-      scrim_active_c.get()
-    }
-  }
+  let scrim_active = fn() { scrim_active_c.get_detached() }
   // Memoized clip/fade geometry for the peeking glass drawer using the HELD band height (`full_top(true, ...)`):
   // `lists` applies `drawn_off = band_h(false) - band_h(true)` which shifts its visual clip too, so holding
   // `top_inset = band_h(true) - cut_in` keeps the visual clip edge pinned at `band_h(false) - cut_in` on every frame
@@ -218,27 +225,44 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     } else {
       let th = full_top(true, lists_in_archive())
       let fh = lists_foot_h(src, workspace)
-      let ti = sf::dmax(0.0, th - side_glass_cut_in)
+      let held_band = band_at(true)
+      let raw_under = if held_band.tape { side_new_under } else { band_pane_under(at=held_band) }
+      let filter_on = match workspace() {
+        Some(w) => sfbase::has_active_list_filters(w.id) && side_place() != "archive"
+        Option::None => false
+      }
+      // Keep the glass top clip/fade strictly below the 32pt controls (or 4pt under active filter pills).
+      let top_cut = sf::dmin(side_glass_cut_in, if filter_on { sf::dmin(raw_under, 4.0) } else { raw_under })
+      let ti = sf::dmax(0.0, th - top_cut)
       let fi = sf::dmax(0.0, fh - side_glass_cut_in)
-      let tf = sf::dmin(th, side_glass_cut_in + sf::dmin(side_glass_fade_below, sf::theme().chat_list.top_in))
+      let tf = sf::dmin(th, top_cut + sf::dmin(side_glass_fade_below, sf::theme().chat_list.top_in))
       let ff = sf::dmin(fh, side_glass_cut_in + side_glass_fade_below)
       (ti, fi, tf, ff)
     }
   }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { clip_c.dispose() }) |> ignore
-  let sticky_docked : signals::Signal[(Bool, Bool)] = signals::signal((false, false), same=fn(a, b) { a == b })
   // (under the band and its top row: on a fold the open end's room all the way, while the band moves over them, so
   // their rows are not laid out again at each frame)
-  let lists_top = fn() { full_top(true, lists_in_archive()) }
+  // (each held as its readers read it, so a section window solved outside them as it is painted reads them as held,
+  // not worked out again for each section: `get_detached`)
+  let lists_top_c = signals::computed(fn(_) { full_top(true, lists_in_archive()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_c = signals::computed(fn(_) { lists_foot_h(src, workspace) + side_foot_inset(at().bar) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  s.owns(fn() {
+    lists_top_c.dispose()
+    foot_c.dispose()
+  })
+  |> ignore
+  let lists_top = fn() { lists_top_c.get_detached() }
+  let foot = fn() { foot_c.get_detached() }
   let frame : sfpages::ListsNodeFrame = sfpages::ListsNodeFrame::{
     top: lists_top,
     under: fn() {
       band_at(true).brand
     },
     // (over the foot's band where it shows, plus any bottom system-bar inset inside a full-height sidebar)
-    foot: fn() { lists_foot_h(src, workspace) + side_foot_inset(at().bar) },
+    foot: foot,
     // (on the tape the block's, a step darker behind the panel in use: tape_side_ground; on the translucent peeking
-    // glass drawer, the drawer's effective surface tone so grouped sticky headings, caps and avatar rings never paint
+    // glass drawer, the drawer's effective surface tone so the list's headings, caps and avatar rings never paint
     // opaque warm-beige `p.bg` over glass)
     ground: fn() {
       if wide.tape.get() {
@@ -254,13 +278,9 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
         sf::theme().p.sidebar
       }
     },
-    before: fn(filter, view) {
-      let parts : Array[sfpages::NodePart] = sfpages::restart_interrupted_parts(src, view, fn() {
-        match workspace() {
-          Some(w) => sfbase::chats_of(src, w.id, filter).0
-          Option::None => Option::None
-        }
-      })
+    before: fn(_, _) {
+      // (chats a restart cut off are the foot's line here, lists_foot_node's: never a card over the lists)
+      let parts : Array[sfpages::NodePart] = []
       if sfpages::stale_build_card_shown() {
         parts.push(sfpages::NodePart::{ key: "stale-build-card", make: fn(p) { sfpages::stale_build_card_node(p, src) } })
       }
@@ -280,18 +300,17 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       // (已归档, all of its lane, as a list is: under all of the band (band_h: its top row's room too, as the old lane
       // had it, its search field where it stood beside a folded sidebar's way), over the foot's band, of the workspace
       // in view as it changes)
-      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, fn() { lists_foot_h(src, workspace) + side_foot_inset(at().bar) }, list_at, tips, fn() { 0 })
+      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, foot, list_at, tips, fn() { 0 })
     }],
     shown: mode,
     at: list_at,
     watched: fn() { true },
-    section_rows: fn() { if at().box.3 >= 720.0 { (2, 2) } else { (2, 1) } },
-    section_chrome_bottom: fn() { 0.0 },
-    section_chrome_suppress: fn() { false },
   }
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are)
   s
   .grow(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfdesk/side_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfdesk/side_node.pion@stillfail")
   .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/side_node.pion@stillfail")
   .takes_unseen(.Is(true))
@@ -311,8 +330,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     }), loc="src/sfdesk/side_node.pion@stillfail")
     .fades(.By(fn() {
       let (_, _, tf, ff) = clip_c.get()
-      let (top_docked, bot_docked) = sticky_docked.get()
-      (0.0, if top_docked { 0.0 } else { tf }, 0.0, if bot_docked { 0.0 } else { ff })
+      (0.0, tf, 0.0, ff)
     }), loc="src/sfdesk/side_node.pion@stillfail")
     .drawn_off(.By(fn() {
       match workspace() {
@@ -324,10 +342,10 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, list_width=fn() { at().laid_w }, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
-    }, sticky_docked=sticky_docked)
+    })
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   // the band over the lists, the foot under them: each only as tall as it is, the lists under them the rest (what the
@@ -335,7 +353,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/side_node.pion@stillfail").alpha(.By(fn() { 1.0 - away() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground)
-    lists_foot_node(o, src, workspace, at, scrim_active)
+    lists_foot_node(o, src, workspace, at, scrim_active, tips)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.show(sfpages::search_on_lists, fn(k) {
@@ -369,18 +387,23 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         a.ground
       }
     }
-    // Keep the last pixels of 新建对话 on the sidebar color. The native tape has a glass workspace button here.
+    let todo_on = fn() { collections::opt_map(workspace(), fn(w) { todo_shown(src, w) }).unwrap_or(false) }
+    let filter_bar_on = fn() {
+      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) }).unwrap_or(false) &&
+      side_place() != "archive"
+    }
+    // Keep the scrim opaque across the full 32pt control row (and active filter pills) so scrolled content fades
+    // strictly below the buttons. The native tape has a glass workspace button here.
     band.fades(.By(fn() {
       let a = band_at()
       let fade = if a.tape && sf::native_on() {
         14.0
       } else {
-        let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
-        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
-        sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
+        let under = if filter_bar_on() { 4.0 } else if a.tape { side_new_under } else { band_pane_under(at=a) }
+        sf::dmin(14.0, under)
       }
       (0.0, 0.0, 0.0, fade)
-    }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     // (its top row the window's title bar where the window's buttons are in the app's top row, under what is in it: as
     // tall as their row however short the band's own top is (no buttons at its left: a Windows window), not folded;
     // the same box carries the fading ground and the draggable row)
@@ -419,7 +442,8 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             workspace_glass_node(r, src, workspace)
           } else {
             sf::band_row_node(r, fn() { sfbase::app.nav.top() is .NewChat }, fn() { sf::t("web-main.sidebar.newChat") }, new_chat, list_at, fn(b) {
-              sf::icon_node(b, "compose", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+              // (its size the theme's as the row is made: a size is not followed, its ink is)
+              sf::icon_node(b, "compose", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(band_icon_ink(b, fn() { sfbase::app.nav.top() is .NewChat })), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
               sf::nav_words_node(b, fn() { sf::t("web-main.sidebar.newChat") }, loc="src/sfdesk/side_node.pion@stillfail")
             }, loc="src/sfdesk/side_node.pion@stillfail")
           }
@@ -475,11 +499,11 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             Option::None => "chats"
           }
         }
-        let projects_on = fn() {
-          collections::opt_map(workspace(), fn(w) { sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
+        let folders_on = fn() {
+          collections::opt_map(workspace(), fn(w) { w.id != "" && (settings::flag(sfbase::chats_topic(src, w.id).value, "folders") || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
         }
         let archive_panel_on = fn() {
-          shown() == "archive" && collections::opt_map(workspace(), fn(w) { archive_side_has_filters(w.id) }).unwrap_or(false)
+          shown() == "archive"
         }
         let narrowed = fn() {
           match workspace() {
@@ -490,7 +514,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sidebar_glass_node(k, "sidebar/filter", fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -499,8 +523,16 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
             Option::None => sf::t("web-main.filter.chats.named", args=[("named", filter_named(shown()))])
           }
-        }, "filter", fn() { if projects_on() || archive_panel_on() { [] } else { filter_glass_rows(shown()) } }, dot=narrowed)
+        }, "filter", fn() { if folders_on() || archive_panel_on() { [] } else { filter_glass_rows(shown(), mine_only=collections::opt_map(workspace(), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false), archive=collections::opt_map(workspace(), fn(w) { sfbase::workspace_feature_allowed(w.id, "archive") }).unwrap_or(true)) } }, dot=narrowed)
       }, loc="src/sfdesk/side_node.pion@stillfail")
+      if signals::untracked(sf::comma_look_now) {
+        line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
+          sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
+            attention_set(false)
+            if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
+          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/side_node.pion@stillfail")
+      }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
       // along the row (a workspace switched to one with no stations: 新建对话 widening over its room, not at once)
       line.show(along_row=true, fn() { !sf::native_on() && collections::opt_map(view(), fn(v) { v.stations > 0 }).unwrap_or(false) }, fn(k) {
@@ -521,7 +553,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let tip_text = fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -536,7 +568,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::action_box_node(k, fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -553,7 +585,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           guard signals::untracked(workspace) is Some(w) else { return }
           let now = signals::untracked(shown)
           sfpages::filter_menu(.Node(f), if now == "chats" { "all" } else { now }, fn(pick) {
-            rail_go_told(src, w, if pick == "all" { "chats" } else { pick }, fn(_, g) { g() })
+            rail_go_told(src, w, pick, fn(_, g) { g() })
           }, src=Some(src), ws=w.id, archive=Some(archive_side_filter(src, w.id)))
           opener.mark()
         }, expanded=fn() { opener.open() }, fn(f) {
@@ -561,7 +593,16 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
-          f.radius(.By(fn() { if band_at().in_bar || hot() > 0.0 { if sf::comma_look() { sf::comma_control_corner } else { 1.0e6 } } else { 0.0 } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          // In Comma's look the band's control corner beside 新建对话 and 搜索 in an open sidebar or a tape; the menu
+          // row's in the closed bar, concentric with its corner.
+          let comma = signals::untracked(sf::comma_look_now)
+          f.radius(.By(fn() {
+            if comma {
+              if band_at().in_bar { sf::comma_menu_row_corner } else { sf::comma_control_corner }
+            } else {
+              sf::menu_corner_for(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } })
+            }
+          }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           // (in the closed bar's corner, its ground's corner linked to that corner, concentric with it: filter_box_bar)
           ui::tree_corners_linked(f, fn() {
             if band_at().in_bar {
@@ -589,16 +630,11 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
     |> ignore
     // 待处理 under 新建对话 where the rail has no bell, plus fixed active filter bar when projects filters are active
     // (combined under one `band.show` so zero extra nodes exist when both are inactive).
-    let todo_on = fn() { collections::opt_map(workspace(), fn(w) { todo_shown(src, w) }).unwrap_or(false) }
-    let filter_bar_on = fn() {
-      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) && sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false) &&
-      side_place() != "archive"
-    }
     band.show(at_once=true, fn() { todo_on() || filter_bar_on() }, fn(extra) {
       extra.drawn_clear_of(band) |> ignore
       extra.show(at_once=true, todo_on, fn(t) {
         sf::style_node(t, fn() { todo_box() }, loc="src/sfdesk/side_node.pion@stillfail")
-        // (what 待处理's panel opens under: attention_node.mbt)
+        // (what legacy 待处理 panel opens under when experimental `inbox` is OFF: attention_node.pion)
         side_attention.v = Some(t)
         t.owns(fn() {
           match side_attention.v {
@@ -608,10 +644,14 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         })
         |> ignore
         let n = fn() { collections::opt_map(workspace(), fn(w) { todo_all(src, w) }).unwrap_or(0) }
-        sf::band_row_node(t, fn() { wide.attention_open.get() }, fn() { sf::t("web-main.attention.entry") }, fn() {
-          attention_set(!wide.attention_open.untracked())
+        sf::band_row_node(t, fn() { !sfbase::inbox_on(src) && wide.attention_open.get() }, fn() { sf::t("web-main.attention.entry") }, fn() {
+          if sfbase::inbox_on(src) {
+            attention_open_place()
+          } else {
+            attention_set(!wide.attention_open.untracked())
+          }
         }, list_at, fn(r) {
-          sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(band_icon_ink(r, fn() { !sfbase::inbox_on(src) && wide.attention_open.get() })), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           sf::nav_words_node(r, fn() { sf::t("web-main.attention.entry") }, loc="src/sfdesk/side_node.pion@stillfail")
           r.box(fn(slot) {
             sf::style_node(slot, fn() { todo_slot() }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -705,27 +745,34 @@ fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon :
 
 ///|
 /// The filter's menu in the system's glass (filter_button's there): each list it shows, the one `shown` now ticked.
-fn filter_glass_rows(shown : String) -> Array[(String, String, Bool, String, Bool)] {
-  let now = if shown == "chats" { "all" } else { shown }
-  collections::arr_map([
+fn filter_glass_rows(shown : String, mine_only? : Bool, archive? : Bool) -> Array[(String, String, Bool, String, Bool)] {
+  let mine_only = match mine_only { Some(x) => x, None => false }
+  let archive = match archive { Some(x) => x, None => true }
+  // (a workspace whose lists are the person's own alone: no 全部会话, its `chats` the person's own)
+  let now = if shown == "chats" { if mine_only { "mine" } else { "all" } } else { shown }
+  let every = [
     ("all", "web-main.filter.chats.all"),
     ("mine", "web-main.filter.chats.mine"),
     ("watching", "web-main.filter.watching"),
     ("hidden", "web-main.filter.hidden"),
     ("archive", "web-main.filter.archived"),
-  ], fn(p) { ("sidebar/filter/" + p.0, sf::t(p.1), p.0 == now, "", false) })
+  ]
+  let rows = collections::arr_filter(every, fn(p) { !(mine_only && p.0 == "all") && (archive || p.0 != "archive") })
+  collections::arr_map(rows, fn(p) { ("sidebar/filter/" + p.0, sf::t(p.1), p.0 == now, "", false) })
 }
 
 ///|
-/// 远程's sidebar (lists_side_node's makings) in node `s` as wide as the sidebar, where `at` says the block has it: the
-/// remote list (sfpages' remote_list_node: each station under its heading, its ＋ there making a new view on it, its rows
-/// opening tabs of the workbench beside it) under the sidebar's top row (remote_band_node). No row of its own over the
-/// list: a new terminal or browser tab is its station's heading's ＋ (左子健, 2026-11-16).
+/// 远程's sidebar (lists_side_node's makings) in node `s` as wide as the sidebar, where `at` says the block has it: its
+/// workspace's sessions as a browser's sidebar holds them (sfpages' remote_arc_list_node: 新建 and 与我有关 / 全部, the
+/// folders under 已固定, 已打开 every session open or running a line each) under the sidebar's top row
+/// (remote_band_node).
 fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
   let list_at = side_list_at(signals::untracked(at))
   let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id }) }
   s
   .grow(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfdesk/side_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfdesk/side_node.pion@stillfail")
   .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/side_node.pion@stillfail")
   .takes_unseen(.Is(true))
@@ -742,13 +789,7 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
   }
   let remote_scrim_c = signals::computed(fn(_) { side_glass_scrim_active(at(), s) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { remote_scrim_c.dispose() }) |> ignore
-  let remote_scrim = fn() {
-    if signals::active_sub() is Option::None {
-      side_glass_scrim_active(at(), s)
-    } else {
-      remote_scrim_c.get()
-    }
-  }
+  let remote_scrim = fn() { remote_scrim_c.get_detached() }
   s.box(fn(list) {
     list
     .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")
@@ -760,12 +801,25 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::remote_list_node(list, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+    // (under the band as the chats' lists are under theirs (lists_band_node's 新建对话): its 新建 row's room over them,
+    // held all the way on the block's way)
+    let arc_top = fn() { remote_arc_band_h(side_band_at(at(), true)) }
+    // (the new 远程's tabs where 实验性功能's remoteWorkspace is on, else each station under its heading, its rows opening
+    // tabs of the workbench beside it, as it was)
+    list.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+      // (over all of the list's room as the list is, so what changes in it is laid out within it alone)
+      b.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+      if on {
+        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+      } else {
+        sfpages::remote_list_node(b, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+      }
+    }, loc="src/sfdesk/side_node.pion@stillfail")
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-    remote_band_node(o, at, ground?=ground)
+    remote_band_node(o, src, tips, ws, at, ground?=ground)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
 }
@@ -780,9 +834,20 @@ fn remote_band_h(at : BandAt) -> Double {
 }
 
 ///|
+/// The room 远程's list (实验性功能's remoteWorkspace on) leaves over it, as the chats' lists leave under their band
+/// (band_h, with no 待处理 nor filter bar): the top row, 新建's row and its room over and under it.
+fn remote_arc_band_h(at : BandAt) -> Double {
+  at.brand + sf::band_row_h() + (if at.tape { band_new_top + side_new_under + band_new_tape_over(at=at) } else { band_pane_top(at=at) + band_pane_under(at=at) })
+}
+
+///|
 /// What covers the remote list's top (lists_band_node's ground) in `o`, where `at` says the block has it: on the
-/// sidebar's own ground, its top row (the window's buttons' row, dragging it).
-fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+/// sidebar's own ground, its top row (the window's buttons' row, dragging it); where 实验性功能's remoteWorkspace is
+/// on, 新建 and 与我有关 / 全部 under it as 新建对话 and the filter stand over the chats' lists (lists_band_node), fixed
+/// over the list, which goes under them.
+fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : () -> String, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+  let list_at = side_list_at(signals::untracked(at))
+  let arc = fn() { sfbase::remote_workspace_on(src) }
   o.box(fn(band) {
     let band_bg = fn() {
       let a = at()
@@ -795,7 +860,16 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
         a.ground
       }
     }
-    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    // Keep the scrim opaque across the full 32pt control row so scrolled content fades strictly below the buttons.
+    band.fades(.By(fn() {
+      let a = side_band_at(at(), false)
+      if !arc() {
+        (0.0, 0.0, 0.0, 14.0)
+      } else {
+        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
+        (0.0, 0.0, 0.0, sf::dmin(14.0, under))
+      }
+    }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
       .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")
@@ -805,12 +879,31 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
       signals::untracked(fn() { scrim.pointed() }) |> ignore
       scrim.ground(.By(fn() {
         let a = at()
-        if side_glass_scrim_active(a, scrim) || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
+        if side_glass_scrim_active(a, scrim) || arc() || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
       }), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
     side_top_node(band, fn() { at().brand })
+    band.show(at_once=true, arc, fn(line) {
+      line.drawn_clear_of(band) |> ignore
+      sf::style_node(line, fn() {
+        let a = side_band_at(at(), false)
+        if a.tape { band_new_tape(at=a) } else { band_new_pane(at=a) }
+      }, loc="src/sfdesk/side_node.pion@stillfail")
+      sfpages::remote_band_new_node(line, src, ws, list_at, tips, on_pick=show_page)
+    }, loc="src/sfdesk/side_node.pion@stillfail")
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A band row's icon's ink (新建对话's, 待处理's): muted; in Comma's look the words' while the hand is on its row `row` or
+/// it is `on`, as the band's icon keys beside it light theirs (icon_button_node).
+fn band_icon_ink(row : view::View, on : () -> Bool) -> () -> Int64 {
+  if signals::untracked(sf::comma_look_now) {
+    fn() { if sf::lit_in_node(row) || on() { sf::theme().p.text } else { sf::theme().p.muted } }
+  } else {
+    fn() { sf::theme().p.muted }
+  }
 }

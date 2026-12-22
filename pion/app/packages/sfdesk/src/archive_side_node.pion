@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -8,7 +9,6 @@ import "sfbase"
 import "sfpages"
 import "signals"
 import "ui"
-import "utf16"
 import "view"
 
 // 已归档 as one of the chats' lists (still.fail web/src/pages/Archive.tsx ArchiveRows, ArchivePage; Archive.css.ts) made
@@ -31,7 +31,7 @@ enum ArchiveLine {
   Waiting
   Said(String)
   Day(String)
-  Row(codec::Json, Bool)
+  Row(core_bus::TypedArchiveItem, Bool)
   Foot
 }
 
@@ -47,15 +47,16 @@ fn archive_side_view(ws : String) -> Option[codec::Json] {
 }
 
 ///|
-/// Whether the desktop archive sidebar has an active project or tag filter.
-fn archive_side_filtered() -> Bool {
-  sfpages::archive_filter_active(archive_side.project.get(), archive_side.tag.get())
+/// Whether the archive of workspace `ws` is filtered by tags at all: not where its org hid them from the person.
+fn archive_tags_on(ws : String) -> Bool {
+  sfbase::workspace_feature_allowed(ws, "tags")
 }
 
 ///|
-/// Whether the desktop archive sidebar has filter candidates or an active filter for workspace `ws`.
-fn archive_side_has_filters(ws : String) -> Bool {
-  sfpages::archive_filter_has_candidates(archive_side_view(ws), archive_side.project.get(), archive_side.tag.get())
+/// Whether the desktop archive sidebar has an active tag filter (a tag only where the workspace in view shows tags).
+fn archive_side_filtered() -> Bool {
+  let tag = if archive_tags_on(archive_side.filter_ws) { archive_side.tag.get() } else { Option::None }
+  sfpages::archive_filter_active(tag, include_subchats=archive_side.include_subchats.get())
 }
 
 ///|
@@ -63,10 +64,10 @@ fn archive_side_has_filters(ws : String) -> Bool {
 fn archive_side_filter(src : sfbase::Source, ws : String) -> sfpages::ArchiveFilter {
   sfpages::ArchiveFilter::{
     value: fn() { archive_side_view(ws) },
-    project: archive_side.project,
     tag: archive_side.tag,
+    include_subchats: archive_side.include_subchats,
     on_change: fn() { archive_side.limit.set(archive_side_page) },
-    call_filters: fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, ws, q, off, lim, ver, done) },
+    call_filters: fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, ws, q, off, lim, ver, done, include_subchats=archive_side.include_subchats.untracked()) },
   }
 }
 
@@ -79,10 +80,11 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     guard cur != "" else { return false }
     let switched = archive_side.filter_ws != "" && archive_side.filter_ws != cur
     if switched {
-      archive_side.project.set(Option::None)
       archive_side.tag.set(Option::None)
+      archive_side.include_subchats.set(false)
       archive_side.limit.set(archive_side_page)
       archive_side.last = Option::None
+      archive_side.last_days = (Option::None, [])
       archive_side.last_ws = ""
       archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
       archive_side.note.set("")
@@ -96,16 +98,12 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     if archive_side.q.get() != "" {
       p.set("q", codec::Json::String(archive_side.q.get()))
     }
-    sfpages::archive_filter_put(p, archive_side.project.get(), archive_side.tag.get())
+    sfpages::archive_filter_put(p, if archive_tags_on(ws()) { archive_side.tag.get() } else { Option::None }, include_subchats=archive_side.include_subchats.get())
     p
   }
   // (what it is filtered by, in a word: another is a list anew, as other words looked for are)
   let filter_said = fn() {
-    let p = match archive_side.project.untracked() {
-      Some(name) => "p:" + name
-      Option::None => ""
-    }
-    p + "\u{1}" + archive_side.tag.untracked().unwrap_or("")
+    archive_side.tag.untracked().unwrap_or("") + "\u{1}" + (if archive_side.include_subchats.untracked() { "1" } else { "0" })
   }
   let topic = fn() { src.topic("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
@@ -113,8 +111,10 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   // (another workspace's last answer is none of this one's)
   let kept = if archive_side.last_ws == signals::untracked(ws) { archive_side.last } else { None }
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
+  let last_days = signals::ref_new(archive_side.last_days)
   l.reacts(ws, fn(cur) {
     if sync_ws(cur) {
+      last_days.v = (Option::None, [])
       last.set(Option::None)
     }
   }, at_start=false)
@@ -129,9 +129,11 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
         let here = (signals::untracked(ws), archive_side.q.untracked() + "\u{1}" + filter_said())
         watched.v = seen.v == Some(here) && !view::answering_now()
         seen.v = Some(here)
+        sfbase::archive_days_held(last_days, now) |> ignore
         last.set(now)
         // (for ⌥↑ ⌥↓ and the newest opened beside it: what is shown, read as they are done, keys.mbt neighbour)
         archive_side.last = now
+        archive_side.last_days = last_days.v
         archive_side.last_ws = here.0
         archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
         archive_side.note.set(settings::text(now, "note"))
@@ -159,7 +161,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
         None => put("wait", ArchiveLine::Waiting)
       }
       Option::Some(_) => { let v = subject; {
-        let days = settings::items(v, "days")
+        let days = sfbase::archive_days_held(last_days, v)
         for i, e in settings::items(v, "errors") {
           put("failing/" + i.to_string(), ArchiveLine::Failing(settings::text(Some(e), "text")))
         }
@@ -167,11 +169,11 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           put("said", ArchiveLine::Said(settings::text(v, "note")))
         }
         for d in days {
-          put("h/" + settings::text(Some(d), "label"), ArchiveLine::Day(settings::text(Some(d), "label")))
-          let list = settings::items(Some(d), "items")
+          put("h/" + d.label, ArchiveLine::Day(d.label))
+          let list = d.items
           for j, it in list {
             // (another row under it: the room between them)
-            put("r/" + settings::text(Some(it), "station") + "/" + settings::text(Some(it), "session"), ArchiveLine::Row(it, j + 1 < list.length()))
+            put("r/" + it.station + "/" + it.session, ArchiveLine::Row(it, j + 1 < list.length()))
           }
         }
       } }
@@ -189,21 +191,17 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     guard ready && !archive_side.landed else { return }
     let v = signals::untracked(view)
     archive_side.landed = true
-    match collections::arr_get(settings::items(v, "days"), 0) {
-      Some(d) =>
-      match collections::arr_get(settings::items(Some(d), "items"), 0) {
-        Some(it) => archive_open(it)
-        Option::None => ()
-      }
-      Option::None => ()
-    }
+    let days = sfbase::archive_days_held(last_days, v)
+    if days.length() > 0 && days[0].items.length() > 0 { archive_open(days[0].items[0]) }
   })
   // (near its end while the core has more: a page more, once for what it answered)
   let more = fn() { settings::flag(view(), "more") && topic().value is Some(_) }
   let scroll = view::Scroll::list()
-  l.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+  l.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   // (its bar along its right, clear of what is over its top and at its foot: the band, the foot's band)
-  l.scrolls_window(scroll, keys, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, near_foot=(1.0, more, fn() { archive_side.limit.set(archive_side.limit.untracked() + archive_side_page) }), reused=fn(k) {
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  l.reacts(fn() { (archive_side.q.get(), archive_side.tag.get(), archive_side.include_subchats.get()) }, at_start=false, fn(_) { place.bring("top") })
+  l.scrolls_window(scroll, keys, place=place, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, near_foot=(1.0, more, fn() { archive_side.limit.set(archive_side.limit.untracked() + archive_side_page) }), reused=fn(k) {
     match collections::ordered_map_get_mapkey(lines.untracked().1, k) {
       Some(ArchiveLine::Row(_, _)) => Some(0)
       Some(.Day(_)) => Some(1)
@@ -222,7 +220,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       match b.reused_kind() {
         Some(1) => archive_day_side_node(line, at, now)
-        Some(0) => archive_row_line_node(line, src, tips, at, stint, codec::Json::Null, now, key)
+        Some(0) => archive_row_line_node(line, src, tips, at, stint, sfbase::archive_empty_item(), now, key)
         _ => ()
       }
     }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -244,7 +242,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           }
         })
         Some(ArchiveLine::Filter) =>
-        sfpages::archive_active_filter_bar_node(line, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done) }, px=0.0, along=.Start)
+        sfpages::archive_active_filter_bar_node(line, view, archive_side.tag, archive_side.include_subchats, fn() { archive_side.limit.set(archive_side_page) }, fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done, include_subchats=archive_side.include_subchats.untracked()) }, px=0.0, along=.Start, tags_on=fn() { archive_tags_on(ws()) })
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {
@@ -284,7 +282,7 @@ fn archive_day_side_node(line : view::View, at : sf::ListAt, now : () -> Option[
 ///|
 /// An archived chat's line of the archive (archive_pane_node's) in `line`, its line as it is now (`now`; `first` as it
 /// was made) under its key as it is now (`key`: another's as a line put by is taken for another).
-fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : codec::Json, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
+fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : core_bus::TypedArchiveItem, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
   let it = fn() {
     match now() {
       Some(ArchiveLine::Row(i, _)) => i
@@ -319,8 +317,7 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
   let own = ui::Field::new(text=archive_side.q.untracked())
   line.box(fn(o) {
     sf::style_node(o, fn() { if gap() { arch_field_box() } else { arch_field_alone() } }, loc="src/sfdesk/archive_side_node.pion@stillfail")
-    o.reacts(fn() { own.text() }, fn(w) {
-      let q = utf16::trim(w, chars=" \t\n")
+    sfpages::archive_debounce(o, own, fn(q) {
       if q != archive_side.q.untracked() {
         archive_side.q.set(q)
         archive_side.limit.set(archive_side_page)
@@ -337,14 +334,13 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
 /// tip; always to a finger); over its first line's end then, putting it back and deleting it (one under way: turning),
 /// where the native input is a pointer (a finger's are in its menu: @sf.more_held). Pressed, its chat beside the list;
 /// right clicked, or held by a finger, its menu (恢复 and 删除). `more`: another row under it.
-fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> codec::Json, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
+fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> core_bus::TypedArchiveItem, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
   let key = match key { Some(v2) => v2, None => fn() { "" } }
 
   let t = fn() { sf::theme() }
-  let v = fn() { Some(it()) }
-  let station = fn() { settings::text(v(), "station") }
-  let session = fn() { settings::text(v(), "session") }
-  let title = fn() { settings::text(v(), "title") }
+  let station = fn() { it().station }
+  let session = fn() { it().session }
+  let title = fn() { it().title }
   let on = fn() {
     match sfbase::app.nav.top() {
       .Chat(r) => r.station == station() && r.session == session()
@@ -372,7 +368,7 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
         sf::over(sf::alpha(p.hover, h * (1.0 - o)), sf::alpha(p.selected, o))
       }
     }
-    let keys_n = fn() { if settings::flag(v(), "deletable") { 2 } else { 1 } }
+    let keys_n = fn() { if it().deletable { 2 } else { 1 } }
     sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
       h.box(fn(n) {
         n.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
@@ -381,8 +377,8 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       |> ignore
       // where it was, by its station's mark
       h.pick(fn() {
-        if sf::has_station_mark(settings::text(v(), "stationEmoji"), settings::text(v(), "stationIcon")) {
-          Some(sfpages::kind_mark_of(settings::text(v(), "stationIcon")))
+        if sf::has_station_mark(it().station_emoji, it().station_icon) {
+          Some(sfpages::kind_mark_of(it().station_icon))
         } else {
           None
         }
@@ -393,21 +389,21 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
         }
         sf::style_node(k, fn() { sfpages::kind_slot }, in_row=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
         k.gone_empty(.Is(true), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        k.says(.By(fn() { Some(view::said(.Image, label=settings::text(v(), "place"))) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        sf::station_mark_node(k, fn() { settings::text(v(), "stationEmoji") }, fn() { settings::text(v(), "stationIcon") }, size, fn() { t().p.muted }, stint, visible_only=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
-        sf::tip_node(tips, k, fn() { settings::text(v(), "place") }, within=true) |> ignore
+        k.says(.By(fn() { Some(view::said(.Image, label=it().place)) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+        sf::station_mark_node(k, fn() { it().station_emoji }, fn() { it().station_icon }, size, fn() { t().p.muted }, stint, visible_only=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
+        sf::tip_node(tips, k, fn() { it().place }, within=true) |> ignore
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     }, fn(u) {
       sf::list_row_line_node(u, fn(m) {
         m.box(fn(s) {
           s.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-          sf::words_node(s, fn() { settings::text(v(), "last") }, fn() { t().chat_list.last }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+          sf::words_node(s, fn() { it().last }, fn() { t().chat_list.last }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/archive_side_node.pion@stillfail")
         |> ignore
         // (its clock while pointed at; always to a finger, which hovers over nothing; how it was archived on its tip)
         m.show(fn() { !sf::pointer_rests() || sf::lit_in_node(holder) }, fn(clock) {
-          sf::words_node(clock, fn() { settings::text(v(), "clock") }, fn() { arch_clock }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-          sf::tip_node(tips, clock, fn() { settings::text(v(), "how") }, within=true) |> ignore
+          sf::words_node(clock, fn() { it().clock }, fn() { arch_clock }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+          sf::tip_node(tips, clock, fn() { it().how }, within=true) |> ignore
         }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -439,7 +435,7 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       o.box(fn(line) {
         line.row(.Is(true), loc="src/sfdesk/archive_side_node.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfdesk/archive_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         archive_key_node(line, tips, "retry", fn() { t().p.text }, fn() { sf::t("web-pages.archive.restoreNamed", args=[("title", title())]) }, busy, fn() { archive_restore(src, signals::untracked(it)) })
-        line.show(fn() { settings::flag(v(), "deletable") }, fn(d) {
+        line.show(fn() { it().deletable }, fn(d) {
           archive_key_node(d, tips, "trash", fn() { t().p.red }, fn() { sf::t("web-pages.archive.deleteNamed", args=[("title", title())]) }, fn() { false }, fn() { archive_delete(src, signals::untracked(it)) })
         }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -473,7 +469,7 @@ fn archive_key_node(parent : view::View, tips : sf::TipLayer, icon : String, lit
 fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let rows = [(7, 13), (10, 9), (6, 15), (12, 11), (8, 14), (9, 10)]
   for i, n in rows {
-    let it : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("session", codec::Json::String("sample" + i.to_string())), ("title", codec::Json::String(sf::sample_words(n.0))), ("last", codec::Json::String(sf::sample_words(n.1))), ("clock", codec::Json::String(sf::sample_words(3)))]))
+    let it = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), last: sf::sample_words(n.1), clock: sf::sample_words(3) }
     let more = i + 1 < rows.length()
     archive_row_side_node(s, sfbase::sample_source, tips, fn() { it }, fn() { more }, at, stint)
   }
@@ -482,19 +478,19 @@ fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, sti
 ///|
 /// An archived chat's menu (its 恢复 and 删除 as its keys under the pointer) from `from`: right clicked at the pointer,
 /// held by a finger from its row.
-fn archive_menu_from(src : sfbase::Source, it : codec::Json, from : sf::Beside) -> Unit {
+fn archive_menu_from(src : sfbase::Source, it : core_bus::TypedArchiveItem, from : sf::Beside) -> Unit {
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.archive.restore"), icon="retry", fn() { archive_restore(src, it) }))]
-  if settings::flag(Some(it), "deletable") {
+  if it.deletable {
     items.push(Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, fn() { archive_delete(src, it) })))
   }
-  sf::menu(items, from=from, title=settings::text(Some(it), "title"))
+  sf::menu(items, from=from, title=it.title)
 }
 
 ///|
 /// The archive open with none of its chats beside it (ArchivePage) in node `v`: what it is, in the middle of the pane;
 /// the core's note over that where it says one.
 fn archive_main_node(v : view::View) -> Unit {
-  v.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   v.box(fn(b) {
     sf::style_node(b, fn() { arch_empty() }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     sf::words_node(b, fn() { sf::t("web-pages.archive.title") }, fn() { arch_empty_title }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore

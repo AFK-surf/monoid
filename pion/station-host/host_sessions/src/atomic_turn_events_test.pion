@@ -1,0 +1,168 @@
+import "base_codec"
+import "host_http"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Each actor round drains all store frames before its tick submits shared reads.
+fn atomic_turn_snapshots(w : World, combined : Bool, split : Bool) -> Array[(String, String)] {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = hk_dir("turn-events")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  hk_ck(host_native::acquire_shell(dir), "shell")
+  let db = st.db
+  hk_seed_session(db, "s1")
+  hk_ck(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)").is_ok(), "thread session")
+  hk_ck(read_indexes(db).is_ok(), "read indexes")
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  ev.shared.told = Some(Map::new())
+  let key = base_codec::json_str("s1")
+  let no = base_codec::json_null()
+  let turns = 2
+  let mut sessions = 0
+  let mut shared_jobs = 0
+  let mut changes = 0
+  let mut latest_summary = ""
+  let mut latest_shared = ""
+  let snapshots : Array[(String, String)] = []
+  let drain = fn(expected : Int, now : Int64) {
+    engine.tr.drain()
+    let mut count = 0
+    while true {
+      let msg = match admin.try_recv() { Ok(Some(m)) => m; _ => break }
+      if msg.name != "changes" { continue }
+      match base_codec::json_parse(msg.data) {
+        Ok(Arr(rows)) => ev.changed(rows)
+        _ => panic("bad changes")
+      }
+      count += 1
+    }
+    changes += count
+    ev.tick(events_now())
+    while true {
+      match lane_take(ev) {
+        Some(LaneJob::SessionsOf(job)) => {
+          sessions += 1
+          job.execute(ReadConn::of(db), now)
+          match box.try_recv() {
+            Ok(Some(Request::SessionsOfRead(done))) if done.ok => {
+              latest_summary = done.told
+              ev.sessions_read_done(done)
+            }
+            _ => panic("session read failed")
+          }
+        }
+        Some(LaneJob::SharedOf(job)) => {
+          shared_jobs += 1
+          job.execute(ReadConn::of(db), now)
+          match box.try_recv() {
+            Ok(Some(Request::SharedOfRead(done))) if done.ok => {
+              latest_shared = done.body
+              ev.shared_read_done(done, fn(_) { None }, fn(_) { () })
+            }
+            _ => panic("shared read failed")
+          }
+        }
+        None => break
+        _ => panic("unexpected lane job")
+      }
+    }
+    hk_ck(count == expected, "expected " + expected.to_string() + " change batches, got " + count.to_string())
+  }
+  for i in 0..<turns {
+    let id = "t-" + i.to_string()
+    let now = 1000L + i.to_int64() * 10L
+    let by = base_codec::json_obj([("profile", base_codec::json_str("api1")), ("thread", base_codec::json_int(1))])
+    hk_ck(engine.start_turn_for(now, id, key, "message", by, quiet=combined).is_ok(), "start")
+    if split { drain(if combined { 0 } else { 1 }, now) }
+    hk_ck(engine.store("setRunning", [key, base_codec::json_bool(true)]).is_ok(), "running")
+    drain(if combined || split { 1 } else { 2 }, now)
+    snapshots.push((latest_summary, latest_shared))
+    engine.app.gen().counters.now = (now + 1L).to_double()
+    if combined {
+      hk_ck(finish_with(None, engine, db, "s1", id, None, now + 1L).is_ok(), "finish")
+    } else {
+      hk_ck(engine.store("endTurn", [base_codec::json_str(id), base_codec::json_str("completed"), no, no, no]).is_ok(), "end")
+      hk_ck(engine.store("setRunning", [key, base_codec::json_bool(false)]).is_ok(), "idle")
+    }
+    drain(if combined { 1 } else { 2 }, now + 1L)
+    snapshots.push((latest_summary, latest_shared))
+    let row = match db.first("SELECT running,last_active_at,ended_at,outcome FROM sessions JOIN turns ON sessions.key=turns.session_key WHERE turns.id=?", [base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => panic("missing turn") }
+    hk_ck(int_column(row, "running") == 0L && int_column(row, "last_active_at") == now + 1L && int_column(row, "ended_at") == now + 1L && text_column(row, "outcome") == "completed", "final rows")
+  }
+  hk_ck(changes == turns * (if combined { 2 } else { 4 }), "store notification count")
+  hk_ck(sessions == changes, "session job count")
+  hk_ck(shared_jobs == turns * (if split && !combined { 3 } else { 2 }), "shared job count")
+  engine.close()
+  st.close()
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  snapshots
+}
+
+test "atomic turn lifecycle dispatches coalesced reads and preserves snapshots" (w : World) {
+  for split in [false, true] {
+    let old = atomic_turn_snapshots(w, false, split)
+    let current = atomic_turn_snapshots(w, true, split)
+    hk_ck(old.length() == 4 && current == old, "final session and shared rows differ")
+  }
+}
+
+test "atomic turn lifecycle stopped, overloaded, network wait and nudge notifications" (w : World) {
+  station_sys::set_world(w)
+  let dir = hk_dir("turn-retries")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(v) => v; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let admin = owner.events
+  let engine = r2_test_engine(dir, admin)
+  hk_seed_session(db, "s1")
+  let k = base_codec::json_str("s1")
+  let count = fn() -> Int {
+    engine.tr.drain()
+    let mut n = 0
+    while true {
+      match admin.try_recv() {
+        Ok(Some(msg)) => if msg.name == "changes" && msg.data.contains("\"type\":\"session\"") { n += 1 }
+        _ => break
+      }
+    }
+    n
+  }
+  let by = base_codec::json_obj([("profile", base_codec::json_str("api1")), ("thread", base_codec::json_int(1))])
+  for name in ["stopped", "overloaded", "network", "nudge"] {
+    hk_ck(engine.start_turn_for(10L, name, k, "message", by, quiet=true).is_ok(), "start " + name)
+    hk_ck(engine.store("setRunning", [k, base_codec::json_bool(true)]).is_ok() && count() == 1, "start notification")
+    if name == "stopped" {
+      hk_ck(finish_stopped_with(None, engine, db, dir, "s1", name, 20L, say=false).is_ok(), "stop")
+    } else if name == "overloaded" {
+      hk_ck(schedule_overloaded_wait(engine, owner, "s1", name, 20L, 20L, 9L, "overloaded"), "overload")
+    } else if name == "network" {
+      let run = hr_mk_running(name, 1L, None)
+      hk_ck(net_retry_wait(None, engine, db, owner, "s1", "claude", run, "offline", 9L, 20L, 20L), "net retry")
+      let r = match db.first("SELECT wait_for,running FROM turns JOIN sessions ON session_key=key WHERE turns.id='network'", []) { Ok(Some(row)) => row; _ => panic("missing retry") }
+      hk_ck(text_column(r, "wait_for") != "" && int_column(r, "running") == 0L, "one visible waiting state")
+      run.input.release(w)
+    } else {
+      hk_ck(finish_with(None, engine, db, "s1", name, None, 20L, keep_running=true, quiet=true).is_ok() && count() == 0, "quiet preceding end")
+      hk_ck(engine.start_turn_for(21L, "next", k, "nudge", by).is_ok(), "nudge opened")
+      hk_ck(engine.store("setRunning", [k, base_codec::json_bool(true)]).is_ok() && count() == 2, "two nudge notifications")
+      continue
+    }
+    hk_ck(count() == 1 && hr_running_flag(db, "s1") == 0, name + " ends idle with one notification")
+  }
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

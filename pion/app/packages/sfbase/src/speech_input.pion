@@ -1,0 +1,837 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "signals"
+import "utf16"
+
+// What the person says into the composer, typed for them: one speech input at a time on this device, heard by one of
+// three ways as the prefs say (`speechMode`, `speechPlugin`, `speechStation`), each a plugin turned on in 设置 › 插件,
+// none at first (`Off`: no microphone offered at all):
+//
+// - `System` (`system`, the built-in 系统听写): the system's own dictation (Apple's Speech, Android's
+//   SpeechRecognizer, a browser's SpeechRecognition), on the device;
+// - `Device`: a workspace's speech-to-text plugin run on this device by the core (`plugin.stt.device.*`, the Pion
+//   core's own host: client-core core_runtime's `plugin_stt_device.pion`), fed the microphone's audio;
+// - `Station`: that plugin run on a station of the workspace (`plugin.stt.*`), fed the same.
+//
+// A speech-to-text provider the app carries built in (`speech_builtin_ids()`: Alibaba DashScope, Google Gemini, xAI Grok)
+// is a `Device` plugin whose station is `builtin` (`speech_is_builtin`): no workspace's registry names it, so its
+// `plugin` topic is never read; it is begun in the workspace in view (`plugin.stt.device.start` `station: "builtin"`)
+// with the person's choices for it (the prefs' `speechConfig` under its id, `speech_config_of`), its key the person's
+// on this device whatever the workspace.
+//
+// The microphone and the system's dictation are the native host's (`stillfail_host`'s speech bridge, the web page's
+// `speech.ts`): asked by name in UTF-8 (`hostapi::app_said("speech.capabilities")`, `app_tell("speech.start" |
+// "speech.stop", json)`), what they hear posted on the `speech` channel (`speech_heard`): `pcm` (16 kHz mono s16le
+// beside the JSON, its `rms` and `ms`), `level` (0..1), `partial` and `final` (the system's words), `ended`, `error`
+// (`denied`, `unavailable`, `busy`, `failed`). A plugin's words come on the core's `sttSession` topic, read where they
+// are drawn (`speech_words`). Nothing here waits for a frame, polls or keeps audio once handed on: a plugin's first
+// audio, said before its session is begun, waits in memory (`speech_held_most`) and goes in order as it is. A plugin
+// that takes no raw PCM but WAV (a batch provider's `stt.formats`) is given the recording whole as it ends with a
+// commit: kept in memory alone while it records (`speech_wav_most`, ended as a commit where it is full), then a WAV
+// file of it (`speech_wav`) in pieces of `speech_wav_piece`, let go of at once on a cancel.
+//
+// A test (and `film.sh`) drives the same way with no microphone: `Tester::post("speech", …)` as a host would, and
+// `speech_fixture_*` for what a host is asked (`speech_told`).
+
+///|
+/// Where speech is heard (the prefs' `speechMode`): nowhere till a plugin is turned on for it.
+pub enum SpeechMode {
+  Off
+  System
+  Device
+  Station
+}
+
+///|
+/// Where a speech input is: none; asked for (the microphone, the session); hearing; its end asked (`commit`: the last
+/// words to come); failed (why: `speech_failure`).
+pub enum SpeechPhase {
+  Idle
+  Starting
+  Listening
+  Committing
+  Failed
+}
+
+///|
+/// How speech is heard on this device, as the prefs say it.
+pub struct SpeechChoice {
+  pub mode : SpeechMode
+  /// The plugin's id (`speechPlugin`).
+  pub plugin : String
+  /// The station's address (`<workspace>/<station>`, `speechStation`): where its plugin runs, or whose registry names
+  /// the one run on this device.
+  pub station : String
+  /// The local ports a plugin on this device may reach (`speechPorts`), as said.
+  pub ports : String
+}
+
+///|
+/// The prefs' speech input (`prefs` the topic's value).
+pub fn speech_choice_of(prefs : Option[codec::Json]) -> SpeechChoice {
+  let mode = match settings::text(prefs, "speechMode") {
+    "system" => SpeechMode::System
+    "device" => SpeechMode::Device
+    "station" => SpeechMode::Station
+    _ => SpeechMode::Off
+  }
+  SpeechChoice::{ mode, plugin: settings::text(prefs, "speechPlugin"), station: settings::text(prefs, "speechStation"), ports: settings::text(prefs, "speechPorts") }
+}
+
+///|
+/// The speech-to-text providers built in (client-core core_runtime's builtin_stt.pion), in the order 设置 › 插件 lists
+/// them, and the station a `Device` choice names for one.
+pub fn speech_builtin_ids() -> Array[String] {
+  ["monoid.stt.dashscope", "monoid.stt.gemini", "monoid.stt.grok"]
+}
+
+///|
+pub let speech_builtin_station : String = "builtin"
+
+///|
+pub fn speech_builtin_exists(id : String) -> Bool {
+  speech_builtin_ids().contains(id)
+}
+
+///|
+/// Whether `choice` is a provider built in, run on this device.
+pub fn speech_is_builtin(choice : SpeechChoice) -> Bool {
+  choice.mode == SpeechMode::Device && choice.station == speech_builtin_station && speech_builtin_exists(choice.plugin)
+}
+
+///|
+/// The person's choices for plugin `plugin` (the prefs' `speechConfig`, each `<plugin>.<name>`), as the plugin is
+/// handed them: `{ name: value }`.
+pub fn speech_config_of(prefs : Option[codec::Json], plugin : String) -> codec::Json {
+  let head = plugin + "."
+  let out : Array[(String, codec::Json)] = []
+  match settings::field(prefs, "speechConfig") {
+    Some(codec::Json::Object(m)) =>
+    collections::ordered_map_each(m, fn(k, v) {
+      match v {
+        codec::Json::String(_) if k.starts_with(head) && k.length() > head.length() => out.push((k.slice(head.length(), k.length()), v))
+        _ => ()
+      }
+    })
+    _ => ()
+  }
+  settings::obj(out)
+}
+
+///|
+/// What the host can do (`speech.capabilities`): the system's dictation (`native`), the microphone's audio (`pcm`), a
+/// plugin run on this device by its core (`device`: the web's core runs none).
+pub struct SpeechCan {
+  pub native : Bool
+  pub pcm : Bool
+  pub device : Bool
+}
+
+///|
+/// What the host says it can do; neither where it says nothing (a host from before, a test's).
+pub fn speech_can() -> SpeechCan {
+  // (the host's word, read as it is now: nothing of it followed, whatever a host reads to say it)
+  let said = signals::untracked(fn() { hostapi::app_said("speech.capabilities") })
+  match codec::parse_json(said) {
+    Ok(v) => SpeechCan::{ native: settings::flag(Some(v), "native"), pcm: settings::flag(Some(v), "pcm"), device: settings::flag(Some(v), "device") }
+    Err(_) => SpeechCan::{ native: false, pcm: false, device: false }
+  }
+}
+
+///|
+/// Whether the composer offers its microphone: a way of hearing turned on (设置 › 插件) that this device can take:
+/// the system's dictation where it has one; a plugin's with a microphone, the plugin and its station named, on this
+/// device only where its core runs one, and not turned off in its workspace (`enabled`, its `plugin` topic's where read).
+pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[Bool] = Option::None) -> Bool {
+  let off = match enabled {
+    Some(false) => true
+    _ => false
+  }
+  if speech_is_builtin(choice) {
+    return can.pcm && can.device
+  }
+  // (a provider said built in that this app does not carry: none)
+  if choice.station == speech_builtin_station {
+    return false
+  }
+  let named = choice.plugin != "" && choice.station != "" && !off
+  match choice.mode {
+    SpeechMode::Off => false
+    SpeechMode::System => can.native
+    SpeechMode::Device => can.pcm && can.device && named
+    SpeechMode::Station => can.pcm && named
+  }
+}
+
+///|
+/// The speech input running now (one at a time on this device).
+struct SpeechRun {
+  mut draft : String
+  mut mode : SpeechMode
+  mut ws : String
+  mut station : String
+  mut plugin : String
+  mut session : String
+  mut seq : Int64
+  held : Array[(Bytes, Int64)]
+  mut held_bytes : Int
+  mut ending : String
+  mut done : (String) -> Unit
+  mut gen : Int
+  /// The plugin takes WAV, not raw PCM: the recording kept till its end (`speech_wav_most` at most).
+  mut wav : Bool
+  pcm : Array[Bytes]
+  mut pcm_bytes : Int
+}
+
+///|
+/// The most audio held for a plugin's session not begun yet: 10 s of 16 kHz mono s16le (past it the oldest goes).
+let speech_held_most : Int = 320000
+
+///|
+/// The most of a recording given whole as a WAV file: what a batch provider takes in one go (plugin_proto's
+/// `MAX_STT_BATCH_AUDIO`, 640 KiB), its 44-byte head aside: some 20 s of 16 kHz mono s16le.
+pub let speech_wav_most : Int = 655360 - 44
+
+///|
+/// The most of a WAV file in one `audio` call (16 KiB): each piece well within a call's bounds.
+pub let speech_wav_piece : Int = 16384
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+let speech_run : SpeechRun = SpeechRun::{
+  draft: "",
+  mode: SpeechMode::System,
+  ws: "",
+  station: "",
+  plugin: "",
+  session: "",
+  seq: 0L,
+  held: [],
+  held_bytes: 0,
+  ending: "",
+  done: fn(_) { },
+  gen: 0,
+  wav: false,
+  pcm: [],
+  pcm_bytes: 0,
+}
+
+///|
+/// Where the speech input is, the draft it types into, how loud the microphone is now (0..1), the system's words
+/// (final, then the partial guess after them), why it failed (a code and words).
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_phase : signals::Signal[SpeechPhase] = signals::signal(SpeechPhase::Idle)
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_draft : signals::Signal[String] = signals::signal("")
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_level : signals::Signal[Double] = signals::signal(0.0)
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+let speech_native_final : signals::Signal[String] = signals::signal("")
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+let speech_native_partial : signals::Signal[String] = signals::signal("")
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_failure : signals::Signal[(String, String)] = signals::signal(("", ""))
+
+///|
+/// The plugin session whose words are drawn: (workspace, the topic's station, its id); "" ids none.
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_session : signals::Signal[(String, String, String)] = signals::signal(("", "", ""))
+
+///|
+/// What the host was asked, in order (`speech.start {…}`, `speech.stop {…}`), for tests and `film.sh`: kept only while
+/// `speech_record` is on.
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_told : Array[String] = []
+
+///|
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+pub let speech_record : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+fn speech_tell(name : String, arg : codec::Json) -> Unit {
+  let text = arg.stringify()
+  if speech_record.v {
+    speech_told.push(name + " " + text)
+  }
+  hostapi::app_tell(name, text)
+}
+
+///|
+/// Begins a speech input for draft `draft` (`locale` the person's language, `""` the system's), heard as `choice`
+/// says; `done` is handed the words heard once it ends with them (a commit), never on a cancel or a failure. `sha` is
+/// the plugin's module and `formats` the audio it takes, as its `plugin` topic names them (`speech_plugin_params`):
+/// `sha` for `Device`, `formats` (none said: raw PCM) for both a plugin's ways. One already running is cancelled first.
+/// A provider built in (`speech_is_builtin`) is begun in `ws_now`, the workspace in view, handed `config`.
+pub fn speech_begin(
+  src : Source,
+  draft : String,
+  choice : SpeechChoice,
+  locale : String,
+  sha : String,
+  formats : Array[String],
+  done : (String) -> Unit,
+  ws_now~ : String = "",
+  config~ : codec::Json = settings::obj([]),
+) -> Unit {
+  match speech_phase.untracked() {
+    SpeechPhase::Starting | SpeechPhase::Listening | SpeechPhase::Committing => speech_finish(src, false)
+    _ => ()
+  }
+  let r = speech_run
+  r.gen += 1
+  r.draft = draft
+  r.mode = choice.mode
+  r.session = ""
+  r.seq = 0L
+  r.held.clear()
+  r.held_bytes = 0
+  r.ending = ""
+  r.done = done
+  r.wav = false
+  r.pcm.clear()
+  r.pcm_bytes = 0
+  let builtin = speech_is_builtin(choice)
+  let (ws, station) = if builtin { (ws_now, speech_builtin_station) } else { speech_address(choice.station) }
+  r.ws = ws
+  r.station = station
+  r.plugin = choice.plugin
+  speech_draft.set(draft)
+  speech_level.set(0.0)
+  speech_native_final.set("")
+  speech_native_partial.set("")
+  speech_failure.set(("", ""))
+  speech_session.set(("", "", ""))
+  speech_phase.set(SpeechPhase::Starting)
+  let can = speech_can()
+  if choice.mode == SpeechMode::Off {
+    return speech_fail("unconfigured", "")
+  }
+  if choice.mode == SpeechMode::System {
+    // (no dictation of the system's here, though a microphone: a plugin's way is to be chosen)
+    if !can.native {
+      return speech_fail(if can.pcm { "no_dictation" } else { "unavailable" }, "")
+    }
+    speech_tell("speech.start", settings::obj([("mode", settings::str("native")), ("locale", settings::str(locale))]))
+    return
+  }
+  if !can.pcm {
+    return speech_fail("unavailable", "")
+  }
+  if choice.mode == SpeechMode::Device && !can.device {
+    return speech_fail("unsupported", "")
+  }
+  if ws == "" || station == "" || choice.plugin == "" || (choice.mode == SpeechMode::Device && sha == "" && !builtin) {
+    return speech_fail("unconfigured", "")
+  }
+  let encoding = speech_encoding(formats)
+  if encoding == "" {
+    return speech_fail("unsupported_format", "")
+  }
+  r.wav = encoding == "wav"
+  speech_tell("speech.start", settings::obj([("mode", settings::str("pcm")), ("locale", settings::str(locale))]))
+  let gen = r.gen
+  let device = choice.mode == SpeechMode::Device
+  let params : Array[(String, codec::Json)] = [
+    ("workspace", settings::str(ws)),
+    ("station", settings::str(station)),
+    ("id", settings::str(choice.plugin)),
+    ("encoding", settings::str(encoding)),
+    ("sampleRate", codec::Json::Number(16000.0, None)),
+    ("channels", codec::Json::Number(1.0, None)),
+    ("locale", settings::str(locale)),
+  ]
+  if builtin {
+    params.push(("config", config))
+  } else if device {
+    params.push(("sha256", settings::str(sha)))
+  }
+  (src.call)(if device { "plugin.stt.device.start" } else { "plugin.stt.start" }, settings::obj(params), fn(res) {
+    // (another begun meanwhile, or this one let go of: its session ended as it came)
+    if speech_run.gen != gen {
+      match res {
+        Ok(v) => speech_plugin_end(src, device, ws, station, settings::text(Some(v), "sessionId"), "cancel", -1)
+        Err(_) => ()
+      }
+      return
+    }
+    match res {
+      Ok(v) => {
+        let session = settings::text(Some(v), "sessionId")
+        r.session = session
+        speech_session.set((ws, if device { "" } else { station }, session))
+        if speech_phase.untracked() == SpeechPhase::Starting {
+          speech_phase.set(SpeechPhase::Listening)
+        }
+        // (what was heard before it was begun goes in order, then its end where it was asked meanwhile)
+        let held = r.held.copy()
+        r.held.clear()
+        r.held_bytes = 0
+        for h in held {
+          speech_plugin_audio(src, h.0, h.1)
+        }
+        if r.ending != "" {
+          speech_plugin_ending(src, r.ending)
+        }
+      }
+      Err(e) => {
+        speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
+        speech_fail(settings::text(Some(e), "code"), settings::error_text(e))
+      }
+    }
+  })
+}
+
+///|
+/// The encoding a plugin taking `formats` is fed (none said: raw PCM, as a manifest naming none takes): raw PCM where
+/// it takes it, else WAV made of it, else none this app records.
+pub fn speech_encoding(formats : Array[String]) -> String {
+  if formats.is_empty() || formats.contains("pcm_s16le") {
+    "pcm_s16le"
+  } else if formats.contains("wav") {
+    "wav"
+  } else {
+    ""
+  }
+}
+
+///|
+/// A WAV file (RIFF, 16 kHz mono 16-bit PCM) of `pcm`'s pieces, `n` bytes in all: its 44-byte head, then them.
+pub fn speech_wav(pcm : Array[Bytes], n : Int) -> Bytes {
+  let out = Bytes::new(44 + n)
+  let tag = fn(at : Int, t : String) {
+    for i in 0..<4 {
+      out[at + i] = (t.code_unit_at(i) & 0xFF) as Byte
+    }
+  }
+  let le = fn(at : Int, v : Int, k : Int) {
+    let mut x = v
+    for i in 0..<k {
+      out[at + i] = (x & 0xFF) as Byte
+      x = x / 256
+    }
+  }
+  tag(0, "RIFF")
+  le(4, 36 + n, 4)
+  tag(8, "WAVE")
+  tag(12, "fmt ")
+  le(16, 16, 4)
+  // (PCM, one channel, 16 kHz, its bytes a second, a frame's, its bits)
+  le(20, 1, 2)
+  le(22, 1, 2)
+  le(24, 16000, 4)
+  le(28, 32000, 4)
+  le(32, 2, 2)
+  le(34, 16, 2)
+  tag(36, "data")
+  le(40, n, 4)
+  let mut at = 44
+  for p in pcm {
+    for i in 0..<p.length() {
+      out[at] = p[i]
+      at += 1
+    }
+  }
+  out
+}
+
+///|
+/// The recording kept for a WAV-taking plugin sent whole, in pieces, and let go of.
+fn speech_wav_send(src : Source) -> Unit {
+  let r = speech_run
+  let whole = speech_wav(r.pcm, r.pcm_bytes)
+  r.pcm.clear()
+  r.pcm_bytes = 0
+  let mut at = 0
+  while at < whole.length() {
+    let k = if whole.length() - at < speech_wav_piece { whole.length() - at } else { speech_wav_piece }
+    let piece = Bytes::new(k)
+    for i in 0..<k {
+      piece[i] = whole[at + i]
+    }
+    // (as long as its samples last: 32 bytes a millisecond)
+    speech_plugin_audio(src, piece, (k / 32).to_int64())
+    at += k
+  }
+}
+
+///|
+/// The running plugin session ended as `reason` says, its session begun: a WAV-taking plugin's commit given the
+/// recording first; a cancel lets it go.
+fn speech_plugin_ending(src : Source, reason : String) -> Unit {
+  let r = speech_run
+  let device = r.mode == SpeechMode::Device
+  let mime = if r.wav && reason == "commit" {
+    speech_wav_send(src)
+    "audio/wav"
+  } else {
+    r.pcm.clear()
+    r.pcm_bytes = 0
+    ""
+  }
+  speech_plugin_end(src, device, r.ws, r.station, r.session, reason, r.gen, mime~)
+}
+
+///|
+/// `<workspace>/<station>` apart.
+fn speech_address(address : String) -> (String, String) {
+  match address.index_of("/") {
+    i if i > 0 && i < address.length() - 1 => (address.slice(0, i), address.slice(i + 1, address.length()))
+    _ => ("", "")
+  }
+}
+
+///|
+/// The topic a plugin's way reads its module's hash (`wasmSha256`, for `Device`) and the audio it takes
+/// (`stt.formats`) of (`plugin`), where one is chosen.
+pub fn speech_plugin_params(choice : SpeechChoice) -> Option[collections::OrderedMap[String, codec::Json]] {
+  let (ws, station) = speech_address(choice.station)
+  if choice.mode == SpeechMode::System || choice.mode == SpeechMode::Off || ws == "" || choice.plugin == "" || speech_is_builtin(choice) {
+    return Option::None
+  }
+  Some(collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(choice.plugin))]))
+}
+
+///|
+/// Ends the speech input: `commit` keeps what was heard (the last words still to come), else it is let go of at once,
+/// one waiting for its last words too (its commit cancelled: tapped again while it finishes).
+pub fn speech_finish(src : Source, commit : Bool) -> Unit {
+  let r = speech_run
+  match speech_phase.untracked() {
+    SpeechPhase::Starting | SpeechPhase::Listening => ()
+    SpeechPhase::Committing =>
+    if !commit {
+      speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
+      if r.mode != SpeechMode::System && r.session != "" {
+        speech_plugin_end(src, r.mode == SpeechMode::Device, r.ws, r.station, r.session, "cancel", -1)
+      }
+      return speech_let_go()
+    } else {
+      return
+    }
+    _ => return
+  }
+  let reason = if commit { "commit" } else { "cancel" }
+  speech_tell("speech.stop", settings::obj([("reason", settings::str(reason))]))
+  speech_level.set(0.0)
+  if r.mode != SpeechMode::System {
+    if r.session != "" {
+      speech_plugin_ending(src, reason)
+    } else {
+      r.ending = reason
+    }
+  }
+  if commit {
+    speech_phase.set(SpeechPhase::Committing)
+  } else {
+    speech_let_go()
+  }
+}
+
+///|
+/// Whether draft `draft` is being heard now (its recording standing in its composer's place): begun, hearing or its
+/// last words to come.
+pub fn speech_holds(draft : String) -> Bool {
+  speech_draft.get() == draft &&
+  (
+    match speech_phase.get() {
+      SpeechPhase::Starting | SpeechPhase::Listening | SpeechPhase::Committing => true
+      _ => false
+    }
+  )
+}
+
+///|
+/// Nothing running any more: what was heard and shown let go of.
+fn speech_let_go() -> Unit {
+  speech_run.gen += 1
+  speech_run.held.clear()
+  speech_run.held_bytes = 0
+  speech_run.pcm.clear()
+  speech_run.pcm_bytes = 0
+  speech_level.set(0.0)
+  speech_native_final.set("")
+  speech_native_partial.set("")
+  speech_session.set(("", "", ""))
+  speech_phase.set(SpeechPhase::Idle)
+}
+
+///|
+fn speech_fail(code : String, words : String) -> Unit {
+  speech_run.gen += 1
+  speech_run.held.clear()
+  speech_run.held_bytes = 0
+  speech_run.pcm.clear()
+  speech_run.pcm_bytes = 0
+  speech_level.set(0.0)
+  speech_session.set(("", "", ""))
+  speech_failure.set((if code == "" { "failed" } else { code }, words))
+  speech_phase.set(SpeechPhase::Failed)
+}
+
+///|
+/// A failure seen and put away (its note closed, or another input begun).
+pub fn speech_failure_seen() -> Unit {
+  if speech_phase.untracked() == SpeechPhase::Failed {
+    speech_failure.set(("", ""))
+    speech_phase.set(SpeechPhase::Idle)
+  }
+}
+
+///|
+fn speech_plugin_audio(src : Source, bytes : Bytes, ms : Int64) -> Unit {
+  let r = speech_run
+  let device = r.mode == SpeechMode::Device
+  let seq = r.seq
+  r.seq += 1L
+  let params = settings::obj([
+    ("workspace", settings::str(r.ws)),
+    ("station", settings::str(r.station)),
+    ("sessionId", settings::str(r.session)),
+    ("seq", codec::Json::Number(seq.to_double(), None)),
+    ("audioBase64", settings::str(viz_base64_encode(bytes))),
+    ("durationMs", codec::Json::Number(ms.to_double(), None)),
+  ])
+  (src.call)(if device { "plugin.stt.device.audio" } else { "plugin.stt.audio" }, params, fn(_) { })
+}
+
+///|
+/// Ends a plugin's session `session` as `reason` says (`mime` its recording's type, where it was given whole); refused
+/// while input `gen` still runs (-1: none), why said, the microphone let go of.
+fn speech_plugin_end(src : Source, device : Bool, ws : String, station : String, session : String, reason : String, gen : Int, mime~ : String = "") -> Unit {
+  if session == "" {
+    return
+  }
+  let fields : Array[(String, codec::Json)] = [("workspace", settings::str(ws)), ("station", settings::str(station)), ("sessionId", settings::str(session)), ("reason", settings::str(reason))]
+  if mime != "" {
+    fields.push(("mimeType", settings::str(mime)))
+  }
+  (src.call)(if device { "plugin.stt.device.end" } else { "plugin.stt.end" }, settings::obj(fields), fn(res) {
+    match res {
+      Err(e) =>
+      if gen >= 0 && speech_run.gen == gen {
+        speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
+        speech_fail(settings::text(Some(e), "code"), settings::error_text(e))
+      }
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+/// What the host posted on the `speech` channel (the app frame's `init_app_frame`).
+pub fn speech_heard(json : String, bytes : Option[Bytes]) -> Unit {
+  let v = match codec::parse_json(json) {
+    Ok(v) => Some(v)
+    Err(_) => return
+  }
+  let phase = speech_phase.untracked()
+  let live = phase == SpeechPhase::Starting || phase == SpeechPhase::Listening || phase == SpeechPhase::Committing
+  guard live else { return }
+  match settings::text(v, "event") {
+    "level" => if phase != SpeechPhase::Committing { speech_level.set(speech_clamp(settings::number(v, "level"))) }
+    "pcm" => {
+      if phase != SpeechPhase::Committing {
+        speech_level.set(speech_clamp(settings::number(v, "rms")))
+      }
+      if phase == SpeechPhase::Starting && speech_run.mode == SpeechMode::System {
+        speech_phase.set(SpeechPhase::Listening)
+      }
+      match bytes {
+        Some(b) => speech_pcm(b, settings::number(v, "ms").to_int64())
+        Option::None => ()
+      }
+    }
+    "partial" => {
+      if phase == SpeechPhase::Starting {
+        speech_phase.set(SpeechPhase::Listening)
+      }
+      speech_native_partial.set(settings::text(v, "text"))
+    }
+    "final" => {
+      if phase == SpeechPhase::Starting {
+        speech_phase.set(SpeechPhase::Listening)
+      }
+      let was = speech_native_final.untracked()
+      let more = settings::text(v, "text")
+      speech_native_final.set(speech_join(was, more))
+      speech_native_partial.set("")
+    }
+    "started" => if phase == SpeechPhase::Starting { speech_phase.set(SpeechPhase::Listening) }
+    "ended" =>
+    // (the system's dictation ends with its last words; a plugin's comes on its topic: `speech_settle`)
+    if speech_run.mode == SpeechMode::System {
+      if phase == SpeechPhase::Committing {
+        let words = speech_join(speech_native_final.untracked(), speech_native_partial.untracked())
+        let done = speech_run.done
+        speech_let_go()
+        if words != "" {
+          done(words)
+        }
+      } else {
+        // (ended by the system itself, its words kept: as a commit)
+        let words = speech_join(speech_native_final.untracked(), speech_native_partial.untracked())
+        let done = speech_run.done
+        speech_let_go()
+        if words != "" {
+          done(words)
+        }
+      }
+    }
+    "error" => {
+      let code = settings::text(v, "code")
+      speech_fail(code, settings::text(v, "message"))
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Two pieces of words heard apart, as one: `speech_joiner` between them.
+pub fn speech_join(was : String, more : String) -> String {
+  if was == "" || more == "" {
+    was + more
+  } else {
+    was + speech_joiner(was, more) + more
+  }
+}
+
+///|
+/// Between two pieces of words the system said apart: a space between letters of scripts that space words.
+fn speech_joiner(was : String, more : String) -> String {
+  let last = utf16::code_unit_at(was, utf16::len(was) - 1)
+  let first = utf16::code_unit_at(more, 0)
+  if last == 32 || first == 32 || last >= 0x2E80 || first >= 0x2E80 {
+    ""
+  } else {
+    " "
+  }
+}
+
+///|
+fn speech_clamp(x : Double) -> Double {
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+///|
+/// The microphone's audio for a plugin's session: handed on, or held till it is begun.
+fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
+  let r = speech_run
+  if r.mode == SpeechMode::System {
+    return
+  }
+  // (a WAV-taking plugin's: kept till its end, given whole; full, ended as a commit)
+  if r.wav {
+    if speech_phase.untracked() == SpeechPhase::Committing {
+      return
+    }
+    if r.pcm_bytes + b.length() > speech_wav_most {
+      match speech_src.v {
+        Some(src) => speech_finish(src, true)
+        Option::None => ()
+      }
+      return
+    }
+    r.pcm.push(b)
+    r.pcm_bytes += b.length()
+    return
+  }
+  if r.session == "" {
+    r.held.push((b, ms))
+    r.held_bytes += b.length()
+    while r.held_bytes > speech_held_most && r.held.length() > 1 {
+      r.held_bytes -= r.held[0].0.length()
+      r.held.remove(0) |> ignore
+    }
+    return
+  }
+  match speech_src.v {
+    Some(src) => speech_plugin_audio(src, b, ms)
+    Option::None => ()
+  }
+}
+
+///|
+/// The source a plugin's audio is said to (the app's, as it starts: `speech_source_set`).
+// monoid-process-global: one voice input a process, the microphone being the device's, whichever window holds it
+let speech_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
+
+///|
+pub fn speech_source_set(src : Source) -> Unit {
+  speech_src.v = Some(src)
+}
+
+///|
+/// The words heard so far, as drawn: what is final, then the guess after it (a plugin's of its `sttSession` topic, read
+/// here so whatever draws them follows it).
+pub fn speech_words(src : Source) -> (String, String) {
+  let (ws, station, id) = speech_session.get()
+  if id == "" {
+    return (speech_native_final.get(), speech_native_partial.get())
+  }
+  let v = speech_topic(src, ws, station, id)
+  speech_words_of(v)
+}
+
+///|
+fn speech_topic(src : Source, ws : String, station : String, id : String) -> Option[codec::Json] {
+  src.topic("sttSession", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(id))])).get().value
+}
+
+///|
+/// A plugin session's words (`SttSessionView`): its final segments' together, then its partial ones' (each joined
+/// as `speech_join` joins).
+pub fn speech_words_of(v : Option[codec::Json]) -> (String, String) {
+  let mut fin = ""
+  let mut part = ""
+  for s in settings::items(v, "segments") {
+    let text = settings::text(Some(s), "text")
+    if settings::flag(Some(s), "final") {
+      fin = speech_join(fin, text)
+    } else {
+      part = speech_join(part, text)
+    }
+  }
+  (fin, part)
+}
+
+///|
+/// A plugin session's end as its topic says it (`ended`), taken where its words are drawn (a binding's reaction): a
+/// commit's words handed to `done`, a cancel let go of, an error said.
+pub fn speech_settle(src : Source) -> Unit {
+  let (ws, station, id) = speech_session.untracked()
+  guard id != "" else { return }
+  let v = signals::untracked(fn() { speech_topic(src, ws, station, id) })
+  guard settings::field(v, "ended") is Some(ended) else { return }
+  let reason = settings::text(Some(ended), "reason")
+  if reason == "error" {
+    speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
+    return speech_fail(settings::text(Some(ended), "code"), settings::text(Some(ended), "message"))
+  }
+  let (fin, part) = speech_words_of(v)
+  let done = speech_run.done
+  let committing = speech_phase.untracked() == SpeechPhase::Committing || reason == "commit"
+  speech_let_go()
+  let words = speech_join(fin, part)
+  if committing && words != "" {
+    done(words)
+  }
+}

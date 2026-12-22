@@ -16,6 +16,9 @@ export const askerOf = (viewer: Request["viewer"]): Asker => ({ workspace: viewe
 /// What people find here.
 export const PEOPLE = ["chat", "message", "job", "file"];
 
+/// What a person's search may take: their newest chats, messages and tasks first, answered within it.
+export const INTERACTIVE_SEARCH_BUDGET_MS = 1_200;
+
 const count = (v: string | undefined, fallback: number) => (v !== undefined && /^[0-9]{1,4}$/.test(v) ? Number(v) : fallback);
 
 /// The search part's (search/module.ts).
@@ -51,7 +54,7 @@ export const routes = ({ search, config, events }: { search: Search; config: Con
       const kinds = asked.length > 0 ? asked.filter((k) => PEOPLE.includes(k)) : PEOPLE;
       if (kinds.length === 0) return json(200, JSON.stringify({ groups: [], building: false }));
       try {
-        const found = await search.query(q, { ...askerOf(r.viewer), ...(r.viewer.device ? { typist: r.viewer.device } : {}), ...(param(r, "again") === "1" ? { again: true } : {}) }, { ...(param(r, "archived") === "1" ? { archived: true } : {}), kinds, limit: count(param(r, "limit"), 8), offset: count(param(r, "offset"), 0) });
+        const found = await search.query(q, { ...askerOf(r.viewer), ...(r.viewer.device ? { typist: r.viewer.device } : {}), ...(param(r, "again") === "1" ? { again: true } : {}) }, { ...(param(r, "archived") === "1" ? { archived: true } : {}), kinds, limit: count(param(r, "limit"), 8), offset: count(param(r, "offset"), 0), budgetMs: INTERACTIVE_SEARCH_BUDGET_MS });
         return json(200, JSON.stringify(found));
       } catch (e) {
         return error(503, (e as Error).message);

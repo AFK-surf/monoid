@@ -12,6 +12,7 @@ import "host_shim"
 
 extern "C" fn sfp_lstat(path : Ptr, out5 : Ptr) -> Int
 extern "C" fn sfp_readdir(path : Ptr, out_len : Ptr, out_err : Ptr) -> Ptr
+extern "C" fn sfp_readdir_stat(path : Ptr, out_len : Ptr, out_err : Ptr) -> Ptr
 extern "C" fn sfp_exists(path : Ptr) -> Int
 extern "C" fn sfp_is_dir(path : Ptr) -> Int
 extern "C" fn sfp_head(path : Ptr, most : Int, out_len : Ptr, out_err : Ptr) -> Ptr
@@ -25,6 +26,14 @@ let MAX_DEPTH : Int = 32
 let KIND_DIR : Int64 = 2.to_int64()
 let CARGO_SIG : String = "Signature: 8a477f597d28d172789f06886806bc55"
 let CARGO_LINE : String = "# This file is a cache directory tag created by cargo."
+// `sfp_readdir_stat` record head: name_len, stat_code, kind, dev, ino, nlink, blocks.
+let RECORD_HEAD : Int = 48
+// Budget and cancellation are looked at once every this many entries of a listed directory.
+let BUDGET_EVERY : Int = 256
+// A directory whose path is longer than this is listed by `readdir` + `lstat` of each joined path, so a
+// child path too long for the platform (1024 bytes on macOS) fails with ENAMETOOLONG exactly as before;
+// relative `fstatat` would reach it.
+let BULK_PATH_MOST : Int = 512
 
 pub fn default_sep() -> String {
   if sfp_is_windows() != 0 { "\\" } else { "/" }
@@ -199,6 +208,23 @@ pub fn pyvenv_said(text : String) -> Bool {
   false
 }
 
+fn le32_at(b : Bytes, at : Int) -> Int {
+  (b[at].to_int() & 255) |
+  ((b[at + 1].to_int() & 255) << 8) |
+  ((b[at + 2].to_int() & 255) << 16) |
+  ((b[at + 3].to_int() & 255) << 24)
+}
+
+fn le64_at(b : Bytes, at : Int) -> Int64 {
+  let mut v = 0L
+  let mut i = 7
+  while i >= 0 {
+    v = (v << 8L) | (b[at + i].to_int().to_int64() & 255L)
+    i = i - 1
+  }
+  v
+}
+
 enum Visit {
   Go
   Skip
@@ -230,6 +256,8 @@ pub struct StatInfo {
 pub struct FsOps {
   pub lstat : (String) -> StatInfo
   pub readdir : (String) -> (Bytes, Int)
+  /// `sfp_readdir_stat`: a directory's entries with their lstat in one call; error -1 when not supported.
+  pub readdir_stat : Option[(String) -> (Bytes, Int)]
   pub exists : (String) -> Bool
   pub is_dir : (String) -> Bool
   pub head : (String, Int) -> (Bytes, Int)
@@ -481,6 +509,107 @@ fn Measure::visit(
   }
 }
 
+/// Goes through one directory listed by `readdir_stat`, as the `readdir` + `lstat` loop of `walk` would:
+/// same entries in the same order, same counting, cuts and errors. Budget and cancellation are looked at
+/// every `BUDGET_EVERY` entries (every entry when the budget is already spent at the start of the walk).
+/// A non-directory is counted without building its name or path: `visit` only classifies directories.
+/// A listing that does not hold whole records fails the directory as EIO, never read as fewer entries.
+/// Returns whether an entry was too deep to enter, and the walk's outcome when it ends here.
+fn Measure::listed_dir(
+  self : Measure,
+  at : Pending,
+  listed : Bytes,
+  finding : Bool,
+  until : Int64,
+  tight : Bool,
+  queue : Array[Pending],
+) -> (Bool, Option[WalkOutcome]) {
+  let n = listed.length()
+  let depth = at.depth + 1
+  let mut deeper = false
+  let mut off = 0
+  let mut idx = 0
+  while off < n {
+    if n - off < RECORD_HEAD {
+      return (deeper, Some(self.failed(7, "scandir", at.path)))
+    }
+    let name_len = le32_at(listed, off)
+    let code = le32_at(listed, off + 4)
+    let name_start = off + RECORD_HEAD
+    if name_len < 0 || name_len > n - name_start {
+      return (deeper, Some(self.failed(7, "scandir", at.path)))
+    }
+    let name_end = name_start + name_len
+    off = name_end
+    if tight || idx % BUDGET_EVERY == 0 {
+      if self.cancelled() {
+        return (deeper, Some(WalkOutcome::Failed("ABORT_ERR", "aborted")))
+      }
+      if self.now_ms() > until {
+        self.short("duration")
+        return (deeper, Some(WalkOutcome::Ok))
+      }
+    }
+    idx = idx + 1
+    if code != 0 {
+      if !self.strict || code == 1 {
+        continue
+      }
+      let name = host_shim::decode_utf8_lossy_range(listed, name_start, name_end)
+      return (deeper, Some(self.failed(code, "lstat", join_path(self.sep, at.base, name))))
+    }
+    let st = StatInfo::{
+      code: 0,
+      kind: le64_at(listed, name_start - 40),
+      dev: le64_at(listed, name_start - 32),
+      ino: le64_at(listed, name_start - 24),
+      nlink: le64_at(listed, name_start - 16),
+      blocks: le64_at(listed, name_start - 8),
+    }
+    if st.kind != KIND_DIR {
+      // `visit` of a non-directory: counted only (`should_classify_dir` needs a directory).
+      self.visited = self.visited + 1L
+      match self.most {
+        Some(limit) => {
+          if self.visited.to_double() > limit {
+            self.short("entries")
+            return (deeper, Some(WalkOutcome::Ok))
+          }
+        }
+        None => ()
+      }
+      match self.count(st) {
+        Ok(b) => self.bytes = self.bytes + b
+        Err(total) => return (deeper, Some(WalkOutcome::Enough(total)))
+      }
+      continue
+    }
+    let name = host_shim::decode_utf8_lossy_range(listed, name_start, name_end)
+    let child_path = join_path(self.sep, at.base, name)
+    let same_dev = st.dev == at.dev
+    let (v, out) = self.visit(child_path, at.base, name, depth, st, same_dev, finding)
+    match out {
+      WalkOutcome::Ok => ()
+      other => return (deeper, Some(other))
+    }
+    match v {
+      Visit::Stop => return (deeper, Some(WalkOutcome::Ok))
+      Visit::Skip => continue
+      Visit::Go => ()
+    }
+    // Another filesystem mounted inside this tree: counted, not traversed into.
+    if !same_dev {
+      continue
+    }
+    if depth >= MAX_DEPTH {
+      deeper = true
+      continue
+    }
+    queue.push(Pending::{ path: child_path, base: child_path, depth: depth, dev: at.dev })
+  }
+  (deeper, None)
+}
+
 fn Measure::walk(self : Measure, root : String, base : String, finding : Bool) -> WalkOutcome {
   if self.cancelled() {
     return WalkOutcome::Failed("ABORT_ERR", "aborted")
@@ -534,6 +663,38 @@ fn Measure::walk(self : Measure, root : String, base : String, finding : Bool) -
     if self.now_ms() > until {
       self.short("duration")
       return WalkOutcome::Ok
+    }
+    // `readdir_stat` stats each entry under the listed directory, the same place as `at.base` only when
+    // both are spelled alike (a root's `base` is its normalized path).
+    let bulk = match self.ops.readdir_stat {
+      Some(f) => {
+        if at.path == at.base && at.path.to_bytes().length() <= BULK_PATH_MOST {
+          let (got, got_err) = f(at.path)
+          if got_err == -1 { None } else { Some((got, got_err)) }
+        } else {
+          None
+        }
+      }
+      None => None
+    }
+    match bulk {
+      Some((got, got_err)) => {
+        if got_err != 0 {
+          match self.failed(got_err, "scandir", at.path) {
+            WalkOutcome::Ok => continue
+            other => return other
+          }
+        }
+        let (too_deep, ended) = self.listed_dir(at, got, finding, until, until <= started, queue)
+        if too_deep {
+          deeper = true
+        }
+        match ended {
+          Some(out) => return out
+          None => continue
+        }
+      }
+      None => ()
     }
     let (listed, list_err) = self.readdir_raw(at.path)
     if list_err != 0 {
@@ -804,6 +965,32 @@ pub fn answer_cancel(
       let out = bytes_from_ptr(p, n.to_int())
       sfp_free(p)
       (out, err)
+    },
+    readdir_stat: if sfp_is_windows() != 0 {
+      None
+    } else {
+      Some(fn(path : String) -> (Bytes, Int) {
+        ptr_write_i64(len_buf, 0.to_int64(), 0.to_int64())
+        ptr_write_i32(err_buf, 0.to_int64(), 0)
+        let p = sfp_readdir_stat(path.as_cstr(), len_buf, err_buf)
+        let _ = path.length()
+        let n = ptr_read_i64(len_buf, 0.to_int64())
+        let err = ptr_read_i32(err_buf, 0.to_int64())
+        if ptr_is_null(p) || n <= 0.to_int64() {
+          if !ptr_is_null(p) {
+            sfp_free(p)
+          }
+          return (Bytes::new(0), err)
+        }
+        // More than one `Bytes` holds: listed by `readdir` + `lstat` instead.
+        if n > 2147483647L {
+          sfp_free(p)
+          return (Bytes::new(0), -1)
+        }
+        let out = bytes_from_ptr(p, n.to_int())
+        sfp_free(p)
+        (out, err)
+      })
     },
     exists: fn(path : String) -> Bool {
       let rc = sfp_exists(path.as_cstr())

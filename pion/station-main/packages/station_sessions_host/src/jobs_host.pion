@@ -5,7 +5,7 @@
 //   `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`,
 //   `pidAlive`, `pressure`, `readExit`, `recordedGroups`, `signal`, `spawn`, `tail`).
 // - All 10 `store.*` RPCs (`addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`,
-//   `jobEnded`, `jobsUp`, `now`, `remoteQueueJobs`, `runningJobsAtLeast`), enforcing the critical
+//   `jobEnded`, `jobsHeldFull`, `jobsUp`, `now`, `remoteQueueJobs`), enforcing the critical
 //   invariant that `store.jobEnded` immediately removes `args[0]` from `running` before replying.
 // - All 2 `#jobs` `tell` ops (`log`, `node.endGroup`).
 // - Generation-guarded `running` tracking (late async replies after worker exit, close, or `{"db"}`

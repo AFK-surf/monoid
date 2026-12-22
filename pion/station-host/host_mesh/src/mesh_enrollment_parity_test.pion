@@ -27,13 +27,14 @@ fn mep_read_fixture() -> String {
 }
 
 fn mep_cleanup_md_db(name : String) -> Unit {
-  let path = "/tmp/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
   let _ = station_sys::unlink(path + "-wal")
   let _ = station_sys::unlink(path + "-shm")
   debug_assert(station_sys::unlink(path), "cleanup md_db: " + path)
 }
 
-test "parity(mesh-enrollment): cross-language byte-for-byte signature matches libs/mesh-transport fixture" {
+test "parity(mesh-enrollment): cross-language byte-for-byte signature matches libs/mesh-transport fixture" (w : World) {
+  station_sys::set_world(w)
   let fixture_raw = mep_read_fixture()
   let fixture_j = match base_codec::json_parse(fixture_raw) {
     Ok(v) => v
@@ -65,7 +66,8 @@ test "parity(mesh-enrollment): cross-language byte-for-byte signature matches li
   debug_assert(rec.generation == 7L && rec.revoked == 0 && rec.name == "测试 relay" && rec.made_by == "member@example.test", "decoded fixture record matches")
 }
 
-test "parity(mesh-enrollment): EnrollmentDoor binds transport peer, resume equals enroll reply, and rejects wrong-peer or revoked resume" {
+test "parity(mesh-enrollment): EnrollmentDoor binds transport peer, resume equals enroll reply, and rejects wrong-peer or revoked resume" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(41, "enroll-door")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let other_sid = mpe_hex_rep("04")

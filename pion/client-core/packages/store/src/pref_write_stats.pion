@@ -1,0 +1,89 @@
+// Connection-scoped `workspace_pref` write attribution with a strict privacy allowlist.
+// Only fixed schema keys and normalized prefix wildcards leave the process; unknown keys fold into `"other"`.
+
+import "sql"
+
+let PREF_WRITE_MAX_BUCKETS : Int = 64
+let PREF_WRITE_TOP_LIMIT : Int = 6
+
+/// Normalize a `workspace_pref` key into a bounded, privacy-safe telemetry bucket.
+pub fn pref_write_bucket(key : String) -> String {
+  if key.starts_with("heard:") { return "heard:*" }
+  if key.starts_with("memberships:") { return "memberships:*" }
+  if key.starts_with("vaultItems:") { return "vaultItems:*" }
+  if key.starts_with("choice:usual:") { return "choice:usual:*" }
+  if key.starts_with("place:") { return "place:*" }
+  match key {
+    "inboxState" | "inboxHandledSystem" | "presetRecords" | "choice:projectsInfo" | "choice:projectsInfoByStation"
+    | "choice:folders" | "choice:last" | "choice:liked" | "choice:arcTopOrder" | "choice:folderOrder"
+    | "boardDrafts" | "noticesHistory" | "stationMarks" | "stationOs" | "station_memberships"
+    | "links" | "opened" | "frecency" | "searchHistory" | "ways" | "workspaceSettings" | "wsRecords"
+    | "gitIdentityPrefs" | "progressPrefs" | "feedback" | "feedbackDismissed"
+    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockAdded"
+    | "vault" | "vaultTook" | "xshareOwed" | "sidebarOrder" => key
+    _ => "other"
+  }
+}
+
+/// Record one successful `workspace_pref` upsert against `db`.
+/// Matches `sql_native` `write_top`'s `bound_bytes` accounting (UTF-8 bytes of workspace + key + raw json).
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit {
+  if db.is_read_only() || db.is_closed() {
+    return
+  }
+  let mut bucket = pref_write_bucket(key)
+  if !db.pref_writes.contains(bucket) && db.pref_writes.length() >= PREF_WRITE_MAX_BUCKETS {
+    if !db.pref_writes.contains("other") {
+      return
+    }
+    bucket = "other"
+  }
+  let bytes = (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()
+  let (rows, total_bytes) = db.pref_writes.get(bucket).unwrap_or((0, 0L))
+  db.pref_writes.set(bucket, (rows + 1, total_bytes + bytes))
+}
+
+/// Drain the accumulated `workspace_pref` write attribution as compact `key=rows/bytes` entries (top 6 by bytes).
+/// Keys are re-normalized through `pref_write_bucket` on drain as defense-in-depth against direct map writes.
+pub fn take_pref_writes(db : sql::Sql) -> String {
+  if db.pref_writes.length() == 0 {
+    return ""
+  }
+  let normalized : Map[String, (Int, Int64)] = Map::new()
+  for raw_key in db.pref_writes.keys() {
+    let bucket = pref_write_bucket(raw_key)
+    let (r, b) = db.pref_writes.get(raw_key).unwrap_or((0, 0L))
+    let (pr, pb) = normalized.get(bucket).unwrap_or((0, 0L))
+    normalized.set(bucket, (pr + r, pb + b))
+  }
+  db.pref_writes.clear()
+  let items : Array[(String, Int, Int64)] = []
+  for key in normalized.keys() {
+    let (rows, bytes) = normalized.get(key).unwrap_or((0, 0L))
+    let mut i = items.length()
+    items.push((key, rows, bytes))
+    while i > 0 {
+      let (pk, pr, pb) = items[i - 1]
+      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) {
+        break
+      }
+      items[i] = items[i - 1]
+      i -= 1
+    }
+    items[i] = (key, rows, bytes)
+  }
+  let limit = if items.length() < PREF_WRITE_TOP_LIMIT { items.length() } else { PREF_WRITE_TOP_LIMIT }
+  let sb = StringBuilder::new()
+  for i in 0..<limit {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    let (key, rows, bytes) = items[i]
+    sb.write_string(key)
+    sb.write_char('=')
+    sb.write_string(rows.to_string())
+    sb.write_char('/')
+    sb.write_string(bytes.to_string())
+  }
+  sb.to_string()
+}

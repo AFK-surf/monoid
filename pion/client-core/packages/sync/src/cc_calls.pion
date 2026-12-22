@@ -7,9 +7,21 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false, defer_prefs_push : Bool = false, defer_overlay_push : Bool = false) -> Option[protocol::CoreEvent] {
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.trace_call(req, id, call_name, params, bytes)
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => {
+      // A synchronously dispatched call (e.g. find) can read another chat.
+      let deps = self.chat_page_reads.deps
+      let outer = deps.reading
+      deps.reading = None
+      let defer_push = if call_name == "prefs.set" || call_name == "keys.set" { defer_prefs_push } else { defer_marks_push }
+      let previous = self.defer_overlay_push
+      self.defer_overlay_push = defer_overlay_push && self.local_outbox.online
+      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_push)
+      self.defer_overlay_push = previous
+      deps.reading = outer
+      answer
+    }
     protocol::CoreRequest::Subscribe(id, topic, keyed, _from, _have, gen) => {
       // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
       // If subscribing to a specific chat thread, only raises priority without opening a new fetch.
@@ -29,13 +41,18 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
+      let saved = self.profiles_yield_now
+      if previous.is_some() || !(topic.name == "profilesOverview" || (topic.name == "profiles" && topic.param("rows").is_none())) { self.profiles_yield_now = None }
+      self.profiles_yielded = false
       let ev = self.router.handle(asked)
+      self.profiles_yield_now = saved
+      if self.profiles_yielded { let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false)); return None }
       // (answered what was kept of the page let go of last: made again after, a background step of its own, never
       // on this message: `router_retained.pion`)
       match self.router.take_answered_retained() {
         Some(_) => {
           let key = protocol::topic_key(topic)
-          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key }, topic_key=Some(key))
         }
         None => ()
       }
@@ -92,19 +109,31 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
-fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
-  if !call_name.starts_with("client.") {
-    self.use_count_call(call_name)
+fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
+  let original = params
+  let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
+  // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
+  // kept till it is answered: cc_moving_gate.pion)
+  match self.moving_gate(id, call_name, params) {
+    Some(ev) => return Some(ev)
+    None => ()
   }
-  let params = self.aim_moved_call(params)
+  self.move_start_noted(id, call_name, params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)
+  // Gate the current station above. Session writes need the origin to read the destination
+  // station and thread together, even before the destination lists this chat.
+  let params = match call_name {
+    "chat.send" | "chat.retry" | "chat.discard" if proto_str(original, "session").is_some() && proto_int(original, "thread").is_none() => original
+    _ => params
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
       None => ()
     }
   }
+  let composer_prev = self.composer_prev_of(call_name, params)
   match call_name {
     "workspace.get" => return self.call_workspace_get(req, id, call_name, params)
     "workspaces.list" => return self.call_workspaces_list(req, id, call_name, params)
@@ -117,13 +146,16 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "settings.set" => return self.call_settings(req, id, call_name, params)
     "search.chats" => return self.call_search_chats(req, id, call_name, params, bytes)
     "search.messages" => return self.call_search_messages(req, id, call_name, params)
-    "client.focus" => return self.call_client_focus(req, id, call_name, params)
+    "client.focus" => return self.call_client_focus(req, id, call_name, params, defer_marks_push=defer_marks_push)
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
-    "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged, defer_marks_push=defer_marks_push)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
+    "station.pair" | "station.pairConfirm" | "station.pairEnd" => return self.call_station_pair(id, call_name, params)
+    "station.decideEnroll" => return self.call_station_decide_enroll(id, params)
+    "folders.decideOrganize" => return self.call_folders_decide_organize(id, params)
     "device.add" => return self.call_device(id, call_name, params)
     "device.pairStart" => return self.call_device(id, call_name, params)
     "device.pairFinish" => return self.call_device(id, call_name, params)
@@ -140,7 +172,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.setOpen" => return self.call_rig(id, call_name, params)
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
+    "rig.setAutoUpdate" => return self.call_rig(id, call_name, params)
+    "rig.update" => return self.call_rig(id, call_name, params)
+    "rig.checkUpdates" => return self.call_rig(id, call_name, params)
     "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
+    "plugin.stt.start" | "plugin.stt.audio" | "plugin.stt.end" => return self.call_plugin_stt(id, call_name, params)
+    "plugin.stt.device.start" | "plugin.stt.device.audio" | "plugin.stt.device.end" | "plugin.stt.device.secretStatus" | "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => return self.call_plugin_stt_device(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)
@@ -186,6 +223,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
     "software.updateAll" => return self.call_software_update_all(id, params)
+    "software.cancel" => return self.call_software_cancel(id, params)
     "widget.state" | "widget.setState" => return self.call_widget_state(id, call_name, params)
     "workspace.renameStation" => return self.rename_station_mark(id, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
@@ -224,18 +262,26 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "cache.usage" => return self.call_cache_usage(id, params)
     "usage.csv" => return self.call_usage_csv(id, params)
     "cache.clear" => return self.call_cache_clear(id, params)
+    "cache.clearAll" => return self.call_cache_clear_all(id)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
     "drive.kept.clear" => return self.call_drive_kept_clear(id)
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     "drive.transfer" => return self.call_drive_transfer_start(id, params)
     "progress.set" => return self.call_progress_set(id, params)
+    "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
+    "inbox.snooze" => return self.call_inbox_snooze(id, params)
+    "inbox.keep" => return self.call_inbox_keep(id, params, defer_marks_push=defer_marks_push)
+    "inbox.clearRead" => return self.call_inbox_clear_read(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
+    "wsRecords.batch" => return self.call_ws_records_batch(id, params)
+    "remote.organizePlan" => return self.call_remote_organize(id, params)
     "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)
     "notice.bring" => return self.call_notice_bring(id, params)
     "station.updateNotice" => return self.call_station_update_notice(id, params)
     "chat.dismissMoveFailed" => return self.call_chat_dismiss_move_failed(id, params)
+    "chat.dismissSwitchStation" => return self.call_chat_dismiss_switch_station(id, params)
     "mermaid.chart" => return self.call_mermaid_chart(id, params)
     "mermaid.load" => return self.call_mermaid_load(id, bytes)
     _ => ()
@@ -244,14 +290,26 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(answer) => return answer
     None => ()
   }
+  // (a run on the station shown under way at once, the write going on as any write: cc_puts_begun.pion)
+  self.begun_asked(id, call_name, params)
   if call_name == "workspace.rename" {
     match self.call_workspace_rename(id, params) {
       Some(answer) => return answer
       None => ()
     }
   }
+  if is_folder_call(call_name) { return self.call_folder(id,call_name,params) }
+  if is_organize_call(call_name) {
+    return self.call_organize(id, call_name, params)
+  }
+  if is_projects_call(call_name) {
+    return self.call_projects(id, call_name, params)
+  }
+  if is_folder_order_call(call_name) {
+    return self.call_folder_reorder(id, params)
+  }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
-  self.doing_not_shown_at_once(id, call_name, params)
+  if call_name != "session.delete" { self.doing_not_shown_at_once(id, call_name, params) }
   if is_picker_call(call_name) {
     return self.call_picker(id, call_name, params, bytes)
   }
@@ -261,6 +319,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_scheduling_call(call_name) {
     return self.call_scheduling(id, call_name, params)
   }
+  if is_session_delete_call(call_name, params) {
+    return self.call_session_delete(id, call_name, params)
+  }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
   }
@@ -269,9 +330,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_credential_changing_op(call_name) && call_name != "signin.fill" {
     return self.call_direct_profile_login_op(req, id, call_name, params)
-  }
-  if is_projects_call(call_name) {
-    return self.call_projects(id, call_name, params)
   }
   if is_adb_call(call_name) {
     return self.call_adb(id, call_name, params)
@@ -297,8 +355,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
     "prefs.get" => self.call_prefs_get(req, id)
-    "prefs.set" => self.call_prefs_set(req, id, params)
-    "keys.set" => self.call_keys_set(id, params)
+    "prefs.set" => self.call_prefs_set(req, id, params, defer_prefs_push=defer_marks_push)
+    "keys.set" => self.call_keys_set(id, params, defer_prefs_push=defer_marks_push)
     "client.device" => self.call_client_device(req, id, params)
     "notify.permission" => self.call_notify_permission(req, id, params)
     "notify.set" => self.call_notify_set(req, id, params)
@@ -309,23 +367,23 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "markdown" => self.call_markdown(req, id, params)
     "code.ink" => self.call_code_ink(id, params)
     "link.parse" => self.call_link_parse(req, id, params)
-    "composer.text" => self.call_composer_text(req, id, params)
-    "composer.append" => self.call_composer_append(req, id, params)
-    "composer.take" => self.call_composer_take(req, id, params)
-    "composer.add" => self.call_composer_add(req, id, params, bytes)
-    "composer.mode" => self.call_composer_mode(req, id, params)
-    "composer.quote" => self.call_composer_quote(req, id, params)
-    "composer.comment" => self.call_composer_comment(req, id, params)
-    "composer.unquote" => self.call_composer_unquote(req, id, params)
-    "composer.focused" => self.call_composer_focused(req, id, params)
-    "composer.error" => self.call_composer_error(req, id, params)
-    "composer.remove" => self.call_composer_remove(req, id, params)
-    "composer.retry" => self.call_composer_retry(id, params)
-    "composer.attach" => self.call_composer_attach(id, params)
-    "composer.restore" => self.call_composer_restore(req, id, params)
+    "composer.text" => composer_with_prev(composer_prev, self.call_composer_text(req, id, params))
+    "composer.append" => composer_with_prev(composer_prev, self.call_composer_append(req, id, params))
+    "composer.take" => composer_with_prev(composer_prev, self.call_composer_take(req, id, params))
+    "composer.add" => composer_with_prev(composer_prev, self.call_composer_add(req, id, params, bytes))
+    "composer.mode" => composer_with_prev(composer_prev, self.call_composer_mode(req, id, params))
+    "composer.quote" => composer_with_prev(composer_prev, self.call_composer_quote(req, id, params))
+    "composer.comment" => composer_with_prev(composer_prev, self.call_composer_comment(req, id, params))
+    "composer.unquote" => composer_with_prev(composer_prev, self.call_composer_unquote(req, id, params))
+    "composer.focused" => composer_with_prev(composer_prev, self.call_composer_focused(req, id, params))
+    "composer.error" => composer_with_prev(composer_prev, self.call_composer_error(req, id, params))
+    "composer.remove" => composer_with_prev(composer_prev, self.call_composer_remove(req, id, params))
+    "composer.retry" => composer_with_prev(composer_prev, self.call_composer_retry(id, params))
+    "composer.attach" => composer_with_prev(composer_prev, self.call_composer_attach(id, params))
+    "composer.restore" => composer_with_prev(composer_prev, self.call_composer_restore(req, id, params))
     "composer.carry" => self.call_composer_carry(req, id, params)
-    "composer.starting" => self.call_composer_starting(req, id, params)
-    "composer.recall" => self.call_composer_recall(id, params)
+    "composer.starting" => composer_with_prev(composer_prev, self.call_composer_starting(req, id, params))
+    "composer.recall" => composer_with_prev(composer_prev, self.call_composer_recall(id, params))
     "chat.said.mine" => self.call_chat_said_mine(id, params)
     "chat.cc" => self.call_chat_cc(id, params)
     "chat.find" => self.call_chat_find(id, params, false)
@@ -389,6 +447,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       }
     }
   }
+  let with_lang = if call_name == "chat.pin" && j_has(with_lang,"folder") && !j_has(with_lang,"pinned") {
+    j_set_field(with_lang,"pinned",base_codec::json_bool(true))
+  } else { with_lang }
   let op_probe = ops_request(call_name, with_lang)
   match op_probe {
     OpResult::Invalid(msg) => {
@@ -418,7 +479,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             self.perform_asked(id, call_name, with_lang)
             return Some(None)
           }
-          if is_overlay_station_op(call_name) {
+          // (a chat deleted for good alone, never with its sub-chats: `cascade` goes as cc_calls_session_delete.pion says)
+          if is_overlay_station_op(call_name) || (call_name == "session.delete" && !j_bool(with_lang, "cascade")) {
             let chat_id = match proto_str(params, "session") {
               Some(s) => s
               None =>
@@ -435,9 +497,21 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 }
               }
             }
-            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
+            if call_name == "decision.close" || call_name == "decision.dismiss" {
+              match proto_int(params, "thread") {
+                Some(th) => self.inbox_auto_keep_chat(st_target, th, seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None })
+                None => ()
+              }
+            }
+            // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)
+            if call_name == "chat.pin" && (j_has(with_lang,"folder") || j_has(with_lang,"place") || self.folder_scopes.contains(choose_scope_of(st_target))) {
+              return Some(self.call_folder_pin(id,st_target,chat_id,with_lang,req))
+            }
+            let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
+            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
-          return Some(self.call_station_read(id, call_name, req, st_target))
+          let signin_id = if call_name == "signin.deny" { proto_str(params, "id") } else { None }
+          return Some(self.call_station_read(id, call_name, req, st_target, signin_id~))
         }
       }
     }

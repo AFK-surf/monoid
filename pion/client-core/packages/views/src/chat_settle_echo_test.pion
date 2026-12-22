@@ -1,0 +1,304 @@
+// A send its station echoes without its clientKey (stations answer an entry and `{n}` alone) settles as `views.ts`
+// `#chat` settles it: by the viewer's first message past its `after` with the same words or files.
+import "base_codec"
+import "sql"
+import "store"
+
+fn echo_item(ck : String, text : String, after : Int, extra : Array[(String, base_codec::Json)] = []) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(ck)),
+    ("idem", base_codec::json_str(ck)),
+    ("clientKey", base_codec::json_str(ck)),
+    ("author", base_codec::json_str("alice@example.com")),
+    ("text", base_codec::json_str(text)),
+    ("attachments", base_codec::json_arr([])),
+    ("queued", base_codec::json_bool(false)),
+    ("after", base_codec::json_int(after)),
+    ("state", base_codec::json_str("sending")),
+  ]
+  let mut item = base_codec::json_obj(fields)
+  for f in extra {
+    item = cl_with(item, f.0, f.1)
+  }
+  item
+}
+
+fn echo_mine(keys : Array[(String, Array[Int])]) -> Map[String, Array[Int]] {
+  let m : Map[String, Array[Int]] = Map::new()
+  for k in keys {
+    m.set(k.0, k.1)
+  }
+  m
+}
+
+fn echo_arrived(s : SettledOutbox) -> String {
+  let parts : Array[String] = []
+  for a in s.arrived {
+    parts.push(a.0 + "@" + a.1.to_string())
+  }
+  parts.join(",")
+}
+
+test "settle_outbox: a send with a clientKey settles by its station's echo that names none" {
+  let s = settle_outbox([echo_item("ck-1", "hi", 5)], echo_mine([("t:hi", [6])]), Map::new(), 6)
+  assert_eq(s.kept.length(), 0)
+  assert_eq(echo_arrived(s), "ck-1@6")
+  assert(s.changed)
+}
+
+test "settle_outbox: the same words said before its after are not it; its own entry past after is" {
+  let before = settle_outbox([echo_item("ck-1", "hi", 5)], echo_mine([("t:hi", [3])]), Map::new(), 5)
+  assert_eq(before.kept.length(), 1)
+  assert_eq(echo_arrived(before), "")
+  // (nothing moved: nothing to write)
+  assert(!before.changed)
+  let came = settle_outbox([echo_item("ck-1", "hi", 5)], echo_mine([("t:hi", [3, 6])]), Map::new(), 6)
+  assert_eq(came.kept.length(), 0)
+  assert_eq(echo_arrived(came), "ck-1@6")
+}
+
+test "settle_outbox: after is written only as it moves forward" {
+  // (ob-1 acknowledged at 1 and arrived: ob-2's after moves to 1 and is written)
+  let acked = cl_with(echo_item("ck-1", "a", 0), "seq", base_codec::json_int(1))
+  let s = settle_outbox([acked, echo_item("ck-2", "b", 0, extra=[("afterKnown", base_codec::json_bool(true))])], echo_mine([]), Map::new(), 1)
+  assert_eq(echo_arrived(s), "ck-1@1")
+  assert_eq(s.kept.length(), 1)
+  assert_eq(j_opt_int(s.kept[0], "after"), Some(1))
+  // (one with no after and none past it: left as it is, so a cold open writes nothing)
+  let bare = base_codec::json_obj([
+    ("id", base_codec::json_str("ck-3")),
+    ("clientKey", base_codec::json_str("ck-3")),
+    ("text", base_codec::json_str("c")),
+  ])
+  let cold = settle_outbox([bare], echo_mine([]), Map::new(), 9)
+  assert(!cold.changed)
+  assert(j_opt_int(cold.kept[0], "after").is_none())
+  // (one below 0 is put right)
+  let low = settle_outbox([echo_item("ck-4", "d", -3, extra=[("afterKnown", base_codec::json_bool(true))])], echo_mine([]), Map::new(), 9)
+  assert(low.changed)
+  assert_eq(j_opt_int(low.kept[0], "after"), Some(0))
+}
+
+test "settle_outbox: files are matched by their names alone, words by their trimmed text" {
+  let with_file = echo_item("ck-f", "words it went with", 2, extra=[
+    ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("/up/u1/shot.png"))])])),
+    ("inlineUpload", base_codec::json_str("u1")),
+    ("uploads", base_codec::json_arr([])),
+  ])
+  let f = settle_outbox([with_file], echo_mine([("t:words it went with", [3]), ("f:shot.png", [4])]), Map::new(), 4)
+  assert_eq(echo_arrived(f), "ck-f@4")
+  let t = settle_outbox([echo_item("ck-t", "  hi \n", 2)], echo_mine([("t:hi", [3])]), Map::new(), 3)
+  assert_eq(echo_arrived(t), "ck-t@3")
+  // (one still going up is never matched)
+  let up = echo_item("ck-u", "hi", 2, extra=[("uploads", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u2"))])]))])
+  let u = settle_outbox([up], echo_mine([("t:hi", [3])]), Map::new(), 3)
+  assert_eq(echo_arrived(u), "")
+}
+
+fn echo_view(fake : ViewsFakeDb, db : sql::Sql, memo : Option[ChatMessages]) -> base_codec::Json {
+  match project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=memo) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn echo_fake() -> (ViewsFakeDb, sql::Sql) {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.threads.set("ws/st-1:42", FakeThreadRow::{
+    id: 42,
+    last: Some(6),
+    read: Some(6),
+    unread: Some(0),
+    sort_at: 1700000000000L,
+    created_at: 1699999000000L,
+    surface: Some("chat"),
+    first_member: Some("alice@example.com"),
+    json: "{\"title\":\"Echo\"}",
+  })
+  fake.entries.set("ws/st-1:42", [
+    (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"claude\",\"text\":\"ok\",\"at\":1000}"),
+    (6, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"hi\",\"at\":2000}"),
+  ])
+  fake.outbox.set("ws/st-1:42", "[{\"id\":\"ck-b\",\"clientKey\":\"ck-b\",\"author\":\"alice@example.com\",\"text\":\"hi\",\"queued\":false,\"after\":5,\"state\":\"sending\"}]")
+  (fake, db)
+}
+
+test "project_chat: an entry an earlier send already took is not taken again by the same words" {
+  let (fake, db) = echo_fake()
+  let memo = ChatMessages::new()
+  memo.remember(6, "ck-a")
+  let view = echo_view(fake, db, Some(memo))
+  let msgs = j_arr(view, "messages")
+  assert_eq(j_str(msgs[msgs.length() - 1], "outgoing"), "ck-a")
+  let ob = j_arr(view, "outbox")
+  assert_eq(ob.length(), 1)
+  assert_eq(j_str(ob[0], "id"), "ck-b")
+  // (nothing it held moved: nothing written)
+  assert_eq(fake.write_count_since(0), 0)
+}
+
+test "project_chat: its echo with no clientKey settles it at once, one bubble" {
+  let (fake, db) = echo_fake()
+  let view = echo_view(fake, db, Some(ChatMessages::new()))
+  let msgs = j_arr(view, "messages")
+  assert_eq(j_opt_int(msgs[msgs.length() - 1], "seq"), Some(6))
+  assert_eq(j_str(msgs[msgs.length() - 1], "outgoing"), "ck-b")
+  assert_eq(j_arr(view, "outbox").length(), 0)
+}
+
+test "settle_outbox: an older Pion core's send (after 0 whatever its chat held) is never taken by its words" {
+  let old = echo_item("ck-old", "hi", 0, extra=[
+    ("state", base_codec::json_str("failed")),
+    ("unreached", base_codec::json_bool(true)),
+  ])
+  let s = settle_outbox([old], echo_mine([("t:hi", [5])]), Map::new(), 5)
+  assert_eq(echo_arrived(s), "")
+  assert_eq(s.kept.length(), 1)
+  // (still settled by its clientKey or its `{n}`)
+  let exact : Map[String, Int] = Map::new()
+  exact.set("ck-old", 6)
+  assert_eq(echo_arrived(settle_outbox([old], echo_mine([("t:hi", [5])]), exact, 6)), "ck-old@6")
+  // (one this core made in an empty chat says its after was read: `afterKnown`)
+  let known = echo_item("ck-new", "hi", 0, extra=[("afterKnown", base_codec::json_bool(true))])
+  assert_eq(echo_arrived(settle_outbox([known], echo_mine([("t:hi", [1])]), Map::new(), 1)), "ck-new@1")
+}
+
+test "settle_outbox: one its station refused is never taken by another send's entry; its own clientKey still settles it" {
+  let refused = echo_item("ck-a", "hi", 10, extra=[
+    ("state", base_codec::json_str("failed")),
+    ("refused", base_codec::json_bool(true)),
+  ])
+  let s = settle_outbox([refused, echo_item("ck-b", "hi", 10)], echo_mine([("t:hi", [11])]), Map::new(), 11)
+  assert_eq(echo_arrived(s), "ck-b@11")
+  assert_eq(s.kept.length(), 1)
+  assert_eq(j_str(s.kept[0], "id"), "ck-a")
+  let exact : Map[String, Int] = Map::new()
+  exact.set("ck-a", 12)
+  assert_eq(echo_arrived(settle_outbox([refused], echo_mine([]), exact, 12)), "ck-a@12")
+}
+
+test "project_chat: an entry naming another clientKey is not taken by the same words" {
+  let (fake, db) = echo_fake()
+  fake.entries.set("ws/st-1:42", [
+    (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"claude\",\"text\":\"ok\",\"at\":1000}"),
+    (6, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"hi\",\"clientKey\":\"ck-other\",\"at\":2000}"),
+  ])
+  let view = echo_view(fake, db, Some(ChatMessages::new()))
+  let ob = j_arr(view, "outbox")
+  assert_eq(ob.length(), 1)
+  assert_eq(j_str(ob[0], "id"), "ck-b")
+}
+
+test "project_chat: an entry a draw settled whose write was lost settles its own send again" {
+  let (fake, db) = echo_fake()
+  let memo = ChatMessages::new()
+  memo.remember(6, "ck-b")
+  let settled : Array[String] = []
+  let view = match project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=Some(memo), settle=Some(fn(_s : String, _t : Int, r : SettledOutbox) -> sql::SqlResult[Unit] {
+    settled.push(echo_arrived(r))
+    sql::SqlResult::Ok(())
+  })) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_eq(j_arr(view, "outbox").length(), 0)
+  assert_eq(settled, ["ck-b@6"])
+  let msgs = j_arr(view, "messages")
+  assert_eq(j_str(msgs[msgs.length() - 1], "outgoing"), "ck-b")
+}
+
+test "settle_outbox: an earlier send's entry lends an older Pion core's send no after, and none is written to it" {
+  let a = cl_with(echo_item("ck-a", "a", 9), "seq", base_codec::json_int(10))
+  let b = echo_item("ck-b", "hi", 0)
+  let s = settle_outbox([a, b], echo_mine([("t:hi", [11])]), Map::new(), 11)
+  assert_eq(echo_arrived(s), "ck-a@10")
+  assert_eq(s.kept.length(), 1)
+  assert_eq(j_str(s.kept[0], "id"), "ck-b")
+  // (kept as it was: its after not moved to 10, so it is never taken as known later)
+  assert_eq(j_opt_int(s.kept[0], "after"), Some(0))
+  assert(physical_equal(s.kept[0], b) || base_codec::json_eq(s.kept[0], b))
+  let again = settle_outbox([b], echo_mine([("t:hi", [11])]), Map::new(), 11)
+  assert_eq(echo_arrived(again), "")
+  assert(!again.changed)
+}
+
+test "settle_outbox: a refusal held in memory alone keeps its send from any entry; the key it went with is said" {
+  let a = echo_item("ck-a", "hi", 10)
+  let held : Map[String, Bool] = Map::new()
+  held.set("ck-a", true)
+  let s = settle_outbox([a], echo_mine([("t:hi", [11])]), Map::new(), 11, refused_keys=Some(held))
+  assert_eq(echo_arrived(s), "")
+  // (the TypeScript core's record: named by its id, gone with its idem)
+  let ts = base_codec::json_obj([
+    ("id", base_codec::json_str("out-1")),
+    ("idem", base_codec::json_str("ts-idem-1")),
+    ("text", base_codec::json_str("hi")),
+    ("after", base_codec::json_int(5)),
+  ])
+  let t = settle_outbox([ts], echo_mine([("t:hi", [7])]), Map::new(), 7)
+  assert_eq(echo_arrived(t), "out-1@7")
+  assert_eq(t.arrived_send_keys, ["ts-idem-1"])
+}
+
+fn echo_quote(text : String, comment : String, ts : String, file : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("author", base_codec::json_str("Ana")),
+    ("text", base_codec::json_str(text)),
+    ("comment", base_codec::json_str(comment)),
+    ("ts", base_codec::json_str(ts)),
+    ("file", base_codec::json_str(file)),
+  ])
+}
+
+test "settle_outbox: a send of quotes alone is keyed by what it quotes, never as words of none" {
+  let q1 = echo_quote("first said", "", "1700.1", "")
+  let q2 = echo_quote("second said", "", "1700.2", "")
+  let one = echo_item("ck-q1", "", 2, extra=[("quotes", base_codec::json_arr([q1]))])
+  let key1 = files_named_key(one, "")
+  assert(key1.starts_with("q:"))
+  assert(key1 != "t:")
+  // (another quote, or its station's entry of another quote alone, is never it)
+  let two = echo_item("ck-q2", "", 2, extra=[("quotes", base_codec::json_arr([q2]))])
+  assert(files_named_key(two, "") != key1)
+  let s = settle_outbox([one], echo_mine([("t:", [3]), (files_named_key(two, ""), [4]), (key1, [5])]), Map::new(), 5)
+  assert_eq(echo_arrived(s), "ck-q1@5")
+  // (what was said of it counts: a quote with a comment is not the same quote without)
+  let said = echo_item("ck-c", "", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "  look at this \n", "1700.1", "")]))])
+  assert(files_named_key(said, "") != key1)
+  assert_eq(files_named_key(said, ""), files_named_key(echo_item("x", "", 0, extra=[("quotes", base_codec::json_arr([echo_quote(" first said ", "look at this", "1700.1", "")]))]), ""))
+  // (two quotes and none: their order and both of them)
+  let both = echo_item("ck-b", "", 2, extra=[("quotes", base_codec::json_arr([q1, q2]))])
+  assert(files_named_key(both, "") != key1)
+  assert(files_named_key(both, "") != files_named_key(echo_item("ck-r", "", 2, extra=[("quotes", base_codec::json_arr([q2, q1]))]), ""))
+}
+
+test "settle_outbox: words quoting something are not the same words alone, nor quoting another" {
+  let q1 = echo_quote("first said", "", "1700.1", "")
+  let q2 = echo_quote("second said", "", "1700.2", "pic.png")
+  let quoting = echo_item("ck-w", "hi", 2, extra=[("quotes", base_codec::json_arr([q1]))])
+  let k = files_named_key(quoting, "hi")
+  assert(k.starts_with("t:hi\u{1e}"))
+  assert(k != files_named_key(echo_item("ck-p", "hi", 2), "hi"))
+  assert(k != files_named_key(echo_item("ck-o", "hi", 2, extra=[("quotes", base_codec::json_arr([q2]))]), "hi"))
+  let s = settle_outbox([quoting], echo_mine([("t:hi", [3]), (k, [4])]), Map::new(), 4)
+  assert_eq(echo_arrived(s), "ck-w@4")
+  // (a quote whose words are none is dropped by its station: the plain words' key, as before)
+  let blank = echo_item("ck-z", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("   ", "c", "1700.1", "")]))])
+  assert_eq(files_named_key(blank, "hi"), "t:hi")
+  // (a ts its station does not keep is not part of it)
+  let bad_ts = echo_item("ck-t", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "", "abc", "")]))])
+  let no_ts = echo_item("ck-n", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "", "", "")]))])
+  assert_eq(files_named_key(bad_ts, "hi"), files_named_key(no_ts, "hi"))
+}
+
+test "settle_outbox: files with quotes and words stay keyed by their names alone" {
+  let with_file = echo_item("ck-f", "words", 2, extra=[
+    ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("/up/u1/shot.png"))])])),
+    ("quotes", base_codec::json_arr([echo_quote("first said", "", "1700.1", "")])),
+  ])
+  assert_eq(files_named_key(with_file, "words"), "f:shot.png")
+}

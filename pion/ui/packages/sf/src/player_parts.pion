@@ -1,4 +1,5 @@
 import "collections"
+import "comma_tokens"
 import "dmath"
 import "motion"
 import "player"
@@ -20,7 +21,7 @@ import "view"
 // picture, and is on the page's own colours. Embedded in a page (player_node's `embedded`: a file's tab beside a
 // chat) it is part of the page, not a cinema in it: no ground of its own, its picture fitted in a room over its
 // controls, which are always there, in the page's colours and on its ground; only what lies over the picture keeps the
-// colours over a picture. How it plays is mbui's player's (@player.Media: the system's player in a native view, its bytes
+// colours over a picture. How it plays is Invar's player's (@player.Media: the system's player in a native view, its bytes
 // asked a part at a time of the file's `stream`).
 //
 // On a desktop's layout (player_node's desk_player_node): the bar every file opened has along the top
@@ -262,6 +263,21 @@ pub fn playlist_for(file : ViewerFile, siblings : Array[ViewerEntry]) -> Array[S
 }
 
 ///|
+/// Whether the folder has at least two distinct entries of `file`'s kind, short-circuiting without allocating or sorting.
+pub fn has_multiple_playlist_for(file : ViewerFile, siblings : Array[ViewerEntry]) -> Bool {
+  let mut first : Option[String] = Option::None
+  for e in siblings {
+    if !e.dir && e.kind == file.kind {
+      match first {
+        Option::None => first = Some(e.name)
+        Some(f) => if e.name != f { return true }
+      }
+    }
+  }
+  false
+}
+
+///|
 /// What a player's view holds while it is open (by its player's key): 选集 open, the speeds' menu open, whether it
 /// made the window fill the screen; the picture's zoom; which frame is being saved; the end whose next was let go of;
 /// the file it shows; where its picture is (player_node's).
@@ -479,6 +495,9 @@ fn film_facts(said : FileFacts, s : player::MediaStatus, fr : Frames) -> String 
     } else {
       fr.fps
     }
+    if comma_look_now() {
+      return joined(["\{w.to_int()}×\{h.to_int()}", if fps > 0.0 { "\{dmath::round_half_up(fps).to_int()} fps" } else { "" }], "　　") // non-ui: ideographic space layout spacer
+    }
     joined(["\{w.to_int()}×\{h.to_int()}", if dur > 0.0 { clock(dur) } else { "" }, if fps > 0.0 { "\{dmath::round_half_up(fps).to_int()} fps" } else { "" }], " · ")
   } else { "" }
 }
@@ -525,6 +544,16 @@ fn Frames::snap(self : Frames, ms : Double) -> Double {
 fn where_runs(p : player::Media, fr : Frames, s : player::MediaStatus, playing : Bool, picture : Bool, ink : MediaInk) -> Array[text::Run] {
   let at = p.scrubbing().unwrap_or(s.position)
   let long = if s.duration > 0.0 { clock(s.duration) } else { "--:--" }
+  if comma_look_now() {
+    let inspect = picture && s.duration > 0.0 && (!playing || p.scrubbing() is Some(_))
+    let now = if inspect { clock_ms(fr.now) } else { clock(at) }
+    let detail = if inspect && fr.starts is Some(_) {
+      // non-ui: ideographic space layout spacer
+      "　" + t("android-chat.video.frames", args=[("at", "\{fr.at + 1}"), ("n", "\{fr.count}")])
+    } else { "" }
+    let quiet = if player_is_picture_ink(ink) { 0xFFFFFF8CL } else { ink.muted }
+    return [text::span(now, color=comma_player_key(ink, true), weight=500), text::span(" / " + long + detail, color=quiet, weight=400)]
+  }
   match fr.starts {
     _ if !picture || s.duration <= 0.0 || (playing && p.scrubbing() is Option::None) =>
     [text::span(clock(at), color=ink.text, weight=media_strong, mono=true), text::span(" / " + long, color=ink.muted, mono=true)]
@@ -703,7 +732,7 @@ fn phone_note_words(note : player::MediaNote) -> String {
 
 ///|
 fn phone_timeline_h() -> Double {
-  phone_timeline_least
+  if comma_look_now() { 44.0 } else { phone_timeline_least }
 }
 
 ///|
@@ -736,7 +765,7 @@ fn media_pane_ink() -> MediaInk {
 /// Under the keys' row: as much less than phone_keys_in as the row is taller than its keys (phone_keys_row), the keys
 /// in the foot corners concentric with them where they were.
 fn phone_controls_foot() -> Double {
-  phone_keys_in - (phone_row_h() - phone_key_side) / 2.0
+  if comma_look_now() { comma_tokens::space_md } else { phone_keys_in - (phone_row_h() - phone_key_side) / 2.0 }
 }
 
 ///|
@@ -745,7 +774,7 @@ fn phone_controls_foot() -> Double {
 
 ///|
 fn phone_row_h() -> Double {
-  phone_key_side
+  if comma_look_now() { 44.0 } else { phone_key_side }
 }
 
 ///|
@@ -768,19 +797,19 @@ fn phone_row_h() -> Double {
 // moved to 00_init_order.pion: phone_top_pill_extra
 
 ///|
-/// Rendered height of the phone top bar (`file.name` + optional static playlist index `which`, plus the optional
-/// waiting sub-line when `waiting` is true), growing with system font scale. Shared by the scroll-edge scrim,
-/// `along_time_hud_node`, and the `near_top` pointer zone.
-fn phone_top_bar_h(has_which : Bool, waiting : Bool) -> Double {
+/// The wait capsule and the gap above it. Only the text scales with the system font.
+fn player_wait_pill_h(v : view::View) -> Double {
+  let line = node_sp(v, ui::tree_theme().text_size(.Meta).1)
+  ui::Space::S1.px() + dmax(line, player_pill_spinner) + 2.0 * player_pill_pad_y
+}
+
+///|
+/// Only the title row responds to hover. The wait capsule below it must not reveal the controls.
+fn phone_top_bar_h(v : view::View, has_title : Bool, has_which : Bool) -> Double {
   let th = ui::tree_theme()
-  let (_, ui_h) = th.text_size(.Ui)
-  let (_, meta_h) = th.text_size(.Meta)
-  let row_h = dmax(phone_top_pill_h, if has_which { ui_h + meta_h } else { ui_h })
-  if waiting {
-    row_h + ui::Space::S1.px() + dmax(meta_h, player_pill_spinner)
-  } else {
-    row_h
-  }
+  let title = if has_title { node_sp(v, th.text_size(.Ui).1) } else { 0.0 }
+  let which = if has_which { node_sp(v, th.text_size(.Meta).1) } else { 0.0 }
+  dmax(if comma_look_now() { comma_tokens::space_6xl } else { phone_top_pill_h }, title + which + 2.0 * player_pill_pad_y)
 }
 
 ///|
@@ -840,6 +869,7 @@ fn desk_cue_over(width : Double, embedded : Bool) -> Double {
 /// Over a phone's controls: 112 off the foot, and as much more as the controls are taller where their
 /// timeline and keys' row are a press's room (phone_timeline_h, phone_row_h, phone_controls_foot).
 fn phone_cue_over() -> Double {
+  if comma_look_now() { return comma_tokens::space_md + comma_tokens::space_xs + 44.0 + comma_tokens::space_2xl + 44.0 + comma_tokens::space_xs + comma_tokens::space_md }
   phone_cue_least + (phone_timeline_h() - phone_timeline_least) + (phone_row_h() - phone_key_side) / 2.0
 }
 

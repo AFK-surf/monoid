@@ -530,6 +530,82 @@ export function colabQuotaSeen<Q extends { machines?: QuotaMachine[] }>(quota: Q
   return machines === null ? quota : { ...quota, machines };
 }
 
+/// An active or warm-kept pool VM on this station's Colab pool (`colab-sandbox.mjs` state.json + `vms/<vm>.json`),
+/// keyed by Colab endpoint id. Includes VMs with a live holder process as well as warm keep-alive VMs (`state: "ready"`,
+/// `holder: null`); excludes `starting`, `stopping`, dead non-null holders, and records missing `chat` or `ws`.
+export type ColabPoolEntry = { id: string; gpu: string | null; startedAt: number; chat: string; ws: string };
+
+/// Active and warm-kept pool VMs on `account`, by endpoint.
+export async function colabPoolActive(pool: string, account: string, alive: (pid: number) => boolean): Promise<Map<string, ColabPoolEntry>> {
+  const entries = await colabPoolRead(pool, account, (v) => {
+    const state = v.state;
+    if (state === "starting" || state === "stopping") return undefined;
+    const { holder, chat, ws, started } = v;
+    if (typeof started !== "number" || !Number.isFinite(started) || started <= 0) return undefined;
+    if (typeof chat !== "string" || chat === "" || chat.length > HELD_CHAT_MOST || typeof ws !== "string" || ws.length > HELD_CHAT_MOST) return undefined;
+    const liveHolder = typeof holder === "number" && Number.isSafeInteger(holder) && holder > 0 && alive(holder);
+    const warmReady = holder === null && state === "ready";
+    if (!liveHolder && !warmReady) return undefined;
+    const gpu = typeof v.gpu === "string" && v.gpu !== "" && v.gpu !== "NONE" ? v.gpu : null;
+    return { gpu, startedAt: started, chat, ws };
+  });
+  const out = new Map<string, ColabPoolEntry>();
+  for (const [id, entry] of entries) out.set(id, { id, ...entry });
+  return out;
+}
+
+function colabChatRef(rawChat: string): { station?: string; session: string } {
+  const other = OTHER_STATIONS_CHAT_RE.exec(rawChat);
+  return other !== null ? { station: other[1]!, session: other[2]! } : { session: rawChat };
+}
+
+/// A Colab quota as a viewer is told it, merged with this station's active/warm pool entries:
+/// - Matching listed machines receive `pool.chat` (and `pool.startedAt` when absent) only where `sees(ws)` is true.
+/// - Active/warm pool VMs not yet listed in `quota.machines` are synthesized on `quota.state === "ok"` (up to
+///   `COLAB_MACHINES_MOST`) only where `sees(ws)` is true.
+/// - Never mutates `quota`; returns `quota` unchanged when nothing is visible to the viewer.
+export function colabQuotaWithPool<Q extends { state?: string; machines?: QuotaMachine[] }>(
+  quota: Q,
+  active: ReadonlyMap<string, ColabPoolEntry> | undefined,
+  sees: (ws: string | null) => boolean,
+): Q {
+  if (active === undefined || active.size === 0) return quota;
+  const existing = Array.isArray(quota.machines) ? quota.machines : [];
+  let machines: QuotaMachine[] | null = null;
+  const seenIds = new Set<string>();
+  existing.forEach((m, i) => {
+    seenIds.add(m.id);
+    const entry = active.get(m.id);
+    if (entry === undefined || !sees(entry.ws === "" ? null : entry.ws)) return;
+    const chat = colabChatRef(entry.chat);
+    const pool = {
+      ...(m.pool ?? {}),
+      startedAt: m.pool?.startedAt ?? entry.startedAt,
+      chat,
+    };
+    (machines ??= [...existing])[i] = { ...m, pool };
+  });
+  if (quota.state === "ok") {
+    for (const [id, entry] of active) {
+      if (seenIds.has(id)) continue;
+      if (!sees(entry.ws === "" ? null : entry.ws)) continue;
+      const list = (machines ??= [...existing]);
+      if (list.length >= COLAB_MACHINES_MOST) break;
+      list.push({
+        id,
+        gpu: entry.gpu,
+        highRam: false,
+        pool: {
+          startedAt: entry.startedAt,
+          chat: colabChatRef(entry.chat),
+        },
+      });
+      seenIds.add(id);
+    }
+  }
+  return machines === null ? quota : { ...quota, machines };
+}
+
 /// A listed machine's accelerator as Colab names it; null for none (`NONE`).
 const colabGpu = (a: ColabAssignment): string | null => (a.accelerator === "" || a.accelerator === "NONE" ? null : a.accelerator);
 
@@ -611,7 +687,7 @@ export function makeColabServiceAdapter(urls?: ColabUrls): ServiceProfileAdapter
         if (res.signedOut) {
           return { state: "login", detail: tr(lang, "station.profile.signedOut"), models: null, checkedAt: 0 };
         }
-        return { state: "failed", detail: res.detail, models: null, checkedAt: 0 };
+        return { state: "failed", reason: "transient", detail: res.detail, models: null, checkedAt: 0 };
       }
       const detail = [tr(lang, "station.profile.signedIn"), res.auth.email ?? ""].filter(Boolean).join(tr(lang, "station.list.comma"));
       return { state: "ok", detail, models: null, checkedAt: 0 };

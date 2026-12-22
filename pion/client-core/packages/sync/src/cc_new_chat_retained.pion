@@ -37,7 +37,12 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
     fn(topic : protocol::Topic, value : base_codec::Json, stamp : String) -> Option[base_codec::Json] {
       self.new_chat_read_once(fn() -> Option[base_codec::Json] { self.new_chat_retained_answer(topic, value, stamp) })
     },
-    fn(read : () -> Unit) -> Unit { self.new_chat_read_once(read) },
+    fn(read : () -> Unit) -> Unit {
+      let outer = self.overview_cache.page_pool
+      self.overview_cache.page_pool = None
+      self.new_chat_read_once(read)
+      self.overview_cache.page_pool = outer
+    },
   ))
 }
 
@@ -97,10 +102,10 @@ fn ClientCore::new_chat_stamp(self : ClientCore, topic : protocol::Topic, value 
     None => present::choose_station_id(addr)
   }
   let scope_ws = self.new_chat_scope(topic)
-  Some(self.new_chat_read_once(fn() -> String { self.new_chat_stamp_of(scope_ws, addr, id) }))
+  self.new_chat_read_once(fn() -> Option[String] { self.new_chat_stamp_of(scope_ws, addr, id) })
 }
 
-fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : String, id : String) -> String {
+fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : String, id : String) -> Option[String] {
   let or_null = fn(v : Option[base_codec::Json]) -> base_codec::Json {
     match v {
       Some(x) => x
@@ -112,48 +117,71 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // record, which a chat made writes again
   let kept = self.choose_kept(scope_ws)
   let picked = self.choose_picked_one(scope_ws)
+  let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),
-    match picked { Some((p, at, _)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
+    match picked { Some((p, at)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
     or_null(self.choose_lent_for(addr, "new")),
   ]
-  // whether its chats are assigned across the workspace's stations now (`choose_is_auto_mode`, which reads the
-  // stations up only where none is kept), and among which: a station taking automatic assignment, up or down, moves it
-  let ups : Array[Array[base_codec::Json]] = []
-  let online = fn() -> Array[base_codec::Json] {
-    if ups.length() == 0 {
-      ups.push(match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] })
+  // Only automatic assignment depends on the pool. With a fixed station the background
+  // refresh updates the displayed count without reading every online station on reopen.
+  if choose_can_assign(kept, picked) {
+    let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+    let candidates = match self.overview_cache.page_pool {
+      Some((ws, pool)) if ws == scope_ws => pool
+      _ => self.choose_auto_pool(up, choose_allowlisted(up))
     }
-    ups[0]
-  }
-  // (as `choose_is_auto_mode` decides it, the station kept read once: a preset binding its stations, never; automatic
-  // assignment kept, always; a station kept, never; none kept, by the stations up)
-  let binds_stations = match picked {
-    Some((p, _, _)) => present::preset_binds(p).1.is_some()
-    None => false
-  }
-  let auto = if binds_stations {
-    false
-  } else if kept == present::AUTO_STATION {
-    true
-  } else if kept.length() > 0 {
-    false
-  } else {
-    self.choose_is_auto_mode(scope_ws, online(), picked)
-  }
-  let pool : Array[base_codec::Json] = []
-  if auto {
-    for s in self.choose_auto_pool(online(), choose_allowlisted(online())) {
-      pool.push(or_null(present::cj_get(s, "station")))
+    let auto = self.choose_is_auto_mode(scope_ws, up, picked, pool=candidates, kept=kept)
+    chosen.push(base_codec::json_bool(auto))
+    chosen.push(base_codec::json_int(candidates.length()))
+    if auto {
+      let pool : Array[base_codec::Json] = []
+      for s in candidates { pool.push(or_null(present::cj_get(s, "station"))) }
+      chosen.push(base_codec::json_arr(pool))
+      if candidates.length() > 1 {
+        chosen.push(or_null(self.choose_record(choose_auto_choice_key(scope_ws))))
+        let bound = match picked { Some((p, _)) => present::preset_binds(p).0; None => None }
+        if bound.is_none() {
+          let choice = self.choose_auto_raw_choice(scope_ws, candidates)
+          chosen.push(choice)
+          let hits = self.choose_auto_matches(candidates, choice)
+          if hits.length() == 0 {
+            match self.choose_auto_default_target(scope_ws, candidates, choice, self.choose_station_metas(scope_ws)) {
+              Some((_, r)) => {
+                let effective = auto_clean_choice(present::picked_value(r))
+                auto_choice = Some(effective)
+                chosen.push(effective)
+              }
+              None => {
+                auto_choice = Some(choice)
+                chosen.push(base_codec::Json::Null)
+              }
+            }
+          } else {
+            auto_choice = Some(choice)
+            for row in candidates { chosen.push(base_codec::json_bool(auto_pool_has(hits, row_text(row, "station")))) }
+            let a = self.choose_auto_pool_options(scope_ws, hits, choice)
+            for src in a.sources {
+              let r = present::resolve_choice(src.options, choice, self.lang)
+              chosen.push(base_codec::json_str(src.addr))
+              chosen.push(base_codec::json_bool(present::runtime_installed(src.raw, r.runtime)))
+              chosen.push(present::picked_value(r))
+              chosen.push(base_codec::json_bool(src.ready_for(choice, r)))
+            }
+            let merged = a.resolve_choice(self.lang)
+            chosen.push(present::cj_opt_num(merged.context))
+            chosen.push(present::ch_str_arr(merged.efforts))
+          }
+        }
+      }
+    } else {
+      // With no choice and no automatic assignment the first online station wins.
+      chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
     }
-  }
-  chosen.push(base_codec::json_bool(auto))
-  chosen.push(base_codec::json_arr(pool))
-  // (where none kept is listed and none is assigned: the station it starts on is the first up, `choose_new_chat`'s
-  // `online[0]`, or none, which another coming up moves)
-  if !auto && kept != id {
-    let up = online()
-    chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
+  } else if kept != id {
+    // A fixed choice that no longer resolves falls back to the first online station.
+    // Do not reuse that fallback without checking the current order.
+    return None
   }
   // (the words `problem` is said in)
   chosen.push(base_codec::json_str(self.lang))
@@ -174,7 +202,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     None => self.choose_me_workspace_name(scope_ws)
   }
   let block : Array[base_codec::Json] = [base_codec::json_arr(roster), base_codec::json_bool(joined), row, base_codec::json_str(here)]
-  match self.choose_profiles_shown(addr) {
+  match self.choose_readable_profiles(addr) {
     None => {
       block.push(base_codec::json_str("unread"))
       block.push(self.choose_choice(scope_ws, id))
@@ -196,11 +224,12 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let options = self.choose_models_of(addr, raw, scope_ws, Some(joined))
       block.push(base_codec::json_bool(options.length() == 0))
       // (what a chat runs there, as the page's control says it whole: `pick.value`)
-      let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
+      let choice = match auto_choice { Some(c) => c; None => self.choose_choice(scope_ws, id) }
+      let r = present::resolve_choice(options, choice, self.lang, subsets=true)
       block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
       match picked {
-        Some((p, _, _)) =>
+        Some((p, _)) =>
         match present::preset_binds(p) {
           (Some(pm), _) => block.push(base_codec::json_bool(self.choose_runs_bound(addr, pm)))
           _ => ()
@@ -209,7 +238,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       }
     }
   }
-  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(chosen), base_codec::json_arr(block)]))
+  Some(base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(chosen), base_codec::json_arr(block)])))
 }
 
 /// Page `value` kept of `topic`, as it is to be answered now: `None` where what it asks before it is made does not

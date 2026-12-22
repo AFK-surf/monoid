@@ -219,9 +219,9 @@ pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)
 }
 
 pub fn SseMcp::update_headers(self : SseMcp, headers : Array[(String, String)]) -> Unit {
-  let _ = self.headers.lock()
-  self.headers.set(headers)
-  self.headers.unlock()
+  self.headers.with_lock(fn(_) {
+    self.headers.set(headers)
+  })
 }
 
 pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
@@ -229,15 +229,15 @@ pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
 }
 
 fn SseMcp::fail_all(self : SseMcp, why : String) -> Unit {
-  let m = self.pending.lock()
-  for id in m.keys() {
-    match m.get(id) {
-      Some(ch) => { let _ = ch.send((false, false, why)) }
-      None => ()
+  self.pending.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(ch) => { let _ = ch.send((false, false, why)) }
+        None => ()
+      }
     }
-  }
-  m.clear()
-  self.pending.unlock()
+    m.clear()
+  })
 }
 
 pub fn SseMcp::close(self : SseMcp) -> Unit {
@@ -263,8 +263,7 @@ fn SseMcp::format_headers(self : SseMcp, base : Array[(String, String)]) -> Resu
   let sb = StringBuilder()
   let all : Array[(String, String)] = []
   for h in base { all.push(h) }
-  for h in self.headers.lock() { all.push(h) }
-  self.headers.unlock()
+  self.headers.with_lock(fn(headers) { for h in headers { all.push(h) } })
   for h in all {
     let (k, v) = h
     if k.contains("\n") || v.contains("\n") || k.contains("\r") || v.contains("\r") {
@@ -320,10 +319,11 @@ fn SseMcp::handle_event(
     Some(Num(d, _)) if d == d.floor() => d.to_int()
     _ => return None
   }
-  let m = self.pending.lock()
-  let ch_opt = m.get(id)
-  if ch_opt.is_some() { let _ = m.remove(id) }
-  self.pending.unlock()
+  let ch_opt = self.pending.with_lock(fn(m) {
+    let ch_opt = m.get(id)
+    if ch_opt.is_some() { let _ = m.remove(id) }
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => {
       let reply = match base_codec::json_get(msg, "error") {
@@ -527,7 +527,7 @@ pub fn SseMcp::finish_connect(
   w : World,
   endpoint_tx : Channel[Result[String, String]],
   handshake_ms : Int64 = MCP_HANDSHAKE_MS,
-) -> Result[Array[McpTool], String] {
+) -> Result[(Array[McpTool], Bool), String] {
   let deadline = clock_monotonic_us() / 1000L + handshake_ms
   let mut ready = false
   while !ready {
@@ -611,14 +611,14 @@ fn SseMcp::request(
   if ep == "" { return Err("SSE server " + self.name + " has no endpoint") }
   let id = self.next.fetch_add(1)
   let reply_ch : Channel[(Bool, Bool, String)] = Channel::new(1)
-  let m = self.pending.lock()
-  m.set(id, reply_ch)
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    m.set(id, reply_ch)
+  })
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   let remove_pending = fn() -> Unit {
-    let pm = self.pending.lock()
-    let _ = pm.remove(id)
-    self.pending.unlock()
+    self.pending.with_lock(fn(pm) {
+      let _ = pm.remove(id)
+    })
   }
   let status = match self.post(w, ep, rpc_line(id, method, params), timeout_ms) {
     Ok(st) => st
@@ -659,7 +659,7 @@ fn SseMcp::notify(self : SseMcp, w : World, method : String, timeout_ms : Int64 
   let _ = self.post(w, ep, notify_line(method, base_codec::json_obj([])), timeout_ms)
 }
 
-pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HANDSHAKE_MS) -> Result[Array[McpTool], String] {
+pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HANDSHAKE_MS) -> Result[(Array[McpTool], Bool), String] {
   let all : Array[McpTool] = []
   let mut cursor : Option[String] = None
   for _ in 0..<MCP_LIST_PAGES {
@@ -670,12 +670,18 @@ pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HAN
     let result = self.request(w, "tools/list", params, timeout_ms)?
     let (page, next) = parse_tools_result(result.unwrap_or(base_codec::json_obj([])))
     for t in page {
-      if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok(all) }
+      if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
       all.push(t)
     }
-    match next { Some(c) => cursor = Some(c); None => break }
+    match next {
+      Some(c) => {
+        if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
+        cursor = Some(c)
+      }
+      None => return Ok((all, false))
+    }
   }
-  Ok(all)
+  Ok((all, true))
 }
 
 pub fn SseMcp::call(

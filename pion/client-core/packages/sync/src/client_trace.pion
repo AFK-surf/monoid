@@ -98,8 +98,9 @@ fn ClientReports::may_send_sampled(r : ClientReports, generation : Int64) -> Boo
   r.on == Some(true) && generation == r.generation
 }
 
+/// A span ended is said as it was (`trace.ts` `end()`): its attributes go out by reference with it, so nothing is put after.
 fn ClientSpan::put(s : ClientSpan, key : String, value : base_codec::Json) -> Unit {
-  if s.sampled {
+  if s.sampled && !s.ended {
     base_codec::json_obj_set(s.attrs, key, value)
   }
 }
@@ -227,7 +228,23 @@ fn ClientReports::http_span(r : ClientReports, method : String, path : String, p
   span
 }
 
-fn ClientReports::end_http_span(r : ClientReports, span : ClientSpan, status : Int, size : Int, failed : Bool = false, cancelled : Bool = false) -> Unit {
+fn ClientReports::end_http_span(
+  r : ClientReports,
+  span : ClientSpan,
+  status : Int,
+  size : Int,
+  failed : Bool = false,
+  cancelled : Bool = false,
+  error_type : Option[String] = None,
+) -> Unit {
+  if span.ended {
+    return
+  }
+  // (why it failed, one of `client_allowed_error_type`'s words alone: `requests.ts` sets `error.type` to the error's code)
+  match error_type {
+    Some(code) if failed && !cancelled && client_allowed_error_type(code) => span.put("error.type", base_codec::json_str(code))
+    _ => ()
+  }
   if status > 0 {
     span.put("http.response.status_code", base_codec::json_int(status))
     if size >= 0 {
@@ -257,6 +274,111 @@ fn client_path_category(path : String) -> String {
   }
 }
 
+/// The code a failure says as its span's `error.type` (`requests.ts`, `link.ts`: `error.code`): the mesh's own code, or
+/// what the Hub said as `hub-wire.ts`' `CoreError` codes say it, a station's refusal for its lock by its kind alone, the
+/// transport gone, a station's answer by its status (401, 403, 429, 5xx: never 404 or 426, which `link_426_old` reads),
+/// or the text of a failure that is one of the codes alone; only ever one of `client_allowed_error_type`'s words, never
+/// what a station or an error said otherwise.
+fn client_error_type_of(e : effect::EffectError) -> Option[String] {
+  if e is effect::EffectError::BothFailed(a, _) {
+    return client_error_type_of(a)
+  }
+  let code = match mesh::mesh_error_of(e) {
+    Some(me) => me.code
+    None =>
+    match e {
+      effect::EffectError::Custom(text) =>
+      if text == HUB_UNAVAILABLE {
+        "hub_down"
+      } else if text == "hub_rst:1" {
+        "station_offline"
+      } else if text == "hub_rst:4" {
+        "workspace_locked"
+      } else if text == "hub_rst:5" {
+        "forbidden"
+      } else if text == "hub_rst:6" {
+        "unsupported"
+      } else if text.starts_with("lock_unconfirmed:") || text.starts_with(LINK_UNCONFIRMED) {
+        "lock_unconfirmed"
+      } else if text.starts_with(LINK_OTHER_LOCK) {
+        "lock_other"
+      } else if text.starts_with("lock_station:") {
+        "lock_station"
+      } else if text == "not_connected" || text == "mesh transport closed" || text == "mesh_not_started" {
+        "mesh"
+      } else {
+        match events_stream_status(e) {
+          401 => "unauthorized"
+          403 => "forbidden"
+          429 => "rate_limited"
+          s if s >= 500 => "server_error"
+          _ => text
+        }
+      }
+      _ => return None
+    }
+  }
+  if client_allowed_error_type(code) { Some(code) } else { None }
+}
+
+fn client_allowed_error_type(code : String) -> Bool {
+  match code {
+    "mesh" | "host" | "invalid_params" | "unauthorized" | "forbidden" | "signed_out" |
+    "rate_limited" | "not_beta" | "cred_epoch_changed" | "credential_failed" | "credential_refused" | "auth_stale" |
+    "p2p_not_dialed" | "station_sleeping" | "station_wake_failed" | "hub_down" | "hub_timeout" |
+    "station_offline" | "workspace_locked" | "unsupported" | "timeout" | "cancelled" |
+    "lock_unconfirmed" | "lock_station" | "lock_other" | "server_error" => true
+    _ => false
+  }
+}
+
+/// The causes a `mesh.connect` span may say (`stillfail.cause`): a leaf admission's own words, the stage an opening
+/// timed out in and the mesh's own failure keys (`mesh`'s `connect_cause_of`) alone, never a cause's free text
+/// (`link.pion`'s `connection closed: …`).
+fn client_allowed_mesh_cause(cause : String) -> Bool {
+  match cause {
+    "leaf_wake" | "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
+    "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" |
+    "timeout_onto" | "timeout_dial" | "timeout_hello" | "timeout_frozen" |
+    "all_off" | "no_answer" | "closed" | "unreached" | "cut" | "refused" => true
+    _ => false
+  }
+}
+
+/// The bounded cause a failed opening says beside its `error.type` (`stillfail.cause` of `station.connect`,
+/// `station.reconnect`): `mesh`'s `connect_cause_of` of the first that failed, kept only where
+/// `client_allowed_mesh_cause` allows it; None of free text or anything else.
+fn client_mesh_cause_of(e : effect::EffectError) -> Option[String] {
+  if e is effect::EffectError::BothFailed(a, _) {
+    return client_mesh_cause_of(a)
+  }
+  match mesh::connect_cause_of(e) {
+    Some(c) if client_allowed_mesh_cause(c) => Some(c)
+    _ => None
+  }
+}
+
+// Check the source again at export, even when mesh_asker already made a route template.
+fn client_sanitize_mesh_asker(asker : String) -> Option[String] {
+  match asker {
+    "again" | "p2p" | "admit" | "screen" => return Some(asker)
+    _ => ()
+  }
+  let split = asker.index_of(" ")
+  if split <= 0 { return None }
+  let verb = asker.slice(0, split)
+  match verb {
+    "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "SOCKET" => ()
+    _ => return None
+  }
+  let rest = asker.slice(split + 1, asker.length())
+  if !rest.starts_with("/") { return None }
+  for cp in ref_code_points(rest) {
+    if ref_is_space(cp.0) || cp.0 == 0x85 { return None }
+  }
+  Some(verb + " " + client_trace_route(rest))
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -267,12 +389,18 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
       mesh::Span::{
         traceparent_at_send: fn() -> Option[String] { Some(s.header(live=reports.may_send_sampled(s.generation)).1) },
         set_fn: fn(key, value) {
-          if key == "error.type" && value is mesh::SpanValue::Str("mesh") {
-            s.put(key, mesh_trace_value(value))
+          if key == "error.type" && value is mesh::SpanValue::Str(code) && client_allowed_error_type(code) {
+            s.put(key, base_codec::json_str(code))
           }
         },
         own_fn: fn(key, value) {
           match key {
+            "asker" => if value is mesh::SpanValue::Str(raw) {
+              match client_sanitize_mesh_asker(raw) {
+                Some(safe) => s.put("stillfail.asker", base_codec::json_str(safe))
+                None => ()
+              }
+            }
             "station" => if value is mesh::SpanValue::Str(peer) {
               s.put("stillfail.station", base_codec::json_str(send_station_id(peer)))
             }
@@ -282,15 +410,18 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {
               s.put("stillfail.hub_fallback_code", base_codec::json_str(code))
             }
+            "cause" => if value is mesh::SpanValue::Str(code) && client_allowed_mesh_cause(code) {
+              s.put("stillfail.cause", base_codec::json_str(code))
+            }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
-            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             "current" | "rebound" | "hedged" | "cancelled" =>
             if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             _ => ()
           }
         },
-        fail_fn: fn() { s.failed = true },
+        fail_fn: fn() { if !s.ended { s.failed = true } },
         end_fn: fn() { reports.end_span(s) },
       }
     },
@@ -334,10 +465,11 @@ fn ClientCore::trace_call_headers(self : ClientCore, headers : Array[(String, St
 
 fn ClientCore::trace_call(
   self : ClientCore, req : protocol::CoreRequest, id : Int64, name : String, params : base_codec::Json, bytes : Option[Bytes],
+  read_unchanged : Option[() -> Unit], defer_marks_push : Bool,
 ) -> Option[protocol::CoreEvent] {
   let r = self.client_reports
   if !r.enabled || name.starts_with("client.") {
-    return self.call_answered_now(id, self.handle_call(req, id, name, params, bytes))
+    return self.call_answered_now(id, self.handle_call(req, id, name, params, bytes, read_unchanged, defer_marks_push))
   }
   let span = r.start_span(name, 1)
   let before = r.current
@@ -345,7 +477,7 @@ fn ClientCore::trace_call(
   if span.sampled && r.calls.length() < CLIENT_SPANS_MOST {
     r.calls.set(id, span)
   }
-  let answer = self.handle_call(req, id, name, params, bytes)
+  let answer = self.handle_call(req, id, name, params, bytes, read_unchanged, defer_marks_push)
   r.current = before
   self.call_answered_now(id, answer)
 }
@@ -367,11 +499,14 @@ fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[
 fn ClientReports::finish_call_span(r : ClientReports, event : protocol::CoreEvent) -> Unit {
   let (id, error) = match event {
     protocol::CoreEvent::Ok(id, _, _) => (id, "")
-    protocol::CoreEvent::Err(id, e) => (id, e.code)
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, e.code)
     _ => return
   }
   let span = match r.calls.get(id) { Some(s) => s; None => return }
   r.calls.remove(id)
+  if span.ended {
+    return
+  }
   if error == "unknown_call" || (error == "" && span.children == 0 && r.trace_now() - span.start_ms < 100L) {
     return
   }
@@ -435,7 +570,7 @@ fn client_span_hooks(reports : ClientReports, span : ClientSpan) -> mesh::Span {
     traceparent_at_send: fn() -> Option[String] { Some(span.header(live=reports.may_send_sampled(span.generation)).1) },
     set_fn: fn(key, value) { span.put(key, mesh_trace_value(value)) },
     own_fn: fn(key, value) { span.put("stillfail." + key, mesh_trace_value(value)) },
-    fail_fn: fn() { span.failed = true },
+    fail_fn: fn() { if !span.ended { span.failed = true } },
     end_fn: fn() { reports.end_span(span) },
   }
 }
@@ -451,6 +586,19 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
   }
   self.client_reports.enabled = true
   if base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off")) {
+    self.stop_client_reporting()
+  }
+}
+
+/// A new account uses the device's trace clock and consent. Its spans stay with its own account.
+pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
+  if !other.client_reports.enabled {
+    return
+  }
+  self.client_reports.enabled = true
+  self.client_reports.trace_clock = other.client_reports.trace_clock
+  self.client_reports.on = other.client_reports.on
+  if other.client_reports.on == Some(false) {
     self.stop_client_reporting()
   }
 }

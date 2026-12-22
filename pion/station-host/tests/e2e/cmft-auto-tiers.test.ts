@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { killGroups } from "../../../../station/test/kill-groups.ts";
 
 type Json = any;
 
@@ -216,8 +217,8 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   const row = (key: string) => { const d = db(); try { return d.prepare("SELECT s.runtime, s.model, s.effort, c.meta_json FROM sessions s JOIN cloud_channel_sessions c ON c.chat_key=s.key WHERE s.key=?").get(key) as Json; } finally { d.close(); } };
   const ran = () => (existsSync(turns) ? readFileSync(turns, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const frame = (thread: string, id: string, text: string) => ({
-    id, thread_key: `cmft:router:${thread}`, title: thread, sender: "Ada", text, context_rev: 1,
-    metadata: { project_id: "p1", agent_id: "a1", cft_session_id: `s-${thread}`, role: "router", conversation_id: `cv-${thread}`, source_message_id: `sm-${id}` },
+    id, thread_key: `cmft:worker:${thread}`, title: thread, sender: "Ada", text, context_rev: 1,
+    metadata: { project_id: "p1", agent_id: "a1", cft_session_id: `s-${thread}`, role: "worker", conversation_id: `cv-${thread}`, source_message_id: `sm-${id}` },
   });
   try {
     const mcpPort = await waitFor("mcp.json", () => {
@@ -237,17 +238,17 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
 
     // 1. A demanding first message: answered at once on medium, its turn held until its tier (high) is put.
     const hard = await comma.request("cmft.dispatch", frame("t1", "m1", "design the whole storage engine"));
-    assert.deepEqual(hard.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t1" }, err);
+    assert.deepEqual(hard.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t1" }, err);
     assert.ok(hard.ms < 3_500, `answered within Cue's budget: ${hard.ms} ms`);
     const first = await waitFor("t1's first turn", () => ran().find((t) => t.prompt.includes("storage engine")), 30_000);
     assert.equal(first.model, "claude-opus-4-5", "its first turn already on its tier");
-    const t1 = row("channel:c:cm:cmft:router:t1");
+    const t1 = row("channel:c:cm:cmft:worker:t1");
     assert.deepEqual([t1.model, t1.effort, JSON.parse(t1.meta_json)._auto_tier], ["claude-opus-4-5", "high", "high"], JSON.stringify(t1));
     assert.equal(decider.tierAsks.length, 1, "asked once");
     // A later frame (once its first turn ended: cmft-dispatch.test.ts) asks nothing and stays where it went.
-    await waitFor("t1's first turn ended", () => comma.frames.find((f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "idle" && f.params?.chat_key === "channel:c:cm:cmft:router:t1"), 15_000);
+    await waitFor("t1's first turn ended", () => comma.frames.find((f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "idle" && f.params?.chat_key === "channel:c:cm:cmft:worker:t1"), 15_000);
     const again = await comma.request("cmft.dispatch", frame("t1", "m2", "and a small typo"));
-    assert.deepEqual(again.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t1" });
+    assert.deepEqual(again.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t1" });
     await waitFor("t1's second turn", () => ran().find((t) => t.prompt.includes("small typo")), 30_000);
     assert.equal(ran().find((t) => t.prompt.includes("small typo")).model, "claude-opus-4-5");
     assert.equal(decider.tierAsks.length, 1, "never asked again");
@@ -263,31 +264,31 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     await waitFor("t2's late answer", () => asked.answeredAt, 10_000);
     assert.ok(late.at < asked.answeredAt!, "let go at its deadline, before the answer came");
     await new Promise((r) => setTimeout(r, 500));
-    const t2 = row("channel:c:cm:cmft:router:t2");
+    const t2 = row("channel:c:cm:cmft:worker:t2");
     assert.equal(t2.model, "claude-sonnet-4-5", "the late tier dropped");
     assert.notEqual(JSON.parse(t2.meta_json)._auto_tier, "high");
-    assert.match(err, /automatic run's tier dropped session=channel:c:cm:cmft:router:t2/);
+    assert.match(err, /automatic run's tier dropped session=channel:c:cm:cmft:worker:t2/);
 
     // 3. A frame naming its model while the first still waits for its tier wins at once; the late tier is dropped.
     const held = await comma.request("cmft.dispatch", frame("t4", "m5", "SLOW: plan the migration"));
     assert.ok(held.ms < 3_500);
     const t4ask = await waitFor("t4 asked", () => decider.tierAsks.find((a) => a.text.includes("plan the migration")));
     const named4 = await comma.request("cmft.dispatch", { ...frame("t4", "m6", "use haiku for it"), model: "claude-haiku-4-5" });
-    assert.deepEqual(named4.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t4" });
+    assert.deepEqual(named4.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t4" });
     const t4 = await waitFor("t4's first turn", () => ran().find((t) => t.prompt.includes("plan the migration") || t.prompt.includes("use haiku")), 30_000);
     assert.equal(t4.model, "claude-haiku-4-5", "on the model it named");
     assert.ok(t4.at < t4ask.at + 4_000, `let go by the frame, before its deadline would: ${t4.at - t4ask.at} ms`);
     await waitFor("t4's late answer", () => t4ask.answeredAt, 10_000);
     await new Promise((r) => setTimeout(r, 500));
-    const r4 = row("channel:c:cm:cmft:router:t4");
+    const r4 = row("channel:c:cm:cmft:worker:t4");
     assert.equal(r4.model, "claude-haiku-4-5", "the late tier dropped");
     assert.notEqual(JSON.parse(r4.meta_json)._auto_tier, "high");
     const db4 = db();
-    try { assert.equal((db4.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get("channel:c:cm:cmft:router:t4") as Json).n, 2, "both kept"); } finally { db4.close(); }
+    try { assert.equal((db4.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get("channel:c:cm:cmft:worker:t4") as Json).n, 2, "both kept"); } finally { db4.close(); }
 
     // 4. Cue naming a model wins: nothing asked.
     const named = await comma.request("cmft.dispatch", { ...frame("t3", "m4", "design something else"), model: "claude-haiku-4-5" });
-    assert.deepEqual(named.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t3" });
+    assert.deepEqual(named.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t3" });
     const t3 = await waitFor("t3's turn", () => ran().find((t) => t.prompt.includes("something else")), 30_000);
     assert.equal(t3.model, "claude-haiku-4-5");
     assert.equal(decider.tierAsks.filter((a) => a.text.includes("something else")).length, 0, "a model Cue names is not second-guessed");
@@ -296,14 +297,17 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     await new Promise((r) => host.once("exit", r));
     comma.socket?.destroy();
     for (const s of [comma.server, decider.server]) { s.closeAllConnections(); s.close(); }
+    const groups: number[] = [];
     const runners = join(data, "run", "runners");
     for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
       try {
         const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
+        if (typeof info.pgid === "number") groups.push(info.pgid);
+        if (typeof info.runner === "number") groups.push(info.runner);
       } catch {}
     }
+    // Both the runner and its agent lead separate groups. Wait for exit before the file leak check.
+    await killGroups(groups);
     rmSync(dir, { recursive: true, force: true });
   }
 });

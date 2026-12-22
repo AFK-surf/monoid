@@ -1,0 +1,95 @@
+// The five languages of the TUI's words, and how a POSIX locale names one. This package depends on nothing, so
+// every package of the TUI (and the two outside its workspace) can say words.
+
+pub enum Lang { Zh; ZhTw; En; Ja; Ko }
+
+/// "zh", "zh-TW", "en", "ja" or "ko": the code `prefs.language`, `prefs.lang` and the catalog directories use.
+pub fn Lang::code(self : Lang) -> String {
+  match self {
+    Lang::Zh => "zh"
+    Lang::ZhTw => "zh-TW"
+    Lang::En => "en"
+    Lang::Ja => "ja"
+    Lang::Ko => "ko"
+  }
+}
+
+/// A language of a code of the five (only these: what `prefs.language` and `prefs.lang` hold).
+pub fn lang_of_code(code : String) -> Option[Lang] {
+  match code {
+    "zh" => Some(Lang::Zh)
+    "zh-TW" => Some(Lang::ZhTw)
+    "en" => Some(Lang::En)
+    "ja" => Some(Lang::Ja)
+    "ko" => Some(Lang::Ko)
+    _ => None
+  }
+}
+
+fn head(text : String, separator : String) -> String {
+  for part in text.split(separator) { return part }
+  ""
+}
+
+fn trimmed(text : String) -> String {
+  let bytes = text.to_bytes()
+  let mut start = 0
+  let mut end = bytes.length()
+  while start < end && (bytes[start].to_int() == 32 || bytes[start].to_int() == 9) { start += 1 }
+  while end > start && (bytes[end - 1].to_int() == 32 || bytes[end - 1].to_int() == 9) { end -= 1 }
+  text.slice(start, end)
+}
+
+/// A POSIX locale without its `@modifier` and `.charset` (`zh_TW.UTF-8` is `zh_TW`, `en_GB@euro` is `en_GB`).
+fn posix_name(raw : String) -> String {
+  head(head(trimmed(raw), "@"), ".")
+}
+
+fn ascii_lower_hyphen(text : String) -> String {
+  let bytes = text.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else if b == 95 {
+      sb.write_byte(45 as Byte)
+    } else {
+      sb.write_byte(bytes[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn is_c_locale(name : String) -> Bool {
+  name == "" || name == "C" || name == "POSIX"
+}
+
+/// The language a POSIX locale value (LC_ALL, LC_MESSAGES or LANG: `zh_TW.UTF-8`, `ja_JP.eucJP`, `C.UTF-8`) names.
+/// Same table as the core's (`store::from_locale_lang`), once the charset and modifier are off (the core would read
+/// `zh_TW.UTF-8` as `zh`), except that the C locale, `POSIX` and nothing are English (the core says `zh` for nothing).
+pub fn lang_of_posix(raw : String) -> Lang {
+  let name = posix_name(raw)
+  if is_c_locale(name) { return Lang::En }
+  let l = ascii_lower_hyphen(name)
+  if l.starts_with("zh-hans") {
+    Lang::Zh
+  } else if l.starts_with("zh-hant") || l == "zh-tw" || l == "zh-hk" || l == "zh-mo" || l.starts_with("zh-tw-") || l.starts_with("zh-hk-") || l.starts_with("zh-mo-") {
+    Lang::ZhTw
+  } else if l.starts_with("zh") {
+    Lang::Zh
+  } else if l == "ja" || l.starts_with("ja-") {
+    Lang::Ja
+  } else if l == "ko" || l.starts_with("ko-") {
+    Lang::Ko
+  } else {
+    Lang::En
+  }
+}
+
+/// The BCP 47 tag of a POSIX locale value (`zh_TW.UTF-8` is `zh-TW`), what `client.device` tells the core; the C
+/// locale, `POSIX` and nothing are `en`. The core maps it to the language `lang_of_posix` gives.
+pub fn locale_of_posix(raw : String) -> String {
+  let name = posix_name(raw)
+  if is_c_locale(name) { "en" } else { name.replace("_", "-") }
+}

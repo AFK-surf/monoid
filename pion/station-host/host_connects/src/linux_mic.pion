@@ -42,19 +42,20 @@ fn pulse_mic_state_packet(available : Bool, active : Bool, epoch : Int64, error 
 }
 
 fn pulse_mic_tell(state : Mutex[LinuxMicFlow], available : Bool, epoch : Int64, feed : Option[LinuxMicFeed], error : String = "") -> Unit {
-  let old = state.lock()
-  let events = old.events
-  events.push(pulse_mic_state_packet(available, feed.is_some(), epoch, error))
-  state.set(LinuxMicFlow::{..old,available,epoch,feed,error,events,changed:true,pcm:""})
-  state.unlock()
+  state.update(fn(old) {
+    let events = old.events
+    events.push(pulse_mic_state_packet(available, feed.is_some(), epoch, error))
+    LinuxMicFlow::{..old,available,epoch,feed,error,events,changed:true,pcm:""}
+  })
 }
 
 fn pulse_take_pcm(state : Mutex[LinuxMicFlow], epoch : Int64) -> String {
-  let flow = state.lock()
-  let count = if flow.pcm.length() > 3840 { 3840 } else { flow.pcm.length() }
-  let pcm = if flow.epoch == epoch && flow.shared { flow.pcm.slice(0,count) } else { "" }
-  if pcm != "" { state.set(LinuxMicFlow::{..flow,pcm:flow.pcm.slice(count,flow.pcm.length())}) }
-  state.unlock()
+  let mut pcm = ""
+  state.update(fn(flow) {
+    let count = if flow.pcm.length() > 3840 { 3840 } else { flow.pcm.length() }
+    pcm = if flow.epoch == epoch && flow.shared { flow.pcm.slice(0,count) } else { "" }
+    if pcm != "" { LinuxMicFlow::{..flow,pcm:flow.pcm.slice(count,flow.pcm.length())} } else { flow }
+  })
   pcm
 }
 
@@ -92,13 +93,15 @@ fn pulse_mic_writer(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow],
 }
 
 fn pulse_clear_dead_feed(state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
-  let old = state.lock()
-  if old.epoch == epoch && old.feed.is_some() {
-    let events = old.events
-    events.push(pulse_mic_state_packet(old.available, false, epoch, old.error))
-    state.set(LinuxMicFlow::{..old,feed:None,pcm:"",events,changed:true})
-  }
-  state.unlock()
+  state.update(fn(old) {
+    if old.epoch == epoch && old.feed.is_some() {
+      let events = old.events
+      events.push(pulse_mic_state_packet(old.available, false, epoch, old.error))
+      LinuxMicFlow::{..old,feed:None,pcm:"",events,changed:true}
+    } else {
+      old
+    }
+  })
 }
 
 fn pulse_run_feed(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
@@ -247,30 +250,39 @@ fn linux_mic_port(w : World, children : Scope, seat : Mutex[Option[LinuxMicLease
     } else {
       if let Some(old) = lease { host_runtime::cancel(old.stop) }
       lease = None
-      let _ = flow.lock()
       flow.set(empty_linux_mic())
-      flow.unlock()
     }
   }
   let packet = fn(kind : Int, payload : String) -> Unit {
     if !(lease is Some(current) && !host_runtime::cancelled(current.stop)) { return }
-    let state = flow.lock()
-    let (next, wake) = pulse_mic_apply_packet(state, kind, payload)
-    flow.set(next)
-    if wake {
-      if let Some(feed) = next.feed { let _ = feed.wake.try_send(true) }
-    }
-    flow.unlock()
+    flow.update(fn(state) {
+      let (next, wake) = pulse_mic_apply_packet(state, kind, payload)
+      if wake {
+        if let Some(feed) = next.feed { let _ = feed.wake.try_send(true) }
+      }
+      next
+    })
   }
   let take = fn() -> String {
-    let state = flow.lock()
-    let queued = state.events
-    let change = state.changed || queued.length() > 0
-    if change { flow.set(LinuxMicFlow::{..state,changed:false,events:[]}) }
-    flow.unlock()
+    // (what is told is copied out under the lock: the guarded events never leave it)
+    let queued : Array[String] = []
+    let mut change = false
+    let mut available = false
+    let mut has_feed = false
+    let mut epoch = 0L
+    let mut error = ""
+    flow.update(fn(state) {
+      for x in state.events { queued.push(x) }
+      change = state.changed || queued.length() > 0
+      available = state.available
+      has_feed = state.feed.is_some()
+      epoch = state.epoch
+      error = state.error
+      if change { LinuxMicFlow::{..state,changed:false,events:[]} } else { state }
+    })
     if !change || !(lease is Some(current) && !host_runtime::cancelled(current.stop)) { return "" }
     if queued.length() > 0 { return queued.join("") }
-    pulse_mic_state_packet(state.available, state.feed.is_some(), state.epoch, state.error)
+    pulse_mic_state_packet(available, has_feed, epoch, error)
   }
   LinuxMicPort::{watch,packet,take}
 }

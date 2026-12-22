@@ -2,6 +2,7 @@ import "host_vault"
 import "host_native"
 import "host_runtime"
 import "sql_db"
+import "host_shim"
 
 fn need[T, E](r : Result[T, E], label : String) -> T {
   match r {
@@ -112,6 +113,7 @@ fn grants(w : World, path : String) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   let args = args_get(w)
   let path = args[1]
   if args.length() > 2 && args[2] == "history" {

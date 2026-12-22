@@ -1,0 +1,313 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// Comma's look's shells (a settings page's cards, a quiet row, a bar's keys at the window's corner, the lines between a
+// card's rows, a tab strip's tabs under a dragged one): what Comma draws (SettingsPanel's rounded-2xl cards, a popover's
+// rounded-sm rows, ShellIconButton's radius-sm keys as far in from the window's side as from its top, its rows' lines
+// across the card), whatever card or row of sf makes them. Each test says what failed only after it has put the look
+// back, so a failure never leaves the look on for the tests after it.
+
+///|
+fn csh_fail(fails : Array[String], ok : Bool, what : String) -> Unit {
+  if !ok {
+    fails.push(what)
+  }
+}
+
+///|
+/// The look put back, then the failures said.
+fn csh_end(fails : Array[String]) -> Unit {
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("comma shells: " + fails.join("; "))
+  }
+}
+
+///|
+/// A page `w` wide in Comma's look (narrow under 600) whose sections `keys` are each made by `make` (the section's room,
+/// its key). The Tester.
+fn csh_page(w : Double, keys : Array[String], make : (view::View, String) -> Unit) -> ui::Tester {
+  set_comma_look(true)
+  set_dark(Some(false))
+  let platform = if w < 600.0 { 2 } else { 0 }
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=900.0, dark=false, platform=platform, loc="src/controls/comma_shells_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(true)
+    set_dark(Some(false))
+    page_node(root, fn() { "Settings" }, fn() { keys }, fn(room, key) {
+      room.grow(.Is(1.0), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      make(room, key)
+    }, on_back=fn() { }, width=fn() { w })
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t
+}
+
+///|
+/// A row `h` high on a card.
+fn csh_row(card : view::View, words : String) -> Unit {
+  card.box(fn(row) {
+    row.height(.Is(Some(44.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+    words_node(row, fn() { words }, fn() { pg_row_title }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+  }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+  |> ignore
+}
+
+///|
+test "comma shells: every card of a settings page, a group's, a page's, a card of words and one cut into pieces, narrow and wide, one shell round as Comma's settings card (rounded-2xl)" {
+  let fails : Array[String] = []
+  for w in [390.0, 1100.0] {
+    let t = csh_page(w, ["group", "page", "words", "piece"], fn(room, key) {
+      match key {
+        "group" => group_node(room, fn(card) { csh_row(card, "无法获取额度") }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+        "page" => page_card_node(room, fn(card) { csh_row(card, "尚未登录 Google") }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+        "words" => group_node(room, fn(card) { csh_row(card, "关于") }, card=true, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+        _ => card_piece_node(room, fn() { CardWhole }, fn(card) { csh_row(card, "Claude 订阅") }, wide_group=true, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      }
+    })
+    // (a card's line: a surface's half point, on a ground of its own or round pieces as their rim)
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && b.border_w == comma_surface_edge_w && b.w > 200.0 })
+    let said = collections::arr_map(shells, fn(b) { "\{b.x},\{b.y} \{b.w}x\{b.h} r\{b.radius}" }).join(" / ")
+    csh_fail(fails, shells.length() >= 4, "\{w} wide: \{shells.length()} cards lined [\{said}]")
+    csh_fail(fails, collections::arr_iter(shells).all(fn(b) { b.radius == comma_card_corner }), "\{w} wide: a card not round by \{comma_card_corner} [\{said}]")
+    let corners = t.corner_faults()
+    csh_fail(fails, corners == [], "\{w} wide: corners " + corners.join(" | "))
+  }
+  csh_end(fails)
+}
+
+///|
+test "comma shells: a narrow card cut into pieces lines its rows across all of it, as the settings cards' lines beside it" {
+  let fails : Array[String] = []
+  let t = csh_page(390.0, ["a", "b"], fn(room, key) {
+    let piece = if key == "a" { CardTop } else { CardFoot }
+    card_piece_node(room, fn() { piece }, fn(card) {
+      card_sep_node(card, fn() { piece }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      csh_row(card, "Claude " + key)
+    }, wide_group=true, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+  })
+  let held = t.boxes_held()
+  let pieces = collections::arr_filter(held, fn(b) { b.kind != "text" && b.bg == theme().p.raised && b.w > 200.0 })
+  let rules = collections::arr_filter(held, fn(b) { b.kind != "text" && b.h == rule_w && b.bg != 0L })
+  let said = collections::arr_map(rules, fn(b) { "\{b.x} \{b.w}" }).join(" / ")
+  csh_fail(fails, pieces.length() == 2, "\{pieces.length()} pieces")
+  csh_fail(fails, rules.length() == 1, "\{rules.length()} lines [\{said}]")
+  if pieces.length() == 2 && rules.length() == 1 {
+    let p = pieces[1]
+    let r = rules[0]
+    csh_fail(fails, (r.x - p.x).abs() < 0.5 && (r.w - p.w).abs() < 0.5, "the line \{r.x} \{r.w} not across the piece \{p.x} \{p.w}")
+  }
+  csh_end(fails)
+}
+
+///|
+test "comma shells: a hairline a page puts by hand between rows of a wide grouped card drawn as Comma's draws none, the card's own one alone" {
+  let fails : Array[String] = []
+  let t = csh_page(1100.0, ["a", "b"], fn(room, key) {
+    let piece = if key == "a" { CardTop } else { CardFoot }
+    card_piece_node(room, fn() { piece }, fn(card) {
+      if key == "b" {
+        card_rule_node(card, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      }
+      csh_row(card, "设备 " + key)
+    }, wide_group=true, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+  })
+  let rules = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && b.h == rule_w && b.bg != 0L })
+  let said = collections::arr_map(rules, fn(b) { "\{b.x},\{b.y} \{b.w}" }).join(" / ")
+  csh_fail(fails, rules.length() == 1, "\{rules.length()} lines between two rows [\{said}]")
+  csh_end(fails)
+}
+
+///|
+test "comma shells: a quiet row (a chat's info's) round as a popover's row (rounded-sm), its press cut the same; still.fail's look's as it was" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, dark=false, platform=0, loc="src/controls/comma_shells_wbtest_test.pion:2@ui")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      made.v = Some(quiet_row_node(root, fn() { "图片、文件和链接" }, fn(b) { words_node(b, fn() { "图片、文件和链接" }, fn() { pg_row_title }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore }, press=fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui"))
+    }, theme=ui_theme_now)
+    t.draw()
+    let row = collections::opt_unwrap(made.v)
+    let (x, y, w, h) = row.placed_window_now()
+    let own = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5 && (b.w - w).abs() < 0.5 && (b.h - h).abs() < 0.5 && b.radius > 0.0 })
+    let want = if comma { comma_menu_row_corner } else { quiet_row_corner }
+    csh_fail(fails, own.length() > 0 && collections::arr_iter(own).all(fn(b) { b.radius == want }), "comma \{comma}: the row round by \{collections::arr_map(own, fn(b) { b.radius.to_string() }).join(",")}, not \{want}")
+    // (pressed: its ripple's veil cut to the same corner)
+    t.click(.Button, label="图片、文件和链接")
+    t.run_for(60.0)
+    let after = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5 && (b.w - w).abs() < 0.5 && (b.h - h).abs() < 0.5 && b.radius > 0.0 })
+    csh_fail(fails, collections::arr_iter(after).all(fn(b) { b.radius == want }), "comma \{comma}: pressed, its press cut by \{collections::arr_map(after, fn(b) { b.radius.to_string() }).join(",")}, not \{want}")
+  }
+  csh_end(fails)
+}
+
+///|
+test "comma shells: a bar's keys at the window's corner are its icon keys' radius-sm, a key alone as far in from the window's side as from its top, a group's edge so" {
+  let fails : Array[String] = []
+  set_comma_look(true)
+  csh_fail(fails, bar_keys_link() is Option::None, "a bar's keys still follow the window's corner")
+  csh_fail(fails, window_end_in(12.0, bare=true) == bar_keys_top(), "a key alone \{window_end_in(12.0, bare=true)} in, not \{bar_keys_top()}")
+  csh_fail(fails, window_end_in(12.0) == bar_keys_top() - bar_group_pad, "a group's edge \{window_end_in(12.0)} in, not \{bar_keys_top() - bar_group_pad}")
+  csh_fail(fails, bar_key_side() == comma_bar_key_side && wide_bar_h() == comma_bar_h, "a bar's key \{bar_key_side()}, its bar \{wide_bar_h()}")
+  set_comma_look(false)
+  csh_fail(fails, window_end_in(12.0, bare=true) == window_end_in(12.0), "still.fail's look: a key alone stands as a group does")
+  csh_end(fails)
+}
+
+///|
+test "comma shells: a tab strip's tab dragged over another: that one takes no hand, its × not shown, and takes it again as the drag ends" {
+  let front = signals::signal("a")
+  let names = fn(k : String) { ("Tab " + k, "关闭 " + k) }
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Option::None })
+    root.width(.Is(Some(600.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui").row(.Is(true), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+    tab_strip_node(root, TabStripSpec::{
+      group_label: fn() { "标签栏" },
+      more_label: fn() { "更多标签" },
+      tabs: fn() { ["a", "b", "c"] },
+      front: fn() { front.get() },
+      names,
+      mark: fn(_, _, _) { },
+      on_select: fn(k) { front.set(k) },
+      on_close: fn(_) { },
+      on_move: fn(_, _) { },
+      on_menu: fn(_, _, _) { },
+      on_overflow: fn(_) { },
+      tips,
+      strip_h: 44.0,
+      panel_w: fn() { Some(600.0) },
+      words_front: toggle_chip_words,
+      words_lit: toggle_chip_words,
+      words_rest: toggle_chip_words,
+    }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+  }, w=600.0, h=200.0, pointing=.Mouse, loc="src/controls/comma_shells_wbtest_test.pion:3@ui")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let ra = t.get(.Tab, label="Tab a").rect
+  let rb = t.get(.Tab, label="Tab b").rect
+  let cy = ra.1 + ra.3 / 2.0
+  let bx = rb.0 + rb.2 / 2.0
+  // (at rest: the pointer over b shows its ×)
+  t.move_to(bx, cy)
+  t.run_for(ui::move_most_ms)
+  if t.all(.Button, label="关闭 b").length() == 0 { panic("assert failed at comma_shells: b's × not shown under the pointer at rest") }
+  // (a taken and dragged over b, held there: b's × is not shown, nor b lit)
+  let ax = ra.0 + ra.2 / 2.0
+  t.move_to(ax, cy)
+  t.run_for(ui::move_most_ms)
+  t.touch_at(0, ax, cy, t.time())
+  t.frame()
+  // (slowly, b sliding back under the pointer as a passes it: its × never shown on the way, nor held there)
+  let mut b_shut = 0
+  for i in 1..=40 {
+    t.touch_at(1, ax + (bx + 20.0 - ax) * i.to_double() / 40.0, cy, t.time())
+    t.run_for(16.0)
+    b_shut = b_shut + t.all(.Button, label="关闭 b").length()
+  }
+  t.run_for(ui::move_most_ms)
+  b_shut = b_shut + t.all(.Button, label="关闭 b").length()
+  if b_shut > 0 { panic("assert failed at comma_shells: b's × shown \{b_shut} frames while a is dragged over it") }
+  // (let go: what is under the pointer takes the hand again)
+  t.touch_at(2, bx, cy, t.time())
+  t.run_for(ui::move_most_ms * 2.0)
+  t.move_to(bx + 1.0, cy)
+  t.run_for(ui::move_most_ms)
+  let shown = t.all(.Button, label="关闭 a").length() + t.all(.Button, label="关闭 b").length()
+  if shown == 0 { panic("assert failed at comma_shells: no × under the pointer after the drag ends") }
+}
+
+///|
+test "comma shells: two keys side by side, a bar's group's or alone, stand gap-xs apart, their grounds never meeting; still.fail's look's as they were" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let keys : Array[view::View] = []
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, dark=false, platform=0, loc="src/controls/comma_shells_wbtest_test.pion:4@ui")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      bar_pill_group_node(root, height=bar_group_h(), pad=bar_group_pad, gap=0.0, keys=bar_key_side(), fn(g) {
+        keys.push(icon_button_node(g, "info", fn() { "Info" }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui"))
+        keys.push(icon_button_node(g, "more", fn() { "More" }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui"))
+      }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.draw()
+    let (ax, _, aw, _) = keys[0].placed_window_now()
+    let (bx, _, _, _) = keys[1].placed_window_now()
+    let apart = bx - (ax + aw)
+    let want = if comma { comma_keys_gap } else { 0.0 }
+    csh_fail(fails, (apart - want).abs() < 0.01, "comma \{comma}: a group's keys \{apart} apart, not \{want}")
+    csh_fail(fails, keys_apart() == (if comma { comma_keys_gap } else { 2.0 }), "comma \{comma}: keys_apart \{keys_apart()}")
+  }
+  csh_end(fails)
+}
+
+///|
+/// What is pressed in `t` whose press is cut by another corner than its ground's: each button pressed by a finger at
+/// its middle (then let go away from it), the boxes drawn on its rect round by more than one corner.
+fn csh_press_faults(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  let buttons = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Button && s.rect.2 > 0.0 && s.rect.3 > 0.0 })
+  for s in buttons {
+    let (x, y, w, h) = s.rect
+    t.touch_at(0, x + w / 2.0, y + h / 2.0, t.time())
+    t.run_for(120.0)
+    let on = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && b.radius > 0.0 && (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5 && (b.w - w).abs() < 0.5 && (b.h - h).abs() < 0.5 })
+    let radii : Array[Double] = []
+    for b in on {
+      let r = if b.radius > dmin(b.w, b.h) / 2.0 { dmin(b.w, b.h) / 2.0 } else { b.radius }
+      if !collections::arr_iter(radii).any(fn(q) { (q - r).abs() < 0.01 }) { radii.push(r) }
+    }
+    if radii.length() > 1 { out.push("\{s.label}: \{collections::arr_map(radii, fn(r) { r.to_string() }).join(" / ")}") }
+    // (in Comma's look a key of an icon alone, square, is radius-sm, never a circle)
+    if comma_look_now() && (w - h).abs() < 0.5 && radii.length() == 1 && radii[0] != comma_icon_key_corner {
+      out.push("\{s.label}: a key of an icon alone round by \{radii[0]}")
+    }
+    // (let go far from it, so nothing is pressed)
+    t.touch_at(1, x + w / 2.0, y + h + 200.0, t.time())
+    t.touch_at(2, x + w / 2.0, y + h + 200.0, t.time())
+    t.run_for(ui::move_most_ms)
+  }
+  out
+}
+
+///|
+test "comma shells: every key and row pressed is cut by its ground's corner (radius-sm keys, rounded-md words), still.fail's look's alike" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, loc="src/controls/comma_shells_wbtest_test.pion:5@ui")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((20.0, 40.0, 20.0, 20.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui").gap(.Is(16.0), loc="src/controls/comma_shells_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      bar_key_node(root, fn() { "more" }, fn() { "键" }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      sheet_flat_key_node(root, "chevron-left", fn() { "返回" }, fn() { }, side=44.0, icon_size=20.0, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      disc_key_node(root, fn() { "停止" }, fn() { }, side=28.0, ground=fn() { theme().p.chip }, fn(_) { }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      quiet_row_node(root, fn() { "行" }, fn(b) { words_node(b, fn() { "行" }, fn() { pg_row_title }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore }, press=fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      ask_line_button_node(root, fn() { "忽略" }, 20.0, fn() { false }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      pick_tiles_node(root, fn() { "选" }, fn() { [("a", "甲"), ("b", "乙")] }, fn(_, _) { }, fn(_) { }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+    }, theme=ui_theme_now)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    for f in csh_press_faults(t) {
+      fails.push("comma \{comma}: \{f}")
+    }
+  }
+  csh_end(fails)
+}

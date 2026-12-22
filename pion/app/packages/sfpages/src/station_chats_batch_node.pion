@@ -1,0 +1,470 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// One-click multi-select batch switch & unlock auto-handoff panel for a station's native chats.
+// Accessible to any workspace member from the station `...` menu and the station 迁移 page.
+
+#derive(Eq)
+struct BatchChatRow {
+  key : String
+  title : String
+  stuck : Bool
+  stuck_reason : String
+  station_auto : Bool
+  running : Bool
+  can_switch : Bool
+  cannot_reason : String
+}
+
+struct BatchPeerOption {
+  id : String
+  name : String
+}
+
+struct BatchChatsState {
+  core : settings::Core
+  address : String
+  items : signals::Signal[Array[BatchChatRow]]
+  locked_count : signals::Signal[Int]
+  stuck_count : signals::Signal[Int]
+  loading : signals::Signal[Bool]
+  error : signals::Signal[String]
+  selected : signals::Signal[Array[String]]
+  target : signals::Signal[String]
+  switching : signals::Signal[Bool]
+  unlocking : signals::Signal[Bool]
+}
+
+fn batch_chat_row_of(j : codec::Json) -> Option[BatchChatRow] {
+  let o = Some(j)
+  let key = settings::text(o, "key")
+  if key == "" {
+    return Option::None
+  }
+  let raw_title = settings::text(o, "title")
+  Some(BatchChatRow::{
+    key: key,
+    title: if raw_title != "" { raw_title } else { key },
+    stuck: settings::flag(o, "stuck"),
+    stuck_reason: settings::text(o, "stuckReason"),
+    station_auto: settings::flag(o, "stationAuto"),
+    running: settings::flag(o, "running"),
+    can_switch: settings::flag(o, "canSwitch"),
+    cannot_reason: settings::text(o, "cannotReason"),
+  })
+}
+
+fn batch_peer_options(core : settings::Core, address : String) -> Array[BatchPeerOption] {
+  let ws = settings::workspace_of(address)
+  if ws == "" {
+    return []
+  }
+  let (topic, params) = sfbase::station_rows_ask(ws)
+  let raw = (core.topic)(topic, params).get().value
+  let out : Array[BatchPeerOption] = []
+  let self_id = {
+    let parts = address.split("/")
+    match collections::arr_last(parts) {
+      Some(p) => p
+      Option::None => ""
+    }
+  }
+  match raw {
+    Some(codec::Json::Array(list)) => {
+      for x in list {
+        let s = Some(x)
+        let st_addr = settings::text(s, "station")
+        let id = settings::text(s, "id")
+        let online = settings::flag(s, "online")
+        let mode = settings::text(s, "mode")
+        if online && mode != "tasks" && id != "" && st_addr != address && id != self_id {
+          let name = settings::text(s, "name")
+          out.push(BatchPeerOption::{ id: id, name: if name != "" { name } else { id } })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn batch_selected_has(keys : Array[String], key : String) -> Bool {
+  for k in keys {
+    if k == key {
+      return true
+    }
+  }
+  false
+}
+
+fn batch_status_text(row : BatchChatRow) -> String {
+  if row.running {
+    sf::t("web-main.station.batchChats.statusRunning")
+  } else if !row.can_switch && row.cannot_reason != "" {
+    if row.cannot_reason == "linked" {
+      sf::t("web-main.station.batchChats.cannotLinked")
+    } else if row.cannot_reason == "cloud_archived" {
+      sf::t("web-main.station.batchChats.cannotCloudArchived")
+    } else if row.cannot_reason == "running" {
+      sf::t("web-main.station.batchChats.statusRunning")
+    } else {
+      row.cannot_reason
+    }
+  } else if row.stuck_reason == "rate_limit" {
+    sf::t("web-main.station.batchChats.statusRateLimit")
+  } else if row.stuck_reason == "limit" {
+    sf::t("web-main.station.batchChats.statusQuota")
+  } else if row.stuck {
+    sf::t("web-main.station.batchChats.statusUnavailable")
+  } else if !row.station_auto {
+    sf::t("web-main.station.batchChats.statusLocked")
+  } else {
+    sf::t("web-main.station.batchChats.statusUnlocked")
+  }
+}
+
+fn batch_load_chats(st : BatchChatsState) -> Unit {
+  st.loading.set(true)
+  st.error.set("")
+  (st.core.call)("station.switchableChats", settings::obj([("station", settings::str(st.address))]), fn(res) {
+    st.loading.set(false)
+    match res {
+      Ok(res_val) => {
+        let v = Some(res_val)
+        let rows : Array[BatchChatRow] = []
+        let mut locked = 0
+        let mut stuck = 0
+        for raw in settings::items(v, "items") {
+          match batch_chat_row_of(raw) {
+            Some(r) => {
+              if !r.station_auto { locked += 1 }
+              if r.stuck { stuck += 1 }
+              rows.push(r)
+            }
+            Option::None => ()
+          }
+        }
+        st.items.set(rows)
+        st.locked_count.set(match settings::field(v, "lockedCount") {
+          Some(codec::Json::Number(n, _)) => n.to_int()
+          _ => locked
+        })
+        st.stuck_count.set(match settings::field(v, "stuckCount") {
+          Some(codec::Json::Number(n, _)) => n.to_int()
+          _ => stuck
+        })
+        // Keep only selected keys that still exist and are not running
+        let cur = signals::untracked(fn() { st.selected.get() })
+        let kept : Array[String] = []
+        for k in cur {
+          for r in rows {
+            if r.key == k && !r.running {
+              kept.push(k)
+              break
+            }
+          }
+        }
+        st.selected.set(kept)
+      }
+      Err(e) => st.error.set(settings::error_text(e))
+    }
+  })
+}
+
+fn batch_effective_target(st : BatchChatsState, peers : Array[BatchPeerOption]) -> Option[BatchPeerOption] {
+  if peers.length() == 0 {
+    return Option::None
+  }
+  let want = st.target.get()
+  if want != "" {
+    for p in peers {
+      if p.id == want {
+        return Some(p)
+      }
+    }
+  }
+  Some(peers[0])
+}
+
+///|
+/// Opens the batch switch & unlock auto-handoff panel for station `address`.
+/// Accessible to all workspace members from the station `...` menu and the 迁移 page.
+pub fn open_station_chats_batch_panel(core : settings::Core, address : String, initial_to? : String, from? : sf::Anchor) -> Unit {
+  let init_to = match initial_to { Some(v) => v, None => "" }
+  let st = BatchChatsState::{
+    core: core,
+    address: address,
+    items: signals::signal([], same=fn(_, _) { false }),
+    locked_count: signals::signal(0, same=fn(a, b) { a == b }),
+    stuck_count: signals::signal(0, same=fn(a, b) { a == b }),
+    loading: signals::signal(true, same=fn(a, b) { a == b }),
+    error: signals::signal("", same=fn(a, b) { a == b }),
+    selected: signals::signal([], same=fn(_, _) { false }),
+    target: signals::signal(init_to, same=fn(a, b) { a == b }),
+    switching: signals::signal(false, same=fn(a, b) { a == b }),
+    unlocking: signals::signal(false, same=fn(a, b) { a == b }),
+  }
+  batch_load_chats(st)
+  sf::panel_nodes(
+    sf::t("web-main.station.batchChats.title"),
+    fn(v, _close) { station_chats_batch_body(v, st) },
+    from=from.unwrap_or(.Unanchored),
+    tall=0.85,
+    grows=true,
+    ruled=true,
+    solid_panel=true,
+    foot=fn(f, _close) { station_chats_batch_foot(f, st) },
+  )
+}
+
+fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
+  let peers = fn() { batch_peer_options(st.core, st.address) }
+  let chosen = fn() { batch_effective_target(st, peers()) }
+  let target_id = fn() {
+    match chosen() {
+      Some(p) => p.id
+      Option::None => ""
+    }
+  }
+  let target_name = fn() {
+    match chosen() {
+      Some(p) => p.name
+      Option::None => sf::t("web-main.station.batchChats.noTarget")
+    }
+  }
+  let choices = fn() -> Array[(String, String)] {
+    collections::arr_map(peers(), fn(p) { (p.id, p.name) })
+  }
+  let actions_running = fn() { st.switching.get() || st.unlocking.get() }
+  let select_by = fn(pred : (BatchChatRow) -> Bool) {
+    let next : Array[String] = []
+    for r in signals::untracked(fn() { st.items.get() }) {
+      if !r.running && pred(r) {
+        next.push(r.key)
+      }
+    }
+    st.selected.set(next)
+  }
+  let toggle_key = fn(key : String) {
+    let cur = signals::untracked(fn() { st.selected.get() })
+    let next : Array[String] = []
+    let mut found = false
+    for k in cur {
+      if k == key {
+        found = true
+      } else {
+        next.push(k)
+      }
+    }
+    if !found {
+      next.push(key)
+    }
+    st.selected.set(next)
+  }
+  let source_name = fn() {
+    let ws = settings::workspace_of(st.address)
+    if ws == "" {
+      return settings::station_name(st.address)
+    }
+    let (topic, params) = sfbase::station_rows_ask(ws)
+    for s in sfbase::stations_of((st.core.topic)(topic, params).get().value) {
+      if s.address == st.address && s.name != "" {
+        return s.name
+      }
+    }
+    settings::station_name(st.address)
+  }
+  v.box(fn(root) {
+    root
+    .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    |> ignore
+    sf::style_node(root, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    // Top concentric summary card: source station + separate count pills + target chooser
+    root.box(fn(card) {
+      let pad = fn() { sf::dmax(12.0, paint::capsule_in(sf::row_corner, 28.0) + 6.0) }
+      card
+      .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      .padding(.By(fn() { (pad(), pad(), pad(), pad()) }), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      |> ignore
+      sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      card.box(fn(top_row) {
+        top_row
+        .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        |> ignore
+        sf::style_node(top_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        sf::words_node(top_row, source_name, fn() { ui::text_style(size=.Body, weight=.Medium, wrap=true) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        sf::words_node(top_row, fn() { sf::t("web-main.station.batchChats.countTotal", args=[("count", st.items.get().length().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        top_row.show(fn() { st.locked_count.get() > 0 }, at_once=true, fn(p) {
+          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countLocked", args=[("count", st.locked_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        top_row.show(fn() { st.stuck_count.get() > 0 }, at_once=true, fn(p) {
+          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countStuck", args=[("count", st.stuck_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      card.box(fn(target_row) {
+        target_row
+        .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        |> ignore
+        sf::style_node(target_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        sf::words_node(target_row, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        target_row.show(fn() { peers().length() > 0 }, at_once=true, fn(c) {
+          sf::capsule_chooser_node(c, target_name, choices, target_id, fn(id) { st.target.set(id) }, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        target_row.show(fn() { peers().length() == 0 }, at_once=true, fn(c) {
+          sf::pill_node(c, fn() { sf::t("web-main.station.batchChats.noTarget") }, tone=.Neutral, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    // One-click multi-select bar (wraps cleanly on 320/390px; button_node honors touch min height >= 44pt)
+    root.box(fn(bar) {
+      bar
+      .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      |> ignore
+      sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectClear") }, fn() { st.selected.set([]) }, tone=.Ghost, compact=true, disabled=fn() { actions_running() || st.selected.get().length() == 0 }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    // Error / loading / empty / checklist
+    root.show(fn() { st.error.get() != "" }, at_once=true, fn(e) {
+      sf::words_node(e, fn() { st.error.get() }, fn() { archived_error_words }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    root.show(fn() { st.loading.get() && st.items.get().length() == 0 }, at_once=true, fn(l) {
+      l.row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::spinner_node(l, size=sf::spinner_size, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::words_node(l, fn() { sf::t("web-main.station.batchChats.loading") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    root.show(fn() { !st.loading.get() && st.error.get() == "" && st.items.get().length() == 0 }, at_once=true, fn(emp) {
+      sf::words_node(emp, fn() { sf::t("web-main.station.batchChats.empty") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    root.show(fn() { st.items.get().length() > 0 }, at_once=true, fn(list_box) {
+      sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      list_box.each(fn() { collections::arr_map(st.items.get(), fn(r) { r.key }) }, fn(k) { k }, fn(item_v, key_sig) {
+        let row_of = fn() -> Option[BatchChatRow] {
+          let k = key_sig.get()
+          for r in st.items.get() {
+            if r.key == k { return Some(r) }
+          }
+          Option::None
+        }
+        sf::check_row_node(
+          item_v,
+          fn() { match row_of() { Some(r) => r.title, Option::None => key_sig.get() } },
+          fn() { batch_selected_has(st.selected.get(), key_sig.get()) },
+          fn(_) { toggle_key(signals::untracked(fn() { key_sig.get() })) },
+          note=fn() { match row_of() { Some(r) => batch_status_text(r), Option::None => "" } },
+          disabled=fn() { actions_running() || match row_of() { Some(r) => r.running, Option::None => true } },
+          loc="src/sfpages/station_chats_batch_node.pion@stillfail",
+        )
+      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+}
+
+fn station_chats_batch_foot(f : view::View, st : BatchChatsState) -> Unit {
+  let peers = fn() { batch_peer_options(st.core, st.address) }
+  let target_id = fn() {
+    match batch_effective_target(st, peers()) {
+      Some(p) => p.id
+      Option::None => ""
+    }
+  }
+  let count_str = fn() { st.selected.get().length().to_string() }
+  let run_switch = fn() {
+    let keys = signals::untracked(fn() { st.selected.get() })
+    let to = signals::untracked(target_id)
+    guard keys.length() > 0 && to != "" && !signals::untracked(fn() { st.switching.get() || st.unlocking.get() }) else { return }
+    st.switching.set(true)
+    let json_keys : Array[codec::Json] = collections::arr_map(keys, fn(k) { settings::str(k) })
+    let params = settings::obj([
+      ("station", settings::str(st.address)),
+      ("keys", codec::Json::Array(json_keys)),
+      ("to", settings::str(to)),
+      ("unlockAuto", codec::Json::True),
+      ("resumeUnanswered", codec::Json::False),
+    ])
+    (st.core.call)("session.handoffBatch", params, fn(res) {
+      st.switching.set(false)
+      match res {
+        Ok(res_val) => {
+          let v = Some(res_val)
+          let queued = settings::items(v, "queued").length()
+          let skipped = settings::items(v, "skipped").length()
+          let msg = if skipped > 0 {
+            sf::t("web-main.station.batchChats.queuedSkippedToast", args=[("queued", queued.to_string()), ("skipped", skipped.to_string())])
+          } else {
+            sf::t("web-main.station.batchChats.queuedToast", args=[("queued", queued.to_string())])
+          }
+          sfbase::toast_later(msg)
+          st.selected.set([])
+          batch_load_chats(st)
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(settings::error_text(e))
+        }
+      }
+    })
+  }
+  let run_unlock = fn() {
+    let keys = signals::untracked(fn() { st.selected.get() })
+    guard keys.length() > 0 && !signals::untracked(fn() { st.switching.get() || st.unlocking.get() }) else { return }
+    st.unlocking.set(true)
+    let json_keys : Array[codec::Json] = collections::arr_map(keys, fn(k) { settings::str(k) })
+    let params = settings::obj([
+      ("station", settings::str(st.address)),
+      ("keys", codec::Json::Array(json_keys)),
+    ])
+    (st.core.call)("session.unlockAuto", params, fn(res) {
+      st.unlocking.set(false)
+      match res {
+        Ok(res_val) => {
+          let v = Some(res_val)
+          let unlocked = settings::number(v, "unlocked").to_int()
+          let skipped = settings::number(v, "skipped").to_int()
+          let pinned_skipped = settings::number(v, "pinnedSkipped").to_int()
+          let msg = if pinned_skipped > 0 {
+            sf::t("web-main.station.batchChats.unlockedPinnedSkippedToast", args=[("unlocked", unlocked.to_string()), ("skipped", skipped.to_string()), ("pinned", pinned_skipped.to_string())])
+          } else if skipped > 0 {
+            sf::t("web-main.station.batchChats.unlockedSkippedToast", args=[("unlocked", unlocked.to_string()), ("skipped", skipped.to_string())])
+          } else {
+            sf::t("web-main.station.batchChats.unlockedToast", args=[("unlocked", unlocked.to_string())])
+          }
+          sfbase::toast_later(msg)
+          st.selected.set([])
+          batch_load_chats(st)
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(settings::error_text(e))
+        }
+      }
+    })
+  }
+  f
+  .grow(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  .lies_along(.Is(.Between), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  .wraps(.Is(Some(ui::Space::S1_5.px())), reverse=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  |> ignore
+  sf::style_node(f, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  sf::button_node(f, fn() { sf::t("web-main.station.batchChats.switchAction", args=[("count", count_str())]) }, run_switch, tone=.Ink, busy=fn() { st.switching.get() }, disabled=fn() { st.selected.get().length() == 0 || target_id() == "" || st.unlocking.get() }, wrap=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+  sf::button_node(f, fn() { sf::t("web-main.station.batchChats.unlockAction", args=[("count", count_str())]) }, run_unlock, tone=.Plain, busy=fn() { st.unlocking.get() }, disabled=fn() { st.selected.get().length() == 0 || st.switching.get() }, wrap=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+}

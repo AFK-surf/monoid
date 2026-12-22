@@ -1,0 +1,587 @@
+import "collections"
+import "sf"
+import "signals"
+import "utf16"
+
+// 远程's tabs, the one model of what is open of the stations' (a station's screen, a terminal) on every width: each a
+// tab kept going as another is shown, by workspace. On a desktop's wide frame 远程 is a browser's (Arc's) workspace of
+// them, one shown (`active`; none: its launchpad, remote_hub_node's page). On a phone the page of the one opened is
+// on the stack over what it was opened from, kept going as it is gone back from, its strip over the pages
+// (sfapp's active_float_node) bringing it back. Each shell's own, the account each tab was opened under's: another
+// account's never listed, and let go of as that one leaves. A tab closed lets go of what it held (Shell's `release`)
+// unless another holds it still (the stack, a window of its own); one handed to a window of its own
+// (remote_space_detach) lets go of nothing, its window taking it as it was.
+
+///|
+/// A tab of 远程's workspace: its key (window_key's, whose account it is under), the page it shows and the account it
+/// was opened under.
+#derive(Eq)
+pub struct RemoteTabItem {
+  pub id : String
+  pub page : Page
+  pub owner : String
+}
+
+///|
+/// Workspace `ws`'s tabs in 远程 and the one shown ("": its launchpad).
+#derive(Eq)
+pub struct RemoteSpaceState {
+  pub ws : String
+  pub tabs : Array[RemoteTabItem]
+  pub active : String
+}
+
+///|
+/// Whether page `p` is one 远程's workspace holds as a tab.
+pub fn remote_space_kind(p : Page) -> Bool {
+  match p {
+    Page::Screen(_) => true
+    Page::Terminal(at) => at.terminal != ""
+    _ => false
+  }
+}
+
+///|
+fn remote_space_state(ws : String) -> RemoteSpaceState {
+  match collections::arr_find_first(remote_spaces.get(), fn(s : RemoteSpaceState) { s.ws == ws }) {
+    Some(s) => s
+    Option::None => RemoteSpaceState::{ ws: ws, tabs: [], active: "" }
+  }
+}
+
+///|
+fn remote_space_state_now(ws : String) -> RemoteSpaceState {
+  signals::untracked(fn() { remote_space_state(ws) })
+}
+
+///|
+fn remote_space_put(next : RemoteSpaceState) -> Unit {
+  let was = remote_spaces.untracked()
+  let out = collections::arr_filter(was, fn(s : RemoteSpaceState) { s.ws != next.ws })
+  if !next.tabs.is_empty() || next.active != "" {
+    out.push(next)
+  }
+  remote_spaces.set(out)
+}
+
+///|
+/// Whether tab `t` is one the account in view may see (its owner the one its page has now, signed in and in view).
+fn remote_tab_seen(t : RemoteTabItem) -> Bool {
+  t.owner == window_page_owner(t.page) && account_in_view(t.owner)
+}
+
+///|
+/// Workspace `ws`'s tabs the account in view sees, in the order opened. Followed.
+pub fn remote_space_tabs(ws : String) -> Array[RemoteTabItem] {
+  workspace_owners_version.get() |> ignore
+  account_principal_sig.get() |> ignore
+  collections::arr_filter(remote_space_state(ws).tabs, remote_tab_seen)
+}
+
+///|
+/// The tab of workspace `ws` shown now ("": its launchpad). Followed.
+pub fn remote_space_active(ws : String) -> String {
+  let s = remote_space_state(ws)
+  if s.active != "" && collections::arr_any(remote_space_tabs(ws), fn(t) { t.id == s.active }) { s.active } else { "" }
+}
+
+///|
+/// Tab `id` of workspace `ws` (seen by the account in view), else None.
+pub fn remote_space_tab(ws : String, id : String) -> Option[RemoteTabItem] {
+  collections::arr_find_first(remote_space_tabs(ws), fn(t) { t.id == id })
+}
+
+///|
+/// The workspace a remote page's station belongs to (`"<ws>/<station>"` -> `"<ws>"`), or `""` when the station
+/// address carries no workspace prefix.
+pub fn remote_page_workspace(p : Page) -> String {
+  let station = match p {
+    Page::Screen(at) => at.station
+    Page::Terminal(at) => at.station
+    _ => ""
+  }
+  match utf16::find(station, "/") {
+    Some(i) if i > 0 => utf16::exact_view(station, end=i)
+    _ => ""
+  }
+}
+
+///|
+/// The workspace bucket where page `p` belongs in 远程: its station's own workspace when prefixed (`"<ws>/<station>"`),
+/// falling back to `ws` otherwise.
+pub fn remote_space_open_ws(ws : String, p : Page) -> String {
+  let own = remote_page_workspace(p)
+  if own != "" { own } else { ws }
+}
+
+///|
+/// Page `p` opened in workspace `ws`'s 远程 as a tab (one showing it already shown again), shown. A new
+/// terminal asked bare is one of its own each time (`new#<n>`, as
+/// open_window numbers it), its key its own as the station names it (remote_space_replace). Its key, "" where `p` is
+/// none a tab holds.
+pub fn remote_space_open(ws : String, p : Page) -> String {
+  guard remote_space_kind(p) else { return "" }
+  let ws = remote_space_open_ws(ws, p)
+  let p = remote_page_fresh(p)
+  guard window_key(p) is Some(key) else { return "" }
+  let s = remote_space_state_now(ws)
+  let owner = window_page_owner(p)
+  let has = collections::arr_any(s.tabs, fn(t) { t.id == key })
+  let tabs = if has {
+    collections::arr_map(s.tabs, fn(t : RemoteTabItem) { if t.id == key { RemoteTabItem::{ ..t, page: p, owner: owner } } else { t } })
+  } else {
+    let out = s.tabs.copy()
+    out.push(RemoteTabItem::{ id: key, page: p, owner: owner })
+    out
+  }
+  remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: key })
+  key
+}
+
+///|
+/// Page `p` as it is opened: a new terminal asked bare one of its own (`new#<n>`, a chat it says kept), keyed apart
+/// till its station names it; any other as it is.
+pub fn remote_page_fresh(p : Page) -> Page {
+  match p {
+    Page::Terminal(at) if terminal_base_id(at.terminal) == "new" => {
+      terminal_window_seq.v = terminal_window_seq.v + 1
+      let chat = terminal_open_chat(at.terminal)
+      let id = "new#" + terminal_window_seq.v.to_string()
+      Page::Terminal(TerminalAt::{ ..at, terminal: if chat != "" { id + ":" + chat } else { id } })
+    }
+    _ => p
+  }
+}
+
+///|
+/// Tab `id` of workspace `ws` shown ("": its launchpad).
+pub fn remote_space_select(ws : String, id : String) -> Unit {
+  let s = remote_space_state_now(ws)
+  if id == "" {
+    remote_space_put(RemoteSpaceState::{ ..s, active: "" })
+    return
+  }
+  // (one the account in view sees alone)
+  guard signals::untracked(fn() { remote_space_tab(ws, id) }) is Some(_) else { return }
+  remote_space_put(RemoteSpaceState::{ ..s, active: id })
+}
+
+///|
+/// Tab `id` of workspace `ws` taken out, what it held let go of (`release`) or not: the one shown the next of the
+/// list in its place (the one after it, else the one before it, else the launchpad).
+fn remote_space_take(ws : String, id : String, release : Bool, ignore_self_nav? : Bool) -> Unit {
+  let s = remote_space_state_now(ws)
+  guard collections::arr_find_first(s.tabs, fn(t) { t.id == id }) is Some(gone) else { return }
+  let seen = signals::untracked(fn() { remote_space_tabs(ws) })
+  let mut at = -1
+  for i, t in seen {
+    if t.id == id {
+      at = i
+    }
+  }
+  let tabs = collections::arr_filter(s.tabs, fn(t) { t.id != id })
+  let active_now = signals::untracked(fn() { remote_space_active(ws) })
+  let active = if id == active_now {
+    let rest = collections::arr_filter(seen, fn(t) { t.id != id })
+    if rest.is_empty() { "" } else if at >= 0 && at < rest.length() { rest[at].id } else { rest[rest.length() - 1].id }
+  } else {
+    active_now
+  }
+  remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: active })
+  // (no bookmark holds it any more: remote_folders.pion remote_item_unbind_tab)
+  remote_item_unbind_tab(gone.owner, ws, id)
+  if release {
+    remote_space_let_go(gone.page, ignore_self_nav=ignore_self_nav.unwrap_or(false))
+  }
+}
+
+///|
+/// Tab `id` of workspace `ws` closed: out of the list, what it held let go of (unless another holds it still).
+pub fn remote_space_close(ws : String, id : String) -> Unit {
+  remote_space_take(ws, id, true)
+}
+
+///|
+/// Tabs of the current shell holding `screen` on `station` closed: out of the list, what each held let go of.
+pub fn remote_space_close_screen(station : String, screen : String) -> Unit {
+  for s in remote_spaces.untracked() {
+    for t in s.tabs {
+      if t.page is Page::Screen(at) && at.station == station && at.screen == screen {
+        remote_space_close(s.ws, t.id)
+      }
+    }
+  }
+}
+
+///|
+/// Workspace `ws`'s tab bucket removed from the current shell without releasing held sessions.
+fn remote_space_drop_ws(ws : String) -> Unit {
+  let was = remote_spaces.untracked()
+  if collections::arr_any(was, fn(s : RemoteSpaceState) { s.ws == ws }) {
+    remote_spaces.set(collections::arr_filter(was, fn(s : RemoteSpaceState) { s.ws != ws }))
+  }
+}
+
+///|
+/// Merge workspace `incoming`'s tabs into the current shell, deduplicating by tab id and keeping a valid active tab.
+fn remote_space_adopt_ws(incoming : RemoteSpaceState) -> Unit {
+  let cur = remote_space_state_now(incoming.ws)
+  let tabs = cur.tabs.copy()
+  for t in incoming.tabs {
+    if !collections::arr_any(tabs, fn(x : RemoteTabItem) { x.id == t.id }) {
+      tabs.push(t)
+    }
+  }
+  let active = if cur.active != "" && collections::arr_any(tabs, fn(t) { t.id == cur.active }) {
+    cur.active
+  } else if incoming.active != "" && collections::arr_any(tabs, fn(t) { t.id == incoming.active }) {
+    incoming.active
+  } else {
+    ""
+  }
+  remote_space_put(RemoteSpaceState::{ ws: incoming.ws, tabs: tabs, active: active })
+}
+
+///|
+/// Hand off workspace `ws`'s remote tabs and bookmark bindings from shell `from_sid` to the current shell without
+/// releasing live sessions.
+fn remote_space_handoff_from_shell(from_sid : Int, ws : String) -> Unit {
+  let dst = current_shell()
+  guard from_sid != dst && (from_sid == 0 || shells_open.contains(from_sid)) else { return }
+  let moved_space : signals::Ref[Option[RemoteSpaceState]] = signals::ref_new(Option::None)
+  let moved_binds : signals::Ref[Array[(String, String, String, String)]] = signals::ref_new([])
+  in_shell(from_sid, fn() {
+    let s = remote_space_state_now(ws)
+    if !s.tabs.is_empty() || s.active != "" {
+      moved_space.v = Some(s)
+    }
+    moved_binds.v = remote_item_binds_peek_ws(ws)
+  })
+  guard moved_space.v is Some(_) || !moved_binds.v.is_empty() else { return }
+  signals::start_batch()
+  if moved_space.v is Some(s) {
+    remote_space_adopt_ws(s)
+  }
+  if !moved_binds.v.is_empty() {
+    remote_item_binds_adopt(moved_binds.v)
+  }
+  in_shell(from_sid, fn() {
+    if moved_space.v is Some(_) {
+      remote_space_drop_ws(ws)
+    }
+    if !moved_binds.v.is_empty() {
+      remote_item_binds_drop_ws(ws)
+    }
+  })
+  signals::end_batch()
+}
+
+///|
+/// Hand off workspace `ws`'s remote tabs and bookmark bindings from every other live shell to the current shell.
+fn remote_space_handoff_from_other_shells(ws : String) -> Unit {
+  let dst = current_shell()
+  if dst != 0 {
+    remote_space_handoff_from_shell(0, ws)
+  }
+  for sid in shells_open.keys() {
+    if sid != dst {
+      remote_space_handoff_from_shell(sid, ws)
+    }
+  }
+}
+
+///|
+/// Close every tab held by the current shell (releasing sessions nothing else holds) and clear shell-local state.
+fn remote_space_close_shell(dying? : Bool) -> Unit {
+  let ignore_self = dying.unwrap_or(false)
+  for s in remote_spaces.untracked() {
+    for t in s.tabs {
+      remote_space_take(s.ws, t.id, true, ignore_self_nav=ignore_self)
+    }
+  }
+  if active_strip_on.untracked() {
+    active_strip_on.set(false)
+  }
+  if remote_plan_shown.untracked() is Some(_) {
+    remote_plan_set(Option::None)
+  }
+  if !remote_item_binds.untracked().is_empty() {
+    remote_item_binds_reset()
+  }
+}
+
+///|
+/// Every tab of every shell closed, every workspace's, what each held let go of, each shell's strip and 一键整理's plan
+/// put away too (the new 远程 turned off: remote_workspace_off_reset).
+pub fn remote_space_close_all() -> Unit {
+  // (in every shell: each window's own tabs, strip and plan)
+  any_live_shell(fn() {
+    remote_space_close_shell()
+    false
+  })
+  |> ignore
+}
+
+///|
+/// Tab `id` of workspace `ws` handed elsewhere (a window of its own, the page on top): out of the list, what it held
+/// left as it is for what takes it.
+pub fn remote_space_detach(ws : String, id : String) -> Unit {
+  remote_space_take(ws, id, false)
+}
+
+///|
+/// Tab `id` of workspace `ws` showing `p` now (a new terminal named by its station: its key its own), shown where it
+/// was. Its key now.
+pub fn remote_space_replace(ws : String, id : String, p : Page) -> String {
+  guard window_key(p) is Some(key) else { return id }
+  let s = remote_space_state_now(ws)
+  guard collections::arr_find_first(s.tabs, fn(t) { t.id == id }) is Some(was) else { return id }
+  // (one open already under that key (a new terminal named as one shown already): one tab of them, where the one
+  // renamed stood)
+  let tabs : Array[RemoteTabItem] = []
+  for t in s.tabs {
+    if t.id == id {
+      tabs.push(RemoteTabItem::{ ..t, id: key, page: p })
+    } else if t.id != key {
+      tabs.push(t)
+    }
+  }
+  remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: if s.active == id { key } else { s.active } })
+  // (its bookmark's still, by its key now)
+  remote_item_rebind_tab(was.owner, ws, id, key)
+  key
+}
+
+///|
+/// Every tab of the shell in place, every workspace's, the account in view's. Followed.
+pub fn remote_space_all() -> Array[(String, RemoteTabItem)] {
+  workspace_owners_version.get() |> ignore
+  account_principal_sig.get() |> ignore
+  let out : Array[(String, RemoteTabItem)] = []
+  for s in remote_spaces.get() {
+    for t in s.tabs {
+      if remote_tab_seen(t) {
+        out.push((s.ws, t))
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Whether a tab of 远程's workspace holds `screen` on `station`, in any shell: what it shows is not let go of as its
+/// page leaves elsewhere.
+pub fn remote_space_has_screen(station : String, screen : String) -> Bool {
+  remote_space_holds(fn(p) { p is Page::Screen(at) && at.station == station && at.screen == screen })
+}
+
+///|
+/// Whether a tab of 远程's workspace holds `terminal` on `station`, in any shell.
+pub fn remote_space_has_terminal(station : String, terminal : String) -> Bool {
+  remote_space_holds(fn(p) { p is Page::Terminal(at) && at.station == station && at.terminal == terminal })
+}
+
+///|
+/// Whether a tab of 远程's workspace holds page `p` (by its key), in any shell.
+pub fn remote_space_has(p : Page) -> Bool {
+  guard window_key(p) is Some(key) else { return false }
+  remote_space_holds(fn(q) { window_key(q) == Some(key) })
+}
+
+///|
+fn remote_space_holds(hit : (Page) -> Bool) -> Bool {
+  any_live_shell(fn() {
+    collections::arr_any(remote_spaces.untracked(), fn(s : RemoteSpaceState) { collections::arr_any(s.tabs, fn(t) { hit(t.page) }) })
+  })
+}
+
+///|
+/// Whether any live shell's navigation stack (optionally excluding the current shell) holds a page matching `p` by
+/// session key (falling back to structural equality when `window_key` is None).
+fn remote_space_nav_holds(p : Page, ignore_self_nav : Bool) -> Bool {
+  let self_sid = current_shell()
+  let same = match window_key(p) {
+    Some(key) => fn(q : Page) { window_key(q) == Some(key) }
+    Option::None => fn(q : Page) { q == p }
+  }
+  any_live_shell(fn() {
+    if ignore_self_nav && current_shell() == self_sid {
+      false
+    } else {
+      collections::arr_any(app.nav.pages(), same)
+    }
+  })
+}
+
+///|
+/// What page `p` a tab held, let go of (Shell's `release`), unless the stack shows it, a window of its own or another
+/// tab holds it still.
+fn remote_space_let_go(p : Page, ignore_self_nav? : Bool) -> Unit {
+  if remote_space_nav_holds(p, ignore_self_nav.unwrap_or(false)) || remote_space_has(p) {
+    return
+  }
+  match p {
+    Page::Screen(at) if window_has_screen_for_owner(window_page_owner(p), at.station, at.screen) => return
+    Page::Terminal(at) if window_has_terminal(at.station, at.terminal) => return
+    _ => ()
+  }
+  (shell.v.release)(p)
+}
+
+///|
+/// A screen `screen` on `station` ended by itself, unseen (its tab of the browser closed as it ended): its
+/// tabs closed, in every shell.
+pub fn remote_space_evict_screen(station : String, screen : String) -> Unit {
+  any_live_shell(fn() {
+    for s in remote_spaces.untracked() {
+      for t in s.tabs {
+        if t.page is Page::Screen(at) && at.station == station && at.screen == screen {
+          remote_space_close(s.ws, t.id)
+        }
+      }
+    }
+    false
+  })
+  |> ignore
+}
+
+///|
+/// Those tabs of account `old`, gone as it signs out or is switched from: let go of, in every shell.
+fn remote_space_account_left(old : String) -> Unit {
+  any_live_shell(fn() {
+    for s in remote_spaces.untracked() {
+      for t in s.tabs {
+        if t.owner == old {
+          remote_space_close(s.ws, t.id)
+        }
+      }
+    }
+    false
+  })
+  |> ignore
+}
+
+///|
+/// A terminal of a tab that ended by itself, unseen (ended, failed, gone, refused): its tabs closed, in every shell.
+pub fn remote_space_evict_terminal(station : String, terminal : String) -> Unit {
+  any_live_shell(fn() {
+    for s in remote_spaces.untracked() {
+      for t in s.tabs {
+        if t.page is Page::Terminal(at) && at.station == station && at.terminal == terminal {
+          remote_space_close(s.ws, t.id)
+        }
+      }
+    }
+    false
+  })
+  |> ignore
+}
+
+///|
+/// The tab showing page `old` showing `next` now, whichever workspace's (a new terminal named by its station on a
+/// phone's stack: its key its own, what it streams going on).
+pub fn remote_space_page_replace(old : Page, next : Page) -> Unit {
+  guard window_key(old) is Some(key) else { return }
+  for s in remote_spaces.untracked() {
+    if collections::arr_any(s.tabs, fn(t) { t.id == key }) {
+      remote_space_replace(s.ws, key, next) |> ignore
+      return
+    }
+  }
+}
+
+///|
+/// Whether account `owner` is one signed in and in view now (a page's of the open web says the account it was opened
+/// for, whatever is in view since: never listed for another): one of those signed in where any are, else the one in
+/// view. Where no account is told yet (the core's accounts not come yet, a made-up core's), the page's own owner is
+/// all there is to go by (its workspace's now, as the callers hold it to), so it is not refused here.
+pub fn account_in_view(owner : String) -> Bool {
+  account_principal_sig.get() |> ignore
+  let subs = active_account_subs.v
+  if !subs.is_empty() {
+    owner != "" && subs.contains(owner)
+  } else {
+    let now = account_principal_now()
+    now == "" || owner == now
+  }
+}
+
+///|
+/// The words a tab or a window of its own is shown by (its row's, its line's): a screen's title, a terminal's folder,
+/// else its kind's.
+pub fn remote_page_title(p : Page) -> String {
+  let t = window_title(p)
+  if t != "" {
+    t
+  } else {
+    match p {
+      Page::Screen(_) => sf::t("web-pages.remote.live.screen")
+      _ => sf::t("web-main.rail.remote")
+    }
+  }
+}
+
+///|
+/// The icon a tab or a window of its own is shown by: a sign-in's key, a tab of a station's browser's, a simulator's
+/// phone, a display's, a terminal's.
+pub fn remote_page_icon(p : Page) -> String {
+  match p {
+    Page::Screen(at) =>
+    if at.until_gone {
+      "key"
+    } else if at.screen.starts_with("browser:") {
+      "web"
+    } else if at.screen.starts_with("sim:") {
+      "phone"
+    } else {
+      "monitor"
+    }
+    Page::Terminal(_) => "terminal"
+    _ => "monitor"
+  }
+}
+
+///|
+/// Whether the tag of 远程's tabs floats over a phone's pages now (sfapp's active_float_node), taking no room from
+/// them. Followed.
+pub fn active_strip_up() -> Bool {
+  active_strip_on.get()
+}
+
+///|
+/// The tag put up or taken down (sfapp's active_float_node, as it is made and let go of).
+pub fn active_strip_said(up : Bool) -> Unit {
+  if active_strip_on.untracked() != up {
+    active_strip_on.set(up)
+  }
+}
+
+///|
+/// Whether 远程 shows all of workspace `ws` (everyone's views on its stations), not what is the person's alone (与我有关,
+/// as it starts). Followed.
+pub fn remote_shows_all(ws : String) -> Bool {
+  remote_hub_all.get().contains(ws)
+}
+
+///|
+/// 远程 made to show all of workspace `ws` (`all`) or what is the person's alone, kept for the workspace while the shell
+/// lasts.
+pub fn remote_show_all(ws : String, all : Bool) -> Unit {
+  let was = remote_hub_all.untracked()
+  let rest = collections::arr_filter(was, fn(x) { x != ws })
+  if all {
+    rest.push(ws)
+  }
+  remote_hub_all.set(rest)
+}
+
+///|
+/// None kept (sfbase's reset).
+fn remote_space_reset() -> Unit {
+  remote_spaces.set([])
+  remote_hub_all.set([])
+  active_strip_on.set(false)
+  remote_folders_reset()
+  station_folded.set([])
+  station_fold_cache.clear()
+}

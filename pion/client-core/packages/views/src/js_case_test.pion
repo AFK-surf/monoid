@@ -1,0 +1,32 @@
+// The lowering tables `unicode_lower_preimages` reads, held to `js_lower`.
+
+fn jct_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+test "the preimage tables are js_lower's own, for every code point" {
+  let mut k = 0
+  for cp in 0..<0x110000 {
+    if cp >= 0xD800 && cp <= 0xDFFF {
+      continue
+    }
+    let mut to = cp
+    if k < jc_lower_from.length() && jc_lower_from[k] == cp {
+      to = jc_lower_to[k]
+      k += 1
+    }
+    // (U+0130 lowers to two, and a capital sigma by its context: `unicode_lower_preimages` names both)
+    let want = if cp == 0x130 { "i\u{307}" } else if cp == 0x3A3 { "σ" } else { jc_point_str(to) }
+    jct_must(js_lower(jc_point_str(cp)) == want, "lower of code point " + cp.to_string())
+  }
+  jct_must(k == jc_lower_from.length() && k == jc_lower_to.length(), "every entry read, in order")
+}
+
+test "js_lower gives each malformed part one U+FFFD, and js_trim keeps its bytes" {
+  jct_must(js_lower("É\xe2\x82Z") == "é\u{fffd}z", "a cut sequence")
+  jct_must(js_lower("\xed\xa0\x80") == "\u{fffd}\u{fffd}\u{fffd}", "a surrogate's bytes")
+  jct_must(js_lower("ΑΣ\xffB") == "ας\u{fffd}b", "a final sigma before one")
+  jct_must(js_trim("\u{feff} \xff\u{3000}") == "\xff", "trim")
+}

@@ -1,0 +1,54 @@
+// A conversation checked to go keeps only its catalog read's pin check, never the opened catalog: let go while the
+// local pin holds, kept (nothing written, no file removed) once a writer moved the pin between the check and the commit.
+
+import "station_sys"
+
+/// Conversation `s1` checked to go a round after it was sealed (`ca_round_sealed`), and the cloud that checked it.
+fn ca_pin_prepared(rig : CaRig) -> (CloudArchive, PreparedEvict) {
+  let cloud = rig.cloud()
+  match cloud.prepare_evict_if_due(rig.db, "s1", rig.now_ref[0], (cloud.cfg.backup)().evict_archived_after_days) {
+    Ok(Some(p)) => (cloud, p)
+    Ok(None) => panic("s1 is due")
+    Err(e) => panic(e)
+  }
+}
+
+test "cloud archive: a checked conversation goes while its catalog pin holds" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(1)
+  let (cloud, prep) = ca_pin_prepared(rig)
+  ca_round_must((prep.check_read)().is_ok(), "the pin as it was read")
+  match cloud.commit_evict(rig.db, prep) {
+    Ok(went) => ca_round_must(went, "let go")
+    Err(e) => panic(e)
+  }
+  cloud.let_go(prep)
+  ca_round_must(ca_round_thread_gone(rig, 1L), "its thread let go")
+  ca_round_must(station_sys::lstat_raw(transcripts[0]).is_none(), "its transcript gone")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a checked conversation stays once the catalog pin moved before it went" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(1)
+  let (cloud, prep) = ca_pin_prepared(rig)
+  // A writer commits the catalog and moves the local pin between the check and the commit.
+  let receipt = ca_receipt(rig, "s1")
+  let cat = ca_catalog(cloud, receipt)
+  let state = match cat.state { Some(s) => s; None => panic("missing fence") }
+  let next = match catalog_s3(cat.fence.commit(state, CA_ORIGIN, state.root, [])) { Ok(v) => v; Err(e) => panic(e) }
+  let access = match catalog_access(rig.db, cat.client.target, receipt.ws, CA_ORIGIN, CA_ORIGIN, [], cloud.cfg.backup) {
+    Ok(a) => a
+    Err(e) => panic(e)
+  }
+  ca_round_must((access.save)(next.pin, false).is_ok(), "the writer moves the pin")
+  match cloud.commit_evict(rig.db, prep) {
+    Ok(_) => panic("a moved pin lets nothing go")
+    Err(e) => ca_round_must(e == "The backup pin changed. Open the catalog again.", e)
+  }
+  ca_round_must(!ca_round_thread_gone(rig, 1L), "its thread stays")
+  ca_round_must(station_sys::lstat_raw(transcripts[0]).is_some(), "its transcript stays")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

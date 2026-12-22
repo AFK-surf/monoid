@@ -219,22 +219,105 @@ fn mv_bodies_json(bodies : Array[form::Json]) -> String {
   base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr(arr))]))
 }
 
+struct MovedPrecomp {
+  genesis : String
+  head : String
+  made : MovedMade
+}
+
+fn ClientCore::moved_tx_auth_epoch_if_changes(
+  self : ClientCore,
+  ws : String,
+  next_logs : Option[Array[MovedLog]],
+  next_bodies : Option[Array[form::Json]],
+  now_secs : Double,
+) -> (Int64, Option[MovedPrecomp]) {
+  let (st, entries) = if ws == self.workspace {
+    (self.lock_state, self.lock_kept_entries)
+  } else {
+    match self.extra_locks.get(ws) {
+      Some(sl) => (sl.lock_state, sl.lock_kept_entries)
+      None => return (0L, None)
+    }
+  }
+  let state = match st {
+    Some(s) => s
+    None => return (0L, None)
+  }
+  let prev_full = match self.lock_digest_by_ws.get(ws) {
+    Some(pf) => pf
+    None => return (0L, None)
+  }
+  let logs = match next_logs {
+    Some(l) => l
+    None => match self.moved_logs_held(ws) {
+      Ok(h) => h
+      Err(_) => return (0L, None)
+    }
+  }
+  let bodies = match next_bodies {
+    Some(b) => b
+    None => match self.moved_bodies_held(ws) {
+      Ok(h) => h
+      Err(_) => return (0L, None)
+    }
+  }
+  let carried = match self.lock_writes.reads.get(ws) {
+    Some(p) => match p.moved_carried {
+      Some(m) => if m.head == state.head { Some(m) } else { None }
+      None => None
+    }
+    None => None
+  }
+  let made = self.moved_make(ws, entries, now_secs, Some(MovedKept::{ logs: logs, bodies: bodies }), carried)
+  let (new_full, _) = canonical_lock_digest(lock_auth_state(state, made.eff))
+  let tx_ep = if new_full != prev_full {
+    self.auth.allocate_tx_auth_epoch()
+  } else {
+    0L
+  }
+  (tx_ep, Some(MovedPrecomp::{ genesis: state.genesis, head: state.head, made }))
+}
+
+fn ClientCore::keep_moved_logs_tx(self : ClientCore, ws : String, chains : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedPrecomp]), String] {
+  match self.moved_logs_next(ws, chains) {
+    Ok(Some(logs)) => {
+      let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, Some(logs), None, now_secs)
+      let wrote = if tx_auth_epoch > 0L {
+        sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          match store::put_workspace_pref_in_burst(b, ws, "lockLogs", mv_logs_json(logs)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string())
+        })
+      } else {
+        store::put_workspace_pref(self.db, ws, "lockLogs", mv_logs_json(logs))
+      }
+      match wrote {
+        sql::SqlResult::Ok(_) => {
+          if tx_auth_epoch > 0L {
+            self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+          }
+          self.hand_over_topic_changed(ws)
+          Ok((true, tx_auth_epoch > 0L, made_opt))
+        }
+        sql::SqlResult::Err(e) => Err("lockLogs not written: " + e.to_string())
+      }
+    }
+    Ok(None) => Ok((false, false, None))
+    Err(e) => Err(e)
+  }
+}
+
 /// The person logs stations of `ws` gave (`chains`, `{genesis, entries}` each) kept (`keepLogs`): each entry the person
 /// logs' rules take after a parent kept, the chain the rules' choice among all (`views::keep_entries`, `person_chain`),
 /// none of the account's own person (read of its own lock, never here), none longer than `MOVED_CHAIN_MOST`, none whose
 /// first entry is not the genesis it is named by. Whether any changed; Err where what is kept could not be read or the
 /// write failed (nothing written over a record not read).
 pub fn ClientCore::keep_moved_logs(self : ClientCore, ws : String, chains : Array[base_codec::Json]) -> Result[Bool, String] {
-  match self.moved_logs_next(ws, chains) {
-    Ok(Some(logs)) =>
-    match store::put_workspace_pref(self.db, ws, "lockLogs", mv_logs_json(logs)) {
-      sql::SqlResult::Ok(_) => {
-        self.hand_over_topic_changed(ws)
-        Ok(true)
-      }
-      sql::SqlResult::Err(e) => Err("lockLogs not written: " + e.to_string())
-    }
-    Ok(None) => Ok(false)
+  match self.keep_moved_logs_tx(ws, chains, self.rt.now().to_double() / 1000.0) {
+    Ok((changed, _, _)) => Ok(changed)
     Err(e) => Err(e)
   }
 }
@@ -375,17 +458,40 @@ fn mv_body_refused(ws : String, body : form::Json, logs : Array[(String, Array[f
 
 /// The bodies stations of `ws` gave taken (`keepBodies`), each only where an entry of a log kept here commits to it
 /// under the workspace's tag and its hash is that entry's (`bodyRefused`); none let go. Whether any was.
-pub fn ClientCore::keep_moved_bodies(self : ClientCore, ws : String, given : Array[base_codec::Json]) -> Result[Bool, String] {
+fn ClientCore::keep_moved_bodies_tx(self : ClientCore, ws : String, given : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedPrecomp]), String] {
   match self.moved_bodies_next(ws, given, None) {
-    Ok(Some(all)) =>
-    match store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(all)) {
-      sql::SqlResult::Ok(_) => {
-        self.hand_over_topic_changed(ws)
-        Ok(true)
+    Ok(Some(all)) => {
+      let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, None, Some(all), now_secs)
+      let wrote = if tx_auth_epoch > 0L {
+        sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          match store::put_workspace_pref_in_burst(b, ws, "lockBodies", mv_bodies_json(all)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string())
+        })
+      } else {
+        store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(all))
       }
-      sql::SqlResult::Err(e) => Err("lockBodies not written: " + e.to_string())
+      match wrote {
+        sql::SqlResult::Ok(_) => {
+          if tx_auth_epoch > 0L {
+            self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+          }
+          self.hand_over_topic_changed(ws)
+          Ok((true, tx_auth_epoch > 0L, made_opt))
+        }
+        sql::SqlResult::Err(e) => Err("lockBodies not written: " + e.to_string())
+      }
     }
-    Ok(None) => Ok(false)
+    Ok(None) => Ok((false, false, None))
+    Err(e) => Err(e)
+  }
+}
+
+pub fn ClientCore::keep_moved_bodies(self : ClientCore, ws : String, given : Array[base_codec::Json]) -> Result[Bool, String] {
+  match self.keep_moved_bodies_tx(ws, given, self.rt.now().to_double() / 1000.0) {
+    Ok((changed, _, _)) => Ok(changed)
     Err(e) => Err(e)
   }
 }
@@ -879,7 +985,15 @@ fn lock_trusts_in(st : Option[lock::LockState], eff : Option[views::EffectiveLoc
 /// The state in force of `ws` made again of what is kept now (the logs or bodies kept changed, `inForceOf` made anew):
 /// put on its slot, the authorization moved as the lock's holding moves it where what it gives changed, and the `lock`
 /// topic told. Nothing for a workspace whose lock is not held here.
-fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refusal : Bool = false, view_changed : Bool = false) -> Unit {
+fn ClientCore::refresh_moved_effective(
+  self : ClientCore,
+  ws : String,
+  from_refusal : Bool = false,
+  view_changed : Bool = false,
+  now_secs_opt : Option[Double] = None,
+  tx_epoch_committed : Bool = false,
+  made_opt : Option[MovedPrecomp] = None,
+) -> Unit {
   let primary = ws == self.workspace
   let slot_opt = if primary { None } else { self.extra_locks.get(ws) }
   let (st, entries, prev) = if primary {
@@ -887,23 +1001,41 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
   } else {
     match slot_opt {
       Some(sl) => (sl.lock_state, sl.lock_kept_entries, sl.lock_effective)
-      None => return
+      None => {
+        if tx_epoch_committed {
+          self.auth.advance_auth_epoch()
+        }
+        return
+      }
     }
   }
   let state = match st {
     Some(s) => s
-    None => return
-  }
-  let now_secs = self.rt.now().to_double() / 1000.0
-  // Reuse only the roster verified for the current head by the strict moved-lock rules.
-  let carried = match self.lock_writes.reads.get(ws) {
-    Some(p) => match p.moved_carried {
-      Some(m) => if m.head == state.head { Some(m) } else { None }
-      None => None
+    None => {
+      if tx_epoch_committed {
+        self.auth.advance_auth_epoch()
+      }
+      return
     }
-    None => None
   }
-  let made = self.moved_make(ws, entries, now_secs, None, carried)
+  let now_secs = match now_secs_opt {
+    Some(t) => t
+    None => self.rt.now().to_double() / 1000.0
+  }
+  let made = match made_opt {
+    Some(m) if m.genesis == state.genesis && m.head == state.head => m.made
+    _ => {
+      // Reuse only the roster verified for the current head by the strict moved-lock rules.
+      let carried = match self.lock_writes.reads.get(ws) {
+        Some(p) => match p.moved_carried {
+          Some(m) => if m.head == state.head { Some(m) } else { None }
+          None => None
+        }
+        None => None
+      }
+      self.moved_make(ws, entries, now_secs, None, carried)
+    }
+  }
   let next = made.eff
   let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(state, next))
   let prev_full = self.lock_digest_by_ws.get(ws)
@@ -928,6 +1060,9 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
     if view_changed {
       self.tell_lock_view_changed(ws)
     }
+    if tx_epoch_committed {
+      self.auth.advance_auth_epoch()
+    }
     return
   }
   // (what the TypeScript core keeps of it let go of first: where that cannot be done, nothing here is changed)
@@ -936,6 +1071,9 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
     Err(msg) => {
       // (nothing changed here: made again at the next read, as one not read is)
       self.moved_unread.set(ws, true)
+      if tx_epoch_committed {
+        self.auth.advance_auth_epoch()
+      }
       self.outbox.tell(CoreEvent::LockRejected(ws, msg))
       return
     }
@@ -971,6 +1109,8 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
       [],
       vault_roster=vault_moved_roster_change(prev, next, me),
     )
+  } else if tx_epoch_committed {
+    self.auth.advance_auth_epoch()
   }
   self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, match next {
     Some(e) => e.state.members.length()
@@ -1000,17 +1140,23 @@ fn ClientCore::forget_lock_safe(self : ClientCore, ws : String) -> Result[Unit, 
   }
 }
 
-/// Every moved lock held (the workspace in view's and the others') made again as the person's own pinned log changed:
-/// it is one of the logs their state is made of (`logsOf`), so what the `lock` topic and the authorization say
-/// follows it at once.
+/// Refresh moved locks and linear locks bound to this person when their pinned log changes.
+/// The lock topic, pending approvals and authorization all read this state.
 fn ClientCore::refresh_all_moved_effective(self : ClientCore) -> Unit {
   let wss : Array[String] = []
-  if self.moved_held(self.workspace).is_some() {
+  let sub = self.membership.effective_sub()
+  let follows = fn(ws : String) -> Bool {
+    match self.held_lock_state(ws) {
+      Some(st) => st.moved.is_some() || (!st.disabled && st.persons.contains(sub))
+      None => false
+    }
+  }
+  if follows(self.workspace) {
     wss.push(self.workspace)
   }
   let ks = self.extra_locks.keys()
   for i in 0..<ks.length() {
-    if ks[i] != self.workspace && self.moved_held(ks[i]).is_some() {
+    if ks[i] != self.workspace && follows(ks[i]) {
       wss.push(ks[i])
     }
   }

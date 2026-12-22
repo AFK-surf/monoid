@@ -226,26 +226,40 @@ test "正在发送 shows sending_shows_ms after it was sent, not before; a line 
 }
 
 ///|
+fn progress_arcs(t : ui::Tester) -> (Int, Double, Double) {
+  let arcs = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 && i[6] == 2.0 })
+  if arcs.is_empty() { return (0, 0.0, 0.0) }
+  let byte = fn(v : Double) { (v * 255.0 + 0.5).to_int64() & 0xFFL }
+  let accent = sf::theme().p.accent
+  let ink = collections::arr_filter(arcs, fn(i) {
+    ((byte(i[8]) << 24) | (byte(i[9]) << 16) | (byte(i[10]) << 8) | byte(i[11])) == accent
+  })
+  if ink.length() != 1 { panic("expected exactly one accent arc") }
+  let arc = ink[0]
+  // The instance stores sine and cosine of the half sweep.
+  (arcs.length(), arc[32], 2.0 * dmath::atan2(arc[14], arc[15]))
+}
+
+///|
 test "a ring filling as what it waits on comes: none known, the spinner's quarter turning; known, the accent from its top as far round, told anew drawn there over progress_ms" {
   let coming : signals::Signal[Option[Double]] = signals::signal(Option::None)
   let t = small_rows_new(390.0, fn(v, _) { sf::progress_spinner_node(v, fn() { coming.get() }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:229:44-229:95@stillfail") |> ignore })
-  let arc = fn() {
-    let accent = sf::theme().p.accent
-    collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == accent }).length()
-  }
+  let pi = 3.141592653589793
+  let arc = fn() { progress_arcs(t).2 }
   t.run_for(ui::move_most_ms)
-  if !(arc() > 0) { panic("assertion failed at message_small_rows_node_wbtest.mbt:235: expected true") }
+  if (arc() - 0.5 * pi).abs() > 0.001 { panic("expected a spinning quarter") }
   // known: there at once
   coming.set(Some(0.25))
   t.draw()
   let a = arc()
-  if !(a > 0) { panic("assertion failed at message_small_rows_node_wbtest.mbt:240: expected true") }
+  if (a - 0.5 * pi).abs() > 0.001 { panic("expected a quarter turn at 25%") }
   // told anew: on its way there, then as far round as three quarters
   coming.set(Some(0.75))
   t.run_for(motion::progress_ms / 2.0)
   let mid = arc()
   t.run_for(motion::progress_ms)
   let end = arc()
+  if (end - 1.5 * pi).abs() > 0.001 { panic("expected three quarters at 75%") }
   if !(a < mid && mid < end) { panic("assertion failed at message_small_rows_node_wbtest.mbt:247: \{a} \{mid} \{end}") }
   if !(t.audit() == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:248") }
 }
@@ -291,4 +305,102 @@ test "where the chat stands, watching: its icon beating in its column, the words
   let icon_end = collections::arr_fold(shapes, 0.0, fn(a, s) { if s.0 + s.2 > a { s.0 + s.2 } else { a } })
   if !(x >= icon_end - 2.0 * state_icon_out) { panic("assertion failed at message_small_rows_node_wbtest.mbt:298: \{dmath::format_double_shortest(x)} \{dmath::format_double_shortest(icon_end)}") }
   if !(t.audit() == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:299") }
+}
+
+///|
+test "sending line: upload confirmation turns until the message is sent" {
+  let sending = signals::signal(true)
+  let part : signals::Signal[Option[Double]] = signals::signal(Some(0.4))
+  let t = small_rows_new(390.0, fn(v, _) {
+    let since = v.cause_at()
+    v.show(fn() { sending.get() }, fn(s) {
+      sending_line_node(s, fn() { "正在发送" }, fn() { part.get() }, fn() { since }, fn() { false }) |> ignore
+    }, loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail")
+  })
+  let ring = fn() { progress_arcs(t) }
+  let quarter = 0.5 * 3.141592653589793
+  t.run_for(sending_shows_ms + ui::move_most_ms)
+  let partial = ring()
+  t.frame_at(t.time() + 300.0)
+  if t.get(.ProgressBar).range != Some((0.0, 0.4, 1.0)) { panic("expected the uploaded fraction") }
+  if partial.0 != 2 || ring() != partial { panic("the partial ring should stay still") }
+  // The station confirms the file, then the message itself is still on its way.
+  for progress in [Some(1.0), None] {
+    part.set(progress)
+    t.draw()
+    let (n, a, sweep) = ring()
+    t.frame_at(t.time() + 300.0)
+    let (m, b, turned) = ring()
+    if t.get(.ProgressBar).range != None { panic("expected indeterminate progress") }
+    if n != 2 || m != 2 || a == b || sweep >= partial.2 || (sweep - quarter).abs() > 0.001 || turned != sweep { panic("expected a turning quarter while waiting") }
+  }
+  sending.set(false)
+  t.run_for(ui::move_most_ms)
+  if ring().0 != 0 { panic("confirmed message still shows progress") }
+  if t.audit() != [] { panic("sending line failed the UI audit") }
+}
+
+///|
+test "composer: upload confirmation needs a known file size for a fraction" {
+  let zero = ("size", codec::Json::Number(0.0, None))
+  for bytes in [0.0, 42.0] {
+    let sent = ("sent", codec::Json::Number(bytes, None))
+    for fields in [[sent], [sent, zero]] {
+      if gone_up(Some(codec::Json::Object(collections::ordered_map_from_array(fields)))) != None { panic("unknown size gave a fraction") }
+    }
+  }
+}
+
+///|
+test "upload confirmation leaves a gap between the round caps without changing the reported fraction" {
+  for upload in [true, false] {
+    let part = if upload { 0.999 } else { 1.0 }
+    let t = small_rows_new(390.0, fn(v, _) {
+      if upload {
+        let since = v.cause_at()
+        sending_line_node(v, fn() { "正在上传 99%" }, fn() { Some(part) }, fn() { since }, fn() { false }) |> ignore
+      } else {
+        sf::progress_spinner_node(v, fn() { Some(part) }, size=waiting_spin) |> ignore
+      }
+    })
+    t.run_for(sending_shows_ms + ui::move_most_ms)
+    let arc = collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == sf::theme().p.accent })
+    if arc.is_empty() { panic("missing progress arc") }
+    let first = arc[0]
+    let last = arc[arc.length() - 1]
+    let dx = last.2 - first.0
+    let dy = last.3 - first.1
+    let gap = (dx * dx + dy * dy).sqrt() - first.4
+    if (gap > 0.0) != upload { panic("only the pending upload should have a gap") }
+    let bar = t.get(.ProgressBar)
+    if bar.range != Some((0.0, part, 1.0)) { panic("wrong progress range") }
+    if bar.value != (if upload { "99%" } else { "100%" }) { panic("wrong progress percentage") }
+    if t.audit() != [] { panic("progress ring failed the UI audit") }
+  }
+}
+
+///|
+test "pages_coming_node spins only while active and preserves row height when idle" {
+  let active = signals::signal(false)
+  let t = small_rows_new(390.0, fn(v, _) {
+    v.box(fn(col) {
+      col.width(.Is(Some(390.0)), loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail") |> ignore
+      pages_coming_node(col, fn() { true }, active=fn() { active.get() }) |> ignore
+      chat_empty_node(col) |> ignore
+    }, loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  let (_, y_idle, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.chat.empty")))
+  if !t.drawn_lines().is_empty() { panic("idle pages_coming_node should draw no spinner lines") }
+  active.set(true)
+  t.draw()
+  let (_, y_active, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.chat.empty")))
+  if (y_active - y_idle).abs() > 0.5 { panic("height shifted when active toggled: idle=\{y_idle} active=\{y_active}") }
+  let (lo, hi) = small_rows_lines_across(t)
+  if !(lo < hi && ((lo + hi) / 2.0 - 195.0).abs() <= 1.0) { panic("active spinner not centered") }
+  if t.audit() != [] { panic("pages_coming_node failed audit") }
+  active.set(false)
+  t.draw()
+  if !t.drawn_lines().is_empty() { panic("returning to idle should hide spinner lines") }
 }

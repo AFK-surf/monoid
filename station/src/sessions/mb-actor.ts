@@ -6,7 +6,7 @@
 // functions). What the hub reads of an actor at once (where it stands, its queue run out) is what the program last
 // told of it (`mirror`). Its time is the hub's clock: said with every line (`now`), its waits that clock's (`after`,
 // told `due`), so a test's TestClock moves them as the rest.
-import { MINUTES_LEAST } from "../../../client/core-ts/src/progress-prefs.ts";
+import { MINUTES_LEAST } from "../../../shared/progress-prefs.ts";
 import { Clock, Effect, Fiber } from "effect";
 import { log } from "../ops/log.ts";
 import { Said, stationLang } from "../ops/i18n.ts";
@@ -14,17 +14,18 @@ import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "../a
 import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
+import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
 import {
-  SPENT_BEFORE, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
+  SPENT_BEFORE, afreshSettle, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
   compactFailedNoticeCoded, failureNotice, failureNoticeCoded, formatDelivery, OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice,
   limitShownNoticeCoded, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
   type DeclaredState, type SessionDeps, type Snapshot,
 } from "./actor.ts";
 import { code, validCode } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 
 type Json = any;
 
@@ -36,6 +37,7 @@ type Mirror = {
   queued: number;
   seen: number;
   turn: string | null;
+  stale?: boolean;
   warm: boolean;
   deferredEnd: boolean;
   codexUpdate: boolean;
@@ -50,6 +52,10 @@ type Mirror = {
   identity: { model: string | null; effort: string | null; runtime: RuntimeKind } | null;
   runtime: RuntimeKind;
   closed: boolean;
+  /// An afresh owed: its context could not be rotated as its turn ended (said only when so).
+  afreshPending?: boolean;
+  /// Whether this turn emitted ordinary assistant text without posting to the chat (said only when so).
+  unpostedText?: boolean;
 };
 
 /// What the program asks of the station that is no session's, and tells it, under a key of its own (`shell`).
@@ -560,7 +566,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
   errors.set(id, error);
   // (those never given back: the oldest let go)
   if (errors.size > 256) errors.delete(errors.keys().next().value!);
-  const cap = (error as any)?.sessionCap === true
+  const isCap = (error as any)?.sessionCap === true;
+  const cap = isCap
     ? {
         sessionCap: true,
         profile: (error as any).profile,
@@ -568,8 +575,20 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         active: (error as any).active,
         cap: (error as any).cap,
         protection: Boolean((error as any).protection),
+        wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
+  const unreached = (error as { unreached?: unknown } | null)?.unreached === true;
+  const openNetwork =
+    !(error instanceof Said) &&
+    !(error instanceof CommandMissing) &&
+    !(error instanceof OpenAborted) &&
+    !(error instanceof RenewRefused) &&
+    !(error instanceof ShareNotLent) &&
+    !(error instanceof ModelUnsupportedError) &&
+    !isCap &&
+    !unreached &&
+    failureOf(message) === "network";
   return {
     id,
     message,
@@ -584,7 +603,10 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
     // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
     // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
-    ...((error as { unreached?: unknown } | null)?.unreached === true ? { unreached: true } : {}),
+    ...(unreached ? { unreached: true } : {}),
+    // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: retried `START_RETRY_MOST` times by
+    // `rpc_open_k` / `after_open_timeout` before being left for a person with its original message)
+    ...(openNetwork ? { openNetwork: true } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
@@ -625,12 +647,18 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number; mcpMounts?: string[] }>();
+  #turnStartedAt?: number;
   #generation = 0;
   #closed = false;
   #draining = false;
   #onHandoverOpenAborted: (() => void) | null = null;
   #warming = 0;
+  // A stop can already be waiting in the actor's queue while its current task awaits a borrowed slot.
+  #interrupts = 0;
+  acceptsCapMove(): boolean {
+    return !this.#closed && !this.#draining && this.#interrupts === 0;
+  }
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
@@ -645,7 +673,7 @@ export class MbActor {
   readonly #reads = new Map<number, Promise<void> | void>();
   /// What it decided of the batch of routed events it is taking (`#event`): a turn's outcome, its unread cleared.
   #routing: { outcome?: Json; cleared?: boolean } = {};
-  #adopting: { generation: number; pending: Array<() => void> } | null = null;
+  #adopting: { generation: number; pending: Array<() => void>; after: Array<() => void> } | null = null;
   #openingRuntime: RuntimeKind | null = null;
   readonly #codex = new Map<number, { version: string | null; matches: (() => Promise<boolean>) | undefined }>();
 
@@ -655,7 +683,7 @@ export class MbActor {
     this.runtime = runtime;
     this.#deps = deps;
     this.#onStateChange = onStateChange;
-    this.#mirror = { queued: 0, seen: 0, turn: null, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
+    this.#mirror = { queued: 0, seen: 0, turn: null, stale: false, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
     this.#post({ runtime });
   }
 
@@ -667,7 +695,10 @@ export class MbActor {
   #call(method: string, args: Json[] = []): Promise<Json> {
     if (this.#closed) return Promise.resolve(null);
     this.#sent++;
-    return this.#program.call(this.key, method, args, this);
+    const result = this.#program.call(this.key, method, args, this);
+    if (method !== "stop" && method !== "stopFromSlack" && method !== "suspend" && method !== "dispose") return result;
+    this.#interrupts++;
+    return result.finally(() => { this.#interrupts--; });
   }
 
   /// What it had been given that its model had not read, read as its model is asked (`requesting`): so at once here,
@@ -708,6 +739,14 @@ export class MbActor {
     return this.#mirror.agent !== null ? "warm" : "cold";
   }
 
+  /// The account of the process itself. The session row may already name its next account.
+  processProfile(): string | null {
+    const handle = this.#mirror.agent;
+    if (handle !== null) return this.#agents.get(handle)?.profile ?? null;
+    // A successful open is registered here before the actor mirrors its new handle.
+    return this.#agents.size === 1 ? this.#agents.values().next().value?.profile ?? null : null;
+  }
+
   startFailed(): boolean {
     return this.#mirror.startFailed && this.processState() !== "running";
   }
@@ -718,7 +757,7 @@ export class MbActor {
   }
 
   holdsState(): boolean {
-    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd;
+    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.afreshPending === true;
   }
 
   unreadIn(thread: number, before: number): PendingMessage[] {
@@ -730,8 +769,19 @@ export class MbActor {
     return this.#mirror.unread.length > 0;
   }
 
+  /// Whether this turn emitted ordinary assistant text without posting to the chat.
+  hasUnpostedText(): boolean {
+    return this.#mirror.unpostedText === true;
+  }
+
   currentTurnId(): string | null {
     return this.#mirror.turn;
+  }
+
+  /// A stale agent can finish its turn but cannot take new deliveries (pump_steer_k).
+  hasStaleTurn(): boolean {
+    const { stale, turn, agent, closed } = this.#mirror;
+    return stale === true && turn !== null && agent !== null && !closed;
   }
 
   listener(generation: number): (event: RuntimeEvent) => void {
@@ -747,9 +797,9 @@ export class MbActor {
   flushed() { return this.#call("flushed").then(() => undefined); }
   cleanArchive() { return this.#call("cleanArchive").then(() => undefined); }
   kick() { return this.#call("kick").then(() => undefined); }
-  notify(text: string): Promise<void> {
+  notify(text: string, run?: string): Promise<void> {
     if ((this.#deps.store.getSession(this.key)?.archivedAt ?? null) !== null) return Promise.resolve();
-    return this.#call("notify", [text]).then(() => undefined);
+    return this.#call("notify", run !== undefined && run !== "" ? [text, run] : [text]).then(() => undefined);
   }
   putAway() { return this.#call("putAway").then(() => undefined); }
   postedNow() { return this.#call("postedNow").then(() => undefined); }
@@ -795,6 +845,8 @@ export class MbActor {
   }
   /// `now`: a person changed its run while a turn ran, which is stopped and taken up again on the new run.
   changed(restart = false, now = false) { return this.#call("changed", now ? [restart, true] : [restart]).then(() => undefined); }
+  /// A borrowed account ceased to serve this chat's workspace. Retire its process even during a wait.
+  profileWithdrawn(id: string) { return this.#call("changed", [true, true, id]).then(() => undefined); }
   /// Ends its process if idle; `force` (its session archived) even with work left in its background (`holding`).
   evict(force = false) { return this.#call("evict", [force]).then(() => undefined); }
   async compact(say = false): Promise<string | null> {
@@ -830,26 +882,61 @@ export class MbActor {
       this.#agents.delete(snap.agent);
       this.#program.unregisterHandle(snap.agent, this);
     }
+    // Hand over a switching session until its interrupted turn ends. With no thread, recover
+    // on the new settings. Only the actor sees the internal switching flag.
+    const { switching, afreshing, ...rest } = snap as Snapshot & { switching?: boolean; afreshing?: boolean };
     const agent = held?.snapshot() ?? null;
     const agentRuntime = runtimeKind((agent as { runtime?: unknown } | null)?.runtime);
     held?.detach();
-    return { ...snap, ...(agentRuntime ? { runtime: agentRuntime } : {}), agent, ...(toolsUnheard ? { toolsUnheard: true } : {}), ...(nudgeUnheard ? { nudgeUnheard: true } : {}) } as Snapshot;
+    const handed = { ...rest, ...(agentRuntime ? { runtime: agentRuntime } : {}), agent, ...(toolsUnheard ? { toolsUnheard: true } : {}), ...(nudgeUnheard ? { nudgeUnheard: true } : {}) };
+    if (handed.runtime === "codex" && rest.turn && rest.stopRequested && held?.interruptPending?.()) {
+      handed.codexInterruptPending = true;
+    }
+    if (switching && rest.turn) {
+      if (agent === null) return { ...handed, turn: null, stopRequested: false };
+      return { ...handed, stopRequested: false, switchAfter: rest.turn.id };
+    }
+    // (a person's afresh, as a switch: with no process taken over, settled now as its end would be, `afreshSettle`:
+    // one that said no state is taken up again by the next station's recovery in a new conversation)
+    if (afreshing && rest.turn) {
+      if (agent === null) {
+        const settled = await afreshSettle(this.#deps, this.key, rest.turn.id);
+        // (a wait it said goes on from what was left of it on the next station, not anew; an afresh not done owed there)
+        const left = settled.declared === "waiting" && typeof rest.midWaitingMs === "number" ? { waitingMs: rest.midWaitingMs, waitingSeconds: rest.midWaitingSeconds ?? 0, midWaitingMs: null } : {};
+        const owed = settled.owed ? { afreshPending: true } : {};
+        return { ...handed, ...left, ...owed, turn: null, stopRequested: false };
+      }
+      return { ...handed, stopRequested: false, afreshAfter: rest.turn.id };
+    }
+    return handed;
   }
 
   /// Takes up `snap` with its runtime session `agent`; done once the program has. What the hub reads at once (its
   /// idle time, `idleMs`) is so from here: the hub looks at it as it takes up (hub.ts `idleNow`, `evictIdle`), and read
   /// as a session's with no process, every handover started its idle time again (2026-11-15).
   beginAdopt(generation: number): Router {
-    this.#adopting = { generation, pending: [] };
-    return { program: this.#program.program, took: (batch, proc) => this.#took(batch, null, generation, proc) };
+    this.#adopting = { generation, pending: [], after: [] };
+    return {
+      program: this.#program.program,
+      took: (batch, proc) => this.#took(batch, null, generation, proc),
+      // Release the process after adopt forwards the queued batches.
+      after: (then) => {
+        if (this.#adopting?.generation === generation) this.#adopting.after.push(then);
+        else then();
+      },
+    };
   }
 
   cancelAdopt(generation: number): void {
-    if (this.#adopting?.generation === generation) this.#adopting = null;
+    if (this.#adopting?.generation !== generation) return;
+    const after = this.#adopting.after;
+    this.#adopting = null;
+    for (const then of after) then();
   }
 
   adopt(snap: Snapshot, agent: AgentSession | null, profile: string): Promise<void> {
     const pending = this.#adopting?.pending ?? [];
+    const after = this.#adopting?.after ?? [];
     this.#adopting = null;
     let taken: Json = null;
     const hasDeferred = snap.deferredEnd != null;
@@ -862,6 +949,8 @@ export class MbActor {
       this.#agents.set(handle, {
         generation: this.#generation,
         session: agent,
+        profile,
+        model: snap.identity?.model ?? null,
         ...(heard === undefined ? {} : { heard }),
         ...(nudgeHeard === undefined ? {} : { nudgeHeard }),
       });
@@ -870,6 +959,7 @@ export class MbActor {
         ...this.#mirror,
         agent: handle,
         turn: snap.turn?.id ?? null,
+        stale: snap.stale === true,
         warm: snap.turn == null && hasDeferred,
         deferredEnd: hasDeferred,
         idleSince: this.#program.now() - (snap.idleMs ?? 0),
@@ -888,6 +978,7 @@ export class MbActor {
       for (const deliver of pending) deliver();
       this.#route(agent, this.#generation);
     }
+    for (const then of after) then();
     return adopted.then(() => undefined);
   }
 
@@ -898,6 +989,10 @@ export class MbActor {
 
   #closing(retainIfIdle = true) {
     this.#closed = true;
+    // A closed actor will never forward its queued batches.
+    const after = this.#adopting?.after ?? [];
+    this.#adopting = null;
+    for (const then of after) then();
     this.#formatAbort?.abort();
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);
@@ -962,6 +1057,14 @@ export class MbActor {
     return true;
   }
 
+  /// A turn of the process of `generation` completed: told with the profile and model that process ran on (the
+  /// session's row may already name the next).
+  #succeeded(generation: number) {
+    const agent = [...this.#agents.values()].find((a) => a.generation === generation);
+    if (agent === undefined) this.#deps.turnSucceeded?.(this.key);
+    else this.#deps.turnSucceeded?.(this.key, agent.profile, agent.model, agent.turnStartedAt);
+  }
+
   #event(generation: number, event: RuntimeEvent) {
     if (this.#closed) return;
     if (this.#adopting?.generation === generation) {
@@ -973,12 +1076,12 @@ export class MbActor {
       // take of it, its unread cleared and a turn's outcome)
       if (event.type === "live") {
         // (cleared whether or not the program's mirror saying it unread has come yet: one coming later is from before)
-        if (event.event.kind === "phase" && event.event.phase === "requesting") {
+        if (this.runtime !== "vibe" && event.event.kind === "phase" && event.event.phase === "requesting") {
           this.#mirror = { ...this.#mirror, unread: [] };
           this.#routing.cleared = true;
         }
       } else if (event.type === "turnEnded") {
-        if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+        if (event.outcome.kind === "completed") this.#succeeded(generation);
         this.#routing.outcome = event.outcome;
       }
       return;
@@ -994,7 +1097,7 @@ export class MbActor {
       }
       if (e.kind === "plan" || (e.kind === "delta" && e.field !== "text")) return;
       if (e.kind === "start" && e.step === "thinking") return;
-      if (e.kind === "phase" && e.phase === "requesting") {
+      if (this.runtime !== "vibe" && e.kind === "phase" && e.phase === "requesting") {
         this.#mirror = { ...this.#mirror, unread: [] };
         this.#readAt = this.#sent + 1;
       }
@@ -1002,7 +1105,7 @@ export class MbActor {
       return;
     }
     if (event.type === "turnEnded") {
-      if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+      if (event.outcome.kind === "completed") this.#succeeded(generation);
       // What it wrote last is read (off the main thread) and told before the turn is said to be over.
       const read = ++this.#next;
       this.#reads.set(read, this.#deps.live?.turnEnded(this.key));
@@ -1066,6 +1169,7 @@ export class MbActor {
     const [part, name] = dot < 0 ? [f, ""] : [f.slice(0, dot), f.slice(dot + 1)];
     if (part === "store") {
       if (typeof store[name] !== "function") return null;
+      if (name === "startTurn") this.#turnStartedAt = this.#program.now();
       if (name === "markDelivered" || name === "markUndelivered") {
         return store[name](args[0], args[1]);
       }
@@ -1094,6 +1198,10 @@ export class MbActor {
           return null;
         default:
           if (typeof session[name] !== "function") return null;
+          if (name === "send" || name === "compact") {
+            const entry = this.#agents.get(handle);
+            if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
+          }
           return (await session[name](...rest)) ?? null;
       }
     }
@@ -1210,16 +1318,18 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }), ...(opened.mcpMounts === undefined ? {} : { mcpMounts: opened.mcpMounts }) });
         this.#route(opened.session, generation);
-        const { session: _, ...rest } = opened;
+        const { session: _, mcpMounts: _m, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
         const [handle, profile, restart, holding] = args;
-        const session = this.#agents.get(handle)?.session;
-        if (!session) return null;
-        return retuneAgent(deps, this.key, session, this.runtime, profile, restart, holding);
+        const entry = this.#agents.get(handle);
+        if (!entry) return null;
+        const retuned = await retuneAgent(deps, this.key, entry.session, this.runtime, profile, restart, holding);
+        if (retuned !== null) entry.model = retuned.model;
+        return retuned;
       }
       case "profileId": return (deps.acquireRunOn ? await deps.acquireRunOn(this.key, args[0] === true, true, args[1] === true) : deps.runOn(this.key, args[0] === true, true, args[1] === true)).id;
       // A process this station opened whose turn ended saying nothing, that never once reached the station's tools
@@ -1245,13 +1355,18 @@ export class MbActor {
         return null;
       }
       case "outlived": {
-        const session = this.#agents.get(args[0])?.session;
-        return session?.outlived?.() === true;
+        const entry = this.#agents.get(args[0]);
+        if (entry?.session?.outlived?.() === true) return true;
+        if (entry?.mcpMounts !== undefined && deps.mcpServersFor !== undefined) {
+          const current = normalizeMcpMounts(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []));
+          if (current.length !== entry.mcpMounts.length || current.some((v, i) => v !== entry.mcpMounts![i])) return true;
+        }
+        return false;
       }
       case "notice": {
         const [text, profile, runtime, change, about, quiet, notice] = args;
         const recorded = typeof about === "string" ? (where: [number, number, string]) => { deps.store.setAbout(about, where); if (!quiet) deps.store.notify(this.key); } : undefined;
-        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null);
+        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null, typeof about === "string" ? about : null);
         return null;
       }
       case "saidLast": return lastStationSaid(deps, this.key);
@@ -1313,8 +1428,8 @@ export class MbActor {
   /// What instructions.ts and actor.ts say, by name.
   #words(name: string, args: Json[]): Json | Promise<Json> {
     switch (name) {
-      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
-      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "GO_ON_AFTER_SWITCH": case "NUDGE": case "RESUME_AFTER_RESTART":
+      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_FAILOVER": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
+      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_SWITCH": case "GO_ON_AFTER_AFRESH": case "NUDGE": case "RESUME_AFTER_RESTART":
       case "TOOLS_LOST": case "BACKGROUND_STOPPED_WAITING":
         return (instructions as Json)[name];
       case "nameUntitled": return instructions.nameUntitled(args[0]);
@@ -1370,6 +1485,9 @@ export class MbActor {
 
   /// actor.ts `pendingAndFormat`, what each message is said to the program as it needs it.
   async #pendingAndFormat(allowEmpty: boolean): Promise<Json> {
+    // A turn can finish or recover (allowEmpty) as its files move. Its next input waits.
+    const defer = () => !allowEmpty && this.#deps.moving?.(this.key);
+    if (defer()) return null;
     const abort = new AbortController();
     this.#formatAbort = abort;
     try {
@@ -1378,6 +1496,7 @@ export class MbActor {
       if (!allowEmpty && pending.length === 0) return null;
       const [text, widgets] = await formatDelivery(this.#deps, this.key, pending, abort.signal);
       if (abort.signal.aborted) throw new Error("delivery cancelled");
+      if (defer()) return null;
       const light = pending.map((m: Json) => ({
         connect: m.connect, channel: m.channel, threadTs: m.threadTs, surface: m.surface,
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,

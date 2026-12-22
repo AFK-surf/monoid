@@ -1,3 +1,4 @@
+import "station_sys"
 // The host's side of a plugin's requests, table by table, on a simulated network (`FakeNet`, tools_test) and a clock
 // the tests hold: names resolving to private addresses in every IPv6 spelling that carries one, redirects that would
 // carry the secret elsewhere or in the clear, and every way a secret could come back to the plugin. Each row asserts
@@ -38,7 +39,8 @@ fn code_of(r : Result[(Int, Array[proto::Header], String), proto::PolicyError]) 
   }
 }
 
-test "egress: a name resolving to a private address in any spelling is never dialed" {
+test "egress: a name resolving to a private address in any spelling is never dialed" (w : World) {
+  station_sys::set_world(w)
   let rows : Array[Array[String]] = [
     ["::ffff:127.0.0.1"],
     ["::ffff:10.0.0.1"],
@@ -64,7 +66,8 @@ test "egress: a name resolving to a private address in any spelling is never dia
   ck(code_of(r) == "HTTP 200" && ok.dials == ["2606:4700::1111:443 api.linear.app"], "a public IPv6 answer: " + code_of(r))
 }
 
-test "egress: redirects never carry the secret to another port, in the clear, or past five hops" {
+test "egress: redirects never carry the secret to another port, in the clear, or past five hops" (w : World) {
+  station_sys::set_world(w)
   let url = "https://api.linear.app/v1/issues/ENG-1"
   let moved = fn(status : Int, loc : String) -> String {
     "HTTP/1.1 " + status.to_string() + " Moved\r\n" + (if loc == "" { "" } else { "location: " + loc + "\r\n" }) + "content-length: 0\r\n\r\n"
@@ -108,7 +111,8 @@ test "egress: redirects never carry the secret to another port, in the clear, or
   ck(see.sent[1].starts_with("GET /v1/issues/ENG-1 HTTP/1.1\r\n") && !see.sent[1].contains("content-length") && see.sent[1].ends_with("\r\n\r\n"), "then a GET, its body gone: " + see.sent[1])
 }
 
-test "egress: the request and whole call deadlines are read from the call's clock" {
+test "egress: the request and whole call deadlines are read from the call's clock" (w : World) {
+  station_sys::set_world(w)
   // (what each step was given: DNS within 3 s, the request within 15 s, both within what is left of the call)
   let given : Array[String] = []
   let c = Clock::{ now: 1000000L }
@@ -149,7 +153,8 @@ test "egress: the request and whole call deadlines are read from the call's cloc
   ck(code_of(late) == "timeout" && given.length() == 3, "past 15 s nothing more is read: " + code_of(late) + " " + given.join(", "))
 }
 
-test "tools: a call past its 15 s request or 60 s whole deadline ends by the call's clock" {
+test "tools: a call past its 15 s request or 60 s whole deadline ends by the call's clock" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-deadline", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let c = Clock::{ now: 5000L }
@@ -173,7 +178,8 @@ test "tools: a call past its 15 s request or 60 s whole deadline ends by the cal
   remove_tree(data)
 }
 
-test "egress: a read ended by the station's stop is said as stopped, and no wake runs nothing" {
+test "egress: a read ended by the station's stop is said as stopped, and no wake runs nothing" (w : World) {
+  station_sys::set_world(w)
   ck(system_net(-1) is Err(_), "no wake: no network")
   // (the stop comes as the answer is read; the read ends as a woken socket does, with nothing; `host_plugins/tests`
   // does the same on real sockets, woken by the token's wake)
@@ -242,7 +248,8 @@ fn occurrences(hay : Bytes, needle : String) -> Int {
   n
 }
 
-test "tools: a secret echoed in a header, an error or a body never reaches the plugin's memory" {
+test "tools: a secret echoed in a header, an error or a body never reaches the plugin's memory" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-echo", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let env = fn(net : Net) { CallEnv::{ secret: fn(_p, k, h) { token(k, h) }, net, stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } } }
@@ -266,4 +273,30 @@ test "tools: a secret echoed in a header, an error or a body never reaches the p
   ck(ok is Ran::Answered(proto::InvokeResult::Done(_)) && occurrences(mem, "Fix login") > 0 && occurrences(mem, TOKEN) == 0, "an answer handed in whole")
   ck(clean.sent[0].contains("Bearer " + TOKEN), "while the request carried it")
   remove_tree(data)
+}
+
+test "egress: a base64 body goes as its bytes, counted as such, near the bound and past it" (w : World) {
+  station_sys::set_world(w)
+  let raw = StringBuilder::new()
+  for i in 0..<(600 * 1024) {
+    raw.write_byte(((i * 131 + 17) & 0xFF) as Byte)
+  }
+  let bytes = raw.to_string()
+  let f = FakeNet::new()
+  f.serve = fn(_r) { ok_json("{}") }
+  let c = Clock::{ now: 0L }
+  let url = "https://api.linear.app/v1/upload"
+  let sent = fetch(linear_m(), "POST", url, [], proto::b64_encode(bytes), "", token, f.net(), [], c.now + CALL_DEADLINE_MS, host_runtime::CancelToken::new(), c.read(), body_encoding=proto::BODY_BASE64)
+  ck(code_of(sent) == "HTTP 200", "sent: " + code_of(sent))
+  let req = f.sent[0]
+  ck(req.contains("content-length: " + bytes.length().to_string() + "\r\n") && req.ends_with("\r\n\r\n" + bytes), "the decoded bytes, counted as bytes")
+  // (not base64, or more bytes than a request carries: refused before anything is dialed)
+  let f2 = FakeNet::new()
+  ck(code_of(fetch(linear_m(), "POST", url, [], "Zg", "", token, f2.net(), [], CALL_DEADLINE_MS, host_runtime::CancelToken::new(), c.read(), body_encoding=proto::BODY_BASE64)) == "http_body", "not base64")
+  let over = StringBuilder::new()
+  for _ in 0..<(proto::MAX_HTTP_BODY / 3 + 1) {
+    over.write_string("AAAA")
+  }
+  ck(code_of(fetch(linear_m(), "POST", url, [], over.to_string(), "", token, f2.net(), [], CALL_DEADLINE_MS, host_runtime::CancelToken::new(), c.read(), body_encoding=proto::BODY_BASE64)) == "http_body", "past 1 MiB of bytes")
+  ck(f2.dials.length() == 0, "nothing dialed")
 }

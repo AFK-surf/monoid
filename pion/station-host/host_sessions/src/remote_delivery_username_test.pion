@@ -1,0 +1,230 @@
+// Regression tests for remote connect person delivery `userName` preparation in `deliver_pending_with`.
+// Covers:
+// 1. Plain Slack person deliveries (no card_choices) on a Hub/remote connect resolve nicknames from
+//    `<data>/slack-names.json` with 0 RPCs before delivering to the agent (`from="Alice (U1)"`).
+// 2. Uncached remote person deliveries resolve via remote `userName` RPC on `WaitPool` off the actor.
+// 3. Shared offline (`PeerGone`) user across a pending delivery and an untold `card_choices` row
+//    defers once, deduplicates the `WaitPool` job, and proceeds fail-open without an infinite loop.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "remote-delivery-username: plain Slack delivery resolves NameBook nickname off-actor with zero RPCs" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("remote-delivery-namebook")
+  let connect_id = "gemini-monoid@hub.ws1"
+  let session_key = connect_id + ":C1:1797000000.000100"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("T1")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, station_mesh::HUB_PEER, described).is_ok(), "learn hub connect")
+  let book_json = base_codec::json_obj([
+    (meta_person_key("T1", "U1"), base_codec::json_obj([
+      ("person", base_codec::json_obj([("name", base_codec::json_str("Alice")), ("email", base_codec::json_str("alice@example.com"))])),
+      ("at", base_codec::json_int(1)),
+    ])),
+    (meta_person_key("T1", "U2"), base_codec::json_obj([
+      ("person", base_codec::json_obj([("name", base_codec::json_str("Bob")), ("email", base_codec::json_str("bob@example.com"))])),
+      ("at", base_codec::json_int(1)),
+    ])),
+  ])
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/slack-names.json", base_codec::json_stringify(book_json).to_bytes()),
+    "write slack-names.json",
+  )
+  remote_meta_invalidate(connect_id)
+
+  let db = si_open_store()
+  debug_assert(
+    db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1797000000.000100', 1797000000000)", []).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'s','claude','cc','/w','tok',1,1,'ws1')",
+      [base_codec::json_str(session_key), base_codec::json_str(connect_id)],
+    ).is_ok(),
+    "seed session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,?2,1)",
+      [base_codec::json_str(session_key), base_codec::json_str(connect_id)],
+    ).is_ok(),
+    "seed thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1797000000.000100','person','U1','first note',1797000000100),(1,2,'message','1797000000.000200','person','U2','second note',1797000000200)",
+      [],
+    ).is_ok(),
+    "seed entries",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,?1,NULL),(1,2,?1,NULL)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed deliveries",
+  )
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+
+  let delivered : Array[String] = []
+  let run_deliver = fn() -> Result[Unit, String] {
+    deliver_pending_with(
+      db, owner, None,
+      fn(_p : String, _st : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+      fn(_k : String) -> Bool { true },
+      fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
+      fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
+      fn(_tids : Array[Int64]) -> Unit { () },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] {
+        delivered.push(pr)
+        Ok(true)
+      },
+      1797000005000L,
+    )
+  }
+
+  // Pass 1: no card_choices exist, yet plain person deliveries defer onto WaitPool for U1 and U2.
+  debug_assert(run_deliver().is_ok(), "pass 1 ok")
+  debug_assert(delivered.length() == 0, "must defer before delivering bare IDs")
+
+  let jobs : Array[RemoteMetaLookupJob] = []
+  while true {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::RemoteMetaLookup(j))) => jobs.push(j)
+      _ => break
+    }
+  }
+  debug_assert(jobs.length() == 2, "expected 2 lookup jobs for U1 and U2, got " + jobs.length().to_string())
+
+  let rpc_count : Array[Int] = [0]
+  for job in jobs {
+    run_remote_meta_lookup_job_with(job, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      rpc_count[0] = rpc_count[0] + 1
+      Err("should not call RPC on NameBook hit")
+    })
+  }
+  debug_assert(rpc_count[0] == 0, "slack-names.json hits must issue 0 RPCs")
+
+  // Pass 2: delivers with resolved nicknames for both senders.
+  debug_assert(run_deliver().is_ok(), "pass 2 ok")
+  debug_assert(delivered.length() == 1, "expected 1 delivered batch on pass 2")
+  let prompt = delivered[0]
+  debug_assert(prompt.contains("from=\\\"Alice (U1)\\\""), "U1 resolved to Alice: " + prompt)
+  debug_assert(prompt.contains("from=\\\"Bob (U2)\\\""), "U2 resolved to Bob: " + prompt)
+
+  remote_meta_unbind_runtime(dir)
+  remote_meta_invalidate(connect_id)
+  db.close()
+}
+
+test "remote-delivery-username: offline peer shared by delivery and card_choices settles once without looping" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("remote-delivery-offline")
+  let connect_id = "slack1@st-origin"
+  let session_key = connect_id + ":C2:1797000001.000100"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("T2")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+  remote_meta_invalidate(connect_id)
+
+  let db = si_open_store()
+  debug_assert(
+    db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(2, 'slack:T2', 'C2', '1797000001.000100', 1797000001000)", []).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'s','claude','cc','/w','tok',1,1,'ws1')",
+      [base_codec::json_str(session_key), base_codec::json_str(connect_id)],
+    ).is_ok(),
+    "seed session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,?1,?2,1)",
+      [base_codec::json_str(session_key), base_codec::json_str(connect_id)],
+    ).is_ok(),
+    "seed thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','1797000001.000100','person','U_OFF','hello offline',1797000001100)",
+      [],
+    ).is_ok(),
+    "seed entry",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,1,?1,NULL)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed delivery",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(2,1,?1,'1797000001.000050','U_OFF','Approve',1797000001050)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed card_choice",
+  )
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+
+  let delivered : Array[String] = []
+  let run_deliver = fn() -> Result[Unit, String] {
+    deliver_pending_with(
+      db, owner, None,
+      fn(_p : String, _st : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+      fn(_k : String) -> Bool { true },
+      fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
+      fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
+      fn(_tids : Array[Int64]) -> Unit { () },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] {
+        delivered.push(pr)
+        Ok(true)
+      },
+      1797000005000L,
+    )
+  }
+
+  // Pass 1: single deduplicated WaitPool job for U_OFF even though both delivery and card_choices reference U_OFF.
+  debug_assert(run_deliver().is_ok(), "pass 1 ok")
+  debug_assert(delivered.length() == 0, "deferred on pass 1")
+  let job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteMetaLookup(j))) => j
+    _ => panic("expected 1 RemoteMetaLookup job")
+  }
+  debug_assert(pool.queue.try_recv().is_err(), "must deduplicate delivery and card_choices user into 1 job")
+  debug_assert(job.op == "userName" && job.arg == "U_OFF", "job targets U_OFF")
+  run_remote_meta_lookup_job_with(job, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Err("PeerGone")
+  })
+
+  // Pass 2: settled once -> proceeds fail-open without re-deferring or looping.
+  debug_assert(run_deliver().is_ok(), "pass 2 ok")
+  debug_assert(delivered.length() == 1, "must deliver fail-open on pass 2 without looping")
+  debug_assert(pool.queue.try_recv().is_err(), "no extra lookup queued after settle")
+  debug_assert(delivered[0].contains("from=\\\"U_OFF\\\"") && delivered[0].contains("Chosen: Approve"), "delivered fallback prompt: " + delivered[0])
+
+  remote_meta_unbind_runtime(dir)
+  remote_meta_invalidate(connect_id)
+  db.close()
+}

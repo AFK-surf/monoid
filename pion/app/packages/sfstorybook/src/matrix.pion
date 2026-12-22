@@ -8,8 +8,8 @@ import "view"
 // The workbench over the parts, as Storybook's toolbar and Chromatic's modes have it: what every page is shown under,
 // switched from the bar's 环境 panel (the size of words, the current input, the language), and a part's states side by
 // side in a grid (state_matrix_node), each under its name, so that a state broken at 2× words or in English is seen
-// beside the others. What is chosen holds for the whole run, as the system's own settings would; MBUI_FONT_SCALE,
-// MBUI_POINTING and MBUI_LANG choose it as the page starts (an offscreen run of the page at each: scripts/story-diff.sh).
+// beside the others. What is chosen holds for the whole run, as the system's own settings would; STILLFAIL_FONT_SCALE,
+// INVAR_POINTING and STILLFAIL_APP_LANG choose it as the page starts (an offscreen run of the page at each: scripts/story-diff.sh).
 
 ///|
 /// The sizes of words the panel offers.
@@ -47,22 +47,22 @@ fn scale_at(s : Double) -> Int {
 
 ///|
 /// What the page is shown under: the current input chosen (0 the system's, 1 a mouse, 2 a finger: env_hands) and the
-/// language chosen (env_langs' place), the size of words being mbui's own (@ui.font_scale), followed as it is.
+/// language chosen (env_langs' place), the size of words being Invar's own (@ui.font_scale), followed as it is.
 struct Env {
   hand : signals::Signal[Int]
   lang : signals::Signal[Int]
 }
 
 ///|
-/// The workbench's settings as the page starts: as MBUI_FONT_SCALE (a number), MBUI_POINTING (mouse, finger) and
-/// MBUI_LANG (zh, en) say, each left as it is where unset.
+/// The workbench's settings as the page starts: as STILLFAIL_FONT_SCALE (a number), INVAR_POINTING (mouse, finger) and
+/// STILLFAIL_APP_LANG (zh, en) say, each left as it is where unset.
 fn env_started() -> Env {
-  let raw_scale = ui::env("MBUI_FONT_SCALE")
+  let raw_scale = ui::env("STILLFAIL_FONT_SCALE")
   let scale = match dmath::parse_double_result(raw_scale) { Ok(v) => v, Err(_) => 0.0 }
   if scale > 0.0 {
     ui::set_font_scale(Some(scale))
   }
-  let hand = match ui::env("MBUI_POINTING") {
+  let hand = match ui::env("INVAR_POINTING") {
     "mouse" => 1
     "finger" => 2
     _ => 0
@@ -70,7 +70,7 @@ fn env_started() -> Env {
   if hand > 0 {
     ui::set_pointing(Some(if hand == 1 { .Mouse } else { .Finger }))
   }
-  let env_lang = ui::env("MBUI_LANG")
+  let env_lang = ui::env("STILLFAIL_APP_LANG")
   let mut lang = 0
   for i in 0..<env_langs.length() {
     if env_langs[i].0 != "" && env_langs[i].0 == env_lang {

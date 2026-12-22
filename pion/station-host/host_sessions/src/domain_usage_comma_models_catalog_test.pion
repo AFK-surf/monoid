@@ -8,7 +8,8 @@ import "station_drivers"
 import "station_store"
 import "station_sys"
 
-test "domain2(model-catalog): seesImages, facts context/broken, modelMakers overview projection, and historical session_usage repricing" {
+test "domain2(model-catalog): seesImages, facts context/broken, modelMakers overview projection, and historical session_usage repricing" (w : World) {
+  station_sys::set_world(w)
   let root = lrm_tmp_dir("d2-model-cat")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
 
@@ -75,7 +76,9 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
 
   // Write catalog naming gemini-4-carbon -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
   debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"gemini-4-carbon\":{\"name\":\"Gemini 4 Carbon\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
-  let _ = reprice_unpriced_sessions(root)
+  let repriced = reprice_unpriced_sessions(root)
+  debug_assert(repriced.length() == 1 && repriced[0] == "s-gem", "only s-gem repriced")
+  debug_assert(reprice_unpriced_sessions(root).length() == 0, "no more calls to price")
   let after_gem = match db.first("SELECT usage FROM session_usage WHERE session = 's-gem'", []) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "usage")) { Ok(j) => j; Err(e) => panic(e) }
     _ => panic("missing s-gem after")
@@ -117,4 +120,61 @@ test "domain2(model-tiers): dec_profile_usable_with enforces workspace withheld 
   debug_assert(fail_r.is_ok(), "mark dec-b failed")
   debug_assert(!dec_profile_usable_with(db, prof_b, Some("ws-b"), Some("ws-a"), 2000L), "failed dec-b no longer usable in ws-b")
   db.close()
+}
+
+fn catalog_lookup_steps(db : sql_db::Db, root : String, hit : Bool) -> Int {
+  let mut steps = 0
+  let mut lookup = ""
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("SELECT session FROM session_usage") {
+      lookup = sql
+      steps += vm
+    }
+  }))
+  let keys = reprice_unpriced_sessions_in(db, root)
+  db.set_query_observer(None)
+  if hit {
+    debug_assert(keys.length() == 1 && keys[0] == "target", "only the unpriced session")
+  } else {
+    debug_assert(keys.length() == 0, "no unpriced sessions")
+  }
+  debug_assert(steps > 0, "missing usage lookup")
+  let plan = sch_plan(db, lookup, [])
+  debug_assert(plan == "SCAN session_usage USING INDEX session_usage_unpriced", plan)
+  steps
+}
+
+test "model-catalog: repricing skips malformed usage and costs the same as priced sessions grow" (w : World) {
+  station_sys::set_world(w)
+  let root = lrm_tmp_dir("catalog-index")
+  let path = root + "/stillfail.db"
+  let fresh = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(fresh.db.exec("DROP INDEX session_usage_unpriced; INSERT INTO session_usage VALUES('bad','nope')").is_ok(), "old store")
+  fresh.close()
+  let store = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.exec("DELETE FROM session_usage WHERE session='bad'; INSERT INTO session_usage VALUES('bad','nope'),('target','{}')").is_ok(), "insert malformed usage")
+  let mut first = 1
+  let mut hit = 0
+  let mut miss = 0
+  for last in [1000, 3000, 10000] {
+    let sql = "WITH RECURSIVE seq(n) AS (VALUES(" + first.to_string() +
+    ") UNION ALL SELECT n+1 FROM seq WHERE n<" + last.to_string() + ") " +
+    "INSERT INTO session_usage SELECT 'paid-'||n,json_object('unpricedCalls',0) FROM seq"
+    match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+    debug_assert(db.exec("UPDATE session_usage SET usage=json_object('unpricedCalls',2) WHERE session='target'").is_ok(), "add unpriced calls")
+    let one = catalog_lookup_steps(db, root, true)
+    debug_assert(db.exec("UPDATE session_usage SET usage=json_object('unpricedCalls',0) WHERE session='target'").is_ok(), "price calls")
+    let none = catalog_lookup_steps(db, root, false)
+    if first == 1 {
+      hit = one
+      miss = none
+    }
+    debug_assert(one == hit && none == miss, "lookup cost at " + last.to_string())
+    first = last + 1
+  }
+  debug_assert(db.exec("UPDATE session_usage SET usage='nope' WHERE session='target'").is_ok(), "write malformed usage")
+  debug_assert(reprice_unpriced_sessions(root).length() == 0, "no calls to reprice")
+  store.close()
+  lrm_rm_dir(root)
 }

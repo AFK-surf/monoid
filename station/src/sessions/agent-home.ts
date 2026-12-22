@@ -5,6 +5,7 @@
 // instructions, the skills linked where it runs (`sessionSkills`). The station's own skills are written into each at
 // start. Their text is src/skills/*.md (with the scripts some bring in src/skills/<name>/), read from there when running from source and from dist/skills/ (copied there by
 // the build) when bundled.
+import { createHash } from "node:crypto";
 import { chmod, link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
@@ -22,7 +23,9 @@ export const agentHomePaths = (agentHome: string): [string, string] => [join(age
 /// yet (`workspaceAgentHome` makes it). A session is given its workspace's; the station shares the home workspace's
 /// skills only (share/index.ts).
 export function workspaceAgentHomePath(agentHome: string, ws: string | null, home: string | null): string {
-  if (ws === null || home === null || ws === home) return agentHome;
+  if (ws === null) return agentHome;
+  if (home === null) throw new Error("station not enrolled");
+  if (ws === home) return agentHome;
   if (!/^[0-9A-Za-z_-]{1,128}$/.test(ws)) throw new Error(`not a workspace id: ${JSON.stringify(ws)}`);
   return join(agentHome, "workspaces", ws);
 }
@@ -65,14 +68,19 @@ export async function agentHomes(agentHome: string): Promise<string[]> {
 
 /// The skills the station brings, by directory name: about its own tools, so they are rewritten at every start and
 /// change with the station (the team's own skills sit beside them).
-export const BUILTIN_SKILLS = ["stillfail-chats", "stillfail-jobs", "stillfail-show", "stillfail-viz", "stillfail-browser", "stillfail-login", "stillfail-vault", "stillfail-cron", "stillfail-github-ci", "stillfail-move", "stillfail-leading", "stillfail-projects"];
+export const BUILTIN_SKILLS = ["stillfail-chats", "stillfail-jobs", "stillfail-show", "stillfail-viz", "stillfail-browser", "stillfail-login", "stillfail-vault", "stillfail-cron", "stillfail-github-ci", "stillfail-move", "stillfail-leading"];
 /// Whether `name` is one of the station's built-in tool skills (not a workspace/team/project/machine/person skill).
 export const isBuiltinSkill = (name: string): boolean => BUILTIN_SKILLS.includes(name);
 /// Skills the station brought before and brings no longer: stillfail-retire (its tool, station_retire, is switched
 /// off and hidden; station_move took its place). A copy left untouched (its SKILL.md alone) is taken away at every
 /// start, one someone added to stays; the names stay among the station's own for the shared memory (share/memory.ts
 /// `BUILTIN`), so a copy left on a station from before is never synced to the others as a team skill.
-export const RETIRED_SKILLS = ["stillfail-retire"];
+export const RETIRED_SKILLS = ["stillfail-retire", "stillfail-projects"];
+const shippedProjectSkills = new Set([
+  "6e98327036f3933f033e17b0fab2ebfa7e1ecfb718123cfb04ee8008e6060fb1",
+  "ac3f3611e714c4be0248763df7a7100710f36452befeee387ae868c8613fa0ac",
+  "c1eca55d718d2ba30403da9700383ab3c2f5bc0b96931a1fcd27afd1253670ad",
+]);
 /// When to offer a bug report to the still.fail team: only from a station on the stable channel, beside the
 /// `feedback_send` tool; gone from one on the test channel (the team's own).
 export const FEEDBACK_SKILL = "stillfail-feedback";
@@ -128,7 +136,18 @@ export async function writeBuiltinSkills(agentHome: string, feedback: boolean, s
   if (site !== null) await linkSiteSkills(skills, site);
   if (!feedback && (await onlySkill(join(skills, FEEDBACK_SKILL)))) await rm(join(skills, FEEDBACK_SKILL), { recursive: true, force: true });
   if (!move && (await onlySkill(join(skills, MOVE_SKILL)))) await rm(join(skills, MOVE_SKILL), { recursive: true, force: true });
-  for (const name of RETIRED_SKILLS) if (await onlySkill(join(skills, name))) await rm(join(skills, name), { recursive: true, force: true });
+  for (const name of RETIRED_SKILLS) {
+    const dir = join(skills, name);
+    if (!(await onlySkill(dir))) continue;
+    if (name === "stillfail-projects") {
+      // An edit to SKILL.md itself also makes it the user's copy.
+      const path = join(dir, "SKILL.md");
+      if (!(await lstat(path).catch(() => null))?.isFile()) continue;
+      const body = await readFile(path).catch(() => null);
+      if (!body || !shippedProjectSkills.has(createHash("sha256").update(body).digest("hex"))) continue;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
   for (const name of [...BUILTIN_SKILLS.filter((n) => move || n !== MOVE_SKILL), ...(feedback ? [FEEDBACK_SKILL] : [])]) {
     const { text, files } = await builtinSkill(name);
     const dir = join(skills, name);
@@ -272,7 +291,7 @@ export async function linkTranscripts(dataDir: string, profiles: ProfileHome[]):
   for (const { id, runtimes, home } of profiles) {
     await mkdir(home, { recursive: true });
     const inData = within(await canonical(home), data);
-    for (const runtime of runtimes) if (runtime !== "acp") await share(join(home, transcriptDir(runtime)), sharedTranscripts(dataDir, runtime), inData, id);
+    for (const runtime of runtimes) if (runtime !== "acp" && runtime !== "mar") await share(join(home, transcriptDir(runtime)), sharedTranscripts(dataDir, runtime), inData, id);
   }
   const named = new Set(await Promise.all(profiles.map((p) => canonical(p.home))));
   const homes = join(dataDir, "homes");
@@ -280,7 +299,7 @@ export async function linkTranscripts(dataDir: string, profiles: ProfileHome[]):
     const home = join(homes, name);
     if (named.has(await canonical(home)) || !(await realDir(home))) continue;
     for (const runtime of RUNTIME_KINDS) {
-      if (runtime === "acp") continue;
+      if (runtime === "acp" || runtime === "mar") continue;
       const dir = join(home, transcriptDir(runtime));
       if (!(await realDir(dir))) continue;
       // Codex keeps its rollouts by date, in directories; Claude Code's own sessions/ in a home of its holds files only.

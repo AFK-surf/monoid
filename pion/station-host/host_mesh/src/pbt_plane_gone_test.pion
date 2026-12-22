@@ -1,3 +1,4 @@
+import "station_sys"
 // Command-sequence properties of the member door's asks on the in-memory `Plane` (`prop::check_commands`), the
 // shape of #11155: two doors of one member asking reads and writes, devices resetting read streams (`AskStopped`),
 // the clock jumping to, just short of or past each ask's deadline (`members_tick`), the serving part answering whole
@@ -18,6 +19,7 @@ import "base_codec"
 import "host_runtime"
 import "mesh_door"
 import "prop"
+import "station_common"
 
 /// Seeds the CI leg runs; a deep local hunt raises them.
 let PG_CASES : Int = 60
@@ -118,7 +120,7 @@ fn pg_door(p : Plane, conn : Int64) -> Door {
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(mac_viewer()),
     lock_id: None,
     named: "owner",
@@ -328,13 +330,15 @@ fn pg_state(s : PgState) -> String {
   }
 }
 
-test "pbt plane: every ask let go is told gone exactly once and none is kept past its end" {
+test "pbt plane: every ask let go is told gone exactly once and none is kept past its end" (w : World) {
+  station_sys::set_world(w)
   prop::check_commands("plane_gone", prop::config(PG_CASES), pg_gen, pg_run, pg_show, simplify=Some(pg_simplify))
 }
 
 // Shrunk from `plane_gone` with each of #11155's fixes taken out in turn (`member_ask_stopped`'s and the ask
 // deadline's `emit_ask_gone`, and `stream_open` keeping to the ask's `gone` flag): replayed with no generator.
-test "pbt plane: the shrunk #11155 cases replay held" {
+test "pbt plane: the shrunk #11155 cases replay held" (w : World) {
+  station_sys::set_world(w)
   prop::replay_commands("plane_gone stop", [PmAsk(0, true), PmStop(0)], pg_run, pg_show)
   prop::replay_commands("plane_gone deadline", [PmAsk(0, true), PmTick(ASKED_MS)], pg_run, pg_show)
   prop::replay_commands("plane_gone late stream", [PmAsk(1, true), PmClose(1), PmStream(0)], pg_run, pg_show)

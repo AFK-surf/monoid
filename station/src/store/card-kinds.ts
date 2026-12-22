@@ -18,7 +18,8 @@ export const systemCardSql = (col: string): string =>
   `(CASE WHEN ${col} IS NULL OR NOT json_valid(${col}) THEN 0 ELSE COALESCE(json_extract(${col}, '$.type') = 'login'` +
   ` OR json_type(${col}, '$.vault') = 'object' OR json_type(${col}, '$.adb') = 'object'` +
   ` OR json_type(${col}, '$.rig') = 'object' OR json_type(${col}, '$.signin') = 'object'` +
-  ` OR json_type(${col}, '$.password') = 'object' OR json_type(${col}, '$.plugin') = 'object', 0) END)`;
+  ` OR json_type(${col}, '$.password') = 'object' OR json_type(${col}, '$.plugin') = 'object'` +
+  ` OR json_type(${col}, '$.enroll') = 'object' OR json_type(${col}, '$.folderOrganize') = 'object', 0) END)`;
 
 const isObject = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -26,7 +27,7 @@ const isObject = (v: unknown): boolean => v !== null && typeof v === "object" &&
 export function isSystemCard(card: unknown): boolean {
   if (!isObject(card)) return false;
   const c = card as Record<string, unknown>;
-  return c.type === "login" || isObject(c.vault) || isObject(c.adb) || isObject(c.rig) || isObject(c.signin) || isObject(c.password) || isObject(c.plugin);
+  return c.type === "login" || isObject(c.vault) || isObject(c.adb) || isObject(c.rig) || isObject(c.enroll) || isObject(c.folderOrganize) || isObject(c.signin) || isObject(c.password) || isObject(c.plugin);
 }
 
 /// Whether the person's message at `n` (SQL) of thread `thread` (SQL) reached an agent: in a still.fail chat any, in a
@@ -90,4 +91,5 @@ export const ASKER_BEFORE = `SELECT author FROM entries INDEXED BY entries_peopl
 export const WAITS_ON_JOB = "SELECT 1 AS x FROM jobs INDEXED BY jobs_state WHERE state = 'running' AND session_key = ?1 AND watch = 0 LIMIT 1";
 export const WAITS_ON_LED = `SELECT 1 AS x FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child
   WHERE o.parent_station = '' AND o.parent = ?1 AND o.led = 1 AND c.archived_at IS NULL
+  AND (o.child_station <> '' OR c.key IS NOT NULL)
   AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')) LIMIT 1`;

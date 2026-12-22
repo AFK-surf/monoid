@@ -126,7 +126,8 @@ fn sd_maps_eq(a : Map[String, String], b : Map[String, String], lines : Array[St
   true
 }
 
-test "parity(session-directory-arguments): longest workspace, unicode, triggers, 64-bit/VACUUM, 100-step fuzz, 32-live fast path, and handover" {
+test "parity(session-directory-arguments): longest workspace, unicode, triggers, 64-bit/VACUUM, 100-step fuzz, 32-live fast path, and handover" (w : World) {
+  station_sys::set_world(w)
   let db = sd_open_db(":memory:")
   sd_put(db, "a", "/same/a", None, "a", 3, None)
   sd_put(db, "b", "/same/b/", None, "b", 5, None)
@@ -291,7 +292,8 @@ test "parity(session-directory-arguments): longest workspace, unicode, triggers,
   db.close()
 }
 
-test "parity(session-directory-index): longest-root live/archived, 150-step fuzz, >64 journal fallback, rollback, and worker respawn" {
+test "parity(session-directory-index): longest-root live/archived, 150-step fuzz, >64 journal fallback, rollback, and worker respawn" (w : World) {
+  station_sys::set_world(w)
   let db = sd_open_db(":memory:")
   sd_put(db, "shallow", "/code", None, "one", 2, None)
   sd_put(db, "deep-old", "/other", Some("/code/app"), "two", 3, None)

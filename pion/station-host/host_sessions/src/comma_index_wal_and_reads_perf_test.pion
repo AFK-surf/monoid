@@ -1,0 +1,254 @@
+import "station_sys"
+import "base_codec"
+import "sql_db"
+
+// The Comma index's write connection (WAL, 16 MiB cache, never failed by a lock it cannot take), `RevIndex::write`
+// comparing no row its age candidates already hold, and `stats_age_step` reading no row again by its rowid.
+
+fn wr_pragma(db : sql_db::Db, name : String) -> String {
+  match db.first("PRAGMA " + name, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, name) {
+      Str(s) => s
+      Num(d, repr) => if repr != "" { repr } else { d.to_int64().to_string() }
+      _ => ""
+    }
+    Ok(None) => ""
+    Err(e) => panic(e.message)
+  }
+}
+
+// The journal mode, as SQLite names it (lower case; upper taken too).
+fn wr_mode_is(db : sql_db::Db, want : String, upper : String) -> Bool {
+  let got = wr_pragma(db, "journal_mode")
+  got == want || got == upper
+}
+
+fn wr_row_json(day : String, n : Int, pad : String) -> String {
+  "{\"day\":\"" + day + "\",\"station\":\"st\",\"n\":" + n.to_string() + ",\"pad\":\"" + pad + "\"}"
+}
+
+fn wr_repeat(c : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(c) }
+  sb.to_string()
+}
+
+fn wr_write(db : sql_db::Db, stats : RevIndex, rows : Array[(String, String, String)], from_day : String, candidates : Option[Array[(String, String)]], scan : Bool) -> Int {
+  match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] {
+    stats.write(rows, fn(_row : base_codec::Json) -> Bool { false }, scan=scan, candidates=candidates, drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] { stats_row_day_ge(row, from_day) }))
+  }, index_db_err) {
+    Ok(n) => n
+    Err(e) => panic(e)
+  }
+}
+
+fn wr_dump(db : sql_db::Db) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row("SELECT lower(hex(CAST(key AS BLOB))), kind, rev, removed, json FROM stats_index ORDER BY key", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sb.write_string(cur.str(0) + "|" + cur.str(1) + "|" + cur.i64(2, -1L).to_string() + "|" + cur.i64(3, -1L).to_string() + "|" + cur.str(4) + "\n")
+  }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  sb.write_string("rev=" + wr_pragma_meta(db, "stats_index.rev"))
+  sb.to_string()
+}
+
+fn wr_pragma_meta(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT value FROM meta WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "value") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+}
+
+fn wr_candidate_pairs(db : sql_db::Db, from_day : String) -> Array[(String, String)] {
+  let raw = match stats_age_candidates(db, from_day) { Ok(r) => r; Err(e) => panic(e) }
+  let out : Array[(String, String)] = []
+  for item in raw { out.push((item.1, item.2)) }
+  out
+}
+
+test "comma-index-wal: an index opened for writes is WAL with a 16 MiB cache, and a lock it cannot take fails nothing" (w : World) {
+  station_sys::set_world(w)
+  let root = age_test_tmp("comma-index-wal")
+  // 1. A new (DELETE journal) database is turned to WAL with the larger cache.
+  let path = root + "/fresh.db"
+  let seed = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = seed.exec("PRAGMA journal_mode = DELETE")
+  debug_assert(wr_mode_is(seed, "delete", "DELETE"), "seeded in DELETE mode")
+  seed.close()
+  let db = match comma_open_index_db(path, 500) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(wr_mode_is(db, "wal", "WAL"), "index database is WAL")
+  debug_assert(wr_pragma(db, "cache_size") == "-16384", "index connection keeps a 16 MiB page cache")
+  let _ = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  db.close()
+
+  // 2. Another connection writing in DELETE mode (its RESERVED lock): the WAL switch cannot take the file, and the
+  // open answers as it was, reading what is committed.
+  let path2 = root + "/locked.db"
+  let init = match sql_db::Db::create(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match RevIndex::open(init, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let _ = init.exec("PRAGMA journal_mode = DELETE")
+  init.close()
+  let blocker = match sql_db::Db::attach(path2, wait_ms=10) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut opened = false
+  match blocker.tx(fn(bt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = bt.run("INSERT OR REPLACE INTO meta(key,value) VALUES('lock_probe','1')", [])?
+    let held = match comma_open_index_db(path2, 10) { Ok(d) => d; Err(e) => panic("a lock failed the open: " + e) }
+    debug_assert(wr_mode_is(held, "delete", "DELETE"), "the file is left as it was under the other's write")
+    debug_assert(wr_pragma(held, "cache_size") == "-16384", "the cache is still asked")
+    debug_assert(wr_pragma_meta(held, "lock_probe") == "", "what is not committed is not read")
+    held.close()
+    opened = true
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(opened, "opened under the other's write")
+  // 3. Held EXCLUSIVE, the open fails only as a plain open of the file does: nothing new refuses it.
+  let _ = blocker.exec("PRAGMA locking_mode = EXCLUSIVE")
+  match blocker.tx(fn(bt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = bt.run("INSERT OR REPLACE INTO meta(key,value) VALUES('lock_probe','2')", [])?
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  let plain = match sql_db::Db::create(path2, wait_ms=10) { Ok(d) => { d.close(); "" }; Err(e) => e.message }
+  let ours = match comma_open_index_db(path2, 10) { Ok(d) => { d.close(); "" }; Err(e) => e }
+  debug_assert(ours == plain, "the index open fails only where a plain open does: [" + ours + "] vs [" + plain + "]")
+  blocker.close()
+  let after = match comma_open_index_db(path2, 500) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(wr_mode_is(after, "wal", "WAL"), "WAL once the lock is let go")
+  debug_assert(wr_pragma_meta(after, "lock_probe") == "2", "what the other connection wrote is kept")
+  after.close()
+  age_test_rm(root)
+}
+
+test "comma-index-wal: RevIndex::write reads no key its age candidates hold, and matches a whole scan byte for byte" {
+  let from_day = "2026-12-01"
+  // `use_cands`: the build's age candidates; else a whole scan. Gives the dump and every IN lookup's keys.
+  let run = fn(use_cands : Bool) -> (String, Array[Array[String]], Int, Int) {
+    let db = age_mem_db()
+    let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+    match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+    // 50 rows of the window, and 300 older ones so the candidates leave older days out.
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<50 { seed.push(("cur" + i.to_string(), "usage", wr_row_json("2026-12-10", i, ""))) }
+    for i in 0..<300 { seed.push(("old" + i.to_string(), "usage", wr_row_json("2026-01-01", i, ""))) }
+    let _ = wr_write(db, stats, seed, from_day, None, false)
+    age_test_finish(db, lim=64)
+    debug_assert(match stats_age_ready(db, max_dirty=Some(0)) { Ok(b) => b; Err(e) => panic(e) }, "age index ready")
+    let lookups : Array[Array[String]] = []
+    db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+      if sql.contains("WITH g(i, k, j) AS (VALUES") {
+        // (each row's key and body; padding rows bind none)
+        let ks : Array[String] = []
+        let mut i = 0
+        while i < params.length() { match params[i] { Str(s) => ks.push(s); _ => () }; i = i + 2 }
+        lookups.push(ks)
+      }
+    }))
+    // 1. The window as it is, two rows changed: nothing looked up.
+    let given : Array[(String, String, String)] = []
+    for i in 0..<50 { given.push(("cur" + i.to_string(), "usage", wr_row_json("2026-12-10", i, if i == 7 || i == 31 { "changed" } else { "" }))) }
+    let cands = if use_cands { Some(wr_candidate_pairs(db, from_day)) } else { None }
+    match cands { Some(cs) => debug_assert(cs.length() == 50, "candidates are the window's 50 rows"); None => () }
+    let first = wr_write(db, stats, given, from_day, cands, true)
+    debug_assert(first == 2, "two rows changed (got " + first.to_string() + ")")
+    let first_lookups = lookups.length()
+    // 2. Two new keys and an older day's row given again; one of the window's not given (tombstoned).
+    let given2 : Array[(String, String, String)] = []
+    for i in 0..<50 { if i != 12 { given2.push(given[i]) } }
+    given2.push(("new0", "usage", wr_row_json("2026-12-11", 0, "")))
+    given2.push(("new1", "usage", wr_row_json("2026-12-11", 1, "")))
+    given2.push(("old5", "usage", wr_row_json("2026-01-01", 5, "moved")))
+    let cands2 = if use_cands { Some(wr_candidate_pairs(db, from_day)) } else { None }
+    let second = wr_write(db, stats, given2, from_day, cands2, true)
+    debug_assert(second == 4, "two new, one older changed, one tombstoned (got " + second.to_string() + ")")
+    db.set_query_observer(None)
+    let out = (wr_dump(db), lookups, first_lookups, second)
+    db.close()
+    out
+  }
+  let (with_cands, lookups, first_lookups, _) = run(true)
+  debug_assert(first_lookups == 0, "a window its candidates hold is looked up 0 times (got " + first_lookups.to_string() + ")")
+  debug_assert(lookups.length() == 1, "one lookup for the keys the candidates lack")
+  let asked = lookups[0]
+  asked.sort()
+  debug_assert(asked == ["new0", "new1", "old5"], "only the keys the candidates lack are looked up: " + asked.join(","))
+  let (scanned, _, _, _) = run(false)
+  debug_assert(with_cands == scanned, "candidates and a whole scan leave the same rows, tombstones and rev")
+  debug_assert(with_cands.contains("rev=356"), "rev counts every change")
+}
+
+test "comma-index-wal: stats_age_step backfills and repairs with no row read again by its rowid" {
+  let from_day = "2026-12-01"
+  let db = age_mem_db()
+  age_test_schema(db)
+  let big = wr_repeat("x", 100000)
+  age_tx(db, fn(t : sql_db::Db) -> Unit {
+    let put = fn(key : String, json : String, removed : Int) -> Unit {
+      match t.run("INSERT INTO stats_index (key, source, kind, rev, json, removed) VALUES (?1, 'stillfail', 'usage', 1, ?2, ?3)", [base_codec::json_str(key), base_codec::json_str(json), base_codec::json_int(removed)]) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+    }
+    // Five rows of ~100 KB first: a step stops once it read STATS_AGE_BATCH_BYTES.
+    for i in 0..<5 { put("big" + i.to_string(), wr_row_json("2026-12-0" + (i + 1).to_string(), i, big), 0) }
+    for i in 0..<40 { put("cur" + i.to_string(), wr_row_json(if i % 2 == 0 { "2026-12-10" } else { "2026-11-10" }, i, ""), 0) }
+    for i in 0..<6 { put("mid" + i.to_string(), wr_row_json("2026-12-12", i, wr_repeat("y", 1500)), 0) }
+    for i in 0..<8 { put("gone" + i.to_string(), wr_row_json("2026-12-10", i, ""), 1) }
+    put("nodayobj", "{\"station\":\"st\"}", 0)
+    put("notjson", "not json", 0)
+  })
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  let mut by_rowid = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM stats_index WHERE rowid =") { by_rowid = by_rowid + 1 }
+  }))
+  let (visited, done) = match stats_age_step(db, limit=64) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(visited == 3 && !done, "a step stops past STATS_AGE_BATCH_BYTES (visited " + visited.to_string() + ")")
+  age_test_finish(db, lim=64)
+  // Repairs: an active row changed, one tombstoned with its body, a large one changed, and an orphan of a row gone.
+  age_tx(db, fn(t : sql_db::Db) -> Unit {
+    let _ = t.run("UPDATE stats_index SET json = ?1 WHERE key = 'cur3'", [base_codec::json_str(wr_row_json("2026-12-20", 3, ""))])
+    let _ = t.run("UPDATE stats_index SET json = ?1, removed = 1 WHERE key = 'cur4'", [base_codec::json_str(wr_row_json("2026-12-20", 4, ""))])
+    let _ = t.run("UPDATE stats_index SET json = ?1 WHERE key = 'mid2'", [base_codec::json_str(wr_row_json("2026-11-02", 2, wr_repeat("z", 1500)))])
+    let _ = t.run("INSERT INTO comma_stats_age (id, generation, kind, day) VALUES (999999, (SELECT generation FROM comma_stats_age_progress WHERE id = 1), 0, '')", [])
+  })
+  debug_assert(!(match stats_age_ready(db, max_dirty=Some(0)) { Ok(b) => b; Err(e) => panic(e) }), "repairs pending")
+  age_test_finish(db, lim=64)
+  db.set_query_observer(None)
+  debug_assert(by_rowid == 0, "no row of stats_index read again by its rowid (got " + by_rowid.to_string() + ")")
+  // Every row is classified from its own body, the orphan gone.
+  let want : Map[Int64, (Int, String, String)] = Map::new()
+  match db.each_row("SELECT rowid, removed, json FROM stats_index", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let id = cur.i64(0, 0L)
+    if cur.i64(1, 0L) != 0L {
+      want.set(id, (STATS_AGE_OMIT, "", ""))
+    } else {
+      let j = cur.str(2)
+      want.set(id, stats_age_classify(j, j.to_bytes().length() >= STATS_AGE_LARGE_BYTES))
+    }
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  let mut seen = 0
+  match db.each_row("SELECT id, kind, day, station FROM comma_stats_age", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let id = cur.i64(0, 0L)
+    seen = seen + 1
+    match want.get(id) {
+      Some((kind, day, station)) => debug_assert(cur.i64(1, -1L).to_int() == kind && cur.str(2) == day && cur.str(3) == station, "row " + id.to_string() + " classified from its body")
+      None => panic("an orphan was kept: " + id.to_string())
+    }
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(seen == want.length(), "every row of stats_index has its age")
+  // The candidates hold every active row of the window (or one that cannot be read) and no tombstone.
+  let cands = match stats_age_candidates(db, from_day) { Ok(r) => r; Err(e) => panic(e) }
+  let got : Map[String, Bool] = Map::new()
+  for c in cands { got.set(age_test_hex_str(c.1), true) }
+  match db.each_row("SELECT key, removed, json FROM stats_index", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let key = cur.str(0)
+    if cur.i64(1, 0L) != 0L {
+      debug_assert(!got.contains(key), "a tombstone is no candidate: " + key)
+    } else if age_test_relevant(cur.str(2), from_day) != "keep" {
+      debug_assert(got.contains(key), "a row of the window is a candidate: " + key)
+    }
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(got.contains("cur3") && !got.contains("cur4") && !got.contains("gone0"), "repaired rows answer as they are now")
+  db.close()
+}

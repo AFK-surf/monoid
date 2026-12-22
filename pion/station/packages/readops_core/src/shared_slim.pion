@@ -1,0 +1,86 @@
+// Project the viewer's shared rows only at the wire boundary. The event log and
+// shared baseline must still be replayable to a device that needs the full row.
+import "base_codec"
+
+pub fn shared_scope(lang : String, runtimes : String, slim : Bool) -> String {
+  lang + "\u{0}" + runtimes + (if slim { "\u{0}slim" } else { "" })
+}
+
+fn slim_flag(row : base_codec::Json, key : String) -> Bool {
+  json_val(row, key) is Some(base_codec::Json::Bool(true))
+}
+
+fn same_ask(row : base_codec::Json, decision : base_codec::Json) -> Bool {
+  let card = json_val_or_null(row, "card")
+  if !(json_val(card, "card") is Some(base_codec::Json::Obj(_))) { return false }
+  match (json_val(card, "seq"), json_val(decision, "seq")) {
+    (Some(base_codec::Json::Num(a, _)), Some(base_codec::Json::Num(b, _))) =>
+    a >= 0.0 && a.floor() == a && a == b && slim_flag(card, "dismissed") == slim_flag(decision, "dismissed")
+    _ => false
+  }
+}
+
+fn slim_ask(value : base_codec::Json) -> base_codec::Json {
+  let fields = match value { base_codec::Json::Obj(fs) => fs; _ => return value }
+  let kept : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    if f.0 == "before" { continue }
+    if f.0 == "message" && f.1 is base_codec::Json::Obj(parts) {
+      let msg : Array[(String, base_codec::Json)] = []
+      for part in parts {
+        match part.0 {
+          "text" | "author" | "authorName" | "agentIdentity" | "ts" | "createdAt" | "editedAt" => msg.push(part)
+          _ => ()
+        }
+      }
+      kept.push(("message", base_codec::json_obj(msg)))
+    } else { kept.push(f) }
+  }
+  base_codec::json_obj(kept)
+}
+
+pub fn shared_slim_row(row : base_codec::Json) -> base_codec::Json {
+  shared_slim_row_with(row, digest)
+}
+
+fn shared_slim_row_with(row : base_codec::Json, fingerprint : (base_codec::Json) -> String) -> base_codec::Json {
+  let fields = match row { base_codec::Json::Obj(fs) => fs; _ => return row }
+  let mut edit = false
+  for f in fields {
+    match f.0 {
+      "opened" | "openedCounts" | "openedDigest" | "answered" | "answeredBy" | "card" | "decision" | "need" => { edit = true; break }
+      _ => ()
+    }
+  }
+  if !edit { return row }
+  let kept : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    match f.0 {
+      "opened" | "openedCounts" | "openedDigest" | "answered" | "answeredBy" => ()
+      "decision" if same_ask(row, f.1) => ()
+      "card" | "decision" | "need" => kept.push((f.0, slim_ask(f.1)))
+      _ => kept.push(f)
+    }
+  }
+  let opened = json_val_or_null(row, "opened")
+  if opened is base_codec::Json::Arr(xs) && xs.length() > 0 {
+    let mut active = 0
+    let mut asking = 0
+    for item in xs {
+      if slim_flag(item, "led") && slim_flag(item, "active") {
+        active += 1
+        if slim_flag(item, "asks") { asking += 1 }
+      }
+    }
+    kept.push(("openedCounts", base_codec::json_arr([base_codec::json_int(xs.length()), base_codec::json_int(active), base_codec::json_int(asking)])))
+    kept.push(("openedDigest", base_codec::json_str(fingerprint(opened))))
+  }
+  base_codec::json_obj(kept)
+}
+
+pub fn shared_slim_list(value : base_codec::Json) -> base_codec::Json {
+  let rows = match value { base_codec::Json::Arr(xs) => xs; _ => return value }
+  let projected : Array[base_codec::Json] = []
+  for row in rows { projected.push(shared_slim_row(row)) }
+  base_codec::json_arr(projected)
+}

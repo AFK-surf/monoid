@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_sys"
 
 // A Claude login's current token, renewed without a prompt as accounts/oauth.ts `claudeOAuthToken` renews it: the one
 // kept unless it is `rejected` or lasts under five minutes, else renewed under Claude Code's own locks (its current one
@@ -23,7 +24,7 @@ struct ClaudeCreds {
 }
 
 // The machine's login's config directory: `~/.claude`.
-fn claude_machine_dir(w : World) -> String { env_get(w, "HOME").unwrap_or("") + "/.claude" }
+fn claude_machine_dir(_w : World) -> String { station_sys::env_homedir() + "/.claude" }
 
 // The login kept at `dir` (oauth.ts `read`): the machine's in the Keychain first on macOS, one there unreadable refused
 // rather than taken from an older file.
@@ -195,13 +196,13 @@ fn claude_renew_said(words : host_upkeep::Words, m : String) -> Option[String] {
 fn claude_renew_words(words : host_upkeep::Words, m : String) -> String { claude_renew_said(words, m).unwrap_or(m) }
 
 // `rejected` ("" none): the token a provider refused, renewed first if it is still the current one.
-fn claude_oauth_token(w : World, stop : host_runtime::CancelToken, dir : String, machine : Bool, rejected : String, version : String, data : String = "") -> Result[String, String] {
-  claude_oauth_token_at(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data)
+fn claude_oauth_token(w : World, stop : host_runtime::CancelToken, dir : String, machine : Bool, rejected : String, version : String, data : String = "", profile_id~ : String = "") -> Result[String, String] {
+  claude_oauth_token_at(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, profile_id=profile_id)
 }
 
 // As `claude_oauth_token`, renewed at `url`.
-pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS) -> Result[String, String] {
-  match claude_oauth_token_detailed(w, stop, url, dir, machine, rejected, version, data=data, margin=margin) {
+pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "") -> Result[String, String] {
+  match claude_oauth_token_detailed(w, stop, url, dir, machine, rejected, version, data=data, margin=margin, profile_id=profile_id) {
     Ok(t) => Ok(t)
     Err(e) => Err(claude_renew_err_message(e))
   }
@@ -209,7 +210,7 @@ pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : 
 
 // As `claude_oauth_token_at`, preserving whether renewal was refused (missing refresh token or 400/401)
 // vs. failed transiently (5xx, network, lock, or I/O), matching `station/src/accounts/oauth.ts` `RenewRefused`.
-fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS) -> Result[String, ClaudeRenewErr] {
+fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "") -> Result[String, ClaudeRenewErr] {
   let initial = match claude_creds_read(w, stop, dir, machine) { Ok(c) => c; Err(e) => return Err(RenewFailed(e)) }
   match claude_usable(initial, rejected, clock_now_ms(w), margin) { Some(t) => return Ok(t); None => () }
   let _ = station_sys::mkdir_p(dir)
@@ -241,7 +242,7 @@ fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url 
         sleep_ms(w2, 50)
       }
     })
-    got = claude_renew(w, stop, url, dir, machine, rejected, version, data=data, margin=margin)
+    got = claude_renew(w, stop, url, dir, machine, rejected, version, data=data, margin=margin, profile_id=profile_id)
     hb_done.store(1)
   })
   legacy.release()
@@ -270,7 +271,7 @@ fn sane_seconds(v : base_codec::Json) -> Option[Int64] {
 }
 
 // oauth.ts `renew`, its locks held.
-fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS) -> Result[String, ClaudeRenewErr] {
+fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "") -> Result[String, ClaudeRenewErr] {
   claude_renew_with(
     fn() -> Int64 { clock_now_ms(w) },
     rejected,
@@ -285,7 +286,7 @@ fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir :
       false
     },
     fn(hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-      match profile_http_request(w, stop, data, "POST", url, hdrs, body, 30000) {
+      match profile_http_request(w, stop, data, "POST", url, hdrs, body, 30000, profile_id=profile_id) {
         Ok((st, text, _)) => Ok((st, text))
         Err(e) => Err(e)
       }

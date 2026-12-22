@@ -1,0 +1,444 @@
+// `longJobs`' 运行中 counts the jobs of chats the viewer began: a chat others began where the viewer only spoke (a
+// shared Slack channel, `mine` true) is folded into 其他运行中 by its record's `creator`, the viewer's email or Slack
+// identity its own, a record naming no creator kept by `mine` as before; a workspace `/v1/me` names by its count
+// alone (`"members": 5`) is a workspace of several before its roster comes.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "wire"
+
+fn ljc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("long_jobs_creator_test failed: " + msg)
+  }
+}
+
+fn ljc_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+/// A core of lin@example.com in `CH_WS` of stations `st1` and `st2`, `members` its record's, the viewer's Slack
+/// identity as each station's overview says it (`U0LIN` on both unless given).
+fn ljc_core(rt : effect::Runtime, members : String, slack1 : String = "U0LIN", slack2 : String = "U0LIN") -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-ljc") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(CH_WS, "Core", "member")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="member")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  core.set_online(true)
+  let doc = "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"members\":" + members +
+  ",\"stations\":[{\"id\":\"st1\",\"name\":\"alpha\",\"online\":true},{\"id\":\"st2\",\"name\":\"beta\",\"online\":true}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(doc), base_codec::json_int64(rt.now())])
+  ch_overview(core, "st1", "{\"id\":\"st1\",\"name\":\"alpha\",\"online\":true,\"slackUsers\":[\"" + slack1 + "\"]}")
+  ch_overview(core, "st2", "{\"id\":\"st2\",\"name\":\"beta\",\"online\":true,\"slackUsers\":[\"" + slack2 + "\"]}")
+  core
+}
+
+/// Chat `id` (its own session) on `sid`, `mine` as the station said, `creator` its record's (`""`: none).
+fn ljc_chat(core : ClientCore, sid : String, id : String, ord : Int, mine : Bool, creator : String) -> Unit {
+  let now = core.rt.now()
+  let with_creator = if creator.length() > 0 { ",\"creator\":" + creator } else { "" }
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + ord.to_string() + ",\"title\":\"T " + id +
+  "\",\"mine\":" + (if mine { "true" } else { "false" }) + with_creator + ",\"agents\":[{\"key\":\"" + id +
+  "\"}],\"lastActiveAt\":" + (now - 1000L).to_string() + "}"
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(ch_st(sid)), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_num(ord.to_double()),
+    base_codec::json_int(ord), base_codec::json_str(id), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::json_int(if mine { 1 } else { 0 }), base_codec::json_int(0),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(doc), base_codec::json_null(), base_codec::json_int(0),
+  ])
+}
+
+/// `st1`'s running jobs, each `(id, session)`, begun two hours ago.
+fn ljc_jobs(core : ClientCore, jobs : Array[(String, String)]) -> Unit {
+  let started = (core.rt.now() - 2L * 3600000L).to_string()
+  core.events.authoritative_jobs_by_id.clear()
+  core.events.authoritative_jobs_order.clear()
+  for jp in jobs {
+    let j = ljc_parse("{\"id\":\"" + jp.0 + "\",\"session\":\"" + jp.1 + "\",\"name\":\"" + jp.0 + "\",\"state\":\"running\",\"port\":null,\"startedAt\":" + started + "}")
+    core.events.authoritative_jobs_by_id.set(jp.0, j)
+    core.events.authoritative_jobs_order.push(jp.0)
+  }
+  core.events.authoritative_jobs_loaded = true
+}
+
+/// The jobs' ids of `groups` (运行中) and of `otherGroups` (其他运行中), each sorted.
+fn ljc_split(v : base_codec::Json) -> (String, String) {
+  let ids_of = fn(k : String) -> String {
+    let ids : Array[String] = []
+    for g in present::cj_arr(v, k) {
+      for j in present::cj_arr(g, "jobs") {
+        ids.push(present::cj_string(j, "id").unwrap_or(""))
+      }
+    }
+    ids.sort()
+    ids.join(",")
+  }
+  (ids_of("groups"), ids_of("otherGroups"))
+}
+
+let LJC_LIN : String = "{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+let LJC_TEAMMATE : String = "{\"id\":\"teammate@example.com\",\"email\":\"teammate@example.com\",\"name\":\"Kai\"}"
+let LJC_SLACK_LIN : String = "{\"id\":\"slack:T0EX:U0LIN\",\"via\":\"slack\",\"name\":\"Lin\"}"
+let LJC_SLACK_KAI : String = "{\"id\":\"slack:T0EX:U0KAI\",\"via\":\"slack\",\"name\":\"Kai\"}"
+let LJC_TWO : String = "[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"},{\"sub\":\"u-kai\",\"email\":\"teammate@example.com\",\"name\":\"Kai\",\"role\":\"member\"}]"
+
+test "longJobs: a shared chat the viewer spoke in but another began is another's; the viewer's own by email or Slack, locally and ran from another station" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, LJC_TWO)
+  ljc_chat(core, "st1", "own", 1, true, LJC_LIN)
+  ljc_chat(core, "st1", "own-slack", 2, true, LJC_SLACK_LIN)
+  ljc_chat(core, "st1", "board-storybook", 3, true, LJC_TEAMMATE)
+  ljc_chat(core, "st1", "board-dev-admit", 4, true, LJC_SLACK_KAI)
+  ljc_chat(core, "st2", "far-own", 5, true, LJC_LIN)
+  ljc_chat(core, "st2", "far-theirs", 6, true, LJC_SLACK_KAI)
+  let remote = fn(sess : String) -> String { "remote:" + CH_WS + ":st2:" + sess }
+  ljc_jobs(core, [
+    ("j-own", "own"),
+    ("j-own-slack", "own-slack"),
+    ("j-storybook", "board-storybook"),
+    ("j-admit", "board-dev-admit"),
+    ("j-far-own", remote("far-own")),
+    ("j-far-theirs", remote("far-theirs")),
+  ])
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let (mine, others) = ljc_split(v)
+  ljc_must(mine == "j-far-own,j-own,j-own-slack", "the viewer's own, by email and Slack, here and from st2: " + base_codec::json_stringify(v))
+  ljc_must(others == "j-admit,j-far-theirs,j-storybook", "others' chats folded apart: " + base_codec::json_stringify(v))
+  ljc_must(present::cj_num(v, "otherCount") == Some(3.0), "其他运行中 counts 3: " + base_codec::json_stringify(v))
+}
+
+test "longJobs: a chat whose record names no creator is the viewer's by `mine` as before" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, LJC_TWO)
+  ljc_chat(core, "st1", "old-mine", 1, true, "")
+  ljc_chat(core, "st1", "old-theirs", 2, false, "")
+  ljc_chat(core, "st1", "creator-null", 3, true, "null")
+  ljc_chat(core, "st1", "creator-text", 4, true, "\"lin@example.com\"")
+  ljc_jobs(core, [("j-old-mine", "old-mine"), ("j-old-theirs", "old-theirs"), ("j-null", "creator-null"), ("j-text", "creator-text")])
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let (mine, others) = ljc_split(v)
+  ljc_must(mine == "j-null,j-old-mine,j-text", "no creator object: `mine` decides: " + base_codec::json_stringify(v))
+  ljc_must(others == "j-old-theirs", "not mine: " + base_codec::json_stringify(v))
+}
+
+test "longJobs: a workspace `/v1/me` names by its count of members is one of several before its roster comes" {
+  let run = fn(members : String) -> (String, String) {
+    let rt = effect::Runtime::new()
+    rt.advance(1800000000)
+    let core = ljc_core(rt, members)
+    ljc_chat(core, "st1", "own", 1, true, LJC_LIN)
+    ljc_chat(core, "st1", "theirs", 2, false, LJC_TEAMMATE)
+    ljc_jobs(core, [("j-own", "own"), ("j-theirs", "theirs")])
+    ljc_split(ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  }
+  ljc_must(run("5") == ("j-own", "j-theirs"), "five members counted: others' jobs apart")
+  ljc_must(run("1") == ("j-own,j-theirs", ""), "one member: every job the viewer's")
+}
+
+test "long_job_chat_is_mine: a creator object decides, anything else falls back" {
+  let selves = ["U0LIN"]
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, false, Some(LJC_LIN)), "own email")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, false, Some("{\"id\":\"x\",\"email\":\"LIN@example.com\"}")), "email in another case")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, false, Some(LJC_SLACK_LIN)), "own Slack identity")
+  ljc_must(!long_job_chat_is_mine("lin@example.com", selves, true, Some(LJC_TEAMMATE)), "another's email")
+  ljc_must(!long_job_chat_is_mine("lin@example.com", selves, true, Some(LJC_SLACK_KAI)), "another's Slack identity")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, true, None), "none: mine")
+  ljc_must(!long_job_chat_is_mine("lin@example.com", selves, false, None), "none: not mine")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, true, Some("null")), "null: mine")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, true, Some("{}")), "empty object: mine")
+  ljc_must(long_job_chat_is_mine("lin@example.com", selves, true, Some("lin")), "not JSON: mine")
+}
+
+test "longJobs: each station's own Slack identity of the viewer, whichever station told its selves last" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  // (st1 knows the viewer as U0LINA, st2 as U0LINB; st1's shared list said its selves last, over st2's)
+  let core = ljc_core(rt, LJC_TWO, slack1="U0LINA", slack2="U0LINB")
+  core.sync_viewer_marks_from_payload(ch_st("st2"), ljc_parse("{\"selves\":[\"U0LINB\"]}"), false, [], [], [])
+  core.sync_viewer_marks_from_payload(ch_st("st1"), ljc_parse("{\"selves\":[\"U0LINA\"]}"), false, [], [], [])
+  ljc_must(core.viewer_marks.selves == ["U0LINA"], "the last told selves stand: " + core.viewer_marks.selves.join(","))
+  let slack = fn(u : String) -> String { "{\"id\":\"slack:T0EX:" + u + "\",\"via\":\"slack\",\"email\":null,\"name\":\"S\"}" }
+  ljc_chat(core, "st2", "b-own", 1, true, slack("U0LINB"))
+  ljc_chat(core, "st2", "b-theirs", 2, true, slack("U0KAI"))
+  ljc_chat(core, "st1", "a-own", 3, true, slack("U0LINA"))
+  let remote = fn(sess : String) -> String { "remote:" + CH_WS + ":st2:" + sess }
+  ljc_jobs(core, [("j-a-own", "a-own"), ("j-far-b-own", remote("b-own")), ("j-far-b-theirs", remote("b-theirs"))])
+  let (mine, others) = ljc_split(ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  ljc_must(mine == "j-a-own,j-far-b-own", "the viewer's on each station by that station's identity: " + mine + " / " + others)
+  ljc_must(others == "j-far-b-theirs", "another's: " + others)
+}
+
+test "longJobs: a Slack identity taken off a station's overview (`slackUsers: []`) is no longer the viewer's, said at once" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, LJC_TWO, slack1="U0TMP", slack2="U0TMP")
+  core.sync_viewer_marks_from_payload(ch_st("st1"), ljc_parse("{\"selves\":[\"U0TMP\"]}"), false, [], [], [])
+  let tmp = "{\"id\":\"slack:T0EX:U0TMP\",\"via\":\"slack\",\"email\":null,\"name\":\"T\"}"
+  ljc_chat(core, "st1", "here", 1, true, tmp)
+  ljc_chat(core, "st2", "far", 2, true, tmp)
+  ljc_jobs(core, [("j-here", "here"), ("j-far", "remote:" + CH_WS + ":st2:far")])
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = core.drain_pending_wire_events()
+  ljc_must(ljc_split(ch_topic(core, 2, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")) == ("j-far,j-here", ""), "U0TMP the viewer's on both")
+  ljc_overview_told(core, "{\"id\":\"st1\",\"name\":\"alpha\",\"online\":true,\"slackUsers\":[]}")
+  ch_overview(core, "st2", "{\"id\":\"st2\",\"name\":\"beta\",\"online\":true,\"slackUsers\":[]}")
+  core.sync_viewer_marks_from_payload(ch_st("st1"), ljc_parse("{\"selves\":[]}"), false, [], [], [])
+  // (what the host's tally does with the overview its stream told: `longJobs` made again)
+  let st = StationTally::new()
+  let ct = ChatTally::new()
+  let _ = core.tally_station_event(st, ct, CoreEvent::OverviewChanged(ch_st("st1"), ["part"]))
+  let mut again = false
+  for told in core.station_tally_refresh(st, ct, []) {
+    match told { ChatRefresh::Topic(name, _) => again = again || name == "longJobs"; _ => () }
+  }
+  ljc_must(again, "the long jobs made again as the overview's chat part moved")
+  ljc_must(ljc_split(ch_topic(core, 3, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")) == ("", "j-far,j-here"), "U0TMP taken off: both another's")
+}
+
+/// `st1`'s overview told whole on its stream.
+fn ljc_overview_told(core : ClientCore, doc : String) -> Unit {
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: doc }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("overview: " + e.to_string())
+  }
+}
+
+test "longJobs: its members compared as kept, with no text made of them: the same reused, one moved made again" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, LJC_TWO)
+  ljc_chat(core, "st1", "own", 1, true, LJC_LIN)
+  ljc_chat(core, "st1", "theirs", 2, true, LJC_TEAMMATE)
+  ljc_jobs(core, [("j-own", "own"), ("j-theirs", "theirs")])
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let read = fn() -> base_codec::Json {
+    match core.evaluate_long_jobs_topic(1L, topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("expected long jobs")
+    }
+  }
+  let put = fn(members : String) -> Unit {
+    let doc = "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"members\":" + members +
+    ",\"stations\":[{\"id\":\"st1\",\"name\":\"alpha\",\"online\":true},{\"id\":\"st2\",\"name\":\"beta\",\"online\":true}]}"
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(doc), base_codec::json_int64(rt.now())])
+  }
+  let first = read()
+  ljc_must(ljc_split(first) == ("j-own", "j-theirs"), "two members: another's job apart: " + base_codec::json_stringify(first))
+  // (what the view holds to says the stations alone: the members are its input, never written into it)
+  match core.made.entries.get("out\u{1}" + protocol::topic_key(topic)) {
+    Some(e) => ljc_must(!e.holds.contains("lin@example.com"), "no members' text held: " + e.holds)
+    None => panic("nothing made")
+  }
+  rt.advance(100)
+  ljc_must(physical_equal(first, read()), "the same members: the view reused")
+  // (the record written again, its members the same: parsed anew, compared as kept, reused)
+  put(LJC_TWO)
+  rt.advance(100)
+  ljc_must(physical_equal(first, read()), "the same members parsed again: reused")
+  // (one member's name moved: made again, as its text would have said)
+  put("[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"},{\"sub\":\"u-kai\",\"email\":\"teammate@example.com\",\"name\":\"Kai K\",\"role\":\"member\"}]")
+  rt.advance(100)
+  let renamed = read()
+  ljc_must(!physical_equal(first, renamed), "a member moved: made again")
+  // (the viewer alone: every job the viewer's)
+  put("[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"}]")
+  rt.advance(100)
+  ljc_must(ljc_split(read()) == ("j-own,j-theirs", ""), "one member: every job the viewer's")
+}
+
+/// Chat `id` on `st1` whose agent is at work (`run`) or not (`""`), as the station's list keeps it.
+fn ljc_chat_state(core : ClientCore, id : String, ord : Int, state : String) -> Unit {
+  let now = core.rt.now()
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + ord.to_string() + ",\"title\":\"T " + id +
+  "\",\"mine\":true,\"agents\":[{\"key\":\"" + id + "\"}],\"lastActiveAt\":" + (now - 1000L).to_string() + "}"
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(ch_st("st1")), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_num(ord.to_double()),
+    base_codec::json_int(ord), base_codec::json_str(id), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(0),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(doc),
+    if state == "" { base_codec::json_null() } else { base_codec::json_str(state) }, base_codec::json_int(0),
+  ])
+}
+
+test "longJobs: an open job's chat says it is at work while its agent is, in one read for the stations however many jobs" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "busy", 1, "run")
+  ljc_chat_state(core, "idle", 2, "")
+  ljc_jobs(core, [("j-busy", "busy"), ("j-idle", "idle")])
+  let working = fn(v : base_codec::Json) -> String {
+    let ids : Array[String] = []
+    for of in ["groups", "otherGroups"] {
+      for g in present::cj_arr(v, of) {
+        for j in present::cj_arr(g, "jobs") {
+          if present::cj_true(present::cj_at(j, "chat"), "working") { ids.push(present::cj_string(j, "id").unwrap_or("")) }
+        }
+      }
+    }
+    ids.sort()
+    ids.join(",")
+  }
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(working(v) == "j-busy", "the busy chat's job at work, the idle one's not: " + base_codec::json_stringify(v))
+  ljc_must(!base_codec::json_stringify(v).contains("\"working\":false"), "never said false")
+  // (its agent done: said no more as the chat's row is written)
+  ljc_chat_state(core, "busy", 1, "")
+  let v2 = ch_topic(core, 2, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(working(v2) == "", "no chat at work: " + base_codec::json_stringify(v2))
+}
+
+test "longJobs: whether a job's chat is at work, carried over the rows told, let go of where a row says neither what was nor what is" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "busy", 1, "run")
+  ljc_jobs(core, [("j-busy", "busy")])
+  let _ = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let st = ch_st("st1")
+  let k = job_chat_key(st, "busy")
+  let memo = core.job_chats_memo
+  ljc_must(memo.running.get(k) == Some(true), "the busy chat kept at work")
+  let gen = core.db.table_generation("chat")
+  let agent = core.db.table_generation("chat_agent")
+  memo.dirty = 0
+  // (its row told with its agent done: kept so, longJobs made again)
+  let done = ljc_parse("{\"id\":\"busy\",\"agents\":[{\"key\":\"busy\"}]}")
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, gen, agent, agent, rows=[RowTold::{ opened: None, id: "busy", before: Some(done), after: Some(done), counts: None }])
+  ljc_must(memo.running.get(k) == Some(false) && (memo.dirty & 4) == 4, "its agent done carried over")
+  // (a row told saying neither: let go of)
+  memo.running.set(k, true)
+  memo.dirty = 0
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, gen, agent, agent, rows=[RowTold::{ opened: None, id: "busy", before: None, after: None, counts: None }])
+  ljc_must(memo.running.get(k).is_none() && (memo.dirty & 4) == 4, "an unknown write let go of, never kept as not at work")
+}
+
+/// The jobs whose chat says it is at work, of `groups` and `otherGroups`, sorted.
+fn ljc_working(v : base_codec::Json) -> String {
+  let ids : Array[String] = []
+  for of in ["groups", "otherGroups"] {
+    for g in present::cj_arr(v, of) {
+      for j in present::cj_arr(g, "jobs") {
+        if present::cj_true(present::cj_at(j, "chat"), "working") { ids.push(present::cj_string(j, "id").unwrap_or("")) }
+      }
+    }
+  }
+  ids.sort()
+  ids.join(",")
+}
+
+/// Chat `id`'s row on `st1` as the station's stream says it, its agent at work or not.
+fn ljc_row(core : ClientCore, id : String, ord : Int, running : Bool) -> String {
+  "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + ord.to_string() + ",\"title\":\"T " + id +
+  "\",\"mine\":true,\"agents\":[{\"key\":\"" + id + "\",\"process\":\"" + (if running { "running" } else { "idle" }) +
+  "\"}],\"lastActiveAt\":" + (core.rt.now() - 1000L).to_string() + "}"
+}
+
+test "longJobs: one burst writing one job's chat to work and archiving another's carries each by its own row, as a cold read says" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "a", 1, "")
+  ljc_chat_state(core, "b", 2, "run")
+  ljc_jobs(core, [("j-a", "a"), ("j-b", "b")])
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(ljc_working(v) == "j-b", "b at work first: " + base_codec::json_stringify(v))
+  let st = ch_st("st1")
+  let memo = core.job_chats_memo
+  let ka = job_chat_key(st, "a")
+  let kb = job_chat_key(st, "b")
+  ljc_must(memo.running.get(ka) == Some(false) && memo.running.get(kb) == Some(true), "both kept")
+  let gen = core.db.table_generation("chat")
+  let agent = core.db.table_generation("chat_agent")
+  // (one burst: a's agent at work, b archived)
+  ljc_chat_state(core, "a", 1, "run")
+  let _ = core.db.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str("b")])
+  memo.dirty = 0
+  let was = ljc_parse("{\"id\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"idle\"}]}")
+  let now = ljc_parse("{\"id\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}")
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, core.db.table_generation("chat"), agent, core.db.table_generation("chat_agent"),
+    rows=[RowTold::{ opened: None, id: "a", before: Some(was), after: Some(now), counts: None }], archived=true, archived_keys=["b"])
+  ljc_must(memo.running.get(ka) == Some(true), "the unarchived row's own word kept: at work")
+  ljc_must(memo.running.get(kb).is_none(), "the archived one let go of")
+  ljc_must((memo.dirty & 4) == 4, "longJobs made again")
+  let warm = ljc_working(ch_topic(core, 2, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  memo.running.clear()
+  let cold = ljc_working(ch_topic(core, 3, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  ljc_must(warm == "j-a" && warm == cold, "carried as read cold: warm " + warm + " cold " + cold)
+}
+
+test "longJobs: a lone member's job whose chat's agent stops is told so as the station's row comes, without asking again" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e1"), name: "chat-shared", data: ljc_row(core, "busy", 1, true) }])
+  let _ = rt.run_ready()
+  // (the job's chat as the station's job says it, embedded: a lone member asks no chat of it by key)
+  ljc_jobs(core, [("j-busy", "busy")])
+  let started = (rt.now() - 2L * 3600000L).to_string()
+  core.events.authoritative_jobs_by_id.set("j-busy", ljc_parse("{\"id\":\"j-busy\",\"session\":\"busy\",\"name\":\"j-busy\",\"state\":\"running\",\"port\":null,\"startedAt\":" + started + ",\"chat\":{\"id\":\"busy\",\"title\":\"T busy\"}}"))
+  // (whether it is at work read once and kept: the page asked after finds it kept, reading no chat)
+  let _ = ch_topic(core, 9, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let _ = core.handle_wire("{\"id\":9,\"unsubscribe\":true}")
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(ch_st("st1"), "busy")) == Some(true), "kept at work")
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(ljc_working(v) == "j-busy", "at work as subscribed: " + base_codec::json_stringify(v))
+  cw_told(core)
+  let _ = core.drain_pending_wire_events()
+  // (another chat read here first: its `unread` and `tone` alone written, whether this one is at work kept)
+  let st = ch_st("st1")
+  let now = rt.now()
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(st), base_codec::json_str("other"), base_codec::json_int(0), base_codec::json_num(2.0),
+    base_codec::json_int(2), base_codec::json_str("other"), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
+    base_codec::Json::Null, base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null,
+    base_codec::json_str("{\"id\":\"other\",\"session\":\"other\",\"thread\":2,\"title\":\"T other\",\"mine\":true,\"agents\":[{\"key\":\"other\"}],\"lastActiveAt\":" + (now - 1000L).to_string() + "}"),
+    base_codec::json_null(), base_codec::json_int(0),
+  ])
+  // (the upsert above is no write a burst told: what is kept of the chats begun again from here)
+  cw_told(core)
+  let _ = ch_topic(core, 8, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let _ = core.handle_wire("{\"id\":8,\"unsubscribe\":true}")
+  let _ = core.drain_pending_wire_events()
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(st, "busy")) == Some(true), "kept at work before the read")
+  match core.show_read_asked(st, 2, 10) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("the other chat's read not shown")
+  }
+  cw_told(core)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(st, "busy")) == Some(true), "a read of another chat let go of whether this one is at work")
+  // (its agent done, as the station's stream says it: the subscription told, never asked again)
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e2"), name: "chat-shared", data: ljc_row(core, "busy", 1, false) }])
+  let _ = rt.run_ready()
+  cw_told(core)
+  let mut told = false
+  let mut last = ""
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) => if present::cj_num(j, "id") == Some(1.0) {
+        told = true
+        last = base_codec::json_stringify(j)
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  ljc_must(told, "the subscription told of its chat's agent done")
+  ljc_must(last.contains("\"path\":[\"groups\",0,\"jobs\",0,\"chat\",\"working\"],\"remove\":true"), "no longer at work: " + last)
+}

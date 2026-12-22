@@ -12,10 +12,12 @@
 // with its chat: archived or deleted, its session's grants are dropped.
 import { createHash, randomBytes } from "node:crypto";
 import { basename } from "node:path";
+import * as attribution from "./attribution.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
 import { devicesFor, memberWithEmail, membersWithEmail, type LockState } from "../../../shared/lock.ts";
 import type { To } from "../api/events.ts";
+import type { SignInInstallReport } from "../browser/signins.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
@@ -33,8 +35,8 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
-import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, certOwners, listingOk, saveContext, seal, signedOk, signersOf } from "./crypto.ts";
-import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
+import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type GrantAmend, type GrantRevoke, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Timeout, type Vault, SCOPES, TAG, allows, certOk, certOwners, grantAmendShapeOk, grantRevokeShapeOk, listingOk, saveContext, seal, signedOk, signersOf, timeoutOk } from "./crypto.ts";
+import { type Carried, type Held, Keeper, LASTS, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { ownChat } from "./mine.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, OPEN_REFUSED, openToWorkspace, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -49,7 +51,7 @@ import { reboxIndexComplete, REBOX_LEGACY, REBOX_READY } from "./rebox-index.ts"
 export const CARRIED_SAVE_PENDING = "SELECT body FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'";
 const LISTING_PREFIX = 32;
 const EXPIRED_GRANT_BATCH = 32;
-type SavedGrant = { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number };
+type SavedGrant = { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number; amendAt?: number };
 type RestoreRow = { ws: string; id: string; body: string };
 type ExpiredGrant = { row: RestoreRow; saved: SavedGrant; now: number };
 
@@ -65,9 +67,8 @@ const DEADLINE_SEED = `INSERT OR IGNORE INTO vault_pending_deadline
 const DEADLINE_PAGE = 64;
 /// Why a waiting request was let go, as its agent is told.
 const DAY_OUT = "Nobody decided it within a day; ask again only if it is still needed.";
-const LOST_SAVE = "What it asked to keep was lost as the station restarted; ask again only if it is still needed.";
-
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_requests (
   ws TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -88,6 +89,8 @@ CREATE TABLE IF NOT EXISTS vault_audit (
   kind TEXT NOT NULL,
   detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS vault_revocations (ws TEXT NOT NULL, request TEXT NOT NULL, PRIMARY KEY(ws,request)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS vault_revocation_add AFTER INSERT ON vault_audit WHEN NEW.kind IN ('revoke','revoked') AND NEW.detail NOT LIKE 'shared grant%' BEGIN INSERT OR IGNORE INTO vault_revocations(ws,request) VALUES(NEW.ws,NEW.request); END;
 CREATE TABLE IF NOT EXISTS vault_renewals (
   ws TEXT NOT NULL,
   item TEXT NOT NULL,
@@ -219,6 +222,8 @@ export type SecretsDeps = {
   backfill?: { previousGone?: Promise<void>; priority?: SharedArrayBuffer };
   /// The chats' browsers (browser/browsers.ts), for sign-ins (kind browser); none: no sign-in is kept or given.
   browsers?: SignIns;
+  /// This station's id, which a change of a grant held here is signed for (none: none is taken).
+  station?(): string | null;
 };
 
 /// What the vault asks of the chats' browsers for sign-ins (browser/browsers.ts Browsers).
@@ -230,7 +235,7 @@ export type SignIns = {
   passkeysIn?(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void>;
   /// Grant `request`'s sign-in put into `session`'s chat's browser until `until` (unix seconds): its cookies of `sites`
   /// set now, taken out again then.
-  signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
+  signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<SignInInstallReport | void>;
   extendSignIn?(session: string, request: string, until: number): void;
   /// Immediately revokes an active sign-in (strips its cookies and passkeys without returning renewals).
   revokeSignIn?(session: string, request: string): Promise<void>;
@@ -244,7 +249,8 @@ type SaveScope = { ws: string; owner: string };
 export type SecretsCarried = { keeper: Carried; unsaved: [string, Record<string, string>, SaveScope[]?][] };
 
 /// A command sent to another station to run, or one it sent here, waiting for how it ended.
-type Away = { station: string; session?: string; workspace?: string; done(result: Json): void; used?(): number | null };
+/// `grant`: the grant it runs with, so taking that grant back stops it there too.
+type Away = { station: string; session?: string; workspace?: string; grant?: string; done(result: Json): void; used?(): number | null };
 
 /// A request as the station keeps it: the contract's, and where its card is.
 type Kept = { request: Request; thread: number | null; cardTs: string | null; raw?: string };
@@ -276,6 +282,21 @@ export type CrossUse = {
   denied?: true;
 };
 
+/// A grant held on this station as the pages show it (授权管理, GET vault/grants): never its secret. `isPool`: the
+/// station's shared one, for all its owner's chats here; `maxLasts`: the longest its item gives now; `needsTimeout`:
+/// its request asked for one, so any end it is given keeps one.
+export type GrantView = {
+  id: string; ws: string; vault: string; vaultName: string | null; vaultScope: "personal" | "workspace" | "plain";
+  item: string; itemName: string | null; itemKind: Kind | null; session: string; chatTitle: string | null;
+  mode: Mode; hosts: string[]; scope: Scope; timeout?: Timeout; grantedAt: number; expiresAt: number; uses: number;
+  isPool: boolean; reusedFrom?: string; mineEnd?: number; cross?: Request["cross"]; runOn?: Request["runOn"];
+  signerSub?: string; signerDevice?: string; maxLasts: Scope; needsTimeout: boolean; canRevoke: boolean; canAmend: boolean;
+};
+
+/// Why a change of a grant is refused: its HTTP status and code.
+export type GrantRefusal = { status: number; code: string; error: string };
+const GRANT_GONE: GrantRefusal = { status: 404, code: "vault_unknown", error: "no such grant held here: it ran out, ended or was taken back" };
+
 /// What a station from before a method answers it with: as a method it does not know, or as one of its remote tasks.
 const FROM_BEFORE = /unknown method|task key are required|unknown task/;
 
@@ -293,6 +314,22 @@ export class Secrets {
   /// The plain library's items ( 不加锁的库).
   readonly plain: PlainStore;
   readonly #d: SecretsDeps;
+  #startup: attribution.Startup = { boot: "", at: 0, cause: "station_cold" };
+
+  finishHandover(carried: boolean, boot?: string) {
+    this.#startup = attribution.startup(this.#d.db, Math.floor(this.#d.now() / 1000), carried, boot);
+  }
+
+  #missingGrant(session: string, id: string): string {
+    const ws = this.#d.hub.store.getSession(session)?.ws ?? this.#d.home();
+    if (!ws) return attribution.unknown;
+    const r = this.#kept(ws, id)?.request;
+    if (!r) return attribution.unknown;
+    if (r.status !== "granted" || r.vault === PLAIN || r.save || r.browse) return attribution.unknown;
+    if (r.session !== session) return attribution.another;
+    if (this.#d.db.prepare("SELECT 1 FROM vault_revocations WHERE ws=? AND request=? LIMIT 1").get(ws, id)) return attribution.revoked;
+    return attribution.missing(r, this.#startup, Math.floor(this.#d.now() / 1000));
+  }
   readonly #uses: UseIndex;
   readonly #listeners: ((r: Request) => void)[] = [];
   /// Who hears of an item of the plain library written here (a sign-in's new cookies).
@@ -333,6 +370,8 @@ export class Secrets {
   readonly #reboxPending = new Map<string, { ws: string; device: string; signer: string; delay: number }>();
   #reboxFibers: Fibers | null = null;
   #reboxScheduled = false;
+  /// Who hears that a workspace's grants here changed (`vault-grants-changed`).
+  readonly #grantsChanged: ((ws: string) => void)[] = [];
   /// Commands sent to other stations, by the id they say how they ended under (`vault.done`).
   readonly #away = new Map<string, Away>();
   /// The commands other stations send to run here (vault/incoming.ts).
@@ -377,6 +416,9 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      missing: (session, id) => this.#missingGrant(session, id),
+      lostBox: (at) => attribution.requestLoss(this.#startup, at, "box"),
+      changed: (ws) => { for (const f of this.#grantsChanged) f(ws); },
       // The station's shared grant ends for good once its item no longer gives it so, however it is listed after.
       fits: (h) => this.#mineFits(h),
       mineRev: () => {
@@ -399,7 +441,7 @@ export class Secrets {
           if (h.request.vault !== PLAIN) return;
           const { secret: _, ...grant } = h.grant;
           d.db.prepare("INSERT INTO vault_grants (ws, id, session, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET body = excluded.body")
-            .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }) }));
+            .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }), ...(h.amendAt === undefined ? {} : { amendAt: h.amendAt }) }));
         },
         current: (h) => {
           if (h.request.vault !== PLAIN) {
@@ -634,7 +676,7 @@ export class Secrets {
     if (k === null || k.request.status !== "pending") return false;
     if (this.#requestLive(k.request, Math.floor(this.#d.now() / 1000))) return true;
     const now = Math.floor(this.#d.now() / 1000);
-    if (this.#letGo(k.request, typeof k.request.at === "number" && k.request.at + PENDING_SECS > now ? LOST_SAVE : DAY_OUT)) return true;
+    if (this.#letGo(k.request, typeof k.request.at === "number" && k.request.at + PENDING_SECS > now ? attribution.requestLoss(this.#startup, k.request.at, "save") : DAY_OUT)) return true;
     const current = this.#kept(k.request.ws, id)?.request;
     return current?.status === "pending" && this.#requestLive(current, Math.floor(this.#d.now() / 1000));
   }
@@ -706,7 +748,7 @@ export class Secrets {
     // A previous station can renew or use a grant while this station is starting. Do not delete its newer version.
     for (let attempt = 0; row !== undefined && attempt < 3; attempt++) {
       const now = attempt === 0 && firstNow !== undefined ? firstNow : Math.floor(this.#d.now() / 1000);
-      const { request, grant, uses, until } = attempt === 0 && first !== undefined ? first : JSON.parse(row.body) as SavedGrant;
+      const { request, grant, uses, until, amendAt } = attempt === 0 && first !== undefined ? first : JSON.parse(row.body) as SavedGrant;
       let checked: { body: string | null; owner: string; limit: { lasts: Scope; at: number } | null | undefined } | undefined;
       if ((until ?? grant.exp) > now && !ended(request.session) && this.#plainHeld(row.ws)) {
         const snapshot = this.#d.plain.itemSnapshot(row.ws, request.item);
@@ -734,7 +776,7 @@ export class Secrets {
             row = { ...row, body: current.body };
             continue;
           }
-          this.keeper.restore({ request, grant: { ...grant, secret: "" } as Grant, secret: secret!, uses, ...(until === undefined ? {} : { until }) });
+          this.keeper.restore({ request, grant: { ...grant, secret: "" } as Grant, secret: secret!, uses, ...(until === undefined ? {} : { until }), ...(Number.isSafeInteger(amendAt) ? { amendAt } : {}) });
           return true;
         }
       }
@@ -1202,68 +1244,25 @@ export class Secrets {
       .flatMap((vault) => this.#vaultListings(lock, vault, this.#d.vaults.items(lock.ws, vault.id)));
   }
 
-  /// A use needs only the first matching listing. Names can equal another item's id, so retain the list's order.
+  #choiceLabel(l: Listed): string {
+    const origin = l.cross
+      ? `${l.cross.workspaceName} / ${l.cross.vaultName}`
+      : l.vault !== PLAIN && l.vaultName
+        ? `this workspace / ${l.vaultName}`
+        : "this workspace";
+    const hosts = l.listing.hosts.length > 0 ? `; ${l.listing.hosts.join(", ")}` : "";
+    return `${l.item} (${origin}${hosts})`;
+  }
+
+  /// Resolves an item by exact id (case-insensitive, early-stop) or unique name across all visible local & cross-workspace
+  /// listings in one snapshot. Ambiguous names (>= 2 matches) are always refused with every matching item's id.
   #findListing(session: string, wanted: string, person: string | undefined): Listed | undefined {
+    const target = wanted.trim().toLowerCase();
+    if (target === "") return undefined;
     const { ws, lock } = this.#placeOf(session);
     const email = this.#personFor(session, person);
     if (email === null) return undefined;
-    const matches = (l: Listed) => l.item.toLowerCase() === wanted || l.listing.name.toLowerCase() === wanted;
-    const checkLocalCollision = (localFound: Listed): Listed => {
-      if (localFound.item.toLowerCase() === wanted) return localFound;
-      const crossMatches = this.#crossListings(ws, session, email).filter((e) => e.listing.name.toLowerCase() === wanted);
-      if (crossMatches.length > 0) {
-        const choices = [
-          `${localFound.item} (this workspace)`,
-          ...crossMatches.map((e) => `${e.item} (${e.sourceWsName} / ${e.vaultName})`),
-        ].join(", ");
-        throw new Refused(`Multiple secrets named ${JSON.stringify(localFound.listing.name)}: pass the item id instead: ${choices}.`);
-      }
-      return localFound;
-    };
-    // Keep the prefix and any remaining reads in one snapshot: another connection may change an earlier item between them.
-    this.#d.db.exec("SAVEPOINT vault_find_listing");
-    try {
-      if (lock === null) {
-        const prefix = this.#d.plain.firstItems(ws, email, LISTING_PREFIX);
-        const found = this.#plainListings(prefix.map((entry) => entry.value)).find(matches);
-        if (found !== undefined) return checkLocalCollision(found);
-        if (prefix.length >= LISTING_PREFIX) {
-          const rest = this.#plainListings(this.#d.plain.itemsAfter(ws, email, prefix.at(-1)!.id)).find(matches);
-          if (rest !== undefined) return checkLocalCollision(rest);
-        }
-        return this.#findCrossListing(ws, session, wanted, email);
-      }
-      const sub = memberWithEmail(lock, email)?.sub;
-      if (sub === undefined) return this.#findCrossListing(ws, session, wanted, email);
-      const inVault = (vault: Vault, short: boolean): Listed | undefined => {
-        if (!vault.members.includes(sub)) return undefined;
-        const listings = (items: Item[]) => this.#vaultListings(lock, vault, items);
-        // After the short vault prefix, use the original full item read: a miss across many vaults should not pay a
-        // prefix probe for every vault.
-        if (!short) return listings(this.#d.vaults.items(lock.ws, vault.id)).find(matches);
-        const prefix = this.#d.vaults.firstItems(lock.ws, vault.id, LISTING_PREFIX);
-        const found = listings(prefix.map((entry) => entry.value)).find(matches);
-        if (found !== undefined || prefix.length < LISTING_PREFIX) return found;
-        return listings(this.#d.vaults.itemsAfter(lock.ws, vault.id, prefix.at(-1)!.id)).find(matches);
-      };
-      const prefix = this.#d.vaults.firstVaults(lock.ws, LISTING_PREFIX);
-      for (const entry of prefix) {
-        const found = inVault(entry.value, true);
-        if (found !== undefined) return checkLocalCollision(found);
-      }
-      if (prefix.length >= LISTING_PREFIX) {
-        for (const vault of this.#d.vaults.vaultsAfter(lock.ws, prefix.at(-1)!.id)) {
-          const found = inVault(vault, false);
-          if (found !== undefined) return checkLocalCollision(found);
-        }
-      }
-      return this.#findCrossListing(ws, session, wanted, email);
-    } finally { this.#d.db.exec("RELEASE vault_find_listing"); }
-  }
-
-  #findCrossListing(ws: string, session: string, wanted: string, email: string): Listed | undefined {
-    const entries = this.#crossListings(ws, session, email);
-    const toListed = (e: CrossListing & { owner?: string }): Listed => ({
+    const toCrossListed = (e: CrossListing & { owner?: string }): Listed => ({
       vault: e.vault,
       vaultName: e.vaultName,
       scope: "personal",
@@ -1272,15 +1271,70 @@ export class Secrets {
       listing: e.listing,
       cross: { workspace: e.sourceWs, workspaceName: e.sourceWsName, vaultName: e.vaultName },
     });
-    const byId = entries.find((e) => e.item.toLowerCase() === wanted);
-    if (byId !== undefined) return toListed(byId);
-    const byName = entries.filter((e) => e.listing.name.toLowerCase() === wanted);
-    if (byName.length === 1) return toListed(byName[0]!);
-    if (byName.length > 1) {
-      const choices = byName.map((e) => `${e.item} (${e.sourceWsName} / ${e.vaultName})`).join(", ");
-      throw new Refused(`Multiple cross-workspace secrets are named ${JSON.stringify(byName[0]!.listing.name)}: pass the item id instead: ${choices}.`);
-    }
-    return undefined;
+    // Keep the prefix and any remaining reads in one snapshot: another connection may change an earlier item between them.
+    this.#d.db.exec("SAVEPOINT vault_find_listing");
+    try {
+      const localByName: Listed[] = [];
+      if (lock === null) {
+        const scanPlain = (items: PlainItem[]): Listed | undefined => {
+          for (const l of this.#plainListings(items)) {
+            if (l.item.toLowerCase() === target) return l;
+            if (l.listing.name.toLowerCase() === target) localByName.push(l);
+          }
+          return undefined;
+        };
+        const prefix = this.#d.plain.firstItems(ws, email, LISTING_PREFIX);
+        const exact = scanPlain(prefix.map((entry) => entry.value));
+        if (exact !== undefined) return exact;
+        if (prefix.length >= LISTING_PREFIX) {
+          const exactRest = scanPlain(this.#d.plain.itemsAfter(ws, email, prefix.at(-1)!.id));
+          if (exactRest !== undefined) return exactRest;
+        }
+      } else {
+        const sub = memberWithEmail(lock, email)?.sub;
+        if (sub !== undefined) {
+          const scanVault = (vault: Vault, short: boolean): Listed | undefined => {
+            if (!vault.members.includes(sub)) return undefined;
+            const scanItems = (items: Item[]): Listed | undefined => {
+              for (const l of this.#vaultListings(lock, vault, items)) {
+                if (l.item.toLowerCase() === target) return l;
+                if (l.listing.name.toLowerCase() === target) localByName.push(l);
+              }
+              return undefined;
+            };
+            if (!short) return scanItems(this.#d.vaults.items(lock.ws, vault.id));
+            const prefix = this.#d.vaults.firstItems(lock.ws, vault.id, LISTING_PREFIX);
+            const exact = scanItems(prefix.map((entry) => entry.value));
+            if (exact !== undefined || prefix.length < LISTING_PREFIX) return exact;
+            return scanItems(this.#d.vaults.itemsAfter(lock.ws, vault.id, prefix.at(-1)!.id));
+          };
+          const prefix = this.#d.vaults.firstVaults(lock.ws, LISTING_PREFIX);
+          for (const entry of prefix) {
+            const exact = scanVault(entry.value, true);
+            if (exact !== undefined) return exact;
+          }
+          if (prefix.length >= LISTING_PREFIX) {
+            for (const vault of this.#d.vaults.vaultsAfter(lock.ws, prefix.at(-1)!.id)) {
+              const exact = scanVault(vault, false);
+              if (exact !== undefined) return exact;
+            }
+          }
+        }
+      }
+      const crossEntries = this.#crossListings(ws, session, email);
+      const exactCross = crossEntries.find((e) => e.item.toLowerCase() === target);
+      if (exactCross !== undefined) return toCrossListed(exactCross);
+      const crossByName = crossEntries.filter((e) => e.listing.name.toLowerCase() === target).map(toCrossListed);
+      const allByName = [...localByName, ...crossByName];
+      if (allByName.length === 0) return undefined;
+      if (allByName.length === 1) return allByName[0];
+      const choices = allByName.map((x) => this.#choiceLabel(x)).join(", ");
+      const label = JSON.stringify(allByName[0]!.listing.name);
+      if (localByName.length === 0) {
+        throw new Refused(`Multiple cross-workspace secrets are named ${label}: pass the item id instead: ${choices}.`);
+      }
+      throw new Refused(`Multiple secrets named ${label}: pass the item id instead: ${choices}.`);
+    } finally { this.#d.db.exec("RELEASE vault_find_listing"); }
   }
 
   /// Whether `viewer` decides request `r`: the plain library's item's owner, a member of the vault, or the owner for
@@ -2654,10 +2708,7 @@ export class Secrets {
     const read = this.#d.db.prepare("SELECT body, thread, card_ts FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'");
     const write = this.#d.db.prepare(`UPDATE vault_requests SET body = ?
       WHERE ws = ? AND id = ? AND status = 'pending' AND body = ? AND thread IS ? AND card_ts IS ?
-        AND (
-          EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)
-          OR EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)
-        )`);
+        AND EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)`);
     let checked = JSON.stringify(cert), complete = true;
     for (const id of requests) {
       let settled = false;
@@ -2676,7 +2727,7 @@ export class Secrets {
         if (row === undefined) { settled = true; break; }
         const k: Kept = { request: JSON.parse(row.body), thread: row.thread ?? null, cardTs: row.card_ts ?? null };
         if (!this.#sealSave(k.request, lock, held.value, sub, email)) { settled = true; break; }
-        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body, lock.ws, cert.device, held.body).changes === 0) continue;
+        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body).changes === 0) continue;
         this.#trackSaved(k);
         this.#told(k.request);
         settled = true;
@@ -2730,7 +2781,7 @@ export class Secrets {
     if (expired !== null) return expired;
     const s = k.request.save;
     const fields = s.typed ? typedFields(s.kind, d.fields) : this.#unsaved.get(k.request.id);
-    if (fields === undefined) return s.typed ? "this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)" : "the secret is gone (the station restarted): the agent asks again";
+    if (fields === undefined) return s.typed ? "this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)" : attribution.requestLoss(this.#startup, k.request.at, "secret");
     const next: PlainItem = {
       ws, id: k.request.item, owner: k.request.owner!, version: 0, kind: s.kind, name: s.name, fields, notes: s.about ?? "",
       listing: { name: s.name, kind: s.kind, modes: s.modes, hosts: s.hosts, ...(s.env ? { env: s.env } : {}), ...(s.about ? { about: s.about } : {}) }, at: Math.floor(this.#d.now() / 1000),
@@ -2776,6 +2827,9 @@ export class Secrets {
         if (status === "granted" && k.request.browse !== undefined) outcome.browse = k.request.browse;
         const held = status === "granted" ? this.keeper.usable(r.session, r.id) : null;
         if (typeof held === "object" && held !== null && held.grant.timeout) outcome.timeout = held.grant.timeout;
+        if (typeof held === "object" && held !== null && r.vault !== PLAIN) {
+          Object.assign(k.request, attribution.timing(held.grant));
+        }
         this.#write(k);
       };
       const queue = k.thread !== null && k.cardTs !== null ? this.#d.cardOutcomes : undefined;
@@ -2808,13 +2862,14 @@ export class Secrets {
     if (status !== "granted") this.keeper.drop(r.id);
     this.#audit(k.request, k.request.browse !== undefined && status === "granted" ? "browse_granted" : status, "");
     this.#told(k.request);
+    const deferBrowserUseNotice = status === "granted" && k.request.mode === "browser" && !k.request.save && !k.request.describe && !k.request.remove && this.#d.browsers !== undefined;
     if (status === "granted" && k.request.mode === "browser" && !k.request.describe && !k.request.remove) {
       this.#renewalGranted(k.request);
-      this.#signIn(k.request);
+      this.#signIn(k.request, deferBrowserUseNotice ? this.#saidDecided(k.request, browseItems) : undefined);
     }
     // The agent is told in its session: no tool call waits for it.
     // (one the agent withdrew itself: it knows, from secret_cancel's answer)
-    if (status !== "expired" && status !== "withdrawn") {
+    if (!deferBrowserUseNotice && status !== "expired" && status !== "withdrawn") {
       try {
         this.#d.hub.notify(r.session, this.#saidDecided(k.request, browseItems));
       } catch {
@@ -2852,24 +2907,60 @@ export class Secrets {
     if (currentVault === undefined || currentItem === undefined) throw new Refused("the request's vault or item changed; try again");
   }
 
+  #formatBrowserInstallNotice(base: string, report: SignInInstallReport | void): string {
+    if (!report) return base;
+    const notes: string[] = [];
+    if (report.replacedRequests.length > 0) {
+      notes.push(`Cleared prior browser state on overlapping site(s) and replaced previous grant(s): ${report.replacedRequests.join(", ")}.`);
+    }
+    if (report.skippedExpired > 0) {
+      const when = report.latestExpiredAt !== null ? ` (latest expired at ${new Date(report.latestExpiredAt * 1000).toISOString()})` : "";
+      notes.push(`Note: skipped ${report.skippedExpired} expired cookie(s)${when}; ${report.installedCookies} live cookie(s) installed. If the site still asks to sign in, the server session may have expired — use sign_in with again: true to re-authenticate and update the vault item.`);
+    }
+    return notes.length > 0 ? `${base}\n${notes.join("\n")}` : base;
+  }
+
   /// A sign-in granted: put into the chat's browser while the grant lasts.
-  #signIn(r: Request) {
+  #signIn(r: Request, grantedNotice?: string) {
+    const tell = (text: string) => {
+      try { this.#d.hub.notify(r.session, text); } catch { /* The session is gone: nobody to tell. */ }
+    };
+    const tellFailed = (why: string) => {
+      if (grantedNotice !== undefined) {
+        tell(`The sign-in request ${r.id} was approved, but its state could not be installed in this chat's browser: ${why}`);
+      }
+    };
     const held = this.keeper.usable(r.session, r.id);
     const cookies = typeof held === "string" ? null : valueOf(held.secret);
-    if (typeof held === "string" || cookies === null || this.#d.browsers === undefined) return;
+    if (typeof held === "string" || cookies === null || this.#d.browsers === undefined) {
+      if (grantedNotice !== undefined) tellFailed(typeof held === "string" ? held : "no saved browser state");
+      return;
+    }
     if (held.request.vault === PLAIN && held.grant.scope === "once" && !this.#previousExited) {
       // An older process may still use its in-memory copy without the conditional claim. Wait for its real exit.
-      void this.#d.backfill!.previousGone!.then(() => this.#signIn(r)).catch((error) =>
-        log.warn("vault", "a sign-in could not wait for the previous station", { request: r.id, error: (error as Error).message }));
+      void this.#d.backfill!.previousGone!.then(() => this.#signIn(r, grantedNotice)).catch((error) => {
+        const msg = (error as Error).message;
+        log.warn("vault", "a sign-in could not wait for the previous station", { request: r.id, error: msg });
+        tellFailed(msg);
+      });
       return;
     }
     if (!this.keeper.spend(r.id)) {
       log.warn("vault", "a one-use sign-in grant was already used or changed", { request: r.id });
+      tellFailed("the one-use sign-in grant was already used or changed");
       return;
     }
     this.#audit(r, "use", `browser ${held.grant.hosts.join(" ")}`);
-    void this.#d.browsers.signIn(r.session, { request: r.id, workspace: r.ws, sites: held.grant.hosts, cookies, until: held.grant.exp }).catch((e) =>
-      log.warn("vault", "a sign-in could not be put into its chat's browser", { request: r.id, error: (e as Error).message }));
+    void this.#d.browsers.signIn(r.session, { request: r.id, workspace: r.ws, sites: held.grant.hosts, cookies, until: held.grant.exp }).then(
+      (report) => {
+        if (grantedNotice !== undefined) tell(this.#formatBrowserInstallNotice(grantedNotice, report));
+      },
+      (e) => {
+        const msg = (e as Error).message;
+        log.warn("vault", "a sign-in could not be put into its chat's browser", { request: r.id, error: msg });
+        tellFailed(msg);
+      },
+    );
   }
 
   /// `session`'s chat has a new context in the browser (Chrome started again): its sign-ins still granted put in again.
@@ -3159,7 +3250,7 @@ export class Secrets {
       const stop = wall.after(ms + 120_000, () => {
         if (this.#away.delete(id)) reject(new Refused(`${on.name} did not say how the command ended; it may still have run`));
       });
-      this.#away.set(id, { station: on.id, done: (result) => (stop(), resolve(result)), ...(used ? { used } : {}), ...(typeof request.session === "string" ? { session: request.session } : {}), ...(typeof request.workspace === "string" ? { workspace: request.workspace } : {}) });
+      this.#away.set(id, { station: on.id, done: (result) => (stop(), resolve(result)), ...(used ? { used } : {}), ...(typeof request.session === "string" ? { session: request.session } : {}), ...(typeof request.workspace === "string" ? { workspace: request.workspace } : {}), ...(typeof request.grant === "string" ? { grant: request.grant } : {}) });
       ask(on.id, { ...request, id }).then(
         (answer) => {
           if ((answer as { started?: unknown } | null)?.started === true || !this.#away.delete(id)) return;
@@ -3239,6 +3330,221 @@ export class Secrets {
   /// The grants a session holds that may still be used.
   held(session: string): Held[] {
     return this.keeper.held(session);
+  }
+
+  // ── the grants held here, as people see and change them (授权管理) ──
+
+  /// `f` told the workspace whose grants here changed: taken, ended, run out or given another end.
+  onGrantsChanged(f: (ws: string) => void) {
+    this.#grantsChanged.push(f);
+  }
+
+  /// Whether `viewer` sees grant `h` (`see`) and may take it back or change its end (`change`), only ever in the
+  /// workspace of `lock`: the plain library's, its owner; a cross-workspace one, whose device signed it (never an email
+  /// the cloud vouches for); a personal vault's, its owner; a workspace vault's, its members (who approved it, or a
+  /// workspace owner or admin of its members, changes it).
+  #grantAccess(h: Held, lock: LockState | null, viewer: { sub: string; email: string }): { see: boolean; change: boolean; vault: Vault | null } {
+    const email = viewer.email.toLowerCase();
+    const r = h.request;
+    if (lock !== null && r.ws !== lock.ws) return { see: false, change: false, vault: null };
+    if (r.vault === PLAIN) {
+      const own = r.owner === email;
+      return { see: own, change: own, vault: null };
+    }
+    if (lock === null) return { see: false, change: false, vault: null };
+    if (r.cross !== undefined) {
+      const own = h.signer !== undefined && h.signer.sub === viewer.sub;
+      return { see: own, change: own, vault: null };
+    }
+    const v = this.#d.vaults.vault(r.ws, r.vault);
+    if (v === null || v.deleted || !v.members.includes(viewer.sub)) return { see: false, change: false, vault: v };
+    if (v.scope !== "workspace") return { see: v.owner === viewer.sub, change: v.owner === viewer.sub, vault: v };
+    const role = lock.members.get(viewer.sub)?.role;
+    return { see: true, change: h.signer?.sub === viewer.sub || role === "owner" || role === "admin", vault: v };
+  }
+
+  /// The longest grant `h`'s item is given for now (none: any); undefined where it is no longer listed for agents.
+  #maxLasts(h: Held): Scope | null | undefined {
+    const l = this.#listingOf(h.request);
+    return l === undefined ? undefined : this.#lastsOf(h.request, l);
+  }
+
+  /// GET vault/grants: the grants held here in `ws` that `viewer` sees, without their secrets.
+  async grantsFor(ws: string, lock: LockState | null, viewer: { sub: string; email: string }): Promise<GrantView[]> {
+    const views: GrantView[] = [];
+    for (const { held: h, pool } of this.keeper.grants()) {
+      const r = h.request;
+      if (r.ws !== ws) continue;
+      const access = this.#grantAccess(h, lock, viewer);
+      if (!access.see) continue;
+      const lasts = this.#maxLasts(h);
+      const listed = r.vault === PLAIN ? this.#d.plain.item(ws, r.item) : null;
+      const l = r.vault === PLAIN ? listed?.listing : this.#listingOf(r);
+      views.push({
+        id: r.id, ws, vault: r.vault,
+        vaultName: r.cross?.vaultName ?? access.vault?.name ?? null,
+        vaultScope: r.vault === PLAIN ? "plain" : access.vault?.scope === "workspace" ? "workspace" : "personal",
+        item: r.item, itemName: listed?.name ?? l?.name ?? null, itemKind: listed?.kind ?? l?.kind ?? null,
+        session: r.session, chatTitle: null, mode: h.grant.mode, hosts: [...h.grant.hosts], scope: h.grant.scope,
+        ...(h.grant.timeout ? { timeout: { ...h.grant.timeout } } : {}),
+        grantedAt: h.grant.at, expiresAt: h.until ?? h.grant.exp, uses: h.uses, isPool: pool,
+        ...(r.reused !== undefined ? { reusedFrom: r.reused } : {}),
+        ...(h.mineEnd !== undefined ? { mineEnd: h.mineEnd } : {}),
+        ...(r.cross !== undefined ? { cross: { ...r.cross } } : {}),
+        ...(r.runOn !== undefined ? { runOn: { ...r.runOn } } : {}),
+        ...(h.signer ? { signerSub: h.signer.sub, signerDevice: h.signer.device } : {}),
+        maxLasts: lasts ?? "chat", needsTimeout: r.timeout !== undefined || pool,
+        canRevoke: access.change, canAmend: access.change && lasts !== undefined && h.grant.scope !== "once",
+      });
+    }
+    const names = await this.#titles(new Set(views.filter((g) => !g.isPool).map((g) => g.session)));
+    for (const g of views) if (!g.isPool) g.chatTitle = names.get(g.session) ?? null;
+    return views;
+  }
+
+  /// The chats' titles, as their pages show them (`uses`).
+  async #titles(sessions: Set<string>): Promise<Map<string, string | null>> {
+    const names = new Map<string, string | null>();
+    const prepare = this.#d.hub.prepareLatestThreads;
+    const titleIfReady = this.#d.titleIfReady;
+    if (!titleIfReady || !prepare) {
+      for (const session of sessions) names.set(session, this.#title(session));
+      return names;
+    }
+    for (;;) {
+      const missing: string[] = [];
+      names.clear();
+      for (const session of sessions) {
+        try {
+          const name = titleIfReady(session);
+          if (name === undefined) missing.push(session);
+          else names.set(session, name);
+        } catch {
+          names.set(session, null);
+        }
+      }
+      if (missing.length === 0) return names;
+      await prepare(missing);
+    }
+  }
+
+  /// Grant `h` taken back by `by`: out of its chat's browser, ended where a command runs with it on another station,
+  /// said in the audit.
+  #takeBack(h: Held, by: string, taken: string[]) {
+    if (this.keeper.take(h.request.id) === null) return;
+    taken.push(h.request.id);
+    for (const [id, away] of this.#away) {
+      if (away.grant === h.request.id && away.workspace) void this.#d.ask?.(away.station, { method: "vault.revoke", workspace: away.workspace, id }).catch(() => {});
+    }
+    this.#audit(h.request, "revoked", `by ${by}`);
+  }
+
+  /// The grant a change names, and whether it is the station's shared one; a refusal where none is held here.
+  #changed(lock: LockState | null, viewer: { sub: string; email: string }, id: string, pool: boolean, plain: boolean): Held | GrantRefusal {
+    const h = this.keeper.find(id, pool);
+    if (h === null || (lock !== null && h.request.ws !== lock.ws)) return GRANT_GONE;
+    if ((h.request.vault === PLAIN) !== plain) {
+      return { status: 400, code: "vault_invalid", error: plain ? "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend" : "the plain library's grants are changed by POST vault/plain/grants/revoke or vault/plain/grants/amend" };
+    }
+    const access = this.#grantAccess(h, lock, viewer);
+    if (!access.see) return GRANT_GONE;
+    if (!access.change) return { status: 403, code: "vault_not_allowed", error: "only whoever approved it, the vault's owner, or a workspace owner or admin of a shared vault's members changes this grant" };
+    return h;
+  }
+
+  /// The signer of a change, `viewer`'s own device in the lock; else a refusal.
+  #signedBy(lock: LockState, viewer: { sub: string }, key: string): { sub: string; device: string } | GrantRefusal {
+    const s = signersOf(lock, key).find((x) => x.sub === viewer.sub);
+    return s ?? { status: 403, code: "vault_refused", error: "a change of a grant is signed by one of your own devices in the workspace's security mode" };
+  }
+
+  /// Takes back what `kind` names from `h`: the grant, the station's shared one (and, `cascade`, those taken from it),
+  /// or every one of its chat `viewer` may take back.
+  #revokeKind(h: Held, kind: "grant" | "pool" | "session", cascade: boolean, lock: LockState | null, viewer: { sub: string; email: string }, plain: boolean): { revoked: string[] } {
+    const by = plain ? viewer.email.toLowerCase() : viewer.sub;
+    const taken: string[] = [];
+    if (kind === "grant") this.#takeBack(h, by, taken);
+    else if (kind === "pool") {
+      if (this.keeper.takePool(h.request.id) !== null) this.#audit(h.request, "revoked", `shared grant, by ${by}`);
+      if (cascade) for (const c of this.keeper.reusedFrom(h.request.ws, h.request.id)) if (this.#grantAccess(c, lock, viewer).change) this.#takeBack(c, by, taken);
+    } else {
+      for (const c of this.keeper.inSession(h.request.session)) {
+        if (c.request.ws === h.request.ws && (c.request.vault === PLAIN) === plain && this.#grantAccess(c, lock, viewer).change) this.#takeBack(c, by, taken);
+      }
+    }
+    return { revoked: taken };
+  }
+
+  /// POST vault/grants/revoke: a grant held here taken back, as `viewer`'s device signed it (`GrantRevoke`): the chats'
+  /// grants taken back, or why not.
+  revokeGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | { revoked: string[] } {
+    const why = grantRevokeShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
+    if (why !== null) return { status: 400, code: "vault_invalid", error: why };
+    const r = raw as GrantRevoke;
+    const signer = this.#signedBy(lock, viewer, r.sig.key);
+    if ("status" in signer) return signer;
+    const h = this.#changed(lock, viewer, r.request, r.kind === "pool", false);
+    if ("status" in h) return h;
+    const now = Math.floor(this.#d.now() / 1000);
+    // (signed no earlier than the grant and its last change: the same second's is not stale)
+    if (r.at > now + 60 || r.at < now - LASTS.hour || r.at < h.grant.at || (h.amendAt !== undefined && r.at < h.amendAt)) {
+      return { status: 409, code: "vault_refused", error: "this revocation was not signed just now: try again" };
+    }
+    return this.#revokeKind(h, r.kind, r.cascade !== false, lock, viewer, false);
+  }
+
+  /// POST vault/grants/amend: a grant held here given another end, as `viewer`'s device signed it (`GrantAmend`).
+  amendGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | null {
+    const why = grantAmendShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
+    if (why !== null) return { status: 400, code: "vault_invalid", error: why };
+    const a = raw as GrantAmend;
+    const signer = this.#signedBy(lock, viewer, a.sig.key);
+    if ("status" in signer) return signer;
+    const h = this.#changed(lock, viewer, a.request, a.kind === "pool", false);
+    if ("status" in h) return h;
+    return this.#amend(h, a.kind === "pool", { scope: a.scope, exp: a.exp, ...(a.timeout ? { timeout: a.timeout } : {}), at: a.at }, viewer.sub);
+  }
+
+  #amend(h: Held, pool: boolean, d: { scope: Scope; exp: number; timeout?: Timeout; at: number }, by: string): GrantRefusal | null {
+    const lasts = this.#maxLasts(h);
+    if (lasts === undefined) return { status: 409, code: "vault_refused", error: "its item is no longer one agents may ask for: take the grant back instead" };
+    const why = this.keeper.amend(h, pool, d, lasts, () => {
+      if (h.request.vault === PLAIN) return true;
+      const timing = attribution.timing({ ...d, at: h.grant.at });
+      return this.#d.db.prepare(`UPDATE vault_requests SET body=json_set(body,
+        '$.grantedAt',?, '$.grantedScope',?, '$.grantedExp',?, '$.grantedTimeout',json(?))
+        WHERE ws=? AND id=? AND session=? AND status='granted'`)
+        .run(timing.grantedAt, timing.grantedScope, timing.grantedExp, JSON.stringify(timing.grantedTimeout ?? null),
+          h.request.ws, h.request.id, h.request.session).changes === 1;
+    });
+    if (why !== null) return { status: 409, code: "vault_refused", error: why };
+    if (!pool && h.grant.mode === "browser") this.#d.browsers?.extendSignIn?.(h.request.session, h.request.id, h.until ?? h.grant.exp);
+    this.#audit(h.request, "amended", `${pool ? "shared grant, " : ""}${d.scope}${d.timeout ? ` ${d.timeout.kind} ${d.timeout.seconds}s` : ""} until ${h.until ?? h.grant.exp}, by ${by}`);
+    return null;
+  }
+
+  /// POST vault/plain/grants/revoke: the plain library's grant `{request, kind, cascade?}` taken back by its item's owner.
+  revokeGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown }): GrantRefusal | { revoked: string[] } {
+    if (d === null || typeof d !== "object" || typeof d.request !== "string" || (d.kind !== "grant" && d.kind !== "session")) return { status: 400, code: "vault_invalid", error: "{request, kind: grant or session}" };
+    const viewer = { sub: "", email };
+    const h = this.#changed(null, viewer, d.request, false, true);
+    if ("status" in h) return h;
+    if (h.request.ws !== ws) return GRANT_GONE;
+    return this.#revokeKind(h, d.kind, false, null, viewer, true);
+  }
+
+  /// POST vault/plain/grants/amend: the plain library's grant `{request, kind: grant, scope, timeout?}` given another end
+  /// by its item's owner, from now.
+  amendGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown; scope?: unknown; timeout?: unknown }): GrantRefusal | null {
+    if (d === null || typeof d !== "object" || typeof d.request !== "string" || d.kind !== "grant" || typeof d.scope !== "string" || !SCOPES.includes(d.scope as Scope)
+      || (d.timeout !== undefined && !timeoutOk(d.timeout))) return { status: 400, code: "vault_invalid", error: "{request, kind: grant, scope, timeout?}" };
+    const h = this.#changed(null, { sub: "", email }, d.request, false, true);
+    if ("status" in h) return h;
+    if (h.request.ws !== ws) return GRANT_GONE;
+    const now = Math.floor(this.#d.now() / 1000);
+    const at = Math.max(now, h.grant.at, (h.amendAt ?? now - 1) + 1);
+    const timeout = d.timeout as Timeout | undefined;
+    return this.#amend(h, false, { scope: d.scope as Scope, exp: at + (timeout?.seconds ?? LASTS[d.scope as Scope]), ...(timeout ? { timeout } : {}), at }, email.toLowerCase());
   }
 }
 

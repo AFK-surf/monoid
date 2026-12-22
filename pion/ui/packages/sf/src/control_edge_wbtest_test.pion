@@ -152,19 +152,26 @@ test "an accordion's card: a hairline of the line; light and dark" {
 }
 
 ///|
-test "choices: the others a hairline of the line, of the border under the pointer; the chosen one ringed 2 in the ink; light and dark" {
-  for dark in [false, true] {
-    let what = "dark \{dark}"
+test "choices: the others a hairline of the line, of the border under the pointer; the chosen one tinted and edged one point; light and dark" {
+  for look in [(false, false), (true, false), (false, true)] {
+    let (dark, comma) = look
+    let what = "dark \{dark} comma \{comma}"
     let t = edge_case(dark, fn(root) {
+      set_comma_look(comma)
       choices_node(root, fn() { "auto" }, fn() { [("auto", "自动选择", "按工作区的默认设置挑选最合适的一台"), ("pick", "指定机器", "")] }, fn(_) { }, label=fn() { "在哪里运行" }, loc="src/controls/control_edge_wbtest.mbt:152:7-158:8@ui")
     })
     let p = theme().p
     let ink = ui::tree_theme().color(.Fg)
+    let selected = mix(ink, if dark { 0.32 } else if comma { 0.36 } else { 0.45 }, p.line)
     let rest = edged(t)
-    if !(collections::arr_map(rest, edge_of) == [(2.0, ink), (0.5, p.line)]) { panic("assert_eq failed at control_edge_wbtest.mbt:163: \{what}: \{edges_said(t)} line \{utf16::int64_to_string_radix(theme().p.line, radix=16)} strong \{utf16::int64_to_string_radix(theme().p.line_strong, radix=16)}") }
+    let surface = ui::tree_theme().color(.Surface)
+    let tint = over(surface, alpha(ink, if dark { 0.055 } else { 0.03 }))
+    if !(collections::arr_map(rest, fn(card) { card.bg }) == [tint, surface]) { panic(what + " choice fills") }
+    if !(collections::arr_map(rest, edge_of) == [(1.0, selected), (0.5, p.line)]) { panic("assert_eq failed at control_edge_wbtest.mbt:163: \{what}: \{edges_said(t)} line \{utf16::int64_to_string_radix(theme().p.line, radix=16)} strong \{utf16::int64_to_string_radix(theme().p.line_strong, radix=16)}") }
     (match edge_clean(t, what) { Ok(v) => v, Err(e) => panic((e).to_string()) })
     point_at(t, rest[1])
-    if !(collections::arr_map(edged(t), edge_of) == [(2.0, ink), (0.5, p.line_strong)]) { panic("assert_eq failed at control_edge_wbtest.mbt:166: \{what} pointed at") }
+    if !(collections::arr_map(edged(t), edge_of) == [(1.0, selected), (0.5, p.line_strong)]) { panic("assert_eq failed at control_edge_wbtest.mbt:166: \{what} pointed at") }
+    set_comma_look(false)
   }
 }
 

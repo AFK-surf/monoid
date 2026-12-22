@@ -12,8 +12,11 @@
 // - Skipped events are returned as `None` at their index.
 
 import "base_codec"
+import "protocol"
 import "wire"
 
+/// An event and, where read, its `payload`: `json_parse(ev.data)`, the two kept together through coalescing, so an
+/// `overview` is read against the very text it was told in (`overview_text_slices.pion`).
 struct ParsedSseEvent {
   ev : wire::Event
   payload : Option[base_codec::Json]
@@ -181,7 +184,7 @@ fn coalesce_between_parsed(slice : Array[ParsedSseEvent]) -> Array[Option[Parsed
   let set_vals : Array[(String, base_codec::Json)] = []
   let del_set : Map[String, Bool] = Map::new()
   let del_order : Array[String] = []
-  let profiles_patch : Array[(String, base_codec::Json)] = []
+  let mut profiles_patch = ProfileEdits::new()
   for pi in 0..<patches.length() {
     let idx = patches[pi]
     let parsed = match slice[idx].payload {
@@ -194,7 +197,7 @@ fn coalesce_between_parsed(slice : Array[ParsedSseEvent]) -> Array[Option[Parsed
           let (k, v) = sfs[si]
           base_codec::json_obj_set(set_vals, k, v)
           if k == "profiles" {
-            profiles_patch.clear()
+            profiles_patch = ProfileEdits::new()
           }
           if del_set.get(k).is_some() {
             del_set.remove(k)
@@ -224,7 +227,7 @@ fn coalesce_between_parsed(slice : Array[ParsedSseEvent]) -> Array[Option[Parsed
                 del_order.push(k)
               }
               if k == "profiles" {
-                profiles_patch.clear()
+                profiles_patch = ProfileEdits::new()
               }
               // Remove `k` from `set_vals` if present.
               let kept : Array[(String, base_codec::Json)] = []
@@ -257,20 +260,15 @@ fn coalesce_between_parsed(slice : Array[ParsedSseEvent]) -> Array[Option[Parsed
           }
           match base_codec::json_obj_get(set_vals, "profiles") {
             Some(base_codec::Json::Arr(base_arr)) => {
-              match apply_profiles_patch_array(base_arr, items) {
+              match profiles_patch.fold_into(base_arr, items) {
                 Some(updated) => {
                   base_codec::json_obj_set(set_vals, "profiles", base_codec::json_arr(updated))
-                  profiles_patch.clear()
                 }
                 None => return out
               }
             }
             Some(_) => return out
-            None => {
-              for ii in 0..<items.length() {
-                base_codec::json_obj_set(profiles_patch, items[ii].0, items[ii].1)
-              }
-            }
+            None => profiles_patch.remember(items)
           }
         }
       }
@@ -290,7 +288,7 @@ fn coalesce_between_parsed(slice : Array[ParsedSseEvent]) -> Array[Option[Parsed
   if profiles_patch.length() > 0 {
     let pp_items : Array[base_codec::Json] = []
     for ii in 0..<profiles_patch.length() {
-      pp_items.push(profiles_patch[ii].1)
+      pp_items.push(profiles_patch.items[ii].1)
     }
     merged_fields.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(pp_items))])))
   }
@@ -383,4 +381,125 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[wire::Event]] {
 /// superseded by another event in the same segment.
 pub fn coalesce_sse_burst(events : Array[wire::Event]) -> Array[Option[wire::Event]] {
   parsed_opt_to_wire(coalesce_sse_burst_parsed(wire_events_to_parsed(events)))
+}
+
+fn session_payload_running(p : base_codec::Json) -> Bool {
+  j_bool(p, "running") || j_str(p, "process") == "running"
+}
+
+fn shared_row_needs_unmark(p : base_codec::Json) -> Bool {
+  let last = shared_field(p, "last")
+  shared_field(p, "named") is base_codec::Json::Obj(_) ||
+  shared_field(last, "quotedOnly") is base_codec::Json::Bool(true) ||
+  (shared_field(last, "authorName") is base_codec::Json::Null && j_str(last, "authorKind") == "person" && j_str(last, "author") == "local")
+}
+
+// A partial row can inherit columns from its predecessor in finish_chat_change.
+fn shared_replaces(prev : base_codec::Json, p : base_codec::Json) -> Bool {
+  if chat_archive_key(prev) != 0 || chat_archive_key(p) != 0 { return false }
+  if shared_row_needs_unmark(prev) && !shared_row_needs_unmark(p) { return false }
+  if j_str(prev, "clientKey") != "" && j_opt_str(prev, "clientKey") != j_opt_str(p, "clientKey") { return false }
+  if j_has(prev, "mentionedSeq") || j_has(prev, "readSeq") { return false }
+  for k in ["hidden", "muted", "kept", "pinned", "pinnedAt", "unread", "mine", "running", "asks", "tone", "desk", "ord"] {
+    if j_has(prev, k) && !j_has(p, k) { return false }
+  }
+  if !j_has(p, "agents") && (j_has(prev, "agents") || j_has(prev, "card") || j_has(prev, "decision") || j_has(prev, "need")) { return false }
+  if j_has(prev, "ord") && !(base_codec::json_get(p, "lastActiveAt") is Some(base_codec::Json::Num(_, _))) && !(base_codec::json_get(p, "ord") is Some(base_codec::Json::Num(_, _))) { return false }
+  if j_has(prev, "desk") && !(shared_field(p, "desk") is base_codec::Json::Bool(_) || shared_field(p, "desk") is base_codec::Json::Num(_, _)) { return false }
+  true
+}
+
+fn burst_same_peeks(prev : base_codec::Json, p : base_codec::Json) -> Bool {
+  j_opt_str(prev, "session") == j_opt_str(p, "session") && j_opt_u64(prev, "thread") == j_opt_u64(p, "thread")
+}
+
+// Run after validation, including for slices already coalesced before their deferred parse.
+// Save displaced shared rows by surviving slot, each with its own event id (what a list read's head covers of it): the
+// same id can recur across a barrier.
+fn coalesce_burst_sessions_and_shared(told : Array[Option[ParsedSseEvent]], head : Option[String]) -> Map[Int, Array[(base_codec::Json, Option[String])]] {
+  let displaced : Map[Int, Array[(base_codec::Json, Option[String])]] = Map::new()
+  if told.length() < 2 { return displaced }
+  let last_session : Map[String, (Int, ParsedSseEvent)] = Map::new()
+  let pending_for : Map[String, Array[(Int, Int64)]] = Map::new()
+  let last_shared : Map[String, (Int, ParsedSseEvent)] = Map::new()
+  for i in 0..<told.length() {
+    guard told[i] is Some(item) else { continue }
+    let name = item.ev.name
+    match name {
+      "missed" => {
+        last_session.clear()
+        pending_for.clear()
+        last_shared.clear()
+      }
+      "chat-moved" | "pin" | "dismiss" | "read" | "mentioned" | "hidden" | "muted" | "kept" | "thread-removed" => last_shared.clear()
+      "session-removed" => {
+        let key = match item.payload { Some(p) => j_str(p, "key"); None => "" }
+        if key == "" {
+          last_session.clear()
+          pending_for.clear()
+        } else {
+          last_session.remove(key)
+          pending_for.remove(key)
+        }
+      }
+      "session" | "session-pending" => {
+        guard item.payload is Some(p) else { continue }
+        let key = j_str(p, "key")
+        if key == "" { continue }
+        if name == "session-pending" {
+          guard j_opt_u64(p, "pending") is Some(n) else { continue }
+          let pending = pending_for.get(key).unwrap_or([])
+          let end = pending.length() - 1
+          // A decrease sets process to running even when the final count equals the original.
+          if end >= 0 && pending[end].1 == n {
+            told[pending[end].0] = None
+            pending[end] = (i, n)
+          } else {
+            pending.push((i, n))
+          }
+          pending_for.set(key, pending)
+          continue
+        }
+        if let Some(pending) = pending_for.get(key) {
+          for pair in pending { told[pair.0] = None }
+          pending_for.remove(key)
+        }
+        let mut slot = i
+        if last_session.get(key) is Some((at, old)) && old.payload is Some(prev) &&
+        j_opt_str(prev, "from").is_none() && j_is_null_or_absent(prev, "archivedAt") == j_is_null_or_absent(p, "archivedAt") &&
+        !(session_payload_running(prev) && !session_payload_running(p)) && (burst_again(old, head) || !burst_again(item, head)) &&
+        j_opt_str(prev, "id") == j_opt_str(p, "id") && burst_same_peeks(prev, p) {
+          // The first visible insertion takes min(ord) - 1, even across other new keys.
+          told[at] = Some(item)
+          told[i] = None
+          slot = at
+        }
+        last_session.set(key, (slot, item))
+      }
+      "chat-shared-removed" => {
+        let id = match item.payload { Some(p) => j_str(p, "id"); None => "" }
+        if id == "" { last_shared.clear() } else { last_shared.remove(id) }
+      }
+      "chat-shared" => {
+        guard item.payload is Some(p) else { continue }
+        let id = j_str(p, "id")
+        if id == "" { continue }
+        if !is_shared_chat_row(p) {
+          last_shared.remove(id)
+          continue
+        }
+        if last_shared.get(id) is Some((at, old)) && old.payload is Some(prev) &&
+        (burst_again(old, head) || !burst_again(item, head)) && burst_same_peeks(prev, p) && shared_replaces(prev, p) {
+          told[at] = None
+          let rows = displaced.get(at).unwrap_or([])
+          displaced.remove(at)
+          if !protocol::json_equal(prev, p) { rows.push((prev, old.ev.id)) }
+          if rows.length() > 0 { displaced.set(i, rows) }
+        }
+        last_shared.set(id, (i, item))
+      }
+      _ => ()
+    }
+  }
+  displaced
 }

@@ -22,15 +22,16 @@ fn KeyedLocks::new() -> KeyedLocks {
 }
 
 fn KeyedLocks::try_acquire(self : KeyedLocks, key : String) -> Option[Channel[Bool]] {
-  let g = self.mu.lock()
-  let out = match g.get(key) {
-    Some(ch) => Some(ch)
-    None => {
-      g.set(key,Channel::new(1))
-      None
+  let out = self.mu.with_lock(fn(g) {
+    let out = match g.get(key) {
+      Some(ch) => Some(ch)
+      None => {
+        g.set(key,Channel::new(1))
+        None
+      }
     }
-  }
-  self.mu.unlock()
+    out
+  })
   out
 }
 
@@ -44,15 +45,16 @@ fn KeyedLocks::acquire(self : KeyedLocks, key : String) -> Unit {
 }
 
 fn KeyedLocks::take_held(self : KeyedLocks, key : String) -> Option[Channel[Bool]] {
-  let g = self.mu.lock()
-  let out = match g.get(key) {
-    Some(ch) => {
-      let _ = g.remove(key)
-      Some(ch)
+  let out = self.mu.with_lock(fn(g) {
+    let out = match g.get(key) {
+      Some(ch) => {
+        let _ = g.remove(key)
+        Some(ch)
+      }
+      None => None
     }
-    None => None
-  }
-  self.mu.unlock()
+    out
+  })
   out
 }
 
@@ -210,7 +212,7 @@ fn resolve_feishu_post_target(w : World, data : String, connect_id : String, ws 
   Ok((None,false))
 }
 
-fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : String, session : String, comma_bridge : host_connects::CommaBridge, group_bridge : host_connects::GroupBridge, surface : String, connect_id : String, channel : String, thread_ts : String, marked_text : String) -> ExternalSendOutcome {
+fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : String, session : String, comma_bridge : host_connects::CommaBridge, group_bridge : host_connects::GroupBridge, surface : String, connect_id : String, channel : String, thread_ts : String, marked_text : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> ExternalSendOutcome {
   // Pre-flight credential checks before any HTTP call so missing tokens/configs return NotSent
   // and never trap `pending_proposals` in `sending = 1`.
   if surface.starts_with("slack:") {
@@ -229,7 +231,7 @@ fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : 
   let res = if surface.starts_with("group:") {
     group_post_message(w,group_bridge,data,session,"","",connect_id,ws,channel,thread_ts,marked_text,None,[])
   } else if surface.starts_with("comma:") {
-    comma_post_message(w,comma_bridge,data,connect_id,ws,thread_ts,session,marked_text,None,[])
+    comma_post_message(w,comma_bridge,data,connect_id,ws,thread_ts,session,marked_text,None,[],stop=stop)
   } else if surface.starts_with("slack:") {
     host_connects::slack_post_message(w,data,connect_id,ws,home_ws,channel,thread_ts,marked_text)
   } else if surface == "feishu" || surface.starts_with("feishu:") {
@@ -237,7 +239,7 @@ fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : 
       Ok(t) => t
       Err(e) => return NotSent(e)
     }
-    host_connects::feishu_post_message(w,data,connect_id,ws,home_ws,channel,reply_root,marked_text,[],None,reply_in_thread=in_thread)
+    host_connects::feishu_post_message(w,data,connect_id,ws,home_ws,channel,reply_root,marked_text,[],None,reply_in_thread=in_thread,card_thread_ts=thread_ts)
   } else {
     return NotSent("unsupported external surface " + surface + " for proposal delivery")
   }
@@ -302,32 +304,84 @@ fn strip_notice_mark(text : String) -> String {
 /// Reconciles an inbound `ownNotice` (this station's own bot echo on Slack/Feishu/Group/Comma)
 /// against `pending_proposals` with `sending = 1`, persisting the proposal entry without creating
 /// any agent deliveries (`station/src/sessions/hub.ts:1728-1770`).
-fn reconcile_notice_proposal_echo(db : sql_db::Db, surface : String, sender_connect_id : String, channel : String, thread_ts : String, msg_ts : String, msg_author : String, text : String, now : Int64) -> Result[Bool,sql_db::SqlError] {
-  if !text.trim().ends_with(NOTICE_MARK) || msg_ts == "" { return Ok(false) }
+fn reconcile_notice_proposal_echo(
+  db : sql_db::Db,
+  surface : String,
+  sender_connect_id : String,
+  channel : String,
+  thread_ts : String,
+  msg_ts : String,
+  msg_author : String,
+  text : String,
+  now : Int64,
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+) -> Result[Bool,sql_db::SqlError] {
+  if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+    station_store::hub_inbox_ensure(db)?
+  }
+  let noop_commit = fn() -> Result[Bool, sql_db::SqlError] {
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      let dup = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+        if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? { return Ok(true) }
+        hub_inbox_commit_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)?
+        Ok(false)
+      })?
+      hub_dup.push(dup)
+    }
+    Ok(false)
+  }
+  if !text.trim().ends_with(NOTICE_MARK) || msg_ts == "" { return noop_commit() }
   let thread_row = match db.first("SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",[base_codec::json_str(surface),base_codec::json_str(channel),base_codec::json_str(thread_ts)])? {
     Some(r) => r
-    None => return Ok(false)
+    None => return noop_commit()
   }
-  let thread_id = match sql_db::row_val(thread_row,"id") { Num(v,_) => v.to_int64(); _ => return Ok(false) }
+  let thread_id = match sql_db::row_val(thread_row,"id") { Num(v,_) => v.to_int64(); _ => return noop_commit() }
+  hub_dup.clear()
   db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    reconcile_outbox_in_tx(t,thread_id,sender_connect_id,msg_ts,msg_author,text,now)
+    if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? {
+      hub_dup.push(true)
+      return Ok(false)
+    }
+    let ok = reconcile_outbox_in_tx(t,thread_id,sender_connect_id,msg_ts,msg_author,text,now)?
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      hub_inbox_commit_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)?
+      hub_dup.push(false)
+    }
+    Ok(ok)
   })
 }
 
 /// Reconciles an `ownNotice` delivered from a remote connect peer (`remote_connects.pion`).
-/// Always returns `Ok(false)` (zero agent deliveries) on success; propagates SQLite errors so the
-/// caller logs them rather than silently swallowing failures. Concurrent receipt persistence and
-/// echo reconciliation converge via `UNIQUE(thread, ts)` + `INSERT OR IGNORE` in `reconcile_outbox_in_tx`.
-fn reconcile_own_notice_from_remote(db : sql_db::Db, local_connect : String, event : base_codec::Json, described : base_codec::Json, now : Int64) -> Result[Bool,String] {
-  if field(event,"type") != "ownNotice" { return Ok(false) }
+/// Always returns `Ok(false)` (zero agent deliveries) on success; commits Hub mailbox receipt
+/// in the exact same SQLite transaction as `reconcile_outbox_in_tx`.
+fn reconcile_own_notice_from_remote(
+  db : sql_db::Db,
+  local_connect : String,
+  event : base_codec::Json,
+  described : base_codec::Json,
+  now : Int64,
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+) -> Result[Bool,String] {
+  let noop = fn() -> Result[Bool, String] {
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      let dup = hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?
+      hub_dup.push(dup)
+    }
+    Ok(false)
+  }
+  if field(event,"type") != "ownNotice" { return noop() }
   let m = prop(event,"message")
   let kind = field(described,"kind")
   let team = field(described,"team")
   let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
-  if surface == "" { return Ok(false) }
+  if surface == "" { return noop() }
   let ch = field(m,"channel")
   let tts = optional(field(m,"threadTs")).unwrap_or(field(m,"ts"))
-  match reconcile_notice_proposal_echo(db,surface,local_connect,ch,tts,field(m,"ts"),field(m,"user"),field(m,"text"),now) {
+  match reconcile_notice_proposal_echo(db,surface,local_connect,ch,tts,field(m,"ts"),field(m,"user"),field(m,"text"),now,hub_inbox_key~,hub_relay_key~,hub_dup~) {
     Ok(_) => Ok(false)
     Err(e) => Err("reconcile ownNotice failed: " + e.message)
   }
@@ -368,7 +422,7 @@ fn v1_remote_find_notice(primary_marker : String, alt_marker : String, saved_cur
   Ok(HistoryNoticeMatch::{ts:None,next_cursor:None,done:true})
 }
 
-fn pm_propose_core(db : sql_db::Db, events : MemberEvents, locks : KeyedLocks, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, args : base_codec::Json, now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String]) -> Result[String,String] {
+fn pm_propose_core(db : sql_db::Db, events : Option[MemberEvents], locks : KeyedLocks, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, args : base_codec::Json, now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
   let name = station_store::normalize_project(field(args,"name"))?
   if name == "" { return Err("args.name is required to propose a new project") }
   let note = match base_codec::json_get(args,"note") {
@@ -410,7 +464,7 @@ fn pm_propose_core(db : sql_db::Db, events : MemberEvents, locks : KeyedLocks, w
   }
   let dedup_key = thread_id.to_string() + "\u{0}" + session + "\u{0}" + name
   locks.acquire(dedup_key)
-  let res = pm_propose_locked(db,events,words,cloud,ws,session,thread_row,tid_val,thread_id,surface,connect_id,channel,thread_ts,name,note,refs,now,send_ext,find_history)
+  let res = pm_propose_locked(db,events,words,cloud,ws,session,thread_row,tid_val,thread_id,surface,connect_id,channel,thread_ts,name,note,refs,now,send_ext,find_history,later~)
   locks.release(dedup_key)
   res
 }
@@ -434,7 +488,7 @@ fn render_proposal_body(words : host_upkeep::Words, cloud : base_codec::Json, ws
   lines.join("\n")
 }
 
-fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], tid_val : base_codec::Json, thread_id : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, name : String, note : Option[String], refs : Option[Array[String]], now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String]) -> Result[String,String] {
+fn pm_propose_locked(db : sql_db::Db, events : Option[MemberEvents], words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], tid_val : base_codec::Json, thread_id : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, name : String, note : Option[String], refs : Option[Array[String]], now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
   match find_existing_pending_proposal(db,tid_val,session,name) {
     Ok(Some((n,ts,p))) => {
       let _ = db.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])
@@ -470,7 +524,7 @@ fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep
     })
     let (dedup,final_id,n,ts) = match inserted { Ok(v) => v; Err(e) => return Err(e.message) }
     if dedup { return Ok(proposal_dedup_json(final_id,name,tid_val,n,ts)) }
-    emit_proposal_resolved(events,tid_val)
+    emit_proposal_resolved(events,tid_val,later~)
     return Ok(js_stringify(base_codec::json_obj([
       ("proposed",base_codec::json_bool(true)),("id",base_codec::json_str(final_id)),("name",base_codec::json_str(name)),
       ("thread",tid_val),("n",sql_db::int64_to_json(n)),("ts",base_codec::json_str(ts)),
@@ -516,7 +570,7 @@ fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep
           Ok(())
         })
         match attached { Ok(_) => (); Err(e) => return Err(e.message) }
-        emit_proposal_resolved(events,tid_val)
+        emit_proposal_resolved(events,tid_val,later~)
         return Ok(proposal_dedup_json(prop_id,name,tid_val,en,ets))
       }
       Ok(None) => {
@@ -610,7 +664,7 @@ fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep
     Ok((n,final_ts))
   })
   let (n,ts) = match persisted { Ok(v) => v; Err(e) => return Err(e.message) }
-  emit_proposal_resolved(events,tid_val)
+  emit_proposal_resolved(events,tid_val,later~)
   Ok(js_stringify(base_codec::json_obj([
     ("proposed",base_codec::json_bool(true)),("id",base_codec::json_str(prop_id)),("name",base_codec::json_str(name)),
     ("thread",tid_val),("n",sql_db::int64_to_json(n)),("ts",base_codec::json_str(ts)),

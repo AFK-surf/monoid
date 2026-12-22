@@ -1,7 +1,5 @@
 // 1:1 port of `station/mb/src/legacy/legacy.mbt`:
-// Whole-store legacy lookups (`legacy-edits`, `legacy-said`, `legacy-policy`,
-// `legacy-decision-time`, `legacy-decision-session`, `legacy-decision-session-repair`,
-// `legacy-agent`, `legacy-login`) and read-side helpers (`merged_read_ready`,
+// Whole-store legacy lookups (`legacy-edits`, `legacy-said`, `legacy-agent`, `legacy-login`) and read-side helpers (`merged_read_ready`,
 // `merged_needs_repair`, `bounded_edit_key`).
 //
 // Invariants:
@@ -561,7 +559,7 @@ pub fn said_maintenance(db : sql_db::Db) -> Result[Bool, builders_core::StepErro
   }
 }
 
-// ── Id-keyed lookups (archive_policy, decision_time, decision_session, decision_session_repair) ──
+// ── Id-keyed lookups ──
 
 fn checked_state(
   db : sql_db::Db,
@@ -586,84 +584,6 @@ fn checked_state(
     return Err(builders_core::StepError::App(unsupported))
   }
   Ok(sql_db::row_int(m, "complete"))
-}
-
-fn has_policy(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  let has = match db.has_schema("table", "archive_policy_lookup_meta") {
-    Ok(b) => b
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if !has {
-    return Ok(false)
-  }
-  match checked_state(db, "archive_policy_lookup_meta", "archive policy lookup has an unsupported version") {
-    Ok(_) => Ok(true)
-    Err(e) => Err(e)
-  }
-}
-
-fn has_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  let has_meta = match db.has_schema("table", "legacy_decision_time_meta") {
-    Ok(b) => b
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if !has_meta {
-    return Ok(false)
-  }
-  let has_tbl = match db.has_schema("table", "legacy_decision_time") {
-    Ok(b) => b
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if !has_tbl {
-    return Err(builders_core::StepError::App("legacy decision-time metadata has no lookup"))
-  }
-  match checked_state(db, "legacy_decision_time_meta", "legacy decision-time lookup has an unsupported version") {
-    Ok(_) => Ok(true)
-    Err(e) => Err(e)
-  }
-}
-
-fn session_state(db : sql_db::Db, table : String) -> Result[Option[Int], builders_core::StepError] {
-  let has_meta = match db.has_schema("table", table + "_meta") {
-    Ok(b) => b
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if !has_meta {
-    return Ok(None)
-  }
-  let has_tbl = match db.has_schema("table", table) {
-    Ok(b) => b
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if !has_tbl {
-    return Err(builders_core::StepError::App("legacy decision-session metadata has no lookup"))
-  }
-  match checked_state(
-    db,
-    table + "_meta",
-    "legacy decision-session lookup has an unsupported version",
-    two=table == "legacy_decision_session_repair",
-  ) {
-    Ok(s) => Ok(Some(s))
-    Err(e) => Err(e)
-  }
-}
-
-fn has_session_lookup(db : sql_db::Db, table : String) -> Result[Bool, builders_core::StepError] {
-  match session_state(db, table) {
-    Ok(Some(s)) => {
-      if s != 2 {
-        match db.has_schema("index", table + "_by_session") {
-          Ok(b) => Ok(b)
-          Err(e) => Err(builders_core::StepError::Sql(e))
-        }
-      } else {
-        Ok(false)
-      }
-    }
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
 }
 
 fn copy_ids(
@@ -773,18 +693,6 @@ fn copy_ids(
   )
 }
 
-pub fn policy_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  copy_ids(
-    db,
-    "archive_policy_lookup_meta",
-    "archive_policy",
-    "INSERT INTO archive_policy_lookup(id,ws) SELECT p.id,p.ws FROM archive_policy p WHERE p.id=CAST(?1 AS INTEGER) AND NOT EXISTS (SELECT 1 FROM archive_policy_lookup k WHERE k.id=p.id)",
-    "unsupported archive policy preparation",
-    LEGACY_BATCH,
-    has_policy,
-  )
-}
-
 fn has_job_ends(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
   let meta = match db.has_schema("table", "job_ends_meta") {
     Ok(b) => b
@@ -887,126 +795,38 @@ pub fn job_workload_ended_step(db : sql_db::Db) -> Result[Bool, builders_core::S
   )
 }
 
-pub fn decision_time_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  copy_ids(
-    db,
-    "legacy_decision_time_meta",
-    "decision_checks",
-    "INSERT INTO legacy_decision_time(id,created_at,session) SELECT id,created_at,session FROM decision_checks d WHERE d.id=CAST(?1 AS INTEGER) AND NOT EXISTS (SELECT 1 FROM legacy_decision_time l WHERE l.id=d.id)",
-    "unsupported legacy decision-time preparation",
-    LEGACY_BATCH,
-    has_decision_time,
-  )
-}
-
-fn session_put(table : String) -> String {
-  "INSERT INTO " +
-  table +
-  "(id,session) SELECT id,session FROM decision_checks d WHERE d.id=CAST(?1 AS INTEGER) AND NOT EXISTS (SELECT 1 FROM " +
-  table +
-  " l WHERE l.id=d.id)"
-}
-
-pub fn decision_session_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  let table = "legacy_decision_session"
-  copy_ids(
-    db,
-    table + "_meta",
-    "decision_checks",
-    session_put(table),
-    "unsupported legacy decision-session preparation",
-    LEGACY_BATCH,
-    fn(d : sql_db::Db) -> Result[Bool, builders_core::StepError] { has_session_lookup(d, table) },
-  )
-}
-
-let REPAIR_TABLE : String = "legacy_decision_session_repair"
-
-fn repair_ddl_stmts() -> Array[String] {
-  [
-    "CREATE INDEX legacy_decision_session_repair_by_session ON legacy_decision_session_repair(session);",
-    "CREATE TRIGGER legacy_decision_session_repair_insert AFTER INSERT ON decision_checks BEGIN INSERT INTO legacy_decision_session_repair(id,session) SELECT id,session FROM decision_checks WHERE id=NEW.id ON CONFLICT(id) DO UPDATE SET session=excluded.session; END;",
-    "CREATE TRIGGER legacy_decision_session_repair_update AFTER UPDATE OF id,session ON decision_checks WHEN OLD.id IS NOT NEW.id OR OLD.session IS NOT NEW.session BEGIN DELETE FROM legacy_decision_session_repair WHERE id IN (OLD.id,NEW.id); INSERT INTO legacy_decision_session_repair(id,session) SELECT id,session FROM decision_checks WHERE id IN (OLD.id,NEW.id); END;",
-    "CREATE TRIGGER legacy_decision_session_repair_delete AFTER DELETE ON decision_checks BEGIN DELETE FROM legacy_decision_session_repair WHERE id IN (OLD.id); INSERT INTO legacy_decision_session_repair(id,session) SELECT id,session FROM decision_checks WHERE id IN (OLD.id); END;",
-  ]
-}
-
-fn repair_needs_work(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match session_state(db, REPAIR_TABLE) {
-    Ok(Some(2)) => Ok(true)
-    Ok(Some(0)) => has_session_lookup(db, REPAIR_TABLE)
-    Ok(_) => Ok(false)
+fn has_turn_workload_ended(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  let meta = match db.has_schema("table", "turn_workload_meta") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let ended = match db.has_schema("table", "turn_workload_ended") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let by_id = match db.has_schema("table", "turn_workload_by_id") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  if !meta || !ended || !by_id {
+    return Ok(false)
+  }
+  match checked_state(db, "turn_workload_meta", "the turns' workload lookup has an unsupported version") {
+    Ok(_) => Ok(true)
     Err(e) => Err(e)
   }
 }
 
-pub fn decision_session_repair_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match repair_needs_work(db) {
-    Ok(false) => return Ok(true)
-    Ok(true) => ()
-    Err(e) => return Err(e)
-  }
-  let st = match session_state(db, REPAIR_TABLE) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  match st {
-    Some(2) => {
-      match db.tx_err(
-        fn(tx_db : sql_db::Db) -> Result[Unit, builders_core::StepError] {
-          match session_state(tx_db, REPAIR_TABLE) {
-            Ok(Some(2)) => {
-              match tx_db.run(
-                "DELETE FROM legacy_decision_session_repair WHERE id IN (SELECT id FROM legacy_decision_session_repair ORDER BY id LIMIT ?)",
-                [base_codec::json_num(LEGACY_BATCH.to_double())],
-              ) {
-                Ok(_) => ()
-                Err(e) => return Err(builders_core::StepError::Sql(e))
-              }
-              let rem = match tx_db.first("SELECT 1 FROM legacy_decision_session_repair LIMIT 1", []) {
-                Ok(v) => v
-                Err(e) => return Err(builders_core::StepError::Sql(e))
-              }
-              match rem {
-                None => {
-                  let stmts = repair_ddl_stmts()
-                  for i in 0..<stmts.length() {
-                    match tx_db.exec(stmts[i]) {
-                      Ok(_) => ()
-                      Err(e) => return Err(builders_core::StepError::Sql(e))
-                    }
-                  }
-                  match tx_db.exec(
-                    "UPDATE legacy_decision_session_repair_meta SET complete=0,cursor=NULL,end_id=(SELECT MAX(id) FROM decision_checks) WHERE id=1",
-                  ) {
-                    Ok(_) => ()
-                    Err(e) => return Err(builders_core::StepError::Sql(e))
-                  }
-                }
-                Some(_) => ()
-              }
-            }
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-          Ok(())
-        },
-        map_sql,
-      ) {
-        Ok(_) => return Ok(false)
-        Err(e) => return Err(e)
-      }
-    }
-    _ => ()
-  }
+pub fn turn_workload_ended_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
   copy_ids(
     db,
-    REPAIR_TABLE + "_meta",
-    "decision_checks",
-    session_put(REPAIR_TABLE),
-    "unsupported legacy decision-session preparation",
+    "turn_workload_meta",
+    "turns",
+    "INSERT INTO turn_workload_by_id(id,ended_at) SELECT t.id,t.ended_at FROM turns t WHERE t.rowid=CAST(?1 AS INTEGER) AND t.id IS NOT NULL AND t.ended_at IS NOT NULL AND t.started_at IS NOT NULL AND COALESCE(t.kind,'')!='title' AND t.ended_at>t.started_at ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at",
+    "unsupported preparation of the turns' workload index",
     LEGACY_BATCH,
-    fn(d : sql_db::Db) -> Result[Bool, builders_core::StepError] { has_session_lookup(d, REPAIR_TABLE) },
+    has_turn_workload_ended,
+    "rowid",
   )
 }
 

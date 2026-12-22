@@ -256,13 +256,13 @@ pub fn choose_scope_of(address : String) -> String {
 }
 
 /// `presetMeta`: a preset's summary, model mark and first folder, for the preset picker's rows.
-pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
+pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String, title : Option[String] = None) -> Unit {
   let parts : Array[String] = []
   let pm = cj_at(p, "model")
   let model_id = if cj_is_obj(pm) { cj_text(pm, "model") } else { None }
   match model_id {
     Some(mid) => {
-      let m_parts : Array[String] = [model_name(mid, lang)]
+      let m_parts : Array[String] = [match title { Some(n) => n; None => model_name(mid, lang) }]
       match cj_text(pm, "effort") {
         Some(e) => m_parts.push(effort_label(e, lang))
         None => ()
@@ -1216,7 +1216,7 @@ pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json
   base_codec::json_arr(kept)
 }
 
-/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `CHOOSE_NEAR`,
+/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `most`,
 /// only those still runnable; `fixed` the runtime the control cannot leave.
 pub fn frequent_combos(
   history : Array[base_codec::Json],
@@ -1225,8 +1225,9 @@ pub fn frequent_combos(
   fixed : Option[String],
   show_runtime : Bool,
   ultrafast_available : (String) -> Bool,
-  claude_tui : Bool,
+  overview_known : Bool,
   lang : String,
+  most~ : Int = CHOOSE_NEAR,
 ) -> Array[base_codec::Json] {
   let count_of = fn(v : base_codec::Json) -> Double {
     match cj_num(v, "count") {
@@ -1264,7 +1265,7 @@ pub fn frequent_combos(
   let seen : Array[String] = []
   let out : Array[base_codec::Json] = []
   for i in 0..<sorted.length() {
-    if out.length() >= CHOOSE_NEAR {
+    if out.length() >= most {
       break
     }
     let v = sorted[i]
@@ -1298,7 +1299,7 @@ pub fn frequent_combos(
       Some(f) => if runtime != f { continue }
       None => ()
     }
-    if cj_true(v, "tui") && (runtime != "claude" || !claude_tui) {
+    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) {
       continue
     }
     let effort = match cj_text(v, "effort") {
@@ -1427,36 +1428,33 @@ pub fn frequent_combos(
 }
 
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
-/// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
+/// model `model_id`. Per account: an empty list reported means none.
 pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !cj_true(overview, "modelSpeeds") {
+  if accounts.length() == 0 {
     return false
+  }
+  let account_ids : Map[String, Bool] = Map::new()
+  for j in 0..<accounts.length() {
+    match cj_string(accounts[j], "id") {
+      Some(x) => account_ids.set(x, true)
+      None => ()
+    }
+  }
+  let allowed_set : Option[Map[String, Bool]] = match allowed {
+    Some(a) => {
+      let m : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { m.set(a[k], true) }
+      Some(m)
+    }
+    None => None
   }
   let profiles = cj_arr(overview, "profiles")
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    let pid = cj_string(p, "id")
-    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") {
-      continue
-    }
-    match allowed {
-      Some(a) =>
-      match pid {
-        Some(id) => if !ch_has(a, id) { continue }
-        None => continue
-      }
-      None => ()
-    }
-    let mut on = false
-    for j in 0..<accounts.length() {
-      match (cj_string(accounts[j], "id"), pid) {
-        (Some(x), Some(y)) => if x == y { on = true }
-        _ => ()
-      }
-    }
-    if on && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) {
-      return true
-    }
+    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") { continue }
+    let id = match cj_string(p, "id") { Some(x) => x; None => continue }
+    match allowed_set { Some(m) => if !m.contains(id) { continue }; None => () }
+    if account_ids.contains(id) && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) { return true }
   }
   false
 }

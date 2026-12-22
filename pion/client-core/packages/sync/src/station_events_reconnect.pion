@@ -16,7 +16,7 @@ pub let BRIEF_MAX_MS : Int = 8000
 /// Consecutive failed opens after which the reconnect cadence slows to `OFFLINE_RETRY_MS` (`link.ts` `LONG_MISSES`).
 pub let LONG_MISSES : Int = 12
 
-/// Slow offline reconnect interval (10 minutes) once `LONG_MISSES` or cloud offline holds (`link.ts` `OFFLINE_RETRY_MS`).
+/// Slow offline reconnect interval (10 minutes) for repeated misses, cloud offline or Hub sleep (`link.ts` `OFFLINE_RETRY_MS`).
 pub let OFFLINE_RETRY_MS : Int = 600000
 
 /// 1-based exponential backoff `min(2000 * 2^max(n - 1, 0), 60000)` (`link.ts` `backoff(n)`).
@@ -60,14 +60,35 @@ pub fn is_lock_ended_error(e : effect::EffectError) -> Bool {
   text == "lock_unconfirmed" || text.starts_with("lock_unconfirmed:")
 }
 
+fn is_station_sleeping_error(e : effect::EffectError) -> Bool {
+  client_error_type_of(e) == Some("station_sleeping")
+}
+
+fn station_sleeping(err : Option[effect::EffectError]) -> Bool {
+  match err {
+    Some(e) => is_station_sleeping_error(e)
+    None => false
+  }
+}
+
+/// Whether the reconnect after a failed open or closed stream tried at `tried_at` waits `OFFLINE_RETRY_MS`: nothing
+/// answered since, and repeated misses, Hub sleep (even if just reached), or cloud offline outside the grace period.
+fn StationEvents::waits_offline(self : StationEvents, tried_at : Int64) -> Bool {
+  let answered = match self.woke.answered_at {
+    Some(at) => at >= tried_at
+    None => false
+  }
+  let coming_back = self.link.reached && self.attempts < LINK_MISSES
+  !answered && (self.attempts >= LONG_MISSES || self.woke.hub_sleeping || (!coming_back && self.woke.cloud_offline))
+}
+
 /// Compute the reconnect wait in ms after a failed open or closed stream (`link.ts:1245-1250`).
 pub fn StationEvents::compute_reconnect_delay_ms(self : StationEvents, tried_at : Int64) -> Int {
   let answered = match self.woke.answered_at {
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -98,6 +119,7 @@ fn woke_wake_back_wait(w : StreamWoke) -> Unit {
 }
 
 fn woke_note_answered(w : StreamWoke, now_ms : Int64) -> Unit {
+  w.hub_sleeping = false
   w.answered_at = Some(now_ms)
   woke_wake_back_wait(w)
 }
@@ -126,15 +148,33 @@ pub fn StationEvents::is_cloud_offline(self : StationEvents) -> Bool {
   self.woke.cloud_offline
 }
 
+/// The device on the network again, for a link found down only while it was off it (`ClientCore`'s `net_only`): no
+/// word of the station's own that it is down, so its tries are a grace of their own, as a link never found down has
+/// (`LINK_MISSES`), at the short backoff from its first (`attempts` from none, not `OFFLINE_RETRY_MS` the misses while
+/// off it came to) and at once (its wait woken). None where its stream is let go of or held for admission, refused for
+/// a lock, answered no, up, has said nothing, is sleeping or said offline by the cloud or is costly to open again: `false`, and
+/// nothing changed.
+pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
+  if self.stopped || self.paused_for_admission || self.link.lock || self.link.state == "error" || self.link.state == "online" || !self.link.said || self.woke.cloud_offline || self.woke.hub_sleeping || self.woke.costly_streak > 1 {
+    return false
+  }
+  self.link.network_back()
+  self.note_back_state()
+  self.attempts = 0
+  self.wake_back_wait()
+  true
+}
+
 /// Notify that the cloud `/v1/events` socket reconnected (`link.ts` `noteCloudBack`).
 pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
   self.wake_back_wait()
 }
 
 /// The Hub serves this station again (its life back online, or its socket back with it on the roster:
-/// `HubWrappedStation::sync_on_demand`'s edge, `hub-wire.ts` `onServesAgain` to `link.ts` `cameOnline`): a stream
+/// `Transport::sync_on_demand`'s edge, `hub-wire.ts` `onServesAgain` to `link.ts` `cameOnline`): a stream
 /// waiting to be tried again tries now, unless `costly > 1`.
 pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
+  self.woke.hub_sleeping = false
   self.wake_back_wait()
 }
 
@@ -241,8 +281,7 @@ fn StationEvents::reconnect_wait_reason(self : StationEvents, tried_at : Int64) 
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -250,7 +289,9 @@ fn StationEvents::reconnect_wait_reason(self : StationEvents, tried_at : Int64) 
     if b < BRIEF_MAX_MS { b } else { BRIEF_MAX_MS }
   }
   if offline {
-    if self.attempts >= LONG_MISSES {
+    if self.woke.hub_sleeping {
+      "tried seldom: the station is sleeping"
+    } else if self.attempts >= LONG_MISSES {
       "tried seldom: LONG_MISSES"
     } else {
       "tried seldom: the cloud says offline"
@@ -292,13 +333,19 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.missed_in_stream = false
+  self.woke.replay_ended_head = None
   self.link.forget()
+  self.note_back_state()
   let persisted = store::heard_read(self.db, self.workspace, self.heard_address())
   let c = store::EventCursor::new(persisted)
   if persisted.is_some() || was_structured_cursor {
     self.last_event_id = c.since()
   }
   self.cursor = c
+  if let Some(box) = self.woke.archive_outbox {
+    box.committed_cursors.remove(self.station)
+    if let Some(id) = c.since() { box.seed_committed_cursor(self.station, id) }
+  }
   match self.woke.on_sql_replay {
     Some(cb) => cb()
     None => ()
@@ -313,7 +360,7 @@ fn StationEvents::schedule_sql_replay_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if self.stopped || effect::is_interrupted() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
+    self.mark_stopped_if_not_paused()
     k(effect::Exit::Interrupted)
     return
   }
@@ -324,13 +371,13 @@ fn StationEvents::schedule_sql_replay_k(
   // timer: back off retrying a lost SQLite write, including a replay that fills the disk again (`account.ts:326`).
   effect::sleep_k(wait, fn(sex : effect::Exit[Unit]) -> Unit {
     if self.stopped || effect::is_interrupted() {
-      self.set_state(ConnectionState::Disconnected("stopped"))
+      self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)
       return
     }
     match sex {
       effect::Exit::Interrupted => {
-        self.set_state(ConnectionState::Disconnected("stopped"))
+        self.mark_stopped_if_not_paused()
         k(effect::Exit::Interrupted)
       }
       _ => if self.can_commit_sql() {
@@ -382,11 +429,34 @@ fn StationEvents::watch_health_recovery_in_wait_k(
   })
 }
 
+// A station without rates cannot benefit from a full subscription. A legacy
+// station that reports rates only for followed sessions needs one handoff.
+// Keep this decision across reconnects until the station build changes.
+fn StationEvents::accept_rates(self : StationEvents, path : String, headers : Array[(String, String)]) -> Bool {
+  let supported = header_said(headers, "stillfail-live-rates") == Some("1")
+  if self.wants_rates && path.contains("&rates=1") {
+    self.legacy_rates = supported && header_said(headers, "stillfail-spare-rates") != Some("1")
+  }
+  supported
+}
+
 /// The stream's path (`link.ts` `#path`): the station's own events (`station/src/api/routes/events.ts`), its
 /// machine's readings where they are wanted (`host=1`), the terminals of the logins shown (each `login=`), the live
 /// events of the sessions shown alone (`spare=1` and each `open=`), from the last event heard (`since=`).
-pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = []) -> String {
-  let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]
+fn StationEvents::subscription_path(self : StationEvents, since : Option[String]) -> String {
+  let open = if self.wants_rates && self.legacy_rates { None } else { self.wants_open }
+  let has_ov = self.has_overview_doc()
+  let ov_tag = if has_ov {
+    match self.read_sync_tag("overview") {
+      Some((etag, tag_scope)) if etag.length() > 0 && tag_scope == self.overview_sync_scope() => Some(etag)
+      _ => None
+    }
+  } else { None }
+  events_path(self.wants_host, open, since, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates, overview_resume_patch=has_ov, overview_tag=ov_tag)
+}
+
+pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = [], rates : Bool = false, overview_resume_patch : Bool = false, overview_tag : Option[String] = None) -> String {
+  let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]
   if host {
     query.push("host=1")
   }
@@ -400,11 +470,16 @@ pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[Str
   match open {
     Some(keys) => {
       query.push("spare=1")
+      if rates { query.push("rates=1") }
       for k in keys {
         query.push("open=" + encode_uri_component(k))
       }
     }
     None => ()
+  }
+  if overview_resume_patch { query.push("overviewResumePatch=1") }
+  if let Some(tag) = overview_tag {
+    if tag.length() > 0 { query.push("overviewTag=" + encode_uri_component(tag)) }
   }
   match since {
     Some(eid) => query.push("since=" + encode_uri_component(eid))
@@ -452,7 +527,21 @@ pub fn StationEvents::set_wants_host(self : StationEvents, rt : effect::Runtime,
 /// The sessions whose live events the stream asks for alone changed (`#wanted`'s `open`): a stream that carries those
 /// shown goes on as it is, one let go of left on it; one that is to carry more is taken over as `set_wants_host` takes
 /// a change over, asking again the latest few asked before (`open_with_kept`), so going back to them opens nothing.
-pub fn StationEvents::set_wants_open(self : StationEvents, rt : effect::Runtime, open : Option[Array[String]]) -> Unit {
+pub fn StationEvents::set_wants_open(self : StationEvents, rt : effect::Runtime, open : Option[Array[String]], rates : Bool = false) -> Unit {
+  if self.wants_rates != rates {
+    self.wants_rates = rates
+    self.legacy_rates = false
+    self.wants_open = open
+    if let Some(shown) = open { self.handoff.note_shown(shown) }
+    self.wants_moved(rt)
+    return
+  }
+  // A full legacy subscription already covers every key. Keep the current
+  // selection for the next connection, which will try sparse rates again.
+  if rates && self.legacy_rates {
+    self.wants_open = open
+    return
+  }
   match open {
     Some(shown) => {
       self.handoff.note_shown(shown)
@@ -579,6 +668,7 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
   self.cancel_marks_retry()
   self.handoff_drop()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {
@@ -616,12 +706,18 @@ fn StationEvents::write_thread_one(
   view : base_codec::Json,
   listed : Option[Int],
   confirmed : Bool,
+  requested : Bool = false,
 ) -> Option[(Option[Int], Array[String])] {
+  let due : Array[Int] = []
   let affected : Array[String] = []
   if confirmed { self.rows_told_clear() }
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
     let (id, n) = (j_opt_u64(view, "id"), j_opt_u64(view, "read"))
+    if id is Some(v) {
+      if note_revisions(b, self.station, v.to_int(), view, due, requested=requested) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
     if confirmed && id.is_some() && n.is_some() {
       let thread = id.unwrap_or(0L).to_int()
       let reported = n.unwrap_or(0L).to_int()
@@ -643,22 +739,24 @@ fn StationEvents::write_thread_one(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match store::clear_thread_chat_unread(b, self.station, thread, kept) {
+      match store::clear_thread_chat_unread_split(b, self.station, thread, kept) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(count) if count > 0 => {
-          match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-            base_codec::json_str(self.station), base_codec::json_int(thread),
-          ]) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(rows) => {
-              for row in rows {
-                let key = sql::col_text(row, 0)
-                if !affected.contains(key) { affected.push(key) }
+        sql::SqlResult::Ok(c) => {
+          self.note_unread_cleared(c, thread)
+          if c.changed + c.legacy > 0 {
+            match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
+              base_codec::json_str(self.station), base_codec::json_int(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rows) => {
+                for row in rows {
+                  let key = sql::col_text(row, 0)
+                  if !affected.contains(key) { affected.push(key) }
+                }
               }
             }
           }
         }
-        _ => ()
       }
       return sql::SqlResult::Ok(Some(kept))
     }
@@ -668,7 +766,10 @@ fn StationEvents::write_thread_one(
     }
   })
   match res {
-    sql::SqlResult::Ok(read) => Some((read, affected))
+    sql::SqlResult::Ok(read) => {
+      for th in due { (self.on_revision_due)(th) }
+      Some((read, affected))
+    }
     sql::SqlResult::Err(_) => {
       if confirmed { self.rows_told_clear() }
       None
@@ -715,6 +816,7 @@ pub fn StationEvents::set_transport(
     self.stop()
   }
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.serving_link_getter = None
   self.transport = transport
   self.attempts = 0
@@ -753,12 +855,19 @@ fn StationEvents::schedule_reconnect_k(
   if self.is_recording() {
     let reason = self.reconnect_wait_reason(tried_at)
     let misses = self.attempts
-    let why = match self.link.message(self.shared_lang) { Some(m) => m; None => "" }
+    let why = match self.link.message(self.shared_lang, origin=self.shared_origin) { Some(m) => m; None => "" }
     self.record_line("link wait", fn() -> String {
       record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
     })
   }
+  // (a lock refusal parked or a catch-up retry not yet due: waited out as the stream opens again, a wake ending none)
+  if self.waits_for_mesh_lock(rt, k) {
+    self.set_state(ConnectionState::Reconnecting(delay))
+    return
+  }
   self.set_state(ConnectionState::Reconnecting(delay))
+  // (a station taken for offline sleeps out its `OFFLINE_RETRY_MS` through a plain wake of the UI: `note_wake`)
+  let offline = retry_at.is_none() && self.waits_offline(tried_at)
   self.wait_or_wake_k(rt, delay, fn(sex : effect::Exit[(Bool, Bool)]) -> Unit {
     if self.stopped || effect::is_interrupted() {
       self.mark_stopped_if_not_paused()
@@ -787,6 +896,7 @@ fn StationEvents::schedule_reconnect_k(
         // (taken out of its wait by a UI wake or back signal: `#retrying`; UI wake also clears streaks and waits `#behindInView`)
         if ui_woken || back_woken {
           self.link.woken()
+          self.note_back_state()
         }
         if ui_woken {
           self.woke.brief_streak = 0
@@ -800,5 +910,5 @@ fn StationEvents::schedule_reconnect_k(
       }
       _ => self.stream_loop_k(rt, k)
     }
-  })
+  }, offline=offline)
 }

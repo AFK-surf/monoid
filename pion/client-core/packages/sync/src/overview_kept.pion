@@ -1,0 +1,143 @@
+// Each station's overview row as last parsed (`OverviewCache::kept`), kept across evaluations: taken again while its
+// row reads the same text, and, on a connection whose generations it can trust (`store::row_cache_trusted`), while the
+// row's own generation (`store::station_overview_row_gen_sync`) is the one it was read at, with no statement at all.
+// That generation moves with any write of its row and with any write of `station` the store did not say left it alone
+// (a raw statement, a rollback, a read-only toggle), so a row it says is the same is the same; a read-only connection,
+// or one not verified, reads the row each time and judges it by its text.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// The most text of overview rows `OverviewCache::kept` holds: 6 MB of rows, which parse to about 66 MB. A
+/// workspace of twelve stations of 300 KB each holds 3.7 MB; one of two such workspaces read after the other lets go
+/// of the overviews read least lately.
+pub let KEPT_TEXT_BUDGET : Int = 6291456
+
+/// A station's overview row as last parsed (`OverviewCache::kept`): the database it was read of, the row's text, what
+/// it parses to (none where it is not a JSON object), when it was last read (`OverviewCache::kept_tick`), and the
+/// row's generation it was read or found the same at (none where it was read of a connection not trusted). The parsed
+/// value is never written: shared by every reader of it.
+struct KeptOverview {
+  db_id : Int
+  text : String
+  doc : Option[base_codec::Json]
+  mut used : Int64
+  mut row_gen : Option[Int64]
+}
+
+/// What `station`'s overview row parsed to where it is kept of database `db_id` at row generation `gen` (the row not
+/// written since), marked read now; `None` where it is not (read the row).
+fn OverviewCache::kept_at_gen(self : OverviewCache, db_id : Int, station : String, gen : Int64) -> Option[Option[base_codec::Json]] {
+  match self.kept.get(station) {
+    Some(k) if k.db_id == db_id && k.row_gen == Some(gen) => {
+      self.kept_tick += 1L
+      k.used = self.kept_tick
+      Some(k.doc)
+    }
+    _ => None
+  }
+}
+
+/// Whether `station`'s overview row, read of database `db_id` as `text`, reads as it read when last parsed.
+fn OverviewCache::kept_same(self : OverviewCache, db_id : Int, station : String, text : String) -> Bool {
+  match self.kept.get(station) {
+    Some(k) => k.db_id == db_id && k.text == text
+    None => false
+  }
+}
+
+/// What `station`'s overview row parsed to when last parsed (`kept_same` said it reads the same), marked read now and
+/// bound to the generation `row_gen` it was read at (none: of a connection not trusted, bound to none).
+fn OverviewCache::kept_doc(self : OverviewCache, station : String, row_gen : Option[Int64] = None) -> Option[base_codec::Json] {
+  match self.kept.get(station) {
+    Some(k) => {
+      self.kept_tick += 1L
+      k.used = self.kept_tick
+      k.row_gen = row_gen
+      k.doc
+    }
+    None => None
+  }
+}
+
+/// Keep what `station`'s overview row, as `read` of database `db_id` at row generation `row_gen`, parsed to; a row
+/// gone lets go of what was kept, and a read that failed keeps nothing new. Past `kept_budget`, the others read least
+/// lately are let go of; a row longer than the budget alone is not kept (it is answered as parsed, and parsed again as
+/// it is read again).
+fn OverviewCache::keep(
+  self : OverviewCache,
+  db_id : Int,
+  station : String,
+  read : sql::SqlResult[Option[store::StationDocRow]],
+  parsed : Option[base_codec::Json],
+  row_gen : Option[Int64] = None,
+) -> Unit {
+  match read {
+    sql::SqlResult::Ok(Some(row)) => {
+      self.kept_let_go(station)
+      if row.json.length() > self.kept_budget {
+        return
+      }
+      self.kept_tick += 1L
+      self.kept.set(station, KeptOverview::{ db_id, text: row.json, doc: parsed, used: self.kept_tick, row_gen })
+      self.kept_text += row.json.length()
+      self.kept_fit(station)
+    }
+    sql::SqlResult::Ok(None) => self.kept_let_go(station)
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+/// Let go of what `station`'s overview was kept as, and its text's count.
+fn OverviewCache::kept_let_go(self : OverviewCache, station : String) -> Unit {
+  self.model_let_go(station)
+  match self.kept.get(station) {
+    Some(k) => {
+      self.kept_text -= k.text.length()
+      self.kept.remove(station)
+    }
+    None => ()
+  }
+}
+
+/// Let go of the overviews read least lately, other than `station`'s, while `kept` holds more than `kept_budget`.
+fn OverviewCache::kept_fit(self : OverviewCache, station : String) -> Unit {
+  while self.kept_text > self.kept_budget {
+    let mut oldest = ""
+    let mut at = 0L
+    for st in self.kept.keys() {
+      if st == station {
+        continue
+      }
+      match self.kept.get(st) {
+        Some(k) => if oldest == "" || k.used < at {
+          oldest = st
+          at = k.used
+        }
+        None => ()
+      }
+    }
+    if oldest == "" {
+      return
+    }
+    self.kept_let_go(oldest)
+  }
+}
+
+/// The generation of `station`'s overview row this connection can vouch for: none where it cannot (closed, read-only,
+/// or not verified), so its row is read and judged by its text.
+fn ClientCore::overview_row_gen(self : ClientCore, station : String) -> Option[Int64] {
+  if self.db.is_closed() || self.db.is_read_only() || !store::row_cache_trusted(self.db) {
+    return None
+  }
+  Some(store::station_overview_row_gen_sync(self.db, station))
+}
+
+/// What is shown of `station`'s overview as parsed (`raw`): its readings held over it (`overview_readings.pion`).
+fn ClientCore::overview_with_held(self : ClientCore, station : String, raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match raw {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station))))
+    other => other
+  }
+}

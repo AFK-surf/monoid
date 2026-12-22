@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 const binary = pionBinary();
-test("native mesh reads isolate scopes, exclude revoked identities, and bound batches", { skip: binary === null ? "MoonBit reader is not built" : false }, async () => {
+test("native mesh reads isolate scopes, exclude revoked identities, and bound batches", { skip: readerSkip(binary, "MoonBit reader is not built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-mesh-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const program = readersOf(data, binary);

@@ -27,7 +27,7 @@ fn sph_open_mem() -> sql_db::Db {
 }
 
 fn sph_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-sph-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-sph-" + tag + "-" + station_sys::proc_ppid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }
@@ -131,7 +131,8 @@ fn sph_run_hist(db : sql_db::Db, dir : String, words : Array[String], asker : bu
   (out, max_rows)
 }
 
-test "parity(search-history-candidates): 128-row bounded paging, overlapping temp snapshots, full-order query_only fallback, retryable close, and >2^53 last_active_at" {
+test "parity(search-history-candidates): 128-row bounded paging, overlapping temp snapshots, full-order query_only fallback, retryable close, and >2^53 last_active_at" (w : World) {
+  host_shim::set_world(w)
   let dir = sph_tmp("candidates")
   let prof = dir + "/profile"
   debug_assert(station_sys::mkdir_p(prof + "/projects/-w"), "mkdir projects")
@@ -286,7 +287,8 @@ test "parity(search-history-candidates): 128-row bounded paging, overlapping tem
   host_native::release_shell()
 }
 
-test "parity(search-history-scope): sessions_by_connect EXPLAIN, real VM-step 2-of-5002 bound, and activity/insertion ordering" {
+test "parity(search-history-scope): sessions_by_connect EXPLAIN, real VM-step 2-of-5002 bound, and activity/insertion ordering" (w : World) {
+  host_shim::set_world(w)
   let dir = sph_tmp("scope")
   let prof = dir + "/profile"
   debug_assert(station_sys::mkdir_p(prof + "/projects/-w"), "mkdir projects")
@@ -365,7 +367,8 @@ test "parity(search-history-scope): sessions_by_connect EXPLAIN, real VM-step 2-
   host_native::release_shell()
 }
 
-test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runtime_snapshot cleanup, P10 cancel & visibility abort, and step numbering" {
+test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runtime_snapshot cleanup, P10 cancel & visibility abort, and step numbering" (w : World) {
+  host_shim::set_world(w)
   let dir = sph_tmp("sources-bounded")
   let prof = dir + "/profile"
   debug_assert(station_sys::mkdir_p(prof + "/projects/-w"), "mkdir projects")
@@ -617,7 +620,8 @@ test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runt
   journal_db.close()
 }
 
-test "parity(search-history-visibility): abort on concurrent workspace move, session delete, timed-out move, and post-hit move (completed & timed-out)" {
+test "parity(search-history-visibility): abort on concurrent workspace move, session delete, timed-out move, and post-hit move (completed & timed-out)" (w : World) {
+  host_shim::set_world(w)
   let dir = sph_tmp("visibility")
   let prof = dir + "/profile"
   debug_assert(station_sys::mkdir_p(prof + "/projects/-w"), "mkdir projects")

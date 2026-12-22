@@ -1,0 +1,324 @@
+// The scene's timeline: the mascot's flight (`Rn` over the `B2` key poses, `hu` round the
+// tree, `$d` waiting on the cover), the tree's sway and turn (`Oi`, `rr`, `ua`, `Nc`) and
+// the camera (`fu`).
+
+import "threep"
+
+///| `Yt`: the lights start running up the string.
+let yt : Double = 23.86
+
+///| `Oe`: the bell (every light on).
+let oe_ : Double = yt + 11.14
+
+///| `_n`: the film's end.
+let n_end : Double = oe_ + 16.0
+
+///| `ri`: the topper's height.
+let ri : Double = 11.91
+
+///| `R2`: camera distance.
+let r2 : Double = 27.68
+
+///| `Yi`: seconds of the blend from the cover's idle pose into the film.
+let yi : Double = 1.36
+
+///| Seconds of the C1 Hermite forward glide from cover idle into the settled film pose at `b2[5]`.
+let cover_entry_span : Double = 4.55
+
+fn hermite(p0 : Double, m0 : Double, p1 : Double, m1 : Double, u : Double) -> Double {
+  let u2 = u * u
+  let u3 = u2 * u
+  (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * m0 + (-2.0 * u3 + 3.0 * u2) * p1 + (u3 - u2) * m1
+}
+
+///| An `entry`: the cover idle clock at the press and the film time it started.
+struct Entry {
+  idle : Double
+  start : Double
+}
+
+///| The mascot's pose (`{pos, size, bank, pitch, yaw, dock}` plus what the scene notes on it).
+struct Pose {
+  mut pos : threep::Vector3
+  mut size : Double
+  mut bank : Double
+  mut pitch : Double
+  mut yaw : Double
+  mut dock : Double
+  mut entry : Option[Entry]
+  mut idle : Double
+  mut blend : Double
+  mut seam : Option[Array[threep::Vector3]]
+  mut hem_glow : Double
+}
+
+fn pose(pos : threep::Vector3, size : Double, bank : Double, pitch : Double, yaw : Double, dock : Double) -> Pose {
+  Pose::{ pos, size, bank, pitch, yaw, dock, entry: None, idle: 0.0, blend: 1.0, seam: None, hem_glow: 0.0 }
+}
+
+fn Pose::mix_from(self : Pose, o : Pose, t : Double) -> Unit {
+  self.size = ct(self.size, o.size, t)
+  self.bank = ct(self.bank, o.bank, t)
+  self.pitch = ct(self.pitch, o.pitch, t)
+  self.yaw = ct(self.yaw, o.yaw, t)
+}
+
+///| `C2(table, t)`: cubic Hermite through the key rows.
+fn c2(i : Array[Array[Double]], e : Double) -> Array[Double] {
+  let mut t = 0
+  while t < i.length() - 2 && i[t + 1][0] < e {
+    t += 1
+  }
+  let n = i[(t - 1).max(0)]
+  let s = i[t]
+  let r = i[t + 1]
+  let a = i[(t + 2).min(i.length() - 1)]
+  let o = r[0] - s[0]
+  let l = nn((e - s[0]) / o)
+  let c : Array[Double] = []
+  for h in 1..<s.length() {
+    let u = o * (r[h] - n[h]) / (r[0] - n[0])
+    let d = o * (a[h] - s[h]) / (a[0] - s[0])
+    c.push(ct(s[h], r[h], l * l * (3.0 - 2.0 * l)) + l * (1.0 - l) * ((1.0 - l) * u - l * d))
+  }
+  c
+}
+
+///| `B2`: time, x, y, z, size, bank, pitch, yaw.
+let b2 : Array[Array[Double]] = [
+  [0.0, -13.0, 13.0, -50.0, 0.5, 0.0, 0.0, 0.0],
+  [1.5, -13.4, 12.4, -31.0, 0.87, 0.28, 0.17, 0.27],
+  [2.42, -10.6, 8.4, -9.0, 1.15, -0.21, 0.11, 0.21],
+  [3.13, -6.1, 5.13, 8.21, 1.32, -0.29, 0.14, 0.296],
+  [3.9, -1.8, 4.8, 16.25, 1.32, -0.17, -0.13, 0.15],
+  [4.55, -0.4, 5.21, 16.99, 1.32, 0.104, -0.035, -0.05],
+  [5.13, -0.51, 5.02, 16.65, 1.31, 0.035, 0.025, -0.09],
+  [5.95, -1.91, 4.51, 15.36, 1.31, 0.156, 0.041, -0.15],
+  [6.65, -3.08, 4.92, 14.93, 1.33, -0.108, -0.101, 0.14],
+  [7.2, -3.12, 5.06, 15.42, 1.32, -0.121, -0.109, 0.175],
+  [7.54, -3.0, 4.71, 15.59, 1.29, -0.012, 0.169, 0.13],
+  [7.88, -2.75, 5.01, 15.73, 1.32, 0.098, -0.067, 0.09],
+  [8.4, -2.69, 4.78, 15.9, 1.31, -0.022, 0.131, 0.068],
+  [8.81, -2.64, 5.23, 15.49, 1.32, -0.091, -0.076, 0.157],
+  [9.57, -2.28, 5.07, 14.83, 1.32, -0.223, 0.04, 0.317],
+  [10.49, -0.79, 4.03, 13.68, 1.31, -0.343, -0.07, 0.339],
+  [11.42, 1.84, 4.24, 14.59, 1.31, -0.153, -0.074, 0.117],
+  [11.97, 2.63, 4.89, 15.18, 1.31, 0.117, 0.049, -0.252],
+  [12.52, 2.65, 5.02, 15.54, 1.32, 0.359, 0.009, -0.148],
+  [13.26, 2.6, 4.99, 15.69, 1.32, 0.324, -0.054, -0.117],
+  [13.89, 2.49, 4.66, 15.62, 1.32, 0.091, 0.151, -0.064],
+  [14.61, 2.19, 4.98, 15.12, 1.32, -0.127, -0.131, -0.18],
+  [15.36, 2.28, 5.32, 14.78, 1.33, 0.102, -0.145, -0.285],
+  [15.78, 1.85, 5.08, 14.01, 1.3, 0.3, 0.081, -0.408],
+  [16.36, -0.75, 3.41, 11.28, 1.32, 0.425, -0.029, -0.519],
+  [16.94, -3.1, 3.86, 12.52, 1.31, 0.123, -0.185, 0.092],
+  [17.51, -2.82, 4.62, 15.44, 1.32, -0.228, -0.067, 0.168],
+  [18.26, -1.61, 5.17, 16.45, 1.33, -0.175, -0.1, 0.205],
+  [18.97, -0.62, 5.47, 17.09, 1.34, -0.053, -0.059, 0.024],
+  [19.33, -0.26, 5.07, 17.18, 1.31, 0.079, 0.106, -0.032],
+  [19.81, -0.34, 5.18, 16.98, 1.32, 0.102, -0.029, -0.04],
+  [20.4, -0.4, 5.21, 16.99, 1.32, 0.103, -0.035, -0.05],
+  [20.66, -0.4, 5.21, 16.99, 1.32, 0.104, -0.035, -0.05],
+  [21.06, -0.52, 5.12, 16.79, 1.32, 0.071, 0.019, -0.12],
+  [21.3, -1.11, 4.98, 15.84, 1.31, 0.282, 0.018, -0.288],
+  [21.49, -1.12, 4.97, 15.79, 1.31, 0.213, 0.049, -0.153],
+  [21.79, -1.12, 4.97, 15.79, 1.31, 0.213, 0.049, -0.153],
+  [22.04, -1.77, 5.43, 14.99, 1.34, 0.33, -0.08, -0.383],
+  [22.44, -4.75, 4.42, 9.48, 1.46, 0.308, 0.166, -0.267],
+  [22.82, -6.12, 2.54, 4.02, 1.5, -0.023, 0.226, 0.17],
+  [23.08, -5.58, 2.94, 2.7, 1.441, -0.157, -0.083, 0.32],
+  [23.32, -5.26, 2.68, 1.32, 1.38, -0.23, 0.064, 0.325],
+  [23.64, -3.72, 1.96, 3.96, 1.353, -0.197, 0.09, 0.266],
+  [yt, 0.0, 1.72, 5.59, 1.33, -0.191, 0.053, 0.207],
+]
+
+///| `Oi(t, motion, cover)`: the tree's sway.
+fn oi(i : Double, e~ : Double = 1.0, t~ : Bool = false) -> threep::Vector3 {
+  let n = if t { 0.0 } else { (i - oe_).max(0.0) }
+  let s = (-n * 1.83).exp() * (n * 7.92).sin()
+  let r = 0.098 + 0.064 * kk(0.0, 1.0, n)
+  ge(
+    (r * (i * 1.3).sin() + 0.043 * (i * 2.613).sin() + 0.13 * s) * e,
+    (0.22 * (1.39 * i).cos() + 0.76 * s) * e,
+    (0.076 * (i * 1.394).sin() + 0.172 * s) * e,
+  )
+}
+
+///| `rr(t, motion)`: the tree's turn.
+fn rr(i : Double, e~ : Double = 1.0) -> Double {
+  let t = (i - oe_).max(0.0)
+  let n = -1.05 * (1.0 - kk(0.0, yt - 1.16, i))
+  let s = t - 0.39 * (1.0 - (-t / 0.39).exp())
+  let r = je * (1.0 - (-s * 0.117).exp()) + 0.167 * s
+  e * (n + r)
+}
+
+///| `Nc(v, angle)`: `v` turned with the tree.
+fn nc(i : threep::Vector3, e : Double) -> threep::Vector3 {
+  let t = e.sin()
+  let n = e.cos()
+  ge(n * i.x + t * i.z, i.y, n * i.z - t * i.x)
+}
+
+///| `ua(v, t, swing, motion)`: `v` carried by the tree's sway (the shaders' `lift`).
+fn ua(i : threep::Vector3, e : Double, t : threep::Vector3, n~ : Double = 1.0) -> threep::Vector3 {
+  let s = nn(i.y / 11.4)
+  let r = (0.5 + 0.5 * s) * s
+  let a = hypot2(i.x, i.z)
+  let o = e * 1.66 + i.x * 0.54 + i.z * 0.63 - 0.46 * i.y
+  let x = i.x + t.x * r
+  let z = i.z + t.z * r
+  let y = i.y + (t.y * (0.41 + 0.59 * s) * x * 0.13 + n * (0.008 + 0.016 * kk(0.0, 0.105, e - oe_)) * o.sin() * a.min(3.0) - s * s * 0.047 * t.x.abs())
+  ge(x, y, z)
+}
+
+///| `hu(t, motion, string)`: riding the lights round the tree up to the top.
+fn hu(i : Double, e : Double, t : LightString) -> Pose {
+  let n = i - oe_
+  let s = i - yt
+  let r = if s < 0.0 { s * (zf - 0.056 * s) } else { nn(uc(n)) }
+  let a = r * wn * je
+  let o = a.cos()
+  let l = a.sin()
+  let c = oi(i, e~)
+  let h = kk(0.956, 1.0, r)
+  let u = t.at(r)
+  let d = ct(1.33, 1.035, nn(r)) * (1.0 - 0.071 * (1.0 - o) * (1.0 - h))
+  let f = 0.404 * d
+  let p = t.at(r + 0.009)
+  let b = t.at(r - 0.009)
+  let g = fn(m : threep::Vector3) { hypot2(m.x, m.z) }
+  let m = g(u) * 0.55 + 0.225 * (g(p) + g(b)) + f
+  let pp = 0.52 * u.y + 0.24 * (p.y + b.y) + 0.479 * d
+  let mut aa = ua(ge(m * l, pp, m * o), i, c, n=e)
+  if s < 0.0 {
+    aa = aa.with_y(aa.y + 0.55 * (1.0 - a.cos()))
+  }
+  aa = aa.lerp(ge(c.x, ri, c.z + 0.42), h)
+  pose(
+    aa,
+    d,
+    ct(-0.207 * o + 0.061 * l, 0.0, h),
+    ct(0.022 - 0.071 * l, 0.228 + 0.039 * (i * 2.61).sin() * e, h),
+    ct(0.212 * o - 0.086 * l, 0.0, h),
+    h,
+  )
+}
+
+///| `$d(idle, aspect, motion)`: waiting beside the tree on the cover.
+fn idle_pose(i : Double, e : Double, t : Double) -> Pose {
+  let n = kk(1.35, 0.6, e)
+  pose(
+    ge(-4.46 + 2.35 * n + 0.17 * (i * 1.13).sin() * t, 5.61 + 0.179 * (i * 1.83).cos() * t, 10.71),
+    1.67,
+    -0.14 + 0.108 * (1.61 * i).sin() * t,
+    -0.061,
+    0.171,
+    0.0,
+  )
+}
+
+///| `Rn(t, aspect, motion, string, entry)`: the mascot's pose at `t`.
+fn rn(i : Double, e : Double, t : Double, n : LightString, s : Option[Entry]) -> Pose {
+  match s {
+    Some(en) =>
+    if en.start <= 0.001 {
+      let c = i - en.start
+      if c <= 0.0 {
+        return idle_pose(en.idle + c, e, t)
+      }
+      if c < cover_entry_span {
+        let span = cover_entry_span
+        let u = c / span
+        let eps = 0.002
+        let p0 = idle_pose(en.idle, e, t)
+        let p0_a = idle_pose(en.idle - eps, e, t)
+        let p0_b = idle_pose(en.idle + eps, e, t)
+        let t1 = en.start + span
+        let p1 = rn(t1, e, t, n, None)
+        let p1_a = rn(t1 - eps, e, t, n, None)
+        let p1_b = rn(t1 + eps, e, t, n, None)
+        let k_tan = span / (2.0 * eps)
+        let x = hermite(p0.pos.x, (p0_b.pos.x - p0_a.pos.x) * k_tan, p1.pos.x, (p1_b.pos.x - p1_a.pos.x) * k_tan, u)
+        let mut y = hermite(p0.pos.y, (p0_b.pos.y - p0_a.pos.y) * k_tan, p1.pos.y, (p1_b.pos.y - p1_a.pos.y) * k_tan, u)
+        let z = hermite(p0.pos.z, (p0_b.pos.z - p0_a.pos.z) * k_tan, p1.pos.z, (p1_b.pos.z - p1_a.pos.z) * k_tan, u)
+        let size = hermite(p0.size, (p0_b.size - p0_a.size) * k_tan, p1.size, (p1_b.size - p1_a.size) * k_tan, u)
+        let mut bank = hermite(p0.bank, (p0_b.bank - p0_a.bank) * k_tan, p1.bank, (p1_b.bank - p1_a.bank) * k_tan, u)
+        let mut pitch = hermite(p0.pitch, (p0_b.pitch - p0_a.pitch) * k_tan, p1.pitch, (p1_b.pitch - p1_a.pitch) * k_tan, u)
+        let yaw = hermite(p0.yaw, (p0_b.yaw - p0_a.yaw) * k_tan, p1.yaw, (p1_b.yaw - p1_a.yaw) * k_tan, u)
+        let s_arc = (mt * u).sin()
+        let arc = s_arc * s_arc * t
+        y = y + 0.32 * arc
+        bank = bank - 0.08 * arc
+        pitch = pitch + 0.05 * arc
+        return pose(ge(x, y, z), size, bank, pitch, yaw, 0.0)
+      }
+    } else if i < en.start + yi {
+      let c = i - en.start
+      let h = idle_pose(en.idle + c, e, t)
+      if c <= 0.0 {
+        return h
+      }
+      let u = rn(i, e, t, n, None)
+      let d = kk(0.0, yi, c)
+      let f = (mt * d).sin() * t
+      h.pos = h.pos.lerp(u.pos, d)
+      h.pos = h.pos.with_y(h.pos.y + 0.46 * f)
+      h.mix_from(u, d)
+      h.bank = h.bank - 0.136 * f
+      h.pitch = h.pitch + 0.072 * f
+      return h
+    }
+    None => ()
+  }
+  if i < oe_ {
+    if i >= yt {
+      return hu(i, t, n)
+    }
+    let k = c2(b2, i)
+    let g = kk(1.32, 0.54, e)
+    let mut m = ge(k[0] * (1.0 - 0.414 * g * (1.0 - kk(21.67, 22.6, i))), k[1], k[2])
+    let pp = kk(4.32, 7.11, i) * (1.0 - kk(9.56, 11.18, i))
+    let a = kk(21.97, 22.62, i) * (1.0 - kk(22.83, 23.386, i))
+    m = m.with_x(m.x + 1.15 * kk(1.608, 1.13, e) * pp + 1.225 * kk(1.275, 0.928, e) * a)
+    let mm = pose(m, k[3], k[4], k[5], k[6], 0.0)
+    if i > yt - 0.47 {
+      let ss = hu(i, t, n)
+      let l = kk(yt - 0.47, yt - 0.039, i)
+      mm.pos = mm.pos.lerp(ss.pos, l)
+      mm.mix_from(ss, l)
+    }
+    return mm
+  }
+  let r = oi(i, e=t)
+  let a = i - oe_
+  let o = (-a * 3.78).exp() * (a * 12.42).sin()
+  let l = (i * 2.61).sin() * t
+  pose(
+    ge(r.x, ri + 0.078 * o + 0.034 * l * kk(0.0, 1.0, a), 0.42 + r.z),
+    1.035 * (1.0 + 0.114 * o),
+    0.133 * o + 0.059 * (a * 2.01).sin() * kk(0.0, 1.0, a),
+    0.228 - 0.141 * kk(1.1, 3.88, a) + 0.039 * l,
+    0.093 * (a * 1.77).sin() * kk(0.0, 1.42, a),
+    1.0,
+  )
+}
+
+///| `fu(camera, uniforms, t, cover, portrait, blend)`.
+fn camera_at(i : threep::Object3D, e : Map[String, threep::Uniform], t : Double, n : Bool, s~ : Bool = false, r~ : Double = 1.0) -> Unit {
+  let cam = cam_of(i)
+  let a = cam.aspect
+  let o = kk(1.33, 0.59, a)
+  let l = uf(uni(e, "uMotion"))
+  let c = if n { 0.0 } else { r * l * (1.0 - 0.75 * o) * (-0.038 * (t * 0.32).cos() * (1.0 - kk(17.52, 22.53, t))) }
+  let h = r2
+  let u = if s { 0.3033 } else { 0.379.max(0.334 / a) }
+  let d = 4.88
+  let f = if s { 5.863 } else { 4.24 - 0.24 * o }
+  cam.fov = 2.0 * u.atan() * 180.0 / mt
+  i.set_position(h * c.sin(), d, h * c.cos())
+  i.look_at(ge(0.0, f, 0.0))
+  cam.update_projection_matrix()
+  i.update_matrix_world()
+  set_f(uni(e, "uAngle"), c)
+}

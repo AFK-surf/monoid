@@ -7,6 +7,21 @@ let PACE_DELIVERY_WINDOW : Double = 1000.0
 let PACE_MIN_RATE : Double = 300000.0
 let PACE_NEVER : Double = -1000000000000000.0
 let PACE_STALL_TICK_MS : Double = 10.0
+let PACE_OVERUSE_HOLD_MS : Double = 85.0
+let PACE_TRENDLINE_WINDOW : Int = 12
+let PACE_TRENDLINE_SMOOTHING : Double = 0.9
+let PACE_TRENDLINE_GAIN : Double = 6.0
+let PACE_TRENDLINE_MIN_DELTAS : Int = 4
+let PACE_TRENDLINE_MAX_DELTAS : Int = 60
+let PACE_TRENDLINE_INIT_THRESHOLD : Double = 12.5
+let PACE_TRENDLINE_MIN_THRESHOLD : Double = 10.0
+let PACE_TRENDLINE_MAX_THRESHOLD : Double = 60.0
+let PACE_TRENDLINE_K_UP : Double = 0.0087
+let PACE_TRENDLINE_K_DOWN : Double = 0.039
+let PACE_TRENDLINE_MAX_ADAPT_DT_MS : Double = 100.0
+let PACE_TRENDLINE_IDLE_RESET_MS : Double = 500.0
+let PACE_TRENDLINE_ACTIVE_MIN_FRAMES : Int = 4
+let PACE_TRENDLINE_ACTIVE_SHARE : Double = 0.2
 
 struct ScreenLoopStall {
   mut total : Double
@@ -52,8 +67,9 @@ fn ScreenLoopStall::pause_until(self : ScreenLoopStall, now : Double) -> Unit {
 }
 
 struct ScreenFlight { stamp : Int64; at : Double; bytes : Int; key : Bool }
-struct TrackedFlight { frame : ScreenFlight; stall : Double }
+struct TrackedFlight { frame : ScreenFlight; stall : Double; behind_key : Bool }
 struct PaceSample { at : Double; value : Double }
+struct TrendSample { x : Double; y : Double }
 
 struct ScreenPacer {
   mut outstanding : Array[TrackedFlight]
@@ -64,9 +80,21 @@ struct ScreenPacer {
   mut latest_ack : Int64
   mut last_ack_at : Double
   mut last_trip : Option[Double]
+  mut last_trend_trip : Option[Double]
   mut jitter : Double
   mut smooth_queue : Double
   mut queue_streak : Int
+  mut trend_samples : Array[TrendSample]
+  mut trend_first_at : Option[Double]
+  mut trend_acc_delay : Double
+  mut trend_smooth_delay : Double
+  mut trend_num_deltas : Int
+  mut trend_slope : Double
+  mut trend_prev : Double
+  mut trend_threshold : Double
+  mut trend_last_update_at : Double
+  mut trend_overuse_ms : Double
+  mut trend_overuse_count : Int
   mut cut_streak : Int
   mut loss : Double
   mut last_lost : Double
@@ -88,7 +116,11 @@ fn pace_max(a : Double, b : Double) -> Double { if a > b { a } else { b } }
 
 fn ScreenPacer::new(rate : Double, fps : Int) -> ScreenPacer {
   ScreenPacer::{outstanding:[],trips:[],viewer_waits:[],delivered:[],sent:[],latest_ack:-1L,last_ack_at:PACE_NEVER,
-    last_trip:None,jitter:0.0,smooth_queue:0.0,queue_streak:0,cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,
+    last_trip:None,last_trend_trip:None,jitter:0.0,smooth_queue:0.0,queue_streak:0,
+    trend_samples:[],trend_first_at:None,trend_acc_delay:0.0,trend_smooth_delay:0.0,trend_num_deltas:0,
+    trend_slope:0.0,trend_prev:0.0,trend_threshold:PACE_TRENDLINE_INIT_THRESHOLD,trend_last_update_at:PACE_NEVER,
+    trend_overuse_ms:-1.0,trend_overuse_count:0,
+    cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,
     pixels:0,rate,ceiling:0.0,down:PACE_NEVER,up:PACE_NEVER,held_since:None,held_at:PACE_NEVER,first_ack:None,
     gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER}
 }
@@ -169,7 +201,16 @@ fn ScreenPacer::may_send(self : ScreenPacer, now : Double, stalled : Double = 0.
 }
 
 fn ScreenPacer::sent_frame(self : ScreenPacer, frame : ScreenFlight, stalled : Double = 0.0) -> Unit {
-  self.outstanding.push(TrackedFlight::{ frame, stall: stalled })
+  let mut behind_key = frame.key
+  if !behind_key {
+    for item in self.outstanding {
+      if item.frame.key {
+        behind_key = true
+        break
+      }
+    }
+  }
+  self.outstanding.push(TrackedFlight::{ frame, stall: stalled, behind_key })
   self.sent.push(PaceSample::{at:frame.at,value:frame.bytes.to_double()})
   self.sent = pace_window(self.sent,frame.at-PACE_DELIVERY_WINDOW)
   if self.gap > 0.0 { self.due = pace_max(self.due+self.gap,frame.at+self.gap/2.0) }
@@ -182,7 +223,7 @@ fn ScreenPacer::missing_keyframe(self : ScreenPacer, now : Double) -> Unit {
     self.last_lost_cut = now
     self.down = now
     self.held_at = now
-    self.rate = pace_max(self.floor(false),self.rate*0.88)
+    self.rate = pace_min(self.rate,pace_max(self.floor(false),self.rate*0.88))
   }
 }
 
@@ -200,6 +241,7 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   }
   let newest_tracked = last?
   let newest = newest_tracked.frame
+  let behind_key = key || newest_tracked.behind_key
   self.outstanding = keep
   self.latest_ack = newest.stamp
   if self.first_ack.is_none() { self.first_ack = Some(now) }
@@ -210,13 +252,19 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   self.viewer_waits = pace_window(self.viewer_waits,now-PACE_RTT_WINDOW,keep_tail=true)
   let trip = total-viewer
   let baseline = self.rtt()
-  if let Some(before) = self.last_trip {
+  let prev_trip = self.last_trip
+  if let Some(before) = prev_trip {
     let delta = (trip-before).abs()
     self.jitter += 0.125*(pace_min(delta,50.0)-self.jitter)
   }
   self.last_trip = Some(trip)
   self.trips.push(PaceSample::{at:now,value:trip})
   self.trips = pace_window(self.trips,now-PACE_RTT_WINDOW,keep_tail=true)
+  let clock_backward = self.last_ack_at != PACE_NEVER && now < self.last_ack_at
+  if clock_backward {
+    self.reset_trendline(self.last_ack_at)
+    self.last_trend_trip = None
+  }
   if let Some(base) = baseline {
     let budget = pace_queue(base,self.jitter)
     let queue = pace_max(0.0,trip-base-(if key { 25.0 } else { 0.0 }))
@@ -225,12 +273,141 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
     self.smooth_queue = self.smooth_queue*decay*0.75 + queue*0.25
     self.queue_streak = if queue > budget { self.queue_streak+1 } else { 0 }
     let severe = queue > pace_severe(budget)
-    if severe || (queue > budget*0.5 && (self.smooth_queue > budget || (queue > budget && self.queue_streak >= 3))) {
-      self.queuing(now,severe)
-    } else if self.smooth_queue <= budget*0.7 || queue <= budget*0.5 { self.steady(now) }
-  } else { self.steady(now) }
-  self.last_ack_at = now
+    let mut trend_overuse = false
+    if !clock_backward {
+      if behind_key {
+        self.last_trend_trip = None
+        self.trend_overuse_ms = -1.0
+        self.trend_overuse_count = 0
+        if dt > PACE_TRENDLINE_IDLE_RESET_MS { self.reset_trendline(now) }
+      } else {
+        let over_half = queue > budget * 0.5
+        let prev_trend_trip = self.last_trend_trip
+        self.last_trend_trip = Some(trip)
+        trend_overuse = match prev_trend_trip {
+          Some(before) => self.update_trendline(now, dt, trip - before, over_half) && over_half && self.trendline_active(now)
+          None => false
+        }
+      }
+    }
+    if trend_overuse {
+      self.queuing(now, severe, trendline=true)
+    } else if severe || (queue > budget*0.5 && (self.smooth_queue > budget || (queue > budget && self.queue_streak >= 3))) {
+      self.queuing(now, severe)
+    } else if (self.smooth_queue <= budget*0.7 || queue <= budget*0.5) && self.trend_overuse_ms < 0.0 { self.steady(now) }
+  } else {
+    if !clock_backward && !behind_key { self.last_trend_trip = Some(trip) }
+    self.steady(now)
+  }
+  self.last_ack_at = if self.last_ack_at == PACE_NEVER { now } else { pace_max(self.last_ack_at, now) }
   Some(newest)
+}
+
+fn ScreenPacer::trendline_active(self : ScreenPacer, now : Double) -> Bool {
+  let cutoff = now - PACE_DELIVERY_WINDOW
+  let mut count = 0
+  let mut bytes = 0.0
+  let mut first_at = now
+  for s in self.sent {
+    if s.at < cutoff { continue }
+    if count == 0 { first_at = s.at }
+    count += 1
+    bytes += s.value
+  }
+  if count < PACE_TRENDLINE_ACTIVE_MIN_FRAMES { return false }
+  let span = pace_max(100.0, pace_min(PACE_DELIVERY_WINDOW, now - first_at))
+  let sent_rate = bytes * 8000.0 / span
+  let min_active = pace_min(self.rate * PACE_TRENDLINE_ACTIVE_SHARE, PACE_MIN_RATE)
+  sent_rate >= min_active
+}
+
+fn ScreenPacer::reset_trendline(self : ScreenPacer, now : Double) -> Unit {
+  self.trend_samples.clear()
+  self.trend_first_at = None
+  self.trend_acc_delay = 0.0
+  self.trend_smooth_delay = 0.0
+  self.trend_num_deltas = 0
+  self.trend_slope = 0.0
+  self.trend_prev = 0.0
+  self.trend_overuse_ms = -1.0
+  self.trend_overuse_count = 0
+  self.trend_last_update_at = now
+}
+
+fn ScreenPacer::update_trendline(self : ScreenPacer, now : Double, dt : Double, delta_ms : Double, over_half : Bool) -> Bool {
+  if dt > PACE_TRENDLINE_IDLE_RESET_MS {
+    self.reset_trendline(now)
+    return false
+  }
+  let first = match self.trend_first_at {
+    Some(t0) => t0
+    None => {
+      self.trend_first_at = Some(now)
+      now
+    }
+  }
+  self.trend_num_deltas += 1
+  self.trend_acc_delay += delta_ms
+  self.trend_smooth_delay = PACE_TRENDLINE_SMOOTHING * self.trend_smooth_delay + (1.0 - PACE_TRENDLINE_SMOOTHING) * self.trend_acc_delay
+  self.trend_samples.push(TrendSample::{ x: now - first, y: self.trend_smooth_delay })
+  if self.trend_samples.length() > PACE_TRENDLINE_WINDOW {
+    let trimmed : Array[TrendSample] = []
+    for i in 1..<self.trend_samples.length() { trimmed.push(self.trend_samples[i]) }
+    self.trend_samples = trimmed
+  }
+  let n = self.trend_samples.length()
+  if n >= PACE_TRENDLINE_MIN_DELTAS {
+    let mut sum_x = 0.0
+    let mut sum_y = 0.0
+    for s in self.trend_samples {
+      sum_x += s.x
+      sum_y += s.y
+    }
+    let nf = n.to_double()
+    let avg_x = sum_x / nf
+    let avg_y = sum_y / nf
+    let mut num = 0.0
+    let mut den = 0.0
+    for s in self.trend_samples {
+      let dx = s.x - avg_x
+      let dy = s.y - avg_y
+      num += dx * dy
+      den += dx * dx
+    }
+    self.trend_slope = if den > 0.0 { num / den } else { 0.0 }
+  } else {
+    self.trend_slope = 0.0
+  }
+  let prev_trend = self.trend_prev
+  let capped_deltas = if self.trend_num_deltas < PACE_TRENDLINE_MAX_DELTAS { self.trend_num_deltas } else { PACE_TRENDLINE_MAX_DELTAS }
+  let modified_trend = capped_deltas.to_double() * self.trend_slope * PACE_TRENDLINE_GAIN
+  self.trend_prev = modified_trend
+  let mut overusing = false
+  if over_half && modified_trend > self.trend_threshold {
+    if self.trend_overuse_ms < 0.0 {
+      self.trend_overuse_ms = dt / 2.0
+    } else {
+      self.trend_overuse_ms += dt
+    }
+    self.trend_overuse_count += 1
+    if self.trend_overuse_ms >= PACE_OVERUSE_HOLD_MS && self.trend_overuse_count >= 2 && modified_trend >= prev_trend {
+      overusing = true
+      self.trend_overuse_ms = 0.0
+      self.trend_overuse_count = 0
+    }
+  } else {
+    self.trend_overuse_ms = -1.0
+    self.trend_overuse_count = 0
+  }
+  let abs_trend = modified_trend.abs()
+  if abs_trend <= self.trend_threshold + 15.0 {
+    let adapt_dt = if self.trend_last_update_at == PACE_NEVER { 0.0 } else { pace_min(pace_max(0.0, now - self.trend_last_update_at), PACE_TRENDLINE_MAX_ADAPT_DT_MS) }
+    let k = if abs_trend < self.trend_threshold { PACE_TRENDLINE_K_DOWN } else { PACE_TRENDLINE_K_UP }
+    self.trend_threshold += k * (abs_trend - self.trend_threshold) * adapt_dt
+    self.trend_threshold = pace_max(PACE_TRENDLINE_MIN_THRESHOLD, pace_min(PACE_TRENDLINE_MAX_THRESHOLD, self.trend_threshold))
+  }
+  self.trend_last_update_at = now
+  overusing
 }
 
 fn pace_rate(samples : Array[PaceSample], now : Double, since : Double) -> Double {
@@ -241,17 +418,19 @@ fn pace_rate(samples : Array[PaceSample], now : Double, since : Double) -> Doubl
 
 fn ScreenPacer::floor(self : ScreenPacer, sustained : Bool) -> Double {
   let soft = if self.pixels >= 3317760 { 4000000.0 } else if self.pixels >= 1866240 { 2500000.0 } else { PACE_MIN_RATE }
+  let effective_soft = if self.ceiling > 0.0 { pace_min(soft,self.ceiling) } else { soft }
   let rtt = self.rtt().unwrap_or(0.0)
-  if self.loss >= 2.0 || rtt > 150.0 || self.smooth_queue > pace_max(120.0,pace_queue(rtt,self.jitter)*1.5) || sustained { return PACE_MIN_RATE }
-  if self.ceiling > 0.0 { pace_min(soft,self.ceiling) } else { soft }
+  if self.loss >= 2.0 || rtt > 150.0 || self.smooth_queue > pace_max(120.0,pace_queue(rtt,self.jitter)*1.5) || sustained || self.rate < effective_soft { return PACE_MIN_RATE }
+  effective_soft
 }
 
-fn ScreenPacer::queuing(self : ScreenPacer, now : Double, severe : Bool) -> Unit {
+fn ScreenPacer::queuing(self : ScreenPacer, now : Double, severe : Bool, trendline : Bool = false) -> Unit {
   let since = self.held_since.unwrap_or(now)
   self.held_since = Some(since)
   self.held_at = now
   let rtt = self.rtt().unwrap_or(0.0)
-  if now-since < pace_max(550.0,2.0*rtt) || now-self.down < pace_max(850.0,rtt+550.0) || now-self.first_ack.unwrap_or(now) < 500.0 { return }
+  let hold = if trendline { PACE_OVERUSE_HOLD_MS } else { 550.0 }
+  if (!trendline && now-since < pace_max(hold,2.0*rtt)) || now-self.down < pace_max(850.0,rtt+hold) || now-self.first_ack.unwrap_or(now) < 500.0 { return }
   self.down = now
   self.cut_streak += 1
   self.delivered = pace_window(self.delivered,now-PACE_DELIVERY_WINDOW)
@@ -259,11 +438,11 @@ fn ScreenPacer::queuing(self : ScreenPacer, now : Double, severe : Bool) -> Unit
   let through = pace_rate(self.delivered,now,self.first_ack.unwrap_or(now))
   let saturated = now-self.last_lost >= 1000.0 && self.delivered.length() >= 15 && self.sent.length() > 0 && pace_rate(self.sent,now,self.sent[0].at) >= self.rate*0.65
   let persistent = now-since >= 1100.0 && self.cut_streak >= 2
-  let bottleneck = persistent && self.sent.length() >= 15
+  let bottleneck = persistent && (severe || self.sent.length() >= 15)
   let factor = if severe || self.loss > 5.0 || self.cut_streak >= 3 { 0.72 } else if self.cut_streak == 1 { 0.88 } else { 0.85 }
   let desired = if saturated && through > 0.0 { pace_min(self.rate*0.88,pace_max(self.rate*factor,through*0.85)) }
   else { self.rate*(if bottleneck { factor } else { 0.88 }) }
-  self.rate = pace_max(self.floor(bottleneck),pace_min(self.rate,desired))
+  self.rate = pace_min(self.rate,pace_max(self.floor(bottleneck),desired))
 }
 
 fn ScreenPacer::steady(self : ScreenPacer, now : Double) -> Unit {
@@ -273,6 +452,8 @@ fn ScreenPacer::steady(self : ScreenPacer, now : Double) -> Unit {
     self.cut_streak = 0
     self.smooth_queue = 0.0
     self.queue_streak = 0
+    self.trend_overuse_ms = -1.0
+    self.trend_overuse_count = 0
   }
   if self.loss >= 1.0 || self.rate >= self.ceiling || now-self.down < 1500.0 || now-self.up < 500.0 { return }
   self.up = now

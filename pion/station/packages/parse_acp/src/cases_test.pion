@@ -562,3 +562,26 @@ test "parse_acp: fx's refusal after a provider's error said as text fails the tu
     panic("another runtime's refusal changed: " + js_json::stringify_with_num(other, acp_fmt_num))
   }
 }
+
+test "parse_acp: text restarts after a background tool returns" {
+  let live = Live::new()
+  let chunk = Some(parsed_acp("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"more\"}}"))
+  let _ = live.feed_with(chunk, acp_fmt_num)
+  let _ = live.feed_with(Some(parsed_acp("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg\",\"status\":\"in_progress\"}")), acp_fmt_num)
+  let _ = live.feed_with(chunk, acp_fmt_num)
+  let done = Some(parsed_acp("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"bg\",\"status\":\"completed\"}"))
+  same_acp("tool and text end once", 4, js_json::JValue::Arr(live.feed_with(done, acp_fmt_num)),
+    "[{\"kind\":\"end\",\"id\":\"call:bg\"},{\"kind\":\"end\",\"id\":\"said:2/text\"},{\"kind\":\"phase\",\"phase\":\"requesting\"}]")
+  same_acp("new text", 5, js_json::JValue::Arr(live.feed_with(chunk, acp_fmt_num)),
+    "[{\"kind\":\"phase\",\"phase\":\"responding\"},{\"kind\":\"start\",\"id\":\"said:3/text\",\"step\":\"text\"},{\"kind\":\"delta\",\"id\":\"said:3/text\",\"field\":\"text\",\"text\":\"more\"}]")
+}
+
+test "parse_acp: text restarts after a prompt takes over" {
+  let live = Live::new()
+  let chunk = Some(parsed_acp("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"more\"}}"))
+  let _ = live.feed_with(chunk, acp_fmt_num)
+  same_acp("steer", 2, js_json::JValue::Arr(live.prompted()),
+    "[{\"kind\":\"end\",\"id\":\"said:1/text\"},{\"kind\":\"phase\",\"phase\":\"requesting\"}]")
+  same_acp("new text", 3, js_json::JValue::Arr(live.feed_with(chunk, acp_fmt_num)),
+    "[{\"kind\":\"phase\",\"phase\":\"responding\"},{\"kind\":\"start\",\"id\":\"said:2/text\",\"step\":\"text\"},{\"kind\":\"delta\",\"id\":\"said:2/text\",\"field\":\"text\",\"text\":\"more\"}]")
+}

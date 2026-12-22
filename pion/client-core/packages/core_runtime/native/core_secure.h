@@ -2,7 +2,7 @@
 // `core_secure_posix.c`, `core_secure_android.c`: exactly one of them is built into a program, so this header's
 // statics are that file's own).
 //
-// The calls are still.fail's `secure.*` (client/core-ts hosts/bridge.ts; apps/mbui/src/host/apple_core.mm,
+// The calls are still.fail's `secure.*` (client/core-ts hosts/bridge.ts; host/apple_core.mm,
 // win_core.c, linux_core.c answer them for the Hermes core), made here by the Pion core (`src/secure.pion`) through
 // typed C entry points instead of JSON arguments:
 //   pion_core_secure_get(id, key, user, reason)        → {} + the bytes, or {"none":true}
@@ -265,9 +265,9 @@ void pion_core_secure_free(void *p, int64_t len) {
   free(p);
 }
 
-// MBUI_SECURE_TEST=1: the core round-trips secure.* once as it starts (src/secure.pion `secure_self_test`).
+// STILLFAIL_SECURE_TEST=1: the core round-trips secure.* once as it starts (src/secure.pion `secure_self_test`).
 int32_t pion_core_secure_test_asked(void) {
-  const char *v = getenv("MBUI_SECURE_TEST");
+  const char *v = getenv("STILLFAIL_SECURE_TEST");
   return v && strcmp(v, "1") == 0;
 }
 

@@ -58,7 +58,8 @@ test "parity(mcp-args): fail-closed validation for chat_post, chat_create, chat_
   debug_assert(validate_workspace_limit_args(mac_j("{\"limit_gib\":-1}")).is_err(), "negative limit_gib rejected")
 }
 
-test "parity(mcp-args): local chat_create copies files into child uploads and attaches to first message, feedback_send includes logs, workspace_limit updates quota" {
+test "parity(mcp-args): local chat_create copies files into child uploads and attaches to first message, feedback_send includes logs, workspace_limit updates quota" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("mcp-args-e2e")
   let _ = station_sys::mkdir_p(dir + "/sessions/chat/parent/workspace")
   let src_file = dir + "/sessions/chat/parent/workspace/brief.txt"

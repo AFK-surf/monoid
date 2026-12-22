@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for external chat_post commit-tx destination re-check and default pending-card
 // resolution (`station/src/sessions/conversations.ts#L149,L446,L589,L613`).
 
@@ -10,8 +11,9 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "parity(state-question-reader): external commit tx rejects rebound connect preserving message and resolves default pending card" {
-  let dir = "/tmp/sq-ext-r7-" + clock_monotonic_us().to_string()
+test "parity(state-question-reader): external commit tx rejects rebound connect preserving message and resolves default pending card" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sq-ext-r7-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -51,6 +53,7 @@ test "parity(state-question-reader): external commit tx rejects rebound connect 
       is_comma: false,
       is_group: false,
       is_weixin: false,
+      is_telegram: false,
       is_plugin: false,
       to: to,
       channel: "C777",
@@ -69,6 +72,7 @@ test "parity(state-question-reader): external commit tx rejects rebound connect 
       identity: "{}",
       session_workspace: "/w",
       turn_id: turn_id,
+      held_id: "",
       is_progress: false,
       can_fold_opening: false,
       args_str: "{\"kind\":\"need_human\",\"need\":\"need approval\"}",

@@ -1,0 +1,816 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn csh_test_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-csh-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir csh test dir")
+  dir
+}
+
+fn csh_test_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
+  db
+}
+
+fn csh_write_config(dir : String, with_account : Bool) -> Unit {
+  let profiles = if with_account {
+    base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("prof-1")),
+        ("name", base_codec::json_str("prof-1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+        ("home", base_codec::json_str(dir + "/home-prof-1")),
+        ("model", base_codec::json_str("claude-sonnet-4-6")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("enabled", base_codec::json_bool(true)),
+      ]),
+    ])
+  } else {
+    base_codec::json_arr([])
+  }
+  let connects = base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("feishu-1")),
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("feishu-2")),
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("comma-1")),
+      ("kind", base_codec::json_str("comma")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+  ])
+  let cfg = base_codec::json_obj([("profiles", profiles), ("connects", connects)])
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes(), 420, false), "write config")
+}
+
+fn csh_seed_session(db : sql_db::Db, key : String, connect : String, surface : String, channel : String, thread_ts : String, pinned : Int, msg_count : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,?2,'thread','Test','lin@example.com','claude','prof-1',?3,'claude-sonnet-4-6','/tmp/ws-a',?4,1000,1000,'ws-1')",
+      [base_codec::json_str(key), base_codec::json_str(connect), base_codec::json_int(pinned), base_codec::json_str("tok-" + key)],
+    ).is_ok(),
+    "insert session " + key,
+  )
+  let _ = db.run(
+    "INSERT OR IGNORE INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES(?1,?2,?3,'Test','lin@example.com',1000)",
+    [base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+  )
+  let tid = match db.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)]) {
+    Ok(Some(r)) => int_column(r, "id")
+    _ => panic("thread not found")
+  }
+  let _ = db.run(
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,1000,NULL)",
+    [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect)],
+  )
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<(msg_count + 1) {
+      let _ = t.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+        [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("msg " + i.to_string()), base_codec::json_int(1000 + i)],
+      )?
+    }
+    Ok(())
+  })
+}
+
+fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(String, String)], now_ms : Int64) -> CrossStationHandoffJob {
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  CrossStationHandoffJob::{
+    token: 1L,
+    data: dir,
+    here: "station-a",
+    here_name: "Station A",
+    key: key,
+    ws: "ws-1",
+    reason: reason,
+    explicit_to: "",
+    connect: "feishu-1",
+    connect_host: "station-host",
+    hub_connect_id: "",
+    known_id: "feishu-1",
+    known_origin: "station-host",
+    described_json: "{\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"name\":\"Feishu\",\"mode\":\"multi-session\"}",
+    active_turn:false,defer_transfer:false,infer_runtime:false, local: HandoffLocal::{input:"",account:""}, policy_json: "",
+    plugins: None,
+    title: "Test",
+    created_by: "lin@example.com",
+    runtime: "claude",
+    model: "claude-sonnet-4-6",
+    effort: "",
+    speed: "", fast: None, tui: None,
+    context: "",
+    workspace_path: "/data/ws-a",
+    origin_link: "https://still.fail/o/ws-1/station-a/" + key,
+    origin_message_count: 25L,
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
+    triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_1", ts: "m-25", author: "lin@example.com", text: "go on", attachments: "" }]),
+    candidates: ImmArray::from_array(cands),
+    now_ms: now_ms,
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    box: box,
+    turn: "",
+    error_msg: "",
+    fail_kind: TurnFailKind::Other,
+    pending_reply: None,
+    subscription_only: false,
+  }
+}
+
+test "cross_station_handoff: Fence 2 connect.route CAS + read + Fence 3 connect.call ownership check" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("fence23")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  // Set route feishu-1/oc_1/om_1 to station-b via CAS from station-host.
+  let set_ok = handle_connect_route_db(
+    db, dir, "station-host", Some("ws-1"), "station-host", "ws-1", false, false,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.route")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str("feishu-1")), ("origin", base_codec::json_str("station-host"))])),
+      ("channel", base_codec::json_str("oc_1")),
+      ("threadTs", base_codec::json_str("om_1")),
+      ("station", base_codec::json_str("station-b")),
+      ("expectedStation", base_codec::json_str("station-host")),
+    ]),
+  )
+  debug_assert(set_ok.is_ok(), "CAS from host -> station-b must succeed")
+
+  // Read route truth returns station-b.
+  let read_res = handle_connect_route_db(
+    db, dir, "station-host", Some("ws-1"), "station-a", "ws-1", false, false,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.route")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str("feishu-1")), ("origin", base_codec::json_str("station-host"))])),
+      ("channel", base_codec::json_str("oc_1")),
+      ("threadTs", base_codec::json_str("om_1")),
+      ("read", base_codec::json_bool(true)),
+    ]),
+  )
+  match read_res {
+    Ok(v) => debug_assert(field(v, "station") == "station-b", "readRoute must return station-b")
+    Err(e) => panic("readRoute failed: " + e)
+  }
+
+  // Fence 2 CAS conflict: stale expectedStation=station-host must be rejected!
+  let cas_fail = handle_connect_route_db(
+    db, dir, "station-host", Some("ws-1"), "station-a", "ws-1", false, false,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.route")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str("feishu-1")), ("origin", base_codec::json_str("station-host"))])),
+      ("channel", base_codec::json_str("oc_1")),
+      ("threadTs", base_codec::json_str("om_1")),
+      ("station", base_codec::json_str("station-c")),
+      ("expectedStation", base_codec::json_str("station-host")),
+    ]),
+  )
+  match cas_fail {
+    Err(e) => debug_assert(is_route_conflict_error(e), "expected route conflict error, got: " + e)
+    Ok(_) => panic("CAS conflict must fail")
+  }
+
+  // Fence 3: non-owner station-a post on feishu-1/oc_1/om_1 rejected; owner station-b allowed; feishu-2 (other bot) allowed!
+  let entry1 = match local_connect_entry(dir, "feishu-1") { Some(e) => e; None => panic("missing feishu-1") }
+  let entry2 = match local_connect_entry(dir, "feishu-2") { Some(e) => e; None => panic("missing feishu-2") }
+  let post_args = [base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1"))]), base_codec::json_str("hi")]
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "station-a", "post", post_args).is_err(), "non-owner station-a must be refused")
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "station-b", "post", post_args).is_ok(), "owner station-b must be allowed")
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-2", entry2, "station-a", "post", post_args).is_ok(), "other connect feishu-2 must not be blocked")
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "station-a", "begin", [base_codec::json_str("oc_1"), base_codec::json_str("new")]).is_ok(), "begin must not be blocked")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff: prepare/idempotency/TOCTOU/prepared silence/TTL sweep/activate/abort/LONG_CHAT" (w : World) {
+  station_sys::set_world(w)
+  let dir_b = csh_test_dir("target-b")
+  csh_write_config(dir_b, true)
+  let db_b = csh_test_db(dir_b)
+  let _ = db_b.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let owner_b = wt_test_owner(dir_b)
+  let now = 1700000000000L
+
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_PREPARE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("ho-1")),
+    ("origin", base_codec::json_obj([
+      ("station", base_codec::json_str("station-a")),
+      ("stationName", base_codec::json_str("Station A")),
+      ("session", base_codec::json_str("sess-a")),
+      ("link", base_codec::json_str("https://still.fail/o/ws-1/station-a/sess-a")),
+      ("workspace", base_codec::json_str("ws-1")),
+    ])),
+    ("workspaceAnchor", base_codec::json_obj([
+      ("station", base_codec::json_str("station-a")),
+      ("stationName", base_codec::json_str("Station A")),
+      ("path", base_codec::json_str("/data/ws-a")),
+    ])),
+    ("chain", base_codec::json_arr([
+      base_codec::json_obj([("station", base_codec::json_str("station-a")), ("stationName", base_codec::json_str("Station A")), ("session", base_codec::json_str("sess-a")), ("link", base_codec::json_str("https://still.fail/o/ws-1/station-a/sess-a"))]),
+    ])),
+    ("originMessageCount", base_codec::json_int(25)),
+    ("session", base_codec::json_obj([
+      ("connect", base_codec::json_str("feishu-1")),
+      ("knownConnect", base_codec::json_obj([("id", base_codec::json_str("feishu-1")), ("origin", base_codec::json_str("station-host"))])),
+      ("connectHost", base_codec::json_str("station-host")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-sonnet-4-6")),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1")), ("title", base_codec::json_str("Test"))]),
+    ])),
+    ("reason", base_codec::json_str("rate_limit")),
+  ])
+
+  let cloud_b = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.example.test")),
+    ("station", base_codec::json_str("station-b")),
+    ("workspace", base_codec::json_str("ws-1")),
+  ])
+  // Prepare creates frozen `prepared` S_B with moved_notes (including LONG_CHAT >20 reminder!).
+  let p1 = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req, now) {
+    Ok(v) => v
+    Err(e) => panic("prepare failed: " + e)
+  }
+  let sb = field(p1, "session")
+  let sb_link = field(p1, "link")
+  debug_assert(sb != "", "prepare must return session key")
+  debug_assert(sb_link.starts_with("https://app.example.test/o/ws-1/station-b/") && sb_link.contains("%3A"), "link must use cloud origin and percent-encode session key: " + sb_link)
+  let sb_ws = match db_b.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(sb)]) {
+    Ok(Some(r)) => text_column(r, "workspace")
+    _ => panic("sb session missing")
+  }
+  debug_assert(sb_ws == handoff_workspace_dir(dir_b, "feishu-1@station-host", sb), "workspace must follow 3-segment sessions/<connect>/<session>/workspace layout: " + sb_ws)
+  debug_assert(owner_b.failover.handoff_prepared.contains(sb), "S_B must be frozen in handoff_prepared")
+
+  // Verify moved_notes has origin.link, workspaceAnchor, and LONG_CHAT warning.
+  let note = match db_b.first("SELECT text FROM moved_notes WHERE session=?1", [base_codec::json_str(sb)]) {
+    Ok(Some(r)) => text_column(r, "text")
+    _ => panic("moved_notes missing")
+  }
+  debug_assert(note.contains("https://still.fail/o/ws-1/station-a/sess-a"), "note must contain origin.link")
+  debug_assert(note.contains("/data/ws-a"), "note must contain workspaceAnchor.path")
+  debug_assert(note.contains("This chat is long (25 messages)"), "note must contain LONG_CHAT warning")
+
+  // Fence 5: idempotent retry returns exact same session without duplicate.
+  let p2 = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req, now) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(p2, "session") == sb, "idempotent prepare must return same session")
+
+  // Activate unfreezes S_B and delivers triggering message.
+  let act_req = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("ho-1")),
+    ("session", base_codec::json_str(sb)),
+    ("triggeringMessages", base_codec::json_arr([
+      base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1")), ("ts", base_codec::json_str("m-25")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("go on"))]),
+    ])),
+  ])
+  match handoff_handle_activate(db_b, owner_b, dir_b, "station-a", "ws-1", act_req, now + 10L) {
+    Ok(v) => debug_assert(field(v, "session") == sb, "activate must return target session key for deliver_pending wake")
+    Err(e) => panic("activate must succeed: " + e)
+  }
+  debug_assert(!owner_b.failover.handoff_prepared.contains(sb), "activate must unfreeze S_B")
+
+  // Abort must NOT delete an already active session.
+  let ab_active = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-1")), ("session", base_codec::json_str(sb))])) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(prop(ab_active, "aborted") is Bool(false), "active session must not be aborted")
+
+  // Orphan prepared session is cleaned cleanly via `handoff_cleanup_prepared` after route-truth confirms not here.
+  let req2 = with_key(req, "handoffId", base_codec::json_str("ho-orphan"))
+  let p_orph = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req2, now) { Ok(v) => v; Err(e) => panic(e) }
+  let s_orph = field(p_orph, "session")
+  handoff_cleanup_prepared(db_b, owner_b, dir_b, s_orph, "ho-orphan")
+  debug_assert(!owner_b.failover.handoff_prepared.contains(s_orph), "cleanup must remove prepared session")
+
+  // TOCTOU refusal: station with no usable account refuses without writing DB!
+  let dir_empty = csh_test_dir("empty-b")
+  csh_write_config(dir_empty, false)
+  let db_empty = csh_test_db(dir_empty)
+  let owner_empty = wt_test_owner(dir_empty)
+  let refused = handoff_handle_prepare(None, db_empty, owner_empty, dir_empty, cloud_b, "station-empty", "Empty", "station-a", "ws-1", req, now)
+  debug_assert(refused.is_err(), "target with no usable account must refuse")
+  let cnt = match db_empty.first("SELECT COUNT(*) AS c FROM sessions", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(cnt == 0L, "refused prepare must not write any session row")
+
+  db_b.close()
+  db_empty.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_empty)
+}
+
+test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 crash recovery + eligibility guards" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("src-a")
+  csh_write_config(dir_a, true)
+  let db_a = csh_test_db(dir_a)
+  let owner_a = wt_test_owner(dir_a)
+  let now = 1700000000000L
+
+  // Eligibility guards: pinned, native chat, comma rejected; routed feishu-1 accepted.
+  csh_seed_session(db_a, "s-pinned", "feishu-1", "feishu:feishu-1", "oc_1", "om_p", 1, 2)
+  csh_seed_session(db_a, "s-native", "chat", "chat", "CHAT", "t1", 0, 2)
+  csh_seed_session(db_a, "s-comma", "comma-1", "comma:comma-1", "c1", "t2", 0, 2)
+  csh_seed_session(db_a, "s-ok", "feishu-1", "feishu:feishu-1", "oc_1", "om_ok", 0, 25)
+  debug_assert(handoff_check_eligibility(db_a, dir_a, "s-pinned", "ws-1").is_err(), "pinned must be rejected")
+  debug_assert(handoff_check_eligibility(db_a, dir_a, "s-native", "ws-1").is_err(), "native chat must be rejected")
+  debug_assert(handoff_check_eligibility(db_a, dir_a, "s-comma", "ws-1").is_err(), "comma must be rejected")
+  let ok_elig = match handoff_check_eligibility(db_a, dir_a, "s-ok", "ws-1") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ok_elig.origin_message_count == 25L, "origin_message_count must be 25")
+
+  // Fence 4: mayHaveRun timeout on B aborts B and NEVER tries C!
+  let job = csh_make_job(dir_a, "s-ok", "rate_limit", [("station-b", "B"), ("station-c", "C")], now)
+  let mut b_aborted = false
+  let mut c_prepared = false
+  let out = execute_cross_station_handoff_with(
+    job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let turns = if dest == "station-b" { 0 } else { 3 }
+        return Ok(base_codec::json_obj([
+          ("mode", base_codec::json_str("full")),
+          ("sessions", base_codec::json_bool(true)),
+          ("connectRouteCas", base_codec::json_bool(true)),
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(turns))]))])),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))])]))])),
+        ]))
+      }
+      if dest == "station-b" && m == HANDOFF_PREPARE {
+        return Err("peer request timed out; execution may have happened")
+      }
+      if dest == "station-b" && m == HANDOFF_ABORT {
+        b_aborted = true
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }
+      if dest == "station-c" && m == HANDOFF_PREPARE {
+        c_prepared = true
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc")), ("link", base_codec::json_str("l"))]))
+      }
+      Err("unexpected")
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out.ok, "mayHaveRun must fail handoff")
+  debug_assert(b_aborted, "A must send abort(handoffId) to B")
+  debug_assert(!c_prepared, "A must NEVER blindly fail over to C on mayHaveRun")
+
+  // Fence 5: crash recovery resolves out-*.json against route truth!
+  let _ = handoff_write_json(
+    handoff_out_path(dir_a, "s-ok"),
+    base_codec::json_obj([
+      ("handoffId", base_codec::json_str("ho-rec-1")),
+      ("session", base_codec::json_str("s-ok")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("to", base_codec::json_str("station-b")),
+      ("targetSession", base_codec::json_str("sb-1")),
+      ("connect", base_codec::json_str("feishu-1")),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_ok"))])])),
+      ("triggeringMessages", base_codec::json_arr([])),
+    ]),
+  )
+  let mut activated_on_rec = false
+  let (comp, ab, rem) = handoff_recover_outgoing_core(
+    dir_a, "station-a", ImmArray::from_array([]),
+    fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
+    fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_ACTIVATE { activated_on_rec = true }
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+  )
+  debug_assert(comp.length() == 1 && comp[0] == "s-ok" && ab.length() == 0 && rem == 0, "recovery must complete when route is on B")
+  debug_assert(activated_on_rec, "recovery must idempotently re-send activate")
+
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+}
+
+test "cross_station_handoff: multi-hop A->B->C preserves workspaceAnchor=A, appends chain=[A,B], enforces cooldown" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("hop-a")
+  let dir_b = csh_test_dir("hop-b")
+  let dir_c = csh_test_dir("hop-c")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  csh_write_config(dir_c, true)
+  let db_b = csh_test_db(dir_b)
+  let db_c = csh_test_db(dir_c)
+  let _ = db_b.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let _ = db_c.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let owner_b = wt_test_owner(dir_b)
+  let owner_c = wt_test_owner(dir_c)
+  let now = 1700000000000L
+
+  // Hop 1: A -> B (B has 0 turns, C has 4 turns -> A picks B).
+  let job1 = csh_make_job(dir_a, "sess-hop", "rate_limit", [("station-b", "Station B"), ("station-c", "Station C")], now)
+  let out1 = execute_cross_station_handoff_with(
+    job1,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let turns = if dest == "station-b" { 0 } else { 4 }
+        return Ok(base_codec::json_obj([
+          ("mode", base_codec::json_str("full")),
+          ("sessions", base_codec::json_bool(true)),
+          ("connectRouteCas", base_codec::json_bool(true)),
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(turns))]))])),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))])]))])),
+        ]))
+      }
+      if dest == "station-b" && m == HANDOFF_PREPARE {
+        return handoff_handle_prepare(None, db_b, owner_b, dir_b, base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b"))]), "station-b", "Station B", "station-a", "ws-1", req, now)
+      }
+      Err("unexpected " + dest + " " + m)
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(out1.ok && out1.to == "station-b", "Hop 1 must land on station-b")
+
+  // Hop 2: B -> C within 60s cooldown (A has 0 turns, C has 2 turns, but A is skipped by cooldown!).
+  let job2 = CrossStationHandoffJob::{
+    ..csh_make_job(dir_b, out1.target_session, "rate_limit", [("station-a", "Station A"), ("station-c", "Station C")], now + 5000L),
+    here: "station-b",
+    here_name: "Station B",
+    workspace_path: "/data/ws-b",
+    origin_link: out1.target_link,
+  }
+  let out2 = execute_cross_station_handoff_with(
+    job2,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let turns = if dest == "station-a" { 0 } else { 2 }
+        return Ok(base_codec::json_obj([
+          ("mode", base_codec::json_str("full")),
+          ("sessions", base_codec::json_bool(true)),
+          ("connectRouteCas", base_codec::json_bool(true)),
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(turns))]))])),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))])]))])),
+        ]))
+      }
+      if dest == "station-c" && m == HANDOFF_PREPARE {
+        return handoff_handle_prepare(None, db_c, owner_c, dir_c, base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-c"))]), "station-c", "Station C", "station-b", "ws-1", req, now + 5000L)
+      }
+      Err("unexpected " + dest + " " + m)
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(out2.ok && out2.to == "station-c", "Hop 2 must skip cooldown station-a and land on station-c")
+  let c_meta = match handoff_read_json(handoff_in_path(dir_c, out2.target_session)) { Some(j) => j; None => panic("missing c meta") }
+  debug_assert(field(prop(c_meta, "workspaceAnchor"), "station") == "station-a", "workspaceAnchor must stay station-a")
+  debug_assert(field(prop(c_meta, "workspaceAnchor"), "path") == "/data/ws-a", "workspaceAnchor.path must stay /data/ws-a")
+  let chain = values(prop(c_meta, "chain"))
+  debug_assert(chain.length() == 2 && field(chain[0], "station") == "station-a" && field(chain[1], "station") == "station-b", "chain must be [station-a, station-b]")
+
+  db_b.close()
+  db_c.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}
+
+test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict aborts B and stops; pre-turn exhaustion check" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("toctou-a")
+  csh_write_config(dir_a, true)
+  let db_a = csh_test_db(dir_a)
+  let owner_a = wt_test_owner(dir_a)
+  let now = 1700000000000L
+
+  // Turn-start local exhaustion check: healthy -> false; spent -> true!
+  csh_seed_session(db_a, "s-pre", "feishu-1", "feishu:feishu-1", "oc_1", "om_pre", 0, 3)
+  let _ = db_a.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let cfg = match failover_disk_json(None, dir_a + "/config.json") { Ok(c) => c; Err(_) => panic("cfg") }
+  let srow = match db_a.first("SELECT * FROM sessions WHERE key='s-pre'", []) { Ok(Some(r)) => r; _ => panic("srow") }
+  debug_assert(!handoff_is_locally_exhausted(None, db_a, owner_a, cfg, Some("ws-1"), now, srow, "s-pre", "claude", "prof-1", false), "healthy profile is not exhausted")
+  // Mark prof-1 quota blocked -> locally exhausted!
+  let _ = db_a.run("UPDATE profile_status SET quota_json='{\"state\":\"blocked\",\"used\":100}' WHERE profile='prof-1'", [])
+  debug_assert(handoff_is_locally_exhausted(None, db_a, owner_a, cfg, Some("ws-1"), now, srow, "s-pre", "claude", "prof-1", false), "spent profile must be locally exhausted")
+
+  // TOCTOU: B refuses with "no usable account on target station" -> A seamlessly fails over to C!
+  let job1 = csh_make_job(dir_a, "s-pre", "pre_turn_exhausted", [("station-b", "B"), ("station-c", "C")], now)
+  let out1 = execute_cross_station_handoff_with(
+    job1,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let turns = if dest == "station-b" { 0 } else { 3 }
+        return Ok(base_codec::json_obj([
+          ("mode", base_codec::json_str("full")),
+          ("sessions", base_codec::json_bool(true)),
+          ("connectRouteCas", base_codec::json_bool(true)),
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(turns))]))])),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))])]))])),
+        ]))
+      }
+      if dest == "station-b" && m == HANDOFF_PREPARE { return Err("no usable account on target station") }
+      if dest == "station-c" && m == HANDOFF_PREPARE {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-1")), ("link", base_codec::json_str("https://still.fail/o/ws-1/station-c/sc-1"))]))
+      }
+      Err("unexpected")
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(out1.ok && out1.to == "station-c", "TOCTOU refusal on B must fail over cleanly to C")
+
+  // Fence 2 CAS conflict during Phase 2: aborts B and does NOT try C!
+  let mut aborted_b = false
+  let mut tried_c = false
+  let job2 = csh_make_job(dir_a, "s-pre", "rate_limit", [("station-b", "B"), ("station-c", "C")], now + 10L)
+  let out2 = execute_cross_station_handoff_with(
+    job2,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let turns = if dest == "station-b" { 0 } else { 3 }
+        return Ok(base_codec::json_obj([
+          ("mode", base_codec::json_str("full")),
+          ("sessions", base_codec::json_bool(true)),
+          ("connectRouteCas", base_codec::json_bool(true)),
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(turns))]))])),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))])]))])),
+        ]))
+      }
+      if dest == "station-b" && m == HANDOFF_PREPARE {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sb-cas")), ("link", base_codec::json_str("l"))]))
+      }
+      if dest == "station-b" && m == HANDOFF_ABORT { aborted_b = true; return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+      if dest == "station-c" && m == HANDOFF_PREPARE { tried_c = true; return Err("should not be called") }
+      Err("unexpected")
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] {
+      Err("thread route conflict: expected station-a, owned by station-x")
+    },
+  )
+  debug_assert(!out2.ok && aborted_b && !tried_c, "CAS conflict must abort B and stop without trying C")
+
+  // Fence 1 single-flight + Fence 4 startup prepared load + fail-open inbound activation + Fence 5 route-on-A abort recovery!
+  owner_a.failover.handoff_in_flight.set("s-pre", 99L)
+  let dup = try_submit_cross_station_handoff(None, db_a, owner_a, "s-pre", "manual", "", now, "", "", TurnFailKind::Other, None)
+  debug_assert(dup.is_err(), "Fence 1: concurrent duplicate trigger must be rejected")
+
+  // Fence 5 recovery when route is still on A -> aborts B and clears in_flight!
+  let _ = handoff_write_json(
+    handoff_out_path(dir_a, "s-pre"),
+    base_codec::json_obj([
+      ("handoffId", base_codec::json_str("ho-rec-a")),
+      ("session", base_codec::json_str("s-pre")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("to", base_codec::json_str("station-b")),
+      ("targetSession", base_codec::json_str("sb-rec")),
+      ("connect", base_codec::json_str("feishu-1")),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_pre"))])])),
+      ("triggeringMessages", base_codec::json_arr([])),
+    ]),
+  )
+  let mut aborted_on_rec = false
+  let (comp_a, ab_a, rem_a) = handoff_recover_outgoing_core(
+    dir_a, "station-a", ImmArray::from_array([]),
+    fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-a") },
+    fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_ABORT { aborted_on_rec = true }
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+  )
+  debug_assert(comp_a.length() == 0 && ab_a.length() == 1 && rem_a == 0 && aborted_on_rec, "recovery on A must abort B")
+
+  // Explicit manual handoff targeting specific station + peer_summary_capacity checks.
+  let job_m = CrossStationHandoffJob::{
+    ..csh_make_job(dir_a, "s-pre", "manual", [("station-b", "B"), ("station-c", "C")], now + 20L),
+    explicit_to: "station-c",
+  }
+  let out_m = execute_cross_station_handoff_with(
+    job_m,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "describe" {
+        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true))]))
+      }
+      if dest == "station-c" && field(req, "method") == HANDOFF_PREPARE {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-man")), ("link", base_codec::json_str("l"))]))
+      }
+      Err("unexpected " + dest)
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(out_m.ok && out_m.to == "station-c", "manual explicit_to must target station-c directly")
+  debug_assert(peer_summary_capacity(base_codec::json_obj([("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([]))]))]), "claude", Some("claude-sonnet-4-6")) == "none", "empty summary is none")
+  debug_assert(peer_summary_capacity(base_codec::json_obj([]), "claude", Some("claude-sonnet-4-6")) == "unknown", "absent summary is unknown")
+
+  // Startup persistence of `prepared` state.
+  let _ = handoff_write_json(handoff_in_path(dir_a, "s-pre"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-fo")), ("session", base_codec::json_str("s-pre")), ("state", base_codec::json_str("prepared"))]))
+  handoff_load_prepared_on_start(dir_a, owner_a)
+  debug_assert(owner_a.failover.handoff_prepared.contains("s-pre"), "prepared state must reload on startup")
+
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+}
+
+test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual busy 409, turns closed, spent mem, cross-rt summary, recovery retry, multi-connect)" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("r1-fixes")
+  csh_write_config(dir, true)
+  let init_db = csh_test_db(dir)
+  init_db.close()
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic("attach: " + e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("missing db") }
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  // P0-1: actor-thread local CAS helper enforces expectedStation.
+  debug_assert(handoff_local_route_cas_db(db, "station-a", "feishu-1", "oc_1", "om_cas", "station-b", "station-a").is_ok(), "local CAS a->b must succeed")
+  debug_assert(handoff_local_route_cas_db(db, "station-a", "feishu-1", "oc_1", "om_cas", "station-c", "station-a").is_err(), "stale local CAS must fail")
+
+  // P0-5: peer_summary_capacity must NOT match cross-runtime bucket with empty models: [].
+  let codex_empty = base_codec::json_obj([
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("usable", base_codec::json_bool(true)), ("models", base_codec::json_arr([]))]),
+      ])),
+    ])),
+  ])
+  debug_assert(peer_summary_capacity(codex_empty, "claude", Some("claude-sonnet-4-6")) == "none", "cross-runtime empty models must not match claude")
+  let codex_explicit = base_codec::json_obj([
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("usable", base_codec::json_bool(true)), ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")]))]),
+      ])),
+    ])),
+  ])
+  debug_assert(peer_summary_capacity(codex_explicit, "claude", Some("claude-sonnet-4-6")) == "usable", "cross-runtime explicit model list must match")
+
+  // P0-5: handoff_is_locally_exhausted must return true for real in-memory spent state!
+  csh_seed_session(db, "s-mem", "feishu-1", "feishu:feishu-1", "oc_1", "om_mem", 0, 2)
+  let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(_) => panic("cfg") }
+  let srow = match db.first("SELECT * FROM sessions WHERE key='s-mem'", []) { Ok(Some(r)) => r; _ => panic("srow") }
+  debug_assert(!handoff_is_locally_exhausted(None, db, owner, cfg, Some("ws-1"), now, srow, "s-mem", "claude", "prof-1", false), "initially healthy")
+  let acc_key = resolve_account_key_by_id(None, db, cfg, dir, "prof-1", "claude")
+  owner.failover.mark_spent(acc_key, false, now)
+  debug_assert(handoff_is_locally_exhausted(None, db, owner, cfg, Some("ws-1"), now, srow, "s-mem", "claude", "prof-1", false), "in-memory spent state must make session locally exhausted")
+
+  // P0-2: manual handoff refuses session currently running a turn!
+  let inp_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inp = match inp_res { Ok(m) => m; Err(e) => panic(e) }
+  let fake_run = Running::{
+    progress_post: false,
+    progress_seq: 0L,
+    pending: None,
+    tried: [],
+    profile: "prof-1",
+    prompt: "working",
+    steerable: false,
+    stop: host_runtime::CancelToken::new(),
+    turn: "turn-busy",
+    input: inp,
+    unread: false,
+    unread_threads: Map::new(),
+    held: Map::new(),
+    next_held: 0,
+    thread_id: 1L,
+    trigger_ts: "",
+    opening: false,
+    direct_ack: 0,
+    compact: false,
+  }
+  owner.active.set("s-mem", fake_run)
+  match try_submit_cross_station_handoff(None, db, owner, "s-mem", "manual", "", now, "", "", TurnFailKind::Other, None) {
+    Err(e) => debug_assert(e.contains("currently running a turn"), "expected busy error, got: " + e)
+    Ok(_) => panic("manual handoff on active turn must be refused")
+  }
+  let _ = owner.active.remove("s-mem")
+
+  // P0-2: window-period caughtMessages merged without duplicates & A's deliveries marked delivered!
+  let tid = match db.first("SELECT id FROM threads WHERE channel='oc_1' AND thread_ts='om_mem' LIMIT 1", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
+  let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1, 3, 'message', 'm-3', 'person', 'lin@example.com', 'window msg', 1003)", [sql_db::int64_to_json(tid)])
+  let _ = db.run("INSERT INTO deliveries(session, thread, n, delivered_at) VALUES('s-mem', ?1, 3, NULL)", [sql_db::int64_to_json(tid)])
+  let merged = handoff_collect_window_triggers(
+    db,
+    "s-mem",
+    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }]),
+    ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_mem", ts: "m-2", author: "lin@example.com", text: "msg 2", attachments: "" }]),
+    now + 50L,
+  )
+  debug_assert(merged.length() == 2 && merged[0].ts == "m-2" && merged[1].ts == "m-3", "window message m-3 must be merged without duplicates")
+  let undeliv = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE session='s-mem' AND delivered_at IS NULL", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(undeliv == 0L, "A deliveries must be marked delivered")
+
+  // P0-3: handle_cross_station_handoff_done on ok closes `turns.ended_at`!
+  engine.app.gen().counters.now = 1000.0
+  debug_assert(
+    engine.store("startTurnFor", [
+      base_codec::json_str("turn-rl-1"),
+      base_codec::json_str("s-mem"),
+      base_codec::json_str("message"),
+      base_codec::json_obj([("profile", base_codec::json_str("prof-1")), ("thread", sql_db::int64_to_json(tid))]),
+    ]).is_ok(),
+    "startTurnFor turn-rl-1",
+  )
+  let _ = db.run("UPDATE sessions SET running=1 WHERE key='s-mem'", [])
+  owner.failover.handoff_in_flight.set("s-mem", 77L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(
+      w, s, engine, db, owner, dir, None,
+      CrossStationHandoffOutcome::{
+        deferred:false, resolved_runtime:"", choice: None, token: 77L, key: "s-mem", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
+        to: "station-b", to_name: "Station B", target_session: "sb-1", target_link: "https://app.example.test/o/ws-1/station-b/sb-1",
+        handoff_id: "ho-rl-1", error: "",
+        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 3L }]),
+        triggers: merged,
+        turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
+      },
+    )
+  })
+  let ended_cnt = match db.first("SELECT COUNT(*) AS c FROM turns WHERE id='turn-rl-1' AND ended_at IS NOT NULL", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(ended_cnt == 1L, "handed-off turn must have ended_at set in turns table")
+
+  // P0-3: pre_turn_exhausted failure sets skip flag and immediately triggers deliver_pending (consuming or leaving no stall)!
+  csh_seed_session(db, "s-pre-fb", "feishu-1", "feishu:feishu-1", "oc_1", "om_prefb", 0, 1)
+  owner.failover.handoff_in_flight.set("s-pre-fb", 88L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(
+      w, s, engine, db, owner, dir, None,
+      CrossStationHandoffOutcome::{
+        deferred:false, resolved_runtime:"", choice: None, token: 88L, key: "s-pre-fb", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
+        to: "", to_name: "", target_session: "", target_link: "",
+        handoff_id: "", error: "no eligible peer",
+        threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+        turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+      },
+    )
+  })
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-pre-fb"), "in_flight cleared on pre_turn_exhausted fallback")
+
+  // P1-1: multi-connect session rejected by handoff_check_eligibility!
+  csh_seed_session(db, "s-multi", "feishu-1", "feishu:feishu-1", "oc_1", "om_m1", 0, 1)
+  let _ = db.run("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES('feishu:feishu-2','oc_2','om_m2','T2','lin@example.com',1000)", [])
+  let tid2 = match db.first("SELECT id FROM threads WHERE channel='oc_2' AND thread_ts='om_m2' LIMIT 1", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid2") }
+  let _ = db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'s-multi','feishu-2',1000,NULL)", [sql_db::int64_to_json(tid2)])
+  debug_assert(handoff_check_eligibility(db, dir, "s-multi", "ws-1").is_err(), "multi-connect session must be rejected")
+
+  // P1-1: handoff_load_outgoing_on_start locks in_flight AND recovery RPC failure preserves out-*.json!
+  let out_f = handoff_out_path(dir, "s-rec-fail")
+  let _ = handoff_write_json(
+    out_f,
+    base_codec::json_obj([
+      ("handoffId", base_codec::json_str("ho-rec-fail")),
+      ("session", base_codec::json_str("s-rec-fail")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("to", base_codec::json_str("station-b")),
+      ("targetSession", base_codec::json_str("sb-rec-fail")),
+      ("connect", base_codec::json_str("feishu-1")),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_rf"))])])),
+      ("triggeringMessages", base_codec::json_arr([])),
+    ]),
+  )
+  handoff_load_outgoing_on_start(dir, owner)
+  debug_assert(owner.failover.handoff_in_flight.contains("s-rec-fail"), "startup must load out-*.json into handoff_in_flight")
+  let (c_fail, a_fail, rem_fail) = handoff_recover_outgoing_core(
+    dir, "station-a", ImmArray::from_array([]),
+    fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
+    fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { Err("peer temporarily offline") },
+  )
+  debug_assert(c_fail.length() == 0 && a_fail.length() == 0 && rem_fail == 1, "failed RPC must not mark recovery complete")
+  debug_assert(handoff_read_json(out_f).is_some(), "failed RPC must preserve out-*.json on disk for retry")
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

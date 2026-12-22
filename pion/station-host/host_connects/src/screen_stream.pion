@@ -290,17 +290,25 @@ fn screen_view_ended(view : Option[ScreenView]) -> Bool {
 }
 
 fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[ScreenView]) -> String {
+  let (title, address) = match capture.meta {
+    Some(get) => get()
+    None => (capture.title, capture.address)
+  }
   let fields = views.people(capture.screen)
-  fields.push(("title",base_codec::json_str(capture.title)))
-  if capture.address != "" {
-    if let Some(site) = site_of_browser_url(capture.address) { fields.push(input_word("site",site)) }
+  fields.push(("title",base_codec::json_str(title)))
+  if address != "" {
+    if let Some(site) = site_of_browser_url(address) { fields.push(input_word("site",site)) }
     // The address belongs to the open view. A longer URL still has a site.
-    if js_json::utf16_len(capture.address) <= 2048 {
-      fields.push(("address",base_codec::json_str(capture.address)))
+    if js_json::utf16_len(address) <= 2048 {
+      fields.push(("address",base_codec::json_str(address)))
     }
     if capture.owner == "" {
-      fields.push(("userTab",base_codec::json_bool(true)))
-      fields.push(("openUrl",base_codec::json_bool(true)))
+      if browser_screen_key(capture.screen).is_some() {
+        fields.push(("userTab",base_codec::json_bool(true)))
+      }
+      if !capture.farview {
+        fields.push(("openUrl",base_codec::json_bool(true)))
+      }
     }
   }
   if capture.owner != "" { fields.push(("openedBy",base_codec::json_str(capture.owner))) }
@@ -414,7 +422,7 @@ fn screen_prefetch_one(pipe : ScreenCapture) -> ScreenPrefetch {
   }
 }
 
-fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None) -> Result[Unit,String] {
+fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None, writer_failed : Option[AtomicInt] = None) -> Result[Unit,String] {
   let resolve_drop = match drop_folder {
     Some(f) => f
     None => fn() -> String { screen_drop_folder(screen_home_dir(w)) }
@@ -472,14 +480,10 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
     })()
     writer.tx.close()
   })
-  if result.is_ok() {
-    let werr = writer.last_error()
-    if werr != "" { result = Err(werr) }
-  }
   stall.done()
   pipe.desktop_control(false)
   screen_exit_release(pipe, input)
-  result
+  screen_writer_result(result, writer.last_error(), writer_failed)
 }
 
 fn screen_exit_release(pipe : ScreenCapture, input : ScreenInput) -> Unit {
@@ -668,6 +672,10 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
       }
       let cursor = desktop.cursor.take()
       if cursor != "" { screen_write(writer,cursor,stall)? }
+      if !desktop.viewport.previews.is_empty() {
+        for packet in desktop.viewport.previews { screen_write(writer,packet,stall)? }
+        desktop.viewport.previews = []
+      }
       let windows = desktop.viewport.take_windows()
       if windows != "" { screen_write(writer,windows,stall)? }
       if let Some(pads) = desktop.pads {
