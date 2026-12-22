@@ -41,6 +41,11 @@ pub fn CopiesHandle::begin_deletion_drain(self : CopiesHandle, until_us : Int64 
     }
   })
   if !open { return None }
+  self.overview_state.state.with_lock(fn(st) {
+    st.look_pending.clear()
+  })
+  self.overview_state.look_wake.close()
+  host_runtime::cancel(self.stop_token)
   self.ring()
   Some(self.deletion_drained)
 }

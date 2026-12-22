@@ -501,7 +501,6 @@ fn Copies::publish_overview_snapshot(
   for ws in self.workspaces {
     look_targets.push((ws, self.of.get(ws).unwrap_or([]).to_imm()))
   }
-  let stopping = self.stop.load() != 0
   let woke_look = self.handle.overview_state.state.with_lock(fn(st) {
     let prev = st.empty
     for ws in st.restorable.keys() {
@@ -520,7 +519,7 @@ fn Copies::publish_overview_snapshot(
     if let Some(e) = export_error { st.export_error = e }
     st.export_tries = tries
     let became_empty = !prev && st.empty
-    if st.empty && (trigger_look || became_empty) && !stopping && look_targets.length() > 0 {
+    if st.empty && (trigger_look || became_empty) && self.stop.load() == 0 && look_targets.length() > 0 {
       for pair in look_targets {
         let (ws, peers) = pair
         st.look_next_gen = st.look_next_gen + 1L
