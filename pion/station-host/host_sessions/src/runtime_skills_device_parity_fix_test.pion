@@ -2249,11 +2249,41 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
                   if ev is host_runtime::Ready::Source(_, _) {
                     let cfd = tcp_accept(w, echo_lfd)
                     if cfd >= 0 {
+                      let _ = tcp_set_nonblock(w, cfd, true)
                       spawn(s, fn() -> Unit {
-                        while !host_runtime::cancelled(echo_stop) {
-                          let chunk = tcp_read(w, cfd, 1024)
-                          if chunk.length() == 0 { break }
-                          let _ = tcp_write(w, cfd, chunk)
+                        let opened_c : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, echo_stop)
+                        if let Ok(rc) = opened_c {
+                          if rc.add(w, cfd, 1, net::EV_READ) {
+                            let mut done = false
+                            while !done && !host_runtime::cancelled(echo_stop) {
+                              match rc.wait(w, 100) {
+                                Ok(cevs) => {
+                                  for cev in cevs {
+                                    match cev {
+                                      host_runtime::Ready::Source(_, _) => {
+                                        while !done && !host_runtime::cancelled(echo_stop) {
+                                          match host_devices::read_bytes_nb(cfd, 1024) {
+                                            Ok(Some(chunk)) => {
+                                              if host_devices::write_all_bytes_nosig(w, cfd, chunk, echo_stop, 5000).is_err() {
+                                                done = true
+                                              }
+                                            }
+                                            Ok(None) => done = true
+                                            Err(-2) => break
+                                            Err(_) => done = true
+                                          }
+                                        }
+                                      }
+                                      host_runtime::Ready::Cancelled => done = true
+                                      host_runtime::Ready::Timeout => ()
+                                    }
+                                  }
+                                }
+                                Err(_) => done = true
+                              }
+                            }
+                          }
+                          rc.close(w)
                         }
                         tcp_close(w, cfd)
                       })
