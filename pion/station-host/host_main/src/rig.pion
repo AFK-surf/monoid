@@ -69,6 +69,44 @@ fn is_rig_raw_cloud_json(raw : String) -> Bool {
   }
 }
 
+/// Whether `cloud.json` lists at least one non-rig (full) workspace while enrolled and not removed,
+/// matching `station/src/rig/main.ts` (`cloud.fullMemberships().length > 0`).
+fn has_full_membership_in_raw_cloud_json(raw : String) -> Bool {
+  let obj = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return false
+  }
+  let enrolled = match base_codec::json_obj_get(obj, "workspace") {
+    Some(base_codec::Json::Str(s)) => s.length() > 0
+    _ => false
+  }
+  if !enrolled { return false }
+  for kv in obj {
+    if kv.0 == "removed_at" { return false }
+  }
+  if !rig_self_valid(base_codec::json_obj_get(obj, "rig")) { return true }
+  match base_codec::json_obj_get(obj, "joined") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Obj(jfs) => {
+            let has_ws = match base_codec::json_obj_get(jfs, "workspace") {
+              Some(base_codec::Json::Str(s)) => s.length() > 0
+              _ => false
+            }
+            if has_ws && !rig_self_valid(base_codec::json_obj_get(jfs, "rig")) {
+              return true
+            }
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 fn has_rig_due_in_raw_cloud_json(raw : String) -> Bool {
   let obj = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
@@ -397,7 +435,7 @@ fn serve_rig(
             let duplex_devices = devices.clone()
             let rig_sync_devices = devices.clone()
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
-            spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
+            spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_whole=true) })
             let rig_release_said = start_updates(w, owners, data, app, updates, plane, token, host_upkeep::MachineLogins::new(), station_only=true)
             let sw_watch_devices = devices.clone()
             spawn(owners, fn() -> Unit { run_rig_software_watcher(w, data, updates, plane, move sw_watch_devices) })
