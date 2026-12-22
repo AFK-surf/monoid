@@ -47,8 +47,46 @@ type FixtureOpts = {
   withCloudModules?: boolean;
   withCloudWrangler?: boolean;
   withDist?: boolean;
+  withPreDeployCheck?: boolean;
   useRealGit?: boolean;
 };
+
+const PRECHECK_SCRIPT = `#!/bin/sh
+set -eu
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const ent = process.cwd();
+const monoidDir = path.join(ent, "monoid");
+const seenSecrets = {};
+for (const k of ${JSON.stringify([...STRIPPED_PNPM_SECRETS, "STILLFAIL_DEPLOY_DIR"])}) {
+  if (k in process.env) seenSecrets[k] = process.env[k];
+}
+const ghVars = {};
+for (const k of ${JSON.stringify(GH_JOB_VARS)}) {
+  if (k in process.env) ghVars[k] = process.env[k];
+}
+const record = {
+  tool: "pre-deploy-check",
+  args: process.argv.slice(1),
+  cwd: ent,
+  seenSecrets,
+  stillfailDeployDirSet: "STILLFAIL_DEPLOY_DIR" in process.env,
+  ghVars,
+  stillfailCloud: "STILLFAIL_CLOUD" in process.env ? process.env.STILLFAIL_CLOUD : null,
+  monoidIsDir: fs.existsSync(monoidDir) && fs.lstatSync(monoidDir).isDirectory(),
+  hasPkg: fs.existsSync(path.join(monoidDir, "package.json")),
+  hasCloudSrc: fs.existsSync(path.join(monoidDir, "cloud", "src", "index.ts")),
+  hasAdminSrc: fs.existsSync(path.join(monoidDir, "web", "src", "admin", "entry.ts")),
+  rootModulesIsLink: fs.existsSync(path.join(monoidDir, "node_modules")) ? fs.lstatSync(path.join(monoidDir, "node_modules")).isSymbolicLink() : false,
+  cloudModulesIsLink: fs.existsSync(path.join(monoidDir, "cloud", "node_modules")) ? fs.lstatSync(path.join(monoidDir, "cloud", "node_modules")).isSymbolicLink() : false,
+};
+fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify(record) + "\\n");
+if (process.env.FAKE_PRECHECK_STDOUT) process.stdout.write(process.env.FAKE_PRECHECK_STDOUT);
+if (process.env.FAKE_PRECHECK_STDERR) process.stderr.write(process.env.FAKE_PRECHECK_STDERR);
+if (process.env.FAKE_PRECHECK_FAIL) process.exit(Number(process.env.FAKE_PRECHECK_FAIL));
+' -- "$@"
+`;
 
 function setupFixture(opts: FixtureOpts = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "deploy-ent-")));
@@ -116,6 +154,11 @@ if (process.env.FAKE_GIT_FAIL === "1" && args.includes("fetch")) {
 }
 if (args[0] === "init" && args[1] === "-q" && args[2]) {
   fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+  if (${opts.withPreDeployCheck !== false}) {
+    const scriptsDir = path.join(args[2], "scripts");
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    fs.writeFileSync(path.join(scriptsDir, "pre-deploy-check.sh"), ${JSON.stringify(PRECHECK_SCRIPT)}, { mode: 0o644 });
+  }
 }
 if (args.includes("rev-parse")) {
   process.stdout.write(${JSON.stringify(FAKE_SHA)} + "\\n");
@@ -382,7 +425,9 @@ test("allows main and historical main commits and rejects non-main refs before c
   gr("config", "user.email", "test@example.com");
   gr("config", "uploadpack.allowAnySHA1InWant", "true");
   writeFileSync(join(entOrigin, "f.txt"), "v1\n");
-  gr("add", "f.txt");
+  mkdirSync(join(entOrigin, "scripts"), { recursive: true });
+  writeFileSync(join(entOrigin, "scripts", "pre-deploy-check.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  gr("add", "f.txt", "scripts/pre-deploy-check.sh");
   gr("commit", "--no-gpg-sign", "-qm", "c1");
   const c1 = gr("rev-parse", "HEAD");
   writeFileSync(join(entOrigin, "f.txt"), "v2\n");
@@ -556,7 +601,7 @@ test("filters success logs by allowlist including runner paths and redacts failu
     FAKE_PY_STDOUT: [
       "bundling api (stillfail-cloud)",
       "note: safe note",
-      "stillfail-org [{'pattern': 'org.still.fail'}]",
+      "stillfail-org [{'pattern': 'org.monoid.build'}]",
       "check api https://app.still.fail/healthz 200",
       "deployed /tmp/leak",
       "deployed api from /home/runner/work/_temp/enterprise-deploy.Ab12Cd/ent/cloud/worker.ts",
@@ -575,7 +620,7 @@ test("filters success logs by allowlist including runner paths and redacts failu
     `enterprise-deploy: enterprise_commit=${FAKE_SHA}`,
     "bundling api (stillfail-cloud)",
     "note: safe note",
-    "stillfail-org [{'pattern': 'org.still.fail'}]",
+    "stillfail-org [{'pattern': 'org.monoid.build'}]",
     "check api https://app.still.fail/healthz 200",
     "bundled api",
     "",
@@ -598,4 +643,110 @@ test("filters success logs by allowlist including runner paths and redacts failu
   assert.equal(transient.status, 7);
   assert.match(transient.stderr, /::error::enterprise admin failed \(exit 7; transient network\/Cloudflare error\)/);
   assert.doesNotMatch(transient.stdout + transient.stderr, /monoid-enterprise|\/src\//);
+});
+
+test("fails closed when scripts/pre-deploy-check.sh is missing without calling deploy scripts", (t) => {
+  for (const part of ["api", "admin", "org"] as const) {
+    const f = setupFixture({ withRootModules: true, withCloudModules: true, withCloudWrangler: true, withPreDeployCheck: false });
+    t.after(f.cleanup);
+    const res = f.run(["--dry-run", part], { PION_TOKEN: "tok", STILLFAIL_CLOUD: "monoid" });
+    assert.equal(res.status, 1, part);
+    assert.match(res.stderr, new RegExp(`::error::enterprise ${part} pre-deploy check missing — reproduce in private repo CI`));
+    assert.equal(f.readTrace().filter((c) => c.tool === "python3").length, 0, `${part} must not invoke deploy scripts`);
+    assert.equal(f.readTrace().filter((c) => c.tool === "build-web").length, 0, `${part} must not build org web`);
+  }
+});
+
+test("redacts pre-deploy check failures and never leaks private stdout or stderr", (t) => {
+  const f = setupFixture({ withRootModules: true, withCloudModules: true });
+  t.after(f.cleanup);
+  const res = f.run(["--dry-run", "api"], {
+    PION_TOKEN: "tok",
+    GITHUB_ACTIONS: "true",
+    ENTERPRISE_DEPLOY_VERBOSE: "1",
+    FAKE_PRECHECK_STDOUT: "FAIL /tmp/secret-ent/monoid-enterprise/scripts/check-upstream-org-parity.mjs\n",
+    FAKE_PRECHECK_STDERR: "STACK Error at /home/runner/work/_temp/enterprise-deploy.Ab12Cd/ent/src/private.ts:42\n",
+    FAKE_PRECHECK_FAIL: "23",
+  });
+  assert.equal(res.status, 23);
+  assert.match(res.stderr, /::error::enterprise api pre-deploy check failed \(exit 23\) — reproduce in private repo CI/);
+  assert.doesNotMatch(
+    res.stdout + res.stderr,
+    /secret-ent|monoid-enterprise|check-upstream-org-parity|_temp|enterprise-deploy\.|private\.ts|STACK/,
+  );
+  assert.equal(f.readTrace().filter((c) => c.tool === "python3").length, 0, "must abort before deploy.py");
+  assert.deepEqual(readdirSync(f.runnerTemp), [], "temporary work directory removed");
+
+  const localVerbose = f.run(["--dry-run", "api"], {
+    PION_TOKEN: "tok",
+    ENTERPRISE_DEPLOY_VERBOSE: "1",
+    FAKE_PRECHECK_STDERR: "local-debug-marker\n",
+    FAKE_PRECHECK_FAIL: "19",
+  });
+  assert.equal(localVerbose.status, 19);
+  assert.match(localVerbose.stderr, /local-debug-marker/);
+});
+
+test("strips deploy secrets and STILLFAIL_DEPLOY_DIR while running pre-deploy-check.sh", (t) => {
+  const f = setupFixture({ withRootModules: true, withCloudModules: true, withCloudWrangler: true });
+  t.after(f.cleanup);
+  const secretEnv: Record<string, string> = {
+    STILLFAIL_DEPLOY_DIR: "/tmp/caller-deploy-dir",
+  };
+  for (const k of STRIPPED_PNPM_SECRETS) secretEnv[k] = `secret-${k}`;
+  for (const k of GH_JOB_VARS) secretEnv[k] = `/tmp/gh-${k}`;
+  const res = f.run(["api"], secretEnv);
+  assert.equal(res.status, 0, res.stderr);
+  const calls = f.readTrace();
+  const check = calls.find((c) => c.tool === "pre-deploy-check");
+  assert.ok(check, "pre-deploy-check ran");
+  assert.deepEqual(check.args, ["api"]);
+  assert.deepEqual(check.seenSecrets, {});
+  assert.equal(check.stillfailDeployDirSet, false);
+  assert.deepEqual(check.ghVars, {});
+  assert.equal(check.monoidIsDir, true);
+  assert.equal(check.hasPkg, true);
+  assert.equal(check.hasCloudSrc, true);
+  assert.equal(check.hasAdminSrc, true);
+  assert.equal(check.rootModulesIsLink, true);
+  assert.equal(check.cloudModulesIsLink, true);
+  const py = calls.find((c) => c.tool === "python3");
+  assert.ok(py, "deploy.py ran after check passed");
+  assert.ok(calls.indexOf(check) < calls.indexOf(py), "pre-deploy-check runs before deploy.py");
+  assert.equal(py.keysMode, "600", "deploy.py still receives deploy dir secrets after check passes");
+});
+
+test("runs pre-deploy-check.sh with target part on --dry-run and proceeds to deploy on success", (t) => {
+  for (const { part, extraEnv, scriptSuffix } of [
+    { part: "api", extraEnv: {}, scriptSuffix: "cloud/deploy.py" },
+    { part: "admin", extraEnv: {}, scriptSuffix: "cloud/deploy.py" },
+    { part: "org", extraEnv: {}, scriptSuffix: "org-console/worker/deploy-org.py" },
+    { part: "org", extraEnv: { STILLFAIL_CLOUD: "stillfail" }, scriptSuffix: "org-console/worker/deploy-org.py" },
+    { part: "org", extraEnv: { STILLFAIL_CLOUD: "monoid" }, scriptSuffix: "org-console/worker/deploy-org.py" },
+  ] as const) {
+    const f = setupFixture({ withRootModules: true, withCloudModules: true, withCloudWrangler: true });
+    t.after(f.cleanup);
+    const res = f.run(["--dry-run", part], {
+      PION_TOKEN: "tok",
+      FAKE_PRECHECK_STDOUT: "check private-success-marker\n",
+      FAKE_PRECHECK_STDERR: "private-stderr-marker\n",
+      ...extraEnv,
+    });
+    assert.equal(res.status, 0, `${part}: ${res.stderr}`);
+    assert.doesNotMatch(res.stdout + res.stderr, /private-success-marker|private-stderr-marker/);
+    const calls = f.readTrace();
+    const check = calls.find((c) => c.tool === "pre-deploy-check");
+    const py = calls.find((c) => c.tool === "python3");
+    assert.ok(check, `${part} ran pre-deploy-check`);
+    assert.ok(py, `${part} ran python3 deploy script`);
+    assert.deepEqual(check.args, [part]);
+    assert.ok(py.args[0].endsWith(scriptSuffix), `${part} invoked ${scriptSuffix}`);
+    assert.ok(py.args.includes("--dry-run"), `${part} kept --dry-run`);
+    assert.ok(calls.indexOf(check) < calls.indexOf(py), `${part} checked before deploy`);
+    if ("STILLFAIL_CLOUD" in extraEnv) {
+      assert.equal(check.stillfailCloud, extraEnv.STILLFAIL_CLOUD);
+    } else {
+      assert.equal(check.stillfailCloud, null);
+    }
+  }
 });

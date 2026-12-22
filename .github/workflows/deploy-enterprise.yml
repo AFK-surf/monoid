@@ -13,7 +13,6 @@ on:
           - api
           - admin
           - org
-          - retire-stillfail-org
         default: all
         required: true
       cloud:
@@ -57,11 +56,6 @@ jobs:
         if: inputs.target == 'org' && inputs.cloud == 'stillfail'
         run: |
           echo "::error::org console only deploys to monoid (org.monoid.build)" >&2
-          exit 1
-      - name: Reject retire-stillfail-org outside stillfail
-        if: inputs.target == 'retire-stillfail-org' && inputs.cloud != 'stillfail'
-        run: |
-          echo "::error::retire-stillfail-org requires cloud=stillfail" >&2
           exit 1
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -188,16 +182,4 @@ jobs:
             sh .github/deploy-enterprise.sh --dry-run --ref "$ref" org
           else
             sh .github/deploy-enterprise.sh --ref "$ref" org
-          fi
-
-      - name: Retire org.still.fail on stillfail
-        if: inputs.target == 'retire-stillfail-org' && inputs.cloud == 'stillfail'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          if [ "$DRY_RUN" = true ]; then
-            python3 cloud/deploy.py retire-stillfail-org --dry-run
-          else
-            python3 cloud/deploy.py retire-stillfail-org
           fi
