@@ -62,8 +62,10 @@
   staged; only `station-put` puts it, packages then `station.json` seconds apart, so a run cut before leaves the channel
   as it was. `station-natives-*` restore R2-staged pipeline natives (`plan.outputs.pipeline_run`) and build only what
   `native-artifacts`, the store (`natives/`), and that handoff lack.
-- In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
-  only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
+- In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` publishes
+  upstream Lean on `main` to the immutable public GitHub Release `rules-lean-cache` (passing misses by run artifact;
+  `proved` verifies the archive's SHA-256 and falls back to the artifact on miss) and proves fresh code; Tamarin stays
+  independent.
 - Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Android, macOS and Windows read the beta's CAS
   slots without saving; a release whose checkout still has the Hermes core's `win_core.c` (from before the native apps
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.

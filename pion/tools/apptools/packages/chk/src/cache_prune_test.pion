@@ -1180,3 +1180,19 @@ test "pion-linux-linker caches are over-cap exempt, keep each version slot, and 
   let fill = Cache::{ ..c, id: "fill", key: "other-cache", ref_: "refs/heads/other", size: 8L * gb, created: now - 600.0, accessed: now - 600.0 }
   cache_prune_must(ids_of(over_cap_caches([pr_linker, fill], main, 8L * gb)) == "[fill]", "over-cap exempt")
 }
+
+test "main_kept_bytes counts deduplicated surviving default-branch bytes against the 8.5 GB warn threshold" {
+  let gb = 1000000000L
+  let main = "refs/heads/main"
+  let c = Cache::{ id: "0", key: "k", ref_: main, size: 5L * gb, created: 1.0, accessed: 1.0 }
+  let a = Cache::{ ..c, id: "a", size: 5L * gb }
+  let a_dup = Cache::{ ..c, id: "a", size: 5L * gb }
+  let b = Cache::{ ..c, id: "b", size: 4L * gb }
+  let gone = Cache::{ ..c, id: "g", size: 2L * gb }
+  let branch = Cache::{ ..c, id: "p", ref_: "refs/heads/feat", size: 3L * gb }
+  let kept = main_kept_bytes([a, a_dup, b, gone, branch], [gone], main)
+  cache_prune_must(kept == 9L * gb, kept.to_string())
+  cache_prune_must(kept > main_floor_warn_bytes && main_floor_warn_bytes == 8500000000L, "threshold")
+  let under = main_kept_bytes([a, Cache::{ ..b, size: 3500000000L }, gone], [gone], main)
+  cache_prune_must(under == main_floor_warn_bytes, under.to_string())
+}

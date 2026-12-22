@@ -687,6 +687,24 @@ pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Dou
 /// Windows apps' `pion-ui-cas-*` evicted).
 pub let main_hard_cap_bytes : Int64 = 9000000000L
 
+/// Warn when the default branch keeps more than 8.5 GB after pruning, before the 10 GB repo limit evicts warm caches.
+pub let main_floor_warn_bytes : Int64 = 8500000000L
+
+/// Bytes that stay on `default_head` after `gone` is removed (deduplicated by cache ID).
+pub fn main_kept_bytes(raw_caches : Array[Cache], gone : Array[Cache], default_head : String) -> Int64 {
+  let going : Map[String, Bool] = Map::new()
+  for c in gone {
+    going[c.id] = true
+  }
+  let mut kept = 0L
+  for c in dedup_caches(raw_caches) {
+    if c.ref_ == default_head && !going.contains(c.id) {
+      kept = kept + c.size
+    }
+  }
+  kept
+}
+
 /// How long a replaced variant goes unread before it goes over `main_hard_cap_bytes`: a main run's jobs (5 minutes
 /// at most each) that began before the newer variant was made may still save the older one beside it.
 let pressed_idle_s : Double = 10.0 * 60.0
@@ -1105,5 +1123,13 @@ pub fn cache_prune(w : World, args : Array[String]) -> Int {
     gone.length().to_string() + " of " + caches.length().to_string() + " caches, " + (freed / 1000000L).to_string() +
     " MB of " + (total / 1000000L).to_string() + " MB",
   )
+  let main_kept = main_kept_bytes(caches, gone, default_head)
+  if main_kept > main_floor_warn_bytes {
+    io_println(
+      w,
+      "::warning title=main cache floor > 8.5 GB::" + default_head + " keeps " + (main_kept / 1000000L).to_string() +
+      " MB after pruning (threshold 8500 MB; repo limit 10000 MB)",
+    )
+  }
   0
 }

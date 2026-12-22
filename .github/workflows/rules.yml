@@ -124,13 +124,15 @@ jobs:
 
   tools:
     if: github.repository_owner == 'AFK-surf' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       key: ${{ steps.key.outputs.key }}
-      hit: ${{ steps.had.outputs.cache-hit }}
+      hit: ${{ steps.had.outputs.hit }}
       artifact: ${{ steps.pack.outputs.name }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
+      sha256: ${{ steps.had.outputs.sha256 || steps.pack.outputs.sha256 }}
     steps:
       - run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -163,17 +165,24 @@ jobs:
           key=$(bash pion/rules/scripts/prepare-lean.sh --key)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        id: had
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ steps.key.outputs.key }}
-          key: rules-lean-linux-x64-${{ steps.key.outputs.key }}
-          lookup-only: true
-      - if: steps.had.outputs.cache-hit != 'true'
+      - id: had
+        env:
+          LEAN_KEY: ${{ steps.key.outputs.key }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/rules-lean-cache"
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          digest=$(curl -fsSL --connect-timeout 5 --max-time 15 "$base/$asset.sha256" 2>/dev/null | awk 'NR==1{print $1}' || true)
+          if [[ "$digest" =~ ^[0-9a-f]{64}$ ]] && curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset" >/dev/null 2>&1; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.had.outputs.hit != 'true'
         run: bash pion/rules/scripts/prepare-lean.sh
       # A large PR cache can be pruned before the next job starts.
       - id: pack
-        if: steps.had.outputs.cache-hit != 'true'
+        if: steps.had.outputs.hit != 'true'
         env:
           LEAN_KEY: ${{ steps.key.outputs.key }}
         run: |
@@ -182,7 +191,7 @@ jobs:
           digest=$(sha256sum "$archive")
           echo "name=rules-lean-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
-      - if: steps.had.outputs.cache-hit != 'true'
+      - if: steps.had.outputs.hit != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
@@ -190,11 +199,54 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.had.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ steps.key.outputs.key }}
-          key: rules-lean-linux-x64-${{ steps.key.outputs.key }}
+      - name: Publish immutable Lean dependency archive to the public release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.had.outputs.hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEAN_KEY: ${{ steps.key.outputs.key }}
+          DIGEST: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          tag=rules-lean-cache
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+          have_asset=false
+          have_sha=false
+          if curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset" >/dev/null 2>&1; then
+            have_asset=true
+          fi
+          if curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset.sha256" >/dev/null 2>&1; then
+            have_sha=true
+          fi
+          if [ "$have_asset" = true ] && [ "$have_sha" = true ]; then
+            echo "Immutable asset $asset already published"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/rules-lean-release"
+          mkdir -p "$work"
+          cp "$RUNNER_TEMP/rules-lean.tar.zst" "$work/$asset"
+          printf '%s  %s\n' "$DIGEST" "$asset" > "$work/$asset.sha256"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Lean rules dependencies cache" \
+              --notes "Immutable rules-lean-linux-x64 archives built on main by .github/workflows/rules.yml."
+          fi
+          if [ "$have_asset" = true ]; then
+            curl -fsSL --retry 5 --retry-all-errors "$base/$asset" -o "$work/existing.tar.zst"
+            if ! echo "$DIGEST  $work/existing.tar.zst" | sha256sum --check; then
+              echo "::error::Existing immutable release asset $asset does not match $DIGEST"
+              exit 1
+            fi
+            gh release upload "$tag" "$work/$asset.sha256" -R "$GITHUB_REPOSITORY"
+          elif [ "$have_sha" = true ]; then
+            existing_sha=$(curl -fsSL --retry 5 --retry-all-errors "$base/$asset.sha256" | awk 'NR==1{print $1}')
+            if [ "$existing_sha" != "$DIGEST" ]; then
+              echo "::error::Existing immutable release checksum for $asset does not match $DIGEST"
+              exit 1
+            fi
+            gh release upload "$tag" "$work/$asset" -R "$GITHUB_REPOSITORY"
+          else
+            gh release upload "$tag" "$work/$asset" "$work/$asset.sha256" -R "$GITHUB_REPOSITORY"
+          fi
       - if: always()
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
@@ -236,13 +288,24 @@ jobs:
             echo "::error::Lean dependency key does not match this checkout"
             exit 1
           fi
-      - if: needs.tools.outputs.hit == 'true'
+      - name: Download the immutable Lean dependencies from the public release
+        if: needs.tools.outputs.hit == 'true'
         id: restored
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ needs.tools.outputs.key }}
-          key: rules-lean-linux-x64-${{ needs.tools.outputs.key }}
-          fail-on-cache-miss: true
+        env:
+          digest: ${{ needs.tools.outputs.sha256 }}
+        run: |
+          dir="$RUNNER_TEMP/rules-lean-download"
+          mkdir -p "$dir"
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          archive="$dir/$asset"
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/rules-lean-cache/$asset" -o "$archive"
+          if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]] || ! echo "$digest  $archive" | sha256sum --check; then
+            echo "::error::Lean dependency archive failed the SHA-256 check"
+            exit 1
+          fi
+          mkdir -p "$RULES_LEAN_CACHE"
+          tar -I 'zstd -d -T0' -xf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
       - name: Download the upstream Lean dependencies from this run
         if: needs.tools.outputs.hit != 'true'
         env:
