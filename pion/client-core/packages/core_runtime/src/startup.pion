@@ -177,7 +177,6 @@ fn start_runtime_on_shell(
     fn() -> Unit {},
     conn_seq=Some(device_conn_seq),
   )
-  if !(comma.is_none() && is_loopback_http_url(origin)) && default_st == "st-local" { core.set_default_placeholder(true) }
   wire_process_auth_epoch_tx(core)
   core.push_only = push_only
   core.set_maint_web(runtime_web())
@@ -513,12 +512,9 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
   sess.core.asks_follow_app(startup_own_app(sess.prefs, sess.db, cached=Some(account_prefs)))
   if !sess.core.membership.is_unauthenticated() {
     let next_ws = resolve_account_default_workspace(sess.db, sess.prefs, core_opt=Some(sess.core), ws_rows_opt=Some(ws_rows))
-    if next_ws.length() > 0 && next_ws != "ws-default" {
-      if next_ws != sess.core.workspace {
-        rebind_default_told(sess, resolve_default_station_for_ws(sess.db, next_ws), next_ws)
-      } else {
-        rebind_default_if_placeholder(sess, next_ws)
-      }
+    if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
+      let next_st = resolve_default_station_for_ws(sess.db, next_ws)
+      rebind_default_told(sess, next_st, next_ws)
     }
   }
   for other in all_slots(sess) {
@@ -531,12 +527,9 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
       other.core.asks_follow_app(startup_own_app(sess.prefs, other.db, cached=Some(other_prefs)))
       if !other.core.membership.is_unauthenticated() {
         let other_ws = resolve_account_default_workspace(other.db, sess.prefs, core_opt=Some(other.core))
-        if other_ws.length() > 0 && other_ws != "ws-default" {
-          if other_ws != other.core.workspace {
-            rebind_default_told(other, resolve_default_station_for_ws(other.db, other_ws), other_ws)
-          } else {
-            rebind_default_if_placeholder(other, other_ws)
-          }
+        if other_ws.length() > 0 && other_ws != "ws-default" && other_ws != other.core.workspace {
+          let other_st = resolve_default_station_for_ws(other.db, other_ws)
+          rebind_default_told(other, other_st, other_ws)
         }
         other.core.refresh_prefs_topic()
         reconcile_workspace_prefs_change(other)

@@ -51,15 +51,6 @@ fn rebind_default_told(sess : RuntimeSession, st : String, ws : String) -> Unit 
   }
 }
 
-fn rebind_default_if_placeholder(sess : RuntimeSession, ws : String) -> Unit {
-  if sess.core.is_default_placeholder() && !is_loopback_http_url(sess.origin) && ws.length() > 0 && ws != "ws-default" && ws == sess.core.workspace {
-    let next_st = resolve_default_station_for_ws(sess.db, ws)
-    if next_st != "st-local" {
-      rebind_default_told(sess, next_st, ws)
-    }
-  }
-}
-
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
 fn emit_me_changes(sess : RuntimeSession) -> Unit {
   let changes = sess.core.take_cloud_me_changes()

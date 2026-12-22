@@ -78,7 +78,6 @@ pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams :
 /// this machine): its events, its sync and the outbox's writes all go on it, so it is reached as a station attached
 /// for it is (`projects_reached`), never by the outbox's fallback transport, which is no link of it.
 pub fn ClientCore::use_default_transport(self : ClientCore, transport : StationTransport, event_stream : Option[StationEventStream], streams : StationStreams) -> Unit {
-  self.default_is_placeholder = false
   self.events.set_transport(transport)
   self.events.set_event_stream(event_stream)
   self.sync.set_transport(transport)
@@ -169,7 +168,6 @@ pub fn ClientCore::attach_station_transport(
     None => self.station_upload_writers.remove(station)
   }
   if station == self.station {
-    self.default_is_placeholder = false
     let was_running = self.events.is_running()
     self.sync.set_transport(transport)
     self.events.set_reports(self.client_reports)
@@ -971,9 +969,7 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
-  if !self.default_is_placeholder {
-    self.events.start(self.rt)
-  }
+  self.events.start(self.rt)
   let ks = self.extra_events.keys()
   for i in 0..<ks.length() {
     match self.extra_events.get(ks[i]) {
