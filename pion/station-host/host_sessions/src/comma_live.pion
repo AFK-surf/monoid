@@ -544,8 +544,8 @@ fn handle_comma_put(
       } else {
         ("agent", "agent:" + (if raw_id != "" { raw_id } else { "comma" }))
       }
-      // (comma/surface.ts `learn`: who said each message heard, a person by their email)
-      comma_learn_author(connect_id, aid, author_obj)
+      // (comma/surface.ts `learn`: who said each message heard, a person by their email + persisted in comma-names.json)
+      comma_learn_author(connect_id, aid, author_obj, data=data, now=now)
       let mts = host_connects::comma_seq_ts(seq)
       let dup = t.first(
         "SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",

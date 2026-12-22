@@ -48,7 +48,7 @@ fn ProtoFakeDb::new() -> ProtoFakeDb {
         ]))
         return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(e1)])]))
       }
-      if stmt.starts_with(store::sql_md_many_head()) {
+      if stmt == store::sql_md_many() {
         let k = store::md_key("hello")
         return shell::AskResult::Ok(base_codec::json_arr([
           base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(0), base_codec::json_str("[[\"p\"]]")]),

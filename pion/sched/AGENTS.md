@@ -57,7 +57,8 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   recursion an expression can drive). Never add a construct that can run unbounded, and keep `validate_policy_json`
   refusing what it cannot check statically.
 - Output is bytes other languages compare: every score part is rounded to 4 decimals, every list ordered by a fixed
-  rule (score, then target id, then profile id, bytewise; a rule with `strictMeteredPriority` puts accounts paid
+  rule (score, then target id, then profile id, bytewise; `turn_account_route` with default scorers breaks remaining
+  ties before ids by fewer `globalActiveSessions`, known before unknown; a rule with `strictMeteredPriority` puts accounts paid
   for already first and metered ones by `priority` before the score; one with `strictScorerOrder` ranks by each
   scorer's own unrounded key in turn, never the sum, so a default compiled from today's comparators ranks as they do),
   every refusal a stable code. Changing a code, a default

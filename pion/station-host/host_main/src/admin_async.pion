@@ -403,6 +403,7 @@ fn execute_search_http(
         source=source,
         conn_verified=read_conn.is_verified(),
         expected_file_id=read_conn.verified_file_id(),
+        read_conn=Some(read_conn),
       )
       read_conn.after_search(r.is_ok())
       r

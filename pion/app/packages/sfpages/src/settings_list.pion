@@ -12,10 +12,12 @@ import "view"
 
 // The settings' list, one for every frame: the page the gear opens on a small screen (SettingsHome.kt, the web's
 // mobile/Settings.tsx), and the sidebar beside the settings' pages on a medium or large one (the web's SettingsNav). One
-// list in one order, read once here: who is signed in and the workspace in view; then the workspace's, in small groups
-// (who may reach what: security mode and the vault; where its agents run: its stations, connects and profiles; how its
-// agents work: what they decide by themselves, what they remember, when chats are archived, what they used); then this
-// device's (how it looks, whether it notifies, its bottom bar, its keys, its own station, what it keeps); then 关于.
+// list in one order, read once here, by how often each is gone to: who is signed in and the workspace in view; what of
+// this device is changed most (its language, how it looks, whether it notifies, its bars and keys); then the
+// workspace's, in small groups (where its agents run and what they used: its stations, connects, profiles, 用量; how
+// they work: presets, memory, plugins, MCP, jobs; who may reach what and what is kept: security mode, the vault,
+// archiving, backups); then the rest of this device's (its own station, what it lends, its network, its cache, what is
+// tried out) and 关于.
 // Each row has its icon and says how things stand at its end, what is wrong in red, so the list is worth a look before
 // anything is opened. Station, 连接, Profile and 用量 are among them wherever the rail has them too: the settings are one
 // more way to them, not where they live (the user, 2026-10-15). What a page holds that has a page of its own elsewhere
@@ -99,7 +101,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   parts.push(SettingsPart::{
     key: "who",
-    heading: sf::t("web-pages.settings.group.who"),
+    // (none: a face and a mark say whose they are)
+    heading: "",
     rows: [SettingsRow::{
       route: .Me,
       key: "me",
@@ -124,94 +127,6 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       words: sf::t("android-settings.workspace.title") + " 工作区 团队 组织 workspace team organization",
     }],
   })
-  // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
-  // says there is none, so the rows under it never move up a row while looked at), and the vault
-  let access : Array[SettingsRow] = []
-  // (an org's workspace not locked has its safe mode kept by the org's console: no row of it here, security.pion's
-  // page still saying so to a way in from before)
-  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
-  if !managed && (lock is None || settings::flag(lock, "available")) {
-    let attention = sfbase::count(lock, "attention")
-    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
-    let said = if managed {
-      sf::t("web-pages.security.orgManaged")
-    } else if lock is None {
-      ""
-    } else if !settings::flag(lock, "locked") {
-      sf::t("web-mobile.settings.securityOff")
-    } else if reverify {
-      // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
-      // 已开启 beside a page that says it is to be verified again)
-      sf::t("web-mobile.settings.securityVerify")
-    } else if attention > 0 {
-      sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
-    } else {
-      sf::t("web-mobile.settings.securityOn")
-    }
-    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
-  }
-  access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
-  parts.push(SettingsPart::{ key: "access", heading: sf::t("web-pages.settings.group.access"), rows: access })
-  // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
-  // that need a look as the core counts them)
-  let online = match stations {
-    Some(a) => collections::arr_filter(a, fn(x) { settings::flag(Some(x), "online") }).length()
-    Option::None => 0
-  }
-  let short = sfbase::count(profiles, "attention")
-  let mut failing = 0
-  for x in settings::items(connects, "items") {
-    if settings::text(settings::field(Some(x), "connect"), "presence") == "error" {
-      failing += 1
-    }
-  }
-  parts.push(SettingsPart::{
-    key: "run",
-    heading: sf::t("web-pages.settings.group.run"),
-    rows: [settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
-      Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
-      Option::None => ""
-    }, dot=stations_down(stations), words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
-      ""
-    } else if failing > 0 {
-      sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
-    } else {
-      sf::t("android-settings.count", args=[("n", settings::items(connects, "items").length().to_string())])
-    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
-      ""
-    } else if short > 0 {
-      sf::t("android-settings.home.short", args=[("n", short.to_string())])
-    } else {
-      sf::t("android-settings.count", args=[("n", settings::items(profiles, "items").length().to_string())])
-    }, bad=short > 0, words=settings_words_profiles)],
-  })
-  // how its agents work
-  let work_rows : Array[SettingsRow] = []
-  // (as the caller knows it where given: ⌘K's, of the chats every frame holds, not the stations' topic)
-  let has_projects = match projects_on {
-    Some(on) => on
-    Option::None => match stations {
-      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
-      Option::None => false
-    }
-  }
-  if has_projects {
-    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.projects.tab_tags"), words=sf::t("web-pages.projects.tab_tags") + " tags"))
-  }
-  work_rows.push(settings_row(.Presets, "presets", "bot", sf::t("web-pages.presets.title"), words=sf::t("web-pages.presets.title") + " 预设 模板 新对话 目录 指令 preset template new chat folder instructions"))
-  work_rows.push(settings_row(.Progress, "progress", "wait", sf::t("web-pages.progress.title"), words=settings_words_progress))
-  work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
-  work_rows.push(settings_row(.McpServers, "mcp", "plug", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
-  work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
-  // (a browser has no Bitwarden, its CLI being a machine's: there, the system's dictation where it has one, and the
-  // workspace's own, where on)
-  if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
-    work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
-  }
-  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
-  work_rows.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
-  work_rows.push(settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage))
-  parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
   // this device's: what there is of it here (the bottom bar where the window has one, 2026-10-26: 「为啥中型屏会有这个
   // 设置」; the keys, this computer's station a computer's)
   let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
@@ -254,9 +169,6 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   } else {
     ""
   }, words=settings_words_classic))
-  if settings::local_station_managed() {
-    device.push(settings_row(.LocalStation, "local-station", "monitor", sf::t("web-pages.localStation.title"), words=settings_words_local))
-  }
   if settings::skydive_desktop_here() {
     let sk = settings::skydive_state()
     device.push(settings_row(.Skydive, "skydive", "pointer", sf::t("web-pages.skydive.title"), value=if sk.auth_status == "signed_in" {
@@ -265,34 +177,124 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       sf::t("web-pages.skydive.account.rowValueOff")
     }, words=settings_words_skydive))
   }
+  parts.push(SettingsPart::{ key: "device", heading: sf::t("android-settings.home.device"), rows: device })
+  // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
+  // that need a look as the core counts them)
+  let online = match stations {
+    Some(a) => collections::arr_filter(a, fn(x) { settings::flag(Some(x), "online") }).length()
+    Option::None => 0
+  }
+  let short = sfbase::count(profiles, "attention")
+  let mut failing = 0
+  for x in settings::items(connects, "items") {
+    if settings::text(settings::field(Some(x), "connect"), "presence") == "error" {
+      failing += 1
+    }
+  }
+  parts.push(SettingsPart::{
+    key: "run",
+    heading: sf::t("web-pages.settings.group.run"),
+    rows: [settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
+      Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
+      Option::None => ""
+    }, dot=stations_down(stations), words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
+      ""
+    } else if failing > 0 {
+      sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
+    } else {
+      sf::t("android-settings.count", args=[("n", settings::items(connects, "items").length().to_string())])
+    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
+      ""
+    } else if short > 0 {
+      sf::t("android-settings.home.short", args=[("n", short.to_string())])
+    } else {
+      sf::t("android-settings.count", args=[("n", settings::items(profiles, "items").length().to_string())])
+    }, bad=short > 0, words=settings_words_profiles), settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage)],
+  })
+  // how its agents work
+  let work_rows : Array[SettingsRow] = []
+  // (as the caller knows it where given: ⌘K's, of the chats every frame holds, not the stations' topic)
+  let has_projects = match projects_on {
+    Some(on) => on
+    Option::None => match stations {
+      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
+      Option::None => false
+    }
+  }
+  if has_projects {
+    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.projects.tab_tags"), words=sf::t("web-pages.projects.tab_tags") + " tags"))
+  }
+  work_rows.push(settings_row(.Presets, "presets", "bot", sf::t("web-pages.presets.title"), words=sf::t("web-pages.presets.title") + " 预设 模板 新对话 目录 指令 preset template new chat folder instructions"))
+  work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
+  work_rows.push(settings_row(.McpServers, "mcp", "link", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
+  work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
+  // (a browser has no Bitwarden, its CLI being a machine's: there, the system's dictation where it has one, and the
+  // workspace's own, where on)
+  if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
+    work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
+  }
+  work_rows.push(settings_row(.Progress, "progress", "wait", sf::t("web-pages.progress.title"), words=settings_words_progress))
+  parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
+  // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
+  // says there is none, so the rows under it never move up a row while looked at), and the vault; then what is kept of the work: when
+  // chats are archived, what is backed up
+  let access : Array[SettingsRow] = []
+  // (an org's workspace not locked has its safe mode kept by the org's console: no row of it here, security.pion's
+  // page still saying so to a way in from before)
+  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
+  if !managed && (lock is None || settings::flag(lock, "available")) {
+    let attention = sfbase::count(lock, "attention")
+    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
+    let said = if managed {
+      sf::t("web-pages.security.orgManaged")
+    } else if lock is None {
+      ""
+    } else if !settings::flag(lock, "locked") {
+      sf::t("web-mobile.settings.securityOff")
+    } else if reverify {
+      // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
+      // 已开启 beside a page that says it is to be verified again)
+      sf::t("web-mobile.settings.securityVerify")
+    } else if attention > 0 {
+      sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
+    } else {
+      sf::t("web-mobile.settings.securityOn")
+    }
+    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
+  }
+  access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
+  access.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
+  access.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
+  parts.push(SettingsPart::{ key: "access", heading: sf::t("web-pages.settings.group.access"), rows: access })
+  // the rest of this device's, seldom gone to: its own station, what it lends and keeps, its network, what is tried
+  // out; then 关于: this build, or the newer one there is
+  let more : Array[SettingsRow] = []
+  if settings::local_station_managed() {
+    more.push(settings_row(.LocalStation, "local-station", "monitor", sf::t("web-pages.localStation.title"), words=settings_words_local))
+  }
   // 共享调试: on a phone its switch and which chats it is lent to; on every app, which chats were allowed, how long a
   // grant lasts, and the devices that approve it (their own page under 安全 of before, gone: the user, 2026-11-10, to
   // people there is one safe mode). Not the web's: a page signs nothing
   if platform != 4 {
-    device.push(settings_row(.AdbShare(""), "adb", "phone", sf::t("android-misc.adb.title"), words=settings_words_adb))
+    more.push(settings_row(.AdbShare(""), "adb", "phone", sf::t("android-misc.adb.title"), words=settings_words_adb))
   }
-  device.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
-  device.push(settings_row(.KeptFiles, "files", "disk", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
+  more.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
+  more.push(settings_row(.KeptFiles, "files", "folder", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
   // (the workspaces' Antigravity file input is always there: the page is there even with no experiment of this device's)
   let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length()
-  device.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
+  more.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
     sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
   } else {
     ""
   }, words=settings_words_experimental))
-  parts.push(SettingsPart::{ key: "device", heading: sf::t("android-settings.home.device"), rows: device })
-  // 关于: this build, or the newer one there is
   let v = (core.version_now)()
-  parts.push(SettingsPart::{
-    key: "about",
-    heading: "",
-    rows: [settings_row(.About, "about", "info", sf::t("web-pages.settings.nav.about"), value=if v.ready != "" {
-      sf::t("android-settings.version.update", args=[("version", v.ready)])
-    } else {
-      settings::build_version()
-    }, words=settings_words_about)],
-  })
+  more.push(settings_row(.About, "about", "info", sf::t("web-pages.settings.nav.about"), value=if v.ready != "" {
+    sf::t("android-settings.version.update", args=[("version", v.ready)])
+  } else {
+    settings::build_version()
+  }, words=settings_words_about))
+  parts.push(SettingsPart::{ key: "more", heading: sf::t("web-pages.settings.group.more"), rows: more })
   settings_parts_shown(parts, here.workspace)
 }
 
@@ -345,20 +347,40 @@ fn stations_down(stations : Option[Array[codec::Json]]) -> Bool {
 
 ///|
 /// Every row of the settings' list and every setting under one (what the settings' own search finds, settings_found),
-/// in the list's order: what ⌘K offers to open by name, so what the settings find, ⌘K finds too. A setting under a row
+/// in an order of its own: what ⌘K offers to open by name, so what the settings find, ⌘K finds too. A setting under a row
 /// says that row as its `line`.
 pub fn settings_everywhere(core : settings::Core, here : settings::Here, projects_on? : Bool) -> Array[SettingsRow] {
   let out : Array[SettingsRow] = []
+  let rows : Array[SettingsRow] = []
   for part in settings_parts_of(core, here, bars=false, kept="", projects_on?=projects_on) {
-    for row in part.rows {
+    rows.extend(part.rows)
+  }
+  // (in ⌘K's own order, whatever groups the settings have them in; one it does not name last)
+  for key in settings_everywhere_order {
+    for row in rows {
+      if row.key != key { continue }
       out.push(row)
       for child in settings_search_children(row, core, here, true) {
         out.push(child)
       }
     }
   }
+  for row in rows {
+    if settings_everywhere_order.contains(row.key) { continue }
+    out.push(row)
+    for child in settings_search_children(row, core, here, true) {
+      out.push(child)
+    }
+  }
   out
 }
+
+///|
+/// The order ⌘K offers the settings in (settings_everywhere's).
+// monoid-process-global: immutable.
+let settings_everywhere_order : Array[String] = [
+  "me", "workspace", "security", "vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
+]
 
 ///|
 /// The row of the list a settings page is under (lit beside it): a page under one of them, that one's.
@@ -1048,7 +1070,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
     } else if k.starts_with("apart/") {
       line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart() }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     } else {
-      settings_side_row_node(line, utf16::substr(k, start=4, end=utf16::len(k)), row_of, lights, open, at)
+      settings_side_row_node(line, core, here, utf16::substr(k, start=4, end=utf16::len(k)), row_of, lights, open, at)
     }
   }, loc="src/sfpages/settings_list.pion@stillfail")
   fn() {
@@ -1068,78 +1090,196 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
 
 ///|
 /// A row of the sidebar's list (settings_side_rows_node's) by its `key` in `parent`, as row_of has it now: its mark, its
-/// words, how things stand at its end (left out where the row has not the room: its words whole till then, cut only
-/// where they alone have not); the pointer's ground on it, the selected one's while `lights` says it is the one lit;
-/// the room of another under it while one is. Pressed, its page; read out a link named by its words.
-fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -> Option[(SettingsRow, Bool)], lights : (SettingsRow) -> Bool, open : (settings::Route) -> Unit, at : sf::ListAt) -> Unit {
+/// words, how things stand at its end (a red dot before it where something there needs a look; left out where the row
+/// has not the room: its words whole till then, cut only where they alone have not); the pointer's ground on it, the
+/// selected one's while `lights` says it is the one lit; the room of another under it while one is. Pressed, its page;
+/// read out a link named by its words.
+fn settings_side_row_node(parent : view::View, core : settings::Core, here : () -> settings::Here, key : String, row_of : (String) -> Option[(SettingsRow, Bool)], lights : (SettingsRow) -> Bool, open : (settings::Route) -> Unit, at : sf::ListAt) -> Unit {
   // (the row as it is now, told on only as it changes: a change of another row's, of a count elsewhere in the
   // settings, runs none of this one's bindings)
   let held = signals::computed(fn(_) { row_of(key) }, loc="src/sfpages/settings_list.pion@stillfail")
   let row = fn() { collections::opt_map(held.get(), fn(r) { r.0 }) }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
+  let identity = collections::opt_map(signals::untracked(row), fn(x) { !(x.lead is Icon(_)) }).unwrap_or(false)
   let selected = fn() {
     match row() {
       Some(r) => lights(r)
       None => false
     }
   }
-  parent.box(fn(o) {
-    sf::style_node(o, fn() {
-      if collections::opt_map(held.get(), fn(r) { r.1 }).unwrap_or(false) {
-        sf::list_more(at)
-      } else {
-        settings_side_last()
-      }
+  // (the room under it on the list's own line of it: no node between the two)
+  sf::style_node(parent, fn() {
+    if collections::opt_map(held.get(), fn(r) { r.1 }).unwrap_or(false) {
+      sf::list_more(at)
+    } else {
+      settings_side_last()
+    }
+  }, loc="src/sfpages/settings_list.pion@stillfail")
+  parent.box(fn(r) {
+    r.reacts(fn() { settings_search_active.get() == key }, at_start=false, fn(active) {
+      if active { r.tree.show_in_sight(r.id()) }
+    })
+    sf::style_node(r, fn() {
+      // (as high as a finger needs under one; with a pointer a line's own height, so more of the list is seen at once,
+      // but for the face's and the mark's, whose rows stand round them)
+      let r_look = sf::side_row_at(at).then(settings_side_across())
+      if sf::theme().touch || identity { r_look.then(sf::row_least_h()) } else { r_look }
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    o.box(fn(r) {
-      r.reacts(fn() { settings_search_active.get() == key }, at_start=false, fn(active) {
-        if active { r.tree.show_in_sight(r.id()) }
-      })
-      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
-      r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-      sf::presses_node(r, fn() {
-        match signals::untracked(row) {
-          Some(x) => settings_search_chose(x, open)
-          None => ()
-        }
-      })
-      r.says(.By(fn() { Some(view::said(view::Role::Link, label=said(fn(x) { x.title })())) }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-      sf::nav_ground_node(r, selected)
-      // (what it is by: a line icon in its mark's column, the account's a person's, the workspace's people's)
-      let icon = match collections::opt_map(signals::untracked(row), fn(x) { x.lead }) {
-        Some(Icon(name)) => name
-        Some(SettingsLead::Person) => "user"
-        Some(Space(_, _)) => "users"
-        None => ""
+    r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    sf::presses_node(r, fn() {
+      match signals::untracked(row) {
+        Some(x) => settings_search_chose(x, open)
+        None => ()
       }
-      if icon != "" {
-        sf::icon_node(r, icon, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-      }
-      r.box(fn(w) {
-        sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
-        sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-      }, loc="src/sfpages/settings_list.pion@stillfail")
-      |> ignore
-      r.show(fn() { said(fn(x) { x.value })() != "" }, fn(e) {
-        // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
-        e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-        e.box(fn(end) {
-          sf::style_node(end, fn() { settings_side_end() }, loc="src/sfpages/settings_list.pion@stillfail")
-          end.show(fn() { collections::opt_map(row(), fn(x) { x.dot }).unwrap_or(false) }, fn(d) { sf::state_dot_node(d, fn() { "error" }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail")
-          sf::words_node(end, said(fn(x) { x.value }), fn() {
-            let words = sf::theme().chat_list.last.then(settings_side_said)
-            if collections::opt_map(row(), fn(x) { x.bad }).unwrap_or(false) {
-              words.then(sf::bad)
-            } else {
-              words
+    })
+    r.says(.By(fn() { Some(view::said(view::Role::Link, label=said(fn(x) { x.title })())) }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    sf::nav_ground_node(r, selected)
+    // (what it is by: a line icon in its mark's column; the account's own face and the workspace's own mark, as the
+    // page's list has them, a little larger than an icon round the column's middle)
+    match collections::opt_map(signals::untracked(row), fn(x) { x.lead }) {
+      Some(Icon(name)) => sf::icon_node(r, name, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      Some(SettingsLead::Person) =>
+      settings_side_identity_node(r, fn(m) {
+        sf::avatar_node(m, fn() { here().email }, said(fn(x) { x.title }), fn() {
+          let p = here().picture
+          if p == "" { "" } else { (core.picture)(p, 0) }
+        }, settings_side_identity, loc="src/sfpages/settings_list.pion@stillfail")
+      })
+      Some(Space(_, _)) =>
+      settings_side_identity_node(r, fn(m) {
+        let mark = fn() {
+          match row() {
+            Some(x) => match x.lead {
+              .Space(emoji, icon) => (emoji, icon)
+              _ => ("", "")
             }
-          }, loc="src/sfpages/settings_list.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/settings_list.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/settings_list.pion@stillfail")
+            None => ("", "")
+          }
+        }
+        space_mark_node(m, settings_side_identity, fn() { mark().0 }, fn() { mark().1 }, said(fn(x) { x.title }), fn() { 0 })
+      })
+      None => ()
+    }
+    r.box(fn(w) {
+      sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
+      sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
+    r.show(fn() { said(fn(x) { x.value })() != "" }, fn(e) {
+      // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
+      e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      e.box(fn(end) {
+        sf::style_node(end, fn() { settings_side_end() }, loc="src/sfpages/settings_list.pion@stillfail")
+        end.show(fn() { collections::opt_map(row(), settings_row_marked).unwrap_or(false) }, fn(d) {
+          d
+          .width(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+          .height(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+          .radius(.Is(1.0e6), loc="src/sfpages/settings_list.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/settings_list.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/settings_list.pion@stillfail")
+        sf::words_node(end, said(fn(x) { x.value }), fn() { sf::theme().chat_list.last.then(settings_side_said) }, loc="src/sfpages/settings_list.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/settings_list.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/settings_list.pion@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Whether a row's end has the red dot before its words: something there needs a look (`bad` or `dot`). One mark for all
+/// of them, the words in the ink every row's have: a list with several reads calm, and each still stands out.
+fn settings_row_marked(r : SettingsRow) -> Bool {
+  r.dot || r.bad
+}
+
+///|
+/// The account's face's and the workspace's mark's side in the sidebar's list.
+let settings_side_identity : Double = 20.0
+
+///|
+/// The room of a face or a mark `make` makes in a sidebar's row: larger than the icons' column, out of it as far on
+/// either side, so its middle is the icons' and the words after it start where every row's do.
+fn settings_side_identity_node(r : view::View, make : (view::View) -> Unit) -> Unit {
+  let out = (settings_side_mark - settings_side_identity) / 2.0
+  r.box(fn(m) {
+    m.margin(.Is((out, out, out, out)), loc="src/sfpages/settings_list.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    make(m)
+  }, loc="src/sfpages/settings_list.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A workspace's mark's corner, `side` across.
+fn space_mark_corner(side : Double) -> Double {
+  if !sf::comma_look_now() {
+    side / 2.0
+  } else if side <= 24.0 {
+    comma_tokens::radius_sm
+  } else {
+    sf::identity_head_corner
+  }
+}
+
+///|
+/// A workspace's mark, `side` across, wherever the settings show whose something is: its picture filling it, else its
+/// glyph or emoji, else its first letter, on the chips' ground.
+fn space_mark_node(parent : view::View, side : Double, emoji : () -> String, icon : () -> String, name : () -> String, stint : () -> Int) -> Unit {
+  let kind = fn() {
+    if !sf::has_station_mark(emoji(), icon()) {
+      0
+    } else if icon().starts_with("https://") || icon().starts_with("http://") || icon().starts_with("data:image/") {
+      2
+    } else {
+      1
+    }
+  }
+  let corner = space_mark_corner(side)
+  parent.pick(kind, at_once=true, fn(l, k) {
+    l
+    .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/settings_list.pion@stillfail")
+    .width(.Is(Some(side)), loc="src/sfpages/settings_list.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfpages/settings_list.pion@stillfail")
+    .radius(.Is(corner), loc="src/sfpages/settings_list.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
+    .ground(.By(fn() { if k == 2 { 0L } else { sf::theme().p.chip } }), loc="src/sfpages/settings_list.pion@stillfail")
+    |> ignore
+    if k != 0 {
+      sf::station_mark_node(l, emoji, icon, if k == 2 { side } else { side * 0.6 }, fn() { sf::theme().p.text }, stint, loc="src/sfpages/settings_list.pion@stillfail")
+      return
+    }
+    // (its letter half as large on a line of its own height, so words set larger stay in it)
+    l.box(fn(w) {
+      w
+      .words(.By(fn() { sf::initial(name()) }), loc="src/sfpages/settings_list.pion@stillfail")
+      .words_look(.Is(view::WordsLook::{ size: side / 2.0, weight: 600, line: side / 2.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/sfpages/settings_list.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail")
+      .words_optical_ink(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/settings_list.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/settings_list.pion@stillfail")
+}
+
+///|
+/// The badge in the corner of a face or a mark `side` across that is pressed to change it: `icon`, or `turning`
+/// while a change of it goes (`busy`), drawn by what holds the badge: its own control shows its write.
+fn identity_badge_node(f : view::View, side : Double, icon : String, busy~ : () -> Bool, turning~ : (view::View) -> Unit) -> Unit {
+  f.box(fn(badge) {
+    sf::style_node(badge, fn() { own_face_badge() }, loc="src/sfpages/settings_list.pion@stillfail")
+    let at = side - own_face_badge_side - own_face_badge_out
+    badge.over(.Is(true), loc="src/sfpages/settings_list.pion@stillfail").offset(.Is((at, at)), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    badge.pick(busy, fn(m, going) {
+      if going {
+        turning(m)
+      } else {
+        sf::icon_node(m, icon, own_face_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/settings_list.pion@stillfail")
   }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
@@ -1318,7 +1458,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=identity, face=comma && identity, note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
+  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_dot=fn() { collections::opt_map(row(), settings_row_marked).unwrap_or(false) }, note=said(fn(r) { r.line }), value_cut=true, strong=identity, face=comma && identity, note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|

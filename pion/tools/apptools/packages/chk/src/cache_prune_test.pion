@@ -1143,3 +1143,56 @@ test "over 9 GB main's replaced variants of a family only moved forward go once 
   let tc_b = Cache::{ ..c, id: "tc-b", key: "pion-ui-toolchain-linux-x64-v8-bec1de0f2d339506bc37bad778c25e523b38447b", created: now - 1300.0, accessed: now - 700.0 }
   cache_prune_must(ids([tc_a, tc_b, fill(10L * gb)]) == "[]", "toolchains")
 }
+
+test "pion-linux-linker caches are over-cap exempt, keep each version slot, and retire idle older versions per arch" {
+  let h = 3600.0
+  let mb = 1000000L
+  let gb = 1000000000L
+  let now = 100.0 * h
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let x64_old = "pion-linux-linker-x64-v1-mold-2.42.1"
+  let x64_new = "pion-linux-linker-x64-v1-mold-2.43.0"
+  let arm64 = "pion-linux-linker-arm64-v1-mold-2.42.1"
+  cache_prune_must(is_pion_toolchain_cache(x64_old) && is_over_cap_exempt_toolchain(x64_old), "exempt")
+  cache_prune_must(kind_str(kind_of(x64_old)) == "Some(" + x64_old + ")", kind_str(kind_of(x64_old)))
+  cache_prune_must(fam_str(family_of(x64_old)) == "Some(pion-linux-linker-x64, true)", fam_str(family_of(x64_old)))
+  cache_prune_must(fam_str(family_of(x64_new)) == "Some(pion-linux-linker-x64, true)", fam_str(family_of(x64_new)))
+  cache_prune_must(fam_str(family_of(arm64)) == "Some(pion-linux-linker-arm64, true)", fam_str(family_of(arm64)))
+  cache_prune_must(!is_monotonic_variant(x64_old), "non-monotonic")
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 7L * mb, created: now - 20.0 * h, accessed: now - 20.0 * h }
+  let old_c = Cache::{ ..c, id: "x64-old", key: x64_old, accessed: now - 11.0 * h }
+  let new_c = Cache::{ ..c, id: "x64-new", key: x64_new, created: now - 2.0 * h, accessed: now - h }
+  let arm_c = Cache::{ ..c, id: "arm64", key: arm64, accessed: now - 13.0 * h }
+  // under 12h idle both x64 versions stay (even sharing v1), and arm64 is a separate family
+  cache_prune_must(
+    ids_opt(select_prune_targets([old_c, new_c, arm_c], main, heads, now, never_missing)) == "Some([])",
+    "coexist under 12h",
+  )
+  // at 12h idle after newer x64 was read, old x64 retires; arm64 stays untouched
+  let old_stale = Cache::{ ..old_c, accessed: now - 12.0 * h }
+  cache_prune_must(
+    ids_opt(select_prune_targets([old_stale, new_c, arm_c], main, heads, now, never_missing)) == "Some([x64-old])",
+    "retire at 12h",
+  )
+  // branch linker cache is exempt from over-cap eviction even when older than non-exempt cache
+  let pr_linker = Cache::{ ..c, id: "pr-l", key: x64_old, ref_: "refs/heads/feat", created: now - 900.0, accessed: now - 900.0 }
+  let fill = Cache::{ ..c, id: "fill", key: "other-cache", ref_: "refs/heads/other", size: 8L * gb, created: now - 600.0, accessed: now - 600.0 }
+  cache_prune_must(ids_of(over_cap_caches([pr_linker, fill], main, 8L * gb)) == "[fill]", "over-cap exempt")
+}
+
+test "main_kept_bytes counts deduplicated surviving default-branch bytes against the 8.5 GB warn threshold" {
+  let gb = 1000000000L
+  let main = "refs/heads/main"
+  let c = Cache::{ id: "0", key: "k", ref_: main, size: 5L * gb, created: 1.0, accessed: 1.0 }
+  let a = Cache::{ ..c, id: "a", size: 5L * gb }
+  let a_dup = Cache::{ ..c, id: "a", size: 5L * gb }
+  let b = Cache::{ ..c, id: "b", size: 4L * gb }
+  let gone = Cache::{ ..c, id: "g", size: 2L * gb }
+  let branch = Cache::{ ..c, id: "p", ref_: "refs/heads/feat", size: 3L * gb }
+  let kept = main_kept_bytes([a, a_dup, b, gone, branch], [gone], main)
+  cache_prune_must(kept == 9L * gb, kept.to_string())
+  cache_prune_must(kept > main_floor_warn_bytes && main_floor_warn_bytes == 8500000000L, "threshold")
+  let under = main_kept_bytes([a, Cache::{ ..b, size: 3500000000L }, gone], [gone], main)
+  cache_prune_must(under == main_floor_warn_bytes, under.to_string())
+}

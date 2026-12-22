@@ -71,9 +71,9 @@ test "an org's workspace page: its members the org's but its guests, leaving a g
 test "an org's workspace's settings page: name read only, no icon, L4ES, provision keys, delete or leave for its own" {
   let org = so_obj([("id", settings::str("acme")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::False)])
   let personal = setting_tester(.Workspace, 390.0, platform=2)
-  ot_must(personal.find(sf::t("android-settings.workspace.icon")) is Some(_), "personal: icon row")
+  ot_must(personal.query(.Button, label=sf::t("android-settings.workspace.icon")) is Some(_), "personal: its mark pressed to change it")
   let t = setting_tester(.Workspace, 390.0, platform=2, over=so_view_with("org", Some(org)))
-  ot_must(t.find(sf::t("android-settings.workspace.icon")) is None, "org: no icon row")
+  ot_must(t.query(.Button, label=sf::t("android-settings.workspace.icon")) is None, "org: its mark only shown")
   ot_must(t.find(sf::t("web-pages.settings.l4es.title")) is None && t.find(sf::t("web-pages.settings.provisionKeys.title")) is None, "org: no L4ES")
   ot_must(t.find(sf::t("android-settings.workspace.delete")) is None, "org: no delete")
   ot_must(t.find(sf::t("android-settings.workspace.leaveRow")) is None, "org: an IAM member cannot leave")

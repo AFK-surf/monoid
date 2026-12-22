@@ -250,8 +250,8 @@ fn relay_source_ways(sess : RuntimeSession) -> (Array[String], Array[mesh::Relay
 /// The ways a station is dialled through beside the mesh's home, the one rule its attaching and every retune of its
 /// workspace's ways go by: its workspace's own relays and the ways it turned off (`workspace_ways`), and the relays it
 /// was connected with (`station.connect`'s, or those the cloud lists it with), always, as the home may move off them.
-fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String]) -> (Array[String], Array[String]) {
-  let (ws_theirs, off) = workspace_ways(sess, ws)
+fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String], ws_ways : Option[(Array[String], Array[String])] = None) -> (Array[String], Array[String]) {
+  let (ws_theirs, off) = match ws_ways { Some(w) => w; None => workspace_ways(sess, ws) }
   let theirs : Array[String] = []
   for r in ws_theirs {
     theirs.push(r)
@@ -395,6 +395,9 @@ fn runtime_attach_mesh_station(
   // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
   // reconcile retuned the mesh once before its stations)
   home_on_relays : Bool = false,
+  batched : Bool = false,
+  ws_ways : Option[(Array[String], Array[String])] = None,
+  kept_last_seen : Option[Option[Int64]] = None,
 ) -> Unit {
   let core_ref = sess.core
   let epoch = core_ref.account_epoch
@@ -408,7 +411,7 @@ fn runtime_attach_mesh_station(
     retune_station_mesh(sess, fallback=relays)
   }
   let sm = station_mesh_of(sess)
-  let (theirs, off) = station_dial_ways(sess, target_ws, relays)
+  let (theirs, off) = station_dial_ways(sess, target_ws, relays, ws_ways=ws_ways)
   let station = target_st.slice(target_ws.length() + 1, target_st.length())
   let cfg = sync::MeshStationConfig::new(
     target_ws,
@@ -442,12 +445,11 @@ fn runtime_attach_mesh_station(
   )
   // (a workspace's stations behind one that admitted this device asked through it saying this core's build)
   sm.leaf().set_build(sess.core.device_build)
-  match sess.mesh_transports.get(target_st) {
-    Some(old_ctrl) => {
-      sess.core.detach_station_transport(target_st)
-      old_ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
-    }
-    None => ()
+  let mut use_last_seen = kept_last_seen
+  if sess.mesh_transports.get(target_st) is Some(old_ctrl) {
+    use_last_seen = None
+    sess.core.detach_station_transport(target_st)
+    old_ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   }
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
   core_ref.bind_mesh_reporting(ctrl)
@@ -480,6 +482,7 @@ fn runtime_attach_mesh_station(
     // is replaced: `link.ts` `lost`, `wire.replaced`)
     way_idle_reset=Some(fn() -> Unit { ctrl.drop_events_way() }),
     mesh_replaced_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.events_replaced_k(k) }),
+    persist_bindings=!batched, refresh_wants=!batched, kept_last_seen=use_last_seen,
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { endpoint.way() })
@@ -492,7 +495,7 @@ fn runtime_attach_mesh_station(
   sess.core.set_station_p2p_warmer(target_st, fn() -> (() -> Unit) { endpoint.warm_p2p() })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
   sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { endpoint.measure_k(k) })
-  sess.core.host_wants_again_all()
+  if !batched { sess.core.host_wants_again_all() }
 }
 
 /// Answer `station.connect`: bind the station to its workspace, attach it over the mesh (`peerId`)

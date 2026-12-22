@@ -390,8 +390,13 @@ fn sync_hotkeys(enabled : Bool, accel : String) -> Unit {
     hostapi::hotkey_clear("skydive_toggle")
     false
   }
-  // Honest registration probe for Ctrl+Alt+End (never silently rebind to another key).
-  let stop_ok = hostapi::hotkey_set("skydive_stop", "Ctrl+Alt+End")
+  // Honest registration probe for Ctrl+Alt+End (never silently rebind to another key; do not grab when disabled).
+  let stop_ok = if enabled {
+    hostapi::hotkey_set("skydive_stop", "Ctrl+Alt+End")
+  } else {
+    hostapi::hotkey_clear("skydive_stop")
+    false
+  }
   settings::skydive_update_state(fn(s) {
     settings::SkydiveUiState::{
       ..s,

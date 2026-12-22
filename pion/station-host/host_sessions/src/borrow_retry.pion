@@ -272,4 +272,5 @@ fn borrow_wait_taken(owner : TurnOwner, key : String) -> Unit {
 fn disarm_waiting(owner : TurnOwner, key : String) -> Unit {
   owner.unclaim(key)
   let _ = owner.waiting.remove(key)
+  let _ = owner.failover.allowance_reset_turns.remove(key)
 }

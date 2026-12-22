@@ -561,7 +561,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   }
   let slc = SlackLoginCodeLocal::{
     ev: login_ev, home: "ws1", channel: "C1", thread: "1.1", asked: "1.5", user: "U1", code: "998877",
-    ok_job: ok_job, err_job: err_job,
+    ok_job: ok_job, err_job: err_job, answered: None,
   }
 
   // Part A: Local replay of queued SlackLoginCode routes through handle_slack_login_code_with_answer

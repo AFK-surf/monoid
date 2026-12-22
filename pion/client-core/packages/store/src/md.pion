@@ -289,8 +289,8 @@ pub fn sql_md_one() -> String {
   "SELECT used, json FROM md_kept WHERE station = ? AND key = ?"
 }
 
-pub fn sql_md_many_head() -> String {
-  "SELECT key, used, json FROM md_kept WHERE station = ? AND key IN ("
+pub fn sql_md_many() -> String {
+  "SELECT m.key, m.used, m.json FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value"
 }
 
 /// How many keys one statement of `MdStore::has_many` looks for (`kept-cache.ts` `MD_MANY`).
@@ -926,31 +926,47 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
     return out
   }
   let from = md_now_us()
-  let found = match sql::query_in_chunks_typed(
-    self.db,
-    keys,
-    fn(ph : String) -> String { sql_md_many_head() + ph + ")" },
-    fn(r : sql::SqlRow) -> Option[(String, Kept)] {
-      Some((r.col_text(0), Kept::{ used: r.col_int64(1), json: r.col_text(2) }))
-    },
-    extra_params=[sql::SqlParam::Text(self.station)],
-  ) {
-    sql::SqlResult::Err(_) => {
-      self.kept_there = false
-      return out
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for k in keys {
+    if seen.get(k).is_none() {
+      seen.set(k, true)
+      unique.push(k)
     }
-    sql::SqlResult::Ok(items) => items
   }
+  let mut count = 0
   let mut bytes = 0
-  for item in found {
-    bytes += item.1.json.length()
-    self.note_tree_size(item.1.json.length())
+  let mut max_tree = 0
+  let mut i = 0
+  while i < unique.length() {
+    let end = if i + MD_MANY < unique.length() { i + MD_MANY } else { unique.length() }
+    let some : Array[base_codec::Json] = []
+    for j in i..<end {
+      some.push(base_codec::json_str(unique[j]))
+    }
+    let list = base_codec::json_stringify(base_codec::json_arr(some))
+    match self.db.query_each(sql_md_many(), [sql::SqlParam::Text(list), sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+      let k = r.col_text(0)
+      let used = r.col_int64(1)
+      let json = r.col_text(2)
+      let len = json.length()
+      out.set(k, Kept::{ used, json })
+      count += 1
+      bytes += len
+      if len > max_tree { max_tree = len }
+      true
+    }) {
+      sql::SqlResult::Err(_) => {
+        self.kept_there = false
+        out.clear()
+        return out
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
+    i = end
   }
-  self.note_kept_read(from, found.length(), bytes)
-  for i in 0..<found.length() {
-    let (k, v) = found[i]
-    out.set(k, v)
-  }
+  if max_tree > 0 { self.note_tree_size(max_tree) }
+  self.note_kept_read(from, count, bytes)
   out
 }
 

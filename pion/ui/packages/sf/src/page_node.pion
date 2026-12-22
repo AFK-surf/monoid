@@ -1718,8 +1718,7 @@ pub fn row_end_button_node(parent : view::View, label : () -> String, press : ()
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  let margin_end = if list_row_flush(parent) { 0.0 } else { -button_padx }
-  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, margin_end, 0.0)), loc="src/controls/page_node.pion@ui")
+  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, -button_padx, 0.0)), loc="src/controls/page_node.pion@ui")
 }
 
 ///|
@@ -1991,6 +1990,10 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
   let noted = fn() { note() != "" }
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
   if look_node(parent) is Look::Wide {
+    // (on a list's card a row of a title alone is as high as every such row there, never as its switch's room for the
+    // hand: its control held on its line too)
+    let held = part_of(parent).list
+    let noted = fn() { held || noted() }
     // (among a card's words, its title as strong as a setting's: switch_row's wide)
     if in_words {
       wide_control_row_node(parent, title, note, lead, control, looks=(fn() { setting_title() }, fn() { if in_overlay { field_hint_overlay } else { theme().rows.note } }), first_line=true, first_line_while=noted, loc="src/controls/page_node.pion@ui")
@@ -2030,7 +2033,8 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
         .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
         .shrink(.Is(0.0), loc="src/controls/page_node.pion@ui")
         .height(.By(fn() {
-          guard noted() else { return Option::None }
+          // (with a note or without: a row of a title alone is as high as the card's other such rows, never as its
+          // switch's room for the hand, which reaches past the line)
           end.words_redone() |> ignore
           let line = node_sp(end, ui::tree_theme().text_size(.Body).1)
           let track = switch_size(.Narrow).1
@@ -2273,8 +2277,7 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
 /// `in_words`): a row on it that has a card's form (a switch's row) is told so where it is made, by whoever makes it on
 /// the card (`body` given the card's node), as what is made later on it is.
 
-pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? : Bool, layered? : Bool, layered_narrow? : Bool, glass? : Bool, rows? : Bool, loc~ : String = "") -> Unit {
-  let rows = match rows { Some(x) => x, None => false }
+pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? : Bool, layered? : Bool, layered_narrow? : Bool, glass? : Bool, loc~ : String = "") -> Unit {
   let footed = match footed { Some(x) => x, None => false }
   let layered = match layered { Some(x) => x, None => false }
   let layered_narrow = match layered_narrow { Some(x) => x, None => false }
@@ -2302,10 +2305,6 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         }
       }
       corner_card_node(k, page_card_corner, inset=fn() { card_pad_now() })
-      // (a card of settings' rows: a line between each two in Comma's look)
-      if rows {
-        settings_rows_rule_node(k, card_pad_now())
-      }
       body(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

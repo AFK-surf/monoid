@@ -415,7 +415,9 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
           _ => 0L
         }
         if tid > 0L {
-          client_key_retry_register_project(db, events, home_dir, ws_key, tid, owner.wall_ms(w))
+          let hit_now = owner.wall_ms(w)
+          record_client_key(owner.data, existing_key, ck, hit_now)
+          client_key_retry_register_project(db, events, home_dir, ws_key, tid, hit_now)
           return reply(200, OpenedSession::{key: existing_key, thread: ThreadId::{id: tid}}.to_json())
         }
       }
@@ -471,7 +473,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
   let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
-  owner.borrow.drain_placed_statuses(w, db)
+  owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let want_uf = opts.speed == "ultrafast"
   let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
@@ -535,12 +537,16 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   match opened {
     Ok(pair) => {
       let (key,tid) = pair
+      let made_now = owner.wall_ms(w)
+      if client_key is Some(ck) {
+        record_client_key(owner.data, key, ck, made_now)
+      }
       if folder is Some(id) && events is Some(ev) {
         ev.tell("pin",folder_pin_event(base_codec::json_str(key),pin_at,id),base_codec::json_obj([("email",base_codec::json_str(creator)),("workspace",base_codec::json_str(ws_key))]),None)
       }
-      register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
+      register_initial_project(db, events, home_dir, ws_key, initial_project, made_now)
       told_session(owner,key)
-      chat_made(owner,key,owner.wall_ms(w))
+      chat_made(owner,key,made_now)
       reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json())
     }
     Err(e) => said(500,e.message)

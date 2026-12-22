@@ -2404,9 +2404,6 @@ let notify_screen_h : Double = 200.0
 // origin: notify_node.mbt:719:1:36:36
 let notify_preview_foot : Double = 28.0
 
-// origin: notify_node.mbt:723:1:37:37
-let notify_screen_corner : Double = 28.0
-
 // origin: notify_node.mbt:726:1:36:36
 let notify_screen_angle : Double = 150.0
 
@@ -4790,7 +4787,7 @@ fn narrow_track_row() -> ui::Style {
 
 // origin: reader.mbt:822:1:38:38
 fn narrow_percent_box() -> ui::Style {
-  css_kept(263, "w=S10 align=AEnd")
+  css_kept(263, "min_w=S10 align=AEnd")
 }
 
 // origin: reader.mbt:826:1:44:44
@@ -5456,7 +5453,7 @@ let card_setting_under : Double = 20.0
 let card_setting_control_gap : Double = 10.0
 
 // origin: settings_rows_node.mbt:79:1:27:27
-let dot_across : Double = 7.0
+pub let dot_across : Double = 7.0
 
 // origin: settings_rows_node.mbt:83:1:33:33
 let state_breath_low : Double = 0.35

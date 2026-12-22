@@ -312,17 +312,45 @@ fn peer_summary_capacity(described : base_codec::Json, runtime : String, model :
   "none"
 }
 
-fn handoff_connect_is_routed(data : String, cid : String) -> Bool {
+fn handoff_connect_is_routed(data : String, cid : String, ws~ : String = "", here~ : String = "") -> Bool {
   if cid == "" || cid == "chat" || cid == "ember" { return false }
-  match local_connect_entry(data, cid) {
-    Some(e) => connect_is_routed(e)
-    None => match remote_connect_of(data, cid) {
-      Some((_, desc)) => {
-        let k = field(desc, "kind")
-        (k == "slack" || k == "feishu") && field(desc, "mode") != "single-session"
+  let kind_routed = fn(k : String, mode : String) -> Bool {
+    (k == "slack" || k == "feishu") && mode != "single-session"
+  }
+  let mut claim_removed = false
+  if ws != "" {
+    let (kid, korg) = connect_known_of(cid, here)
+    match host_upkeep::directory_claim_of(data, ws, kid, korg) {
+      Some(c) => {
+        if !(prop(c, "removed") is Bool(true)) {
+          return kind_routed(field(c, "kind"), field(c, "mode"))
+        }
+        claim_removed = true
       }
+      None => ()
+    }
+  }
+  if !claim_removed {
+    match local_connect_entry(data, cid) {
+      Some(e) => return kind_routed(e.kind, e.mode)
+      None => ()
+    }
+    return match remote_connect_of(data, cid) {
+      Some((_, desc)) => kind_routed(field(desc, "kind"), field(desc, "mode"))
       None => false
     }
+  }
+  // A removed claim never treats a blocked or retired local entry as routable; allow only when
+  // `remote_connect_of` remains routable (e.g. converged to Hub) or local activation is permitted.
+  match remote_connect_of(data, cid) {
+    Some((_, desc)) if kind_routed(field(desc, "kind"), field(desc, "mode")) => return true
+    _ => ()
+  }
+  match local_connect_entry(data, cid) {
+    Some(e) if e.enabled && kind_routed(e.kind, e.mode) => {
+      host_upkeep::connect_local_activation_blocked(data, here, ws, cid).is_none()
+    }
+    _ => false
   }
 }
 
@@ -333,18 +361,27 @@ struct HandoffEligible {
   origin_message_count : Int64
 }
 
-/// Strict Phase 1 eligibility check: unarchived, unpinned, unrestricted, single routed Feishu/Slack multi-session connect.
-fn handoff_check_eligibility(db : sql_db::Db, data : String, key : String, home_ws : String) -> Result[HandoffEligible, String] {
+/// Strict Phase 1 eligibility check: unarchived, unpinned/unrestricted unless `allow_pinned_manual`, single routed Feishu/Slack multi-session connect.
+fn handoff_check_eligibility(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  home_ws : String,
+  allow_pinned_manual~ : Bool = false,
+  here~ : String = "",
+) -> Result[HandoffEligible, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return Err("unknown session " + key)
   }
   match sql_db::row_val(row, "archived_at") { Null => (); _ => return Err("archived sessions cannot be handed off") }
-  if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) {
-    return Err("session is pinned to a specific local profile")
-  }
-  if parse_session_profiles(row).length() > 0 {
-    return Err("session is restricted to a local profile list")
+  if !allow_pinned_manual {
+    if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) {
+      return Err("session is pinned to a specific local profile")
+    }
+    if parse_session_profiles(row).length() > 0 {
+      return Err("session is restricted to a local profile list")
+    }
   }
   let ws_raw = text_column(row, "ws")
   if handoff_ws_is_inactive(ws_raw) { return Err("session is no longer live") }
@@ -366,7 +403,7 @@ fn handoff_check_eligibility(db : sql_db::Db, data : String, key : String, home_
     let surf = text_column(r, "surface")
     if surf == "chat" { return Err("native still.fail chats are not eligible for Phase 1 cross-station handoff") }
     let cid = { let c = text_column(r, "connect"); if c != "" { c } else { sess_connect } }
-    if !handoff_connect_is_routed(data, cid) {
+    if !handoff_connect_is_routed(data, cid, ws=ws, here=here) {
       return Err("connect " + cid + " is not a cross-station routable multi-session connect")
     }
     if first_cid == "" { first_cid = cid } else if cid != first_cid {

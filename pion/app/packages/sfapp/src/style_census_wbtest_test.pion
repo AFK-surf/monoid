@@ -110,12 +110,14 @@ test "styles: how many values of each kind the app's screens use" {
   // color 87 to 86.
   // One more text style (10pt medium tab bar labels) and three more colors (muted More-slot chevron + blended tab label
   // ink) once the self-drawn bottom bar aligns with iOS native UITabBar: text 29 to 30, color 86 to 89.
+  // Three more once the settings show whose they are: a letter half as large in the marks at 20pt and 64pt, and the
+  // name at a page's head: text 30 to 33.
   inspect_eq((counts.to_string()).to_string(), (
-    #|text 30
+    #|text 33
     #|weight 4
     #|space 22
-    #|radius 22
-    #|color 98
+    #|radius 23
+    #|color 100
     #|
 
   ), "style_census_wbtest.mbt:118")

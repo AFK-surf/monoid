@@ -5,8 +5,10 @@ import "session_state"
 import "sql"
 import "store"
 
-pub fn ChatMessages::has_delivered(self : ChatMessages) -> Bool {
-  self.delivered.length() > 0
+pub fn ChatMessages::copy_delivered(self : ChatMessages, out : Map[Int, String]) -> Unit {
+  for seq in self.delivered.keys() {
+    match self.delivered.get(seq) { Some(ck) => out.set(seq, ck); None => () }
+  }
 }
 
 pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : String, reads : ChatReads) -> Option[(base_codec::Json, base_codec::Json, store::ThreadRead, Option[ListedChatRead])] {

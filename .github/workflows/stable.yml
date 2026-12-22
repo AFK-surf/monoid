@@ -271,7 +271,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-mac-updater-v2-
       - if: steps.updater.outputs.cache-hit == 'true'
         run: |
@@ -408,7 +408,7 @@ jobs:
           path: |
             out/win-updater
             ~/.cache/pion-station-toolchain
-          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
@@ -1471,13 +1471,43 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+          STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
         run: |
+          if [ -n "${STILLFAIL_NATIVE_INBOX:-}" ] && [ -n "${PIPELINE_RUN:-}" ] \
+            && grep -q 'STATION_HOST_SYMMAP' pion/station-host/scripts/build.sh \
+            && ls "$STILLFAIL_NATIVE_INBOX"/station-pion-darwin-arm64-*.tar.gz >/dev/null 2>&1; then
+            case " $MISSING " in
+              *" station-pion:darwin-arm64 "*)
+                if sym_arts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>/dev/null); then
+                  case "$sym_arts" in
+                    *station-pion-symmap-darwin-arm64-*) ;;
+                    *)
+                      echo "station-natives-mac: pipeline run ${PIPELINE_RUN} has no darwin-arm64 symbol map; rebuilding station-pion:darwin-arm64 to capture exact .nm.gz"
+                      rm -f "$STILLFAIL_NATIVE_INBOX"/station-pion-darwin-arm64-*.tar.gz
+                      ;;
+                  esac
+                fi
+                ;;
+            esac
+          fi
           # shellcheck disable=SC2086 # part:target words
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             node scripts/native.ts ensure --publish-store $MISSING
           else
             node scripts/native.ts ensure --publish $MISSING
           fi
+      - name: Upload darwin-arm64 station-pion symbol map
+        if: steps.missing.outputs.list != ''
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
 
   # Offer compatible apps before making the station update available. Built and signed as the pipeline's station job
   # builds the beta's, on GitHub's Mac (on Mini1, its uploads over the home line were cut at five minutes, 2026-11-17),
@@ -1509,12 +1539,6 @@ jobs:
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-      # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
-      # made of them)
-      - uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/stillfail-build/station-ts/node
-          key: station-node-dist-${{ hashFiles('.node-version') }}
       - name: Build the stable station's release (each platform its revision's scripts/release.sh names) into a directory
         env:
           GH_TOKEN: ${{ github.token }}

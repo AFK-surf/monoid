@@ -383,10 +383,16 @@ fn runtime_cli_name(runtime : String) -> (String, String) {
 }
 
 // One CLI asked, as the machine's own would run (none of what points it at another home or account), on the PATH that
-// finds it (`path_for`).
+// finds it (`path_for`), else the one a desktop app brings, run by its own path (desktop_apps.pion).
 fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String) -> (Bool, String) {
   let (cli, label) = runtime_cli_name(runtime)
-  let path = match self.path_for(w,cli) { Some(p) => p; None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed")) }
+  let (path, desktop) = match self.path_for(w,cli) {
+    Some(p) => (p, None)
+    None => match resolve_desktop_cli(w,runtime) {
+      Some(bin) => (env_of(w,"PATH").unwrap_or(""), Some(bin))
+      None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed"))
+    }
+  }
   self.runs.with_lock(fn(r) {
     r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
   })
@@ -397,7 +403,7 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     for kv in station_drivers::claude_privacy_env() {
       if env_of(w, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
     }
-    args.push("claude")
+    args.push(desktop.unwrap_or("claude"))
     args.push("auth")
     args.push("status")
     match command(w,t,args,CLI_MS) {
@@ -425,10 +431,8 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     }
   } else if runtime == "codex" {
     let codex = match env_of(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
-    // (Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would)
-    let status : Array[String] = if windows() { ["codex","login","status","2>&1"] } else { ["/bin/sh","-c","codex login status 2>&1"] }
     let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
-    for a in status { args.push(a) }
+    for a in codex_status_argv(desktop,windows()) { args.push(a) }
     match command(w,t,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
@@ -442,6 +446,16 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     }
   } else {
     (false, machine_login_json(runtime, false, false, None, None, false, label + " is not supported"))
+  }
+}
+
+// `codex login status`, its errors with what it says: `codex` on PATH, or the desktop app's by its path, given to the
+// shell as an argument (it has spaces). Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would.
+fn codex_status_argv(desktop : Option[String], win : Bool) -> Array[String] {
+  if win { return [desktop.unwrap_or("codex"),"login","status","2>&1"] }
+  match desktop {
+    Some(bin) => ["/bin/sh","-c","\"$1\" login status 2>&1","_",bin]
+    None => ["/bin/sh","-c","codex login status 2>&1"]
   }
 }
 

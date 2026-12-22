@@ -54,7 +54,7 @@ import { ensureNativeDeltaAsync, makeApk, makeTreeFromBuffer, rawOf, storedZip, 
 
 /** What pion/app/linux/install.sh copies into each immutable release slot (`stillfail`, `stillfail-updater`,
  * `lib*.so*`, `core.hbc`, `VERSION`): the files an installed Linux slot has, which its deltas are made from. */
-export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION|station\.tar\.gz|station\.build)$/;
+export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION|station\.tar(\.gz)?|station\.build)$/;
 /** `file`, a feed's of `build`, as build `from`'s was named: the name a base is fetched by, and kept by
  * (scripts/release-prune.ts). The build's number where it stands alone in the file's own name. */
 export const baseFile = (file: string, build: number, from: number) => file.replace(new RegExp(`(?<![0-9])${build}(?![0-9])(?=[^/]*$)`), String(from));

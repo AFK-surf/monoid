@@ -82,10 +82,11 @@ case "$target" in
   darwin-arm64)
     # (pionc's objects too, or ld says they were built for the build machine's macOS)
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="fail.still.runner"
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-lpthread -lm -Wl,-dead_strip)
+    libs=(-lpthread -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64|linux-arm64)
     if [ "$target" = "linux-x64" ]; then qbe_target="amd64_sysv"; else qbe_target="arm64"; fi
@@ -124,8 +125,8 @@ cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/cc.sh"
-CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/librunner.a" "$RUNNER_DIR/packages/stillfail_runner"
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/librunner.a" "$RUNNER_DIR/packages/stillfail_runner"
 # pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
 # or lld takes MinGW's own main for the program's.
 if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/librunner.a"; fi
@@ -138,7 +139,12 @@ for name in vt "$platform"; do
 done
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" "$opt" "${cc_extra[@]}" -o "$out" "$work/librunner.a" "$work/pion_rt.o" "$work/vt.o" "$work/$platform.o" "$archive" "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
 # What the binary links: the system's alone.
 fail() { echo "build.sh: $out $1" >&2; rm -f "$out"; exit 1; }

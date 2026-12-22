@@ -144,10 +144,10 @@ fn ProfileDoor::on_quota_checked_followups(
 
 // Ticks pending logins (including Agy staged-token completion), settling newly signed-in profiles and
 // advancing logical login generations on `self.tokens`.
-fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64) -> Bool {
+fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Bool {
   let done : Array[ProfileLogin] = []
   let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p, console_only=self.is_console_only()) }, now)
-  for p in done { self.signed_in_here(w, p) }
+  for p in done { self.signed_in_here(w, p, db~, owner~) }
   changed
 }
 

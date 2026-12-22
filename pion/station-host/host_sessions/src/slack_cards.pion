@@ -378,6 +378,18 @@ fn slack_cap_stale_blocks(payload : base_codec::Json, words : host_upkeep::Words
   out
 }
 
+// A login card once its code was handed over (cards.ts `loginEnteredBlocks`): its words without input/actions, and who entered it.
+fn slack_login_entered_blocks(payload : base_codec::Json, who : String, words : host_upkeep::Words) -> Array[base_codec::Json] {
+  let message = base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null())
+  let out : Array[base_codec::Json] = []
+  match base_codec::json_get(message, "blocks") {
+    Some(Arr(bs)) if bs.length() > 0 => { for b in bs { let t = sfield(b, "type"); if t != "actions" && t != "input" { out.push(b) } } }
+    _ => { for b in slack_markdown_of(if sfield(message, "text").trim() == "" { [] } else { [sfield(message, "text")] }) { out.push(b) } }
+  }
+  out.push(slack_context("✓ " + slack_escape(words.tr("station.slack.loginEntered", [("name", who)]))))
+  out
+}
+
 // A question once answered (cards.ts `answeredBlocks`): its words as Slack holds them in the pressed message, without
 // what could be pressed or filled in, and who answered what; nothing to press any more.
 fn slack_answered_blocks(payload : base_codec::Json, who : String, said : String, words : host_upkeep::Words) -> Array[base_codec::Json] {
@@ -412,44 +424,56 @@ fn slack_press_ts(payload : base_codec::Json) -> String {
 
 // The cards answered here, by their message's ts (surface.ts `answered`): a second press is told so, never said again.
 // The oldest go once there are many: their cards have changed long since.
-struct SlackAnswered {
-  seen : Mutex[Map[String, Bool]]
-  order : Mutex[Array[String]]
+// Both `seen` and `order` live under one `Mutex` so concurrent `add`/`drop` from pool workers and the actor never
+// drift out of sync.
+struct SlackAnsweredState {
+  seen : Map[String, Bool]
+  order : Array[String]
 }
 
-fn SlackAnswered::new() -> SlackAnswered { SlackAnswered::{ seen: Mutex::new(Map::new()), order: Mutex::new([]) } }
+struct SlackAnswered {
+  state : Mutex[SlackAnsweredState]
+}
+
+fn SlackAnswered::new() -> SlackAnswered {
+  SlackAnswered::{ state: Mutex::new(SlackAnsweredState::{ seen: Map::new(), order: [] }) }
+}
 
 fn SlackAnswered::has(self : SlackAnswered, ts : String) -> Bool {
-  let found = self.seen.with_lock(fn(m) {
-    let found = m.contains(ts)
-    found
-  })
-  found
+  self.state.with_lock(fn(st) { st.seen.contains(ts) })
 }
 
 fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
-  self.seen.with_lock(fn(m) {
-    m.set(ts, true)
-  })
-  self.order.with_lock(fn(o) {
-    o.push(ts)
-    if o.length() > 500 {
-      let old = o[0]
-      self.seen.with_lock(fn(m2) {
-        let _ = m2.remove(old)
-      })
+  // Idempotent under one lock: never push duplicates into `order`, and keep `seen`/`order` strictly in sync.
+  self.state.with_lock(fn(st) {
+    if st.seen.contains(ts) { return }
+    st.seen.set(ts, true)
+    st.order.push(ts)
+    if st.order.length() > 500 {
+      let old = st.order[0]
+      let _ = st.seen.remove(old)
       let rest : Array[String] = []
-      for i in 1..<o.length() { rest.push(o[i]) }
-      o.clear()
-      for x in rest { o.push(x) }
+      for i in 1..<st.order.length() { rest.push(st.order[i]) }
+      st.order.clear()
+      for x in rest { st.order.push(x) }
     }
   })
 }
 
 fn SlackAnswered::drop(self : SlackAnswered, ts : String) -> Unit {
-  self.seen.with_lock(fn(m) {
-    let _ = m.remove(ts)
+  self.state.with_lock(fn(st) {
+    let _ = st.seen.remove(ts)
+    let rest : Array[String] = []
+    for x in st.order { if x != ts { rest.push(x) } }
+    if rest.length() != st.order.length() {
+      st.order.clear()
+      for x in rest { st.order.push(x) }
+    }
   })
+}
+
+fn SlackAnswered::counts(self : SlackAnswered) -> (Int, Int) {
+  self.state.with_lock(fn(st) { (st.seen.length(), st.order.length()) })
 }
 
 // What a press asks of Slack, off the sessions actor: a word to the person alone (`chat.postEphemeral`), or the card
@@ -510,6 +534,17 @@ fn SlackPressJob::run(self : SlackPressJob, w : World) -> Unit {
     let blocks = slack_cap_stale_blocks(payload, self.words)
     let text = sfield(base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null()), "text")
     let _ = call("chat.update", [("channel", sj(self.channel)), ("ts", sj(self.asked)), ("text", sj(slack_cut(text, 3000))), ("blocks", base_codec::json_arr(blocks))])
+    return
+  }
+  if self.ended == "login_ok" {
+    let payload = match base_codec::json_parse(self.payload) { Ok(p) => p; Err(_) => return }
+    let blocks = slack_login_entered_blocks(payload, name_of(self.user), self.words)
+    let fallback_text = sfield(base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null()), "text")
+    let text = if self.text != "" { self.text } else { fallback_text }
+    match host_connects::slack_edit_message(w, self.data, self.connect_id, self.workspace, self.home_ws, self.channel, self.asked, text, blocks=Some(base_codec::json_arr(blocks))) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "slack login card update failed (" + self.connect_id + "/" + self.asked + "): " + e)
+    }
     return
   }
   if self.ended != "" {
@@ -659,11 +694,18 @@ fn slack_pressed(
         Ok(Some(r)) => text_column(r, "station")
         _ => ""
       }
+      let posted_text = match db.first(
+        "SELECT e.text AS text FROM entries e JOIN threads t ON t.id=e.thread WHERE t.channel=?1 AND t.thread_ts=?2 AND e.ts=?3 AND e.kind='message' ORDER BY e.n DESC LIMIT 1",
+        [sj(channel), sj(thread), sj(asked)],
+      ) {
+        Ok(Some(r)) => text_column(r, "text")
+        _ => ""
+      }
       if (routed_target != "" && routed_target != here) || thread_route_is_active(thread_route_key(ev.connect_id, channel, thread)) {
-        let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.feishu.sent", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
+        let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
         let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
-        let slc = SlackLoginCodeLocal::{ ev: login_ev, home: home, channel: channel, thread: thread, asked: asked, user: user, code: code, ok_job: ok_job, err_job: err_job }
-        let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, None))
+        let slc = SlackLoginCodeLocal::{ ev: login_ev, home: home, channel: channel, thread: thread, asked: asked, user: user, code: code, ok_job: ok_job, err_job: err_job, answered: Some((answered, asked)) }
+        let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, Some((answered, asked))))
         match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, login_ev, on_done=on_done, owner_box=owner_box, groups=groups, local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
           Handled => return false
           ForwardFailed => { tell_job(words.tr("station.slack.answerUnconfirmed", [])); return false }
@@ -671,7 +713,10 @@ fn slack_pressed(
         }
       }
       match handle_slack_login_code(db, remoting, home, ev.workspace, ev.connect_id, ev.surface, channel, thread, asked, user, code) {
-        Ok(_) => tell_job(words.tr("station.feishu.sent", []))
+        Ok(_) => {
+          let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
+          let _ = submit_slack_press_with_retry(pool, ok_job, Some((answered, asked)))
+        }
         Err(msg) => tell_job(msg)
       }
       return false
@@ -768,7 +813,7 @@ fn handle_slack_login_code_with_answer(
     }
   }
   match res {
-    Ok(_) => { let _ = pool.submit(SlackPress(slc.ok_job)) }
+    Ok(_) => { let _ = submit_slack_press_with_retry(pool, slc.ok_job, slc.answered) }
     Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: msg })) }
   }
 }
@@ -802,12 +847,105 @@ fn dispatch_slack_login_code_local(
   stop : host_runtime::CancelToken,
   slc : SlackLoginCodeLocal,
 ) -> Unit {
-  let on_done = Some(ForwardDone::Press(pool, slc.ok_job, slc.err_job, None))
+  let on_done = Some(ForwardDone::Press(pool, slc.ok_job, slc.err_job, slc.answered))
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, slc.ev, on_done=on_done, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
     Handled => ()
     ForwardFailed => { let _ = pool.submit(SlackPress(slc.err_job)) }
     Local => handle_slack_login_code_local(db, remoting, pool, slc)
   }
+}
+
+// Per-actor (WaitPool-owned) pending Slack card-update queue deferred when `WaitPool` was full (retries ONLY the card
+// update, never re-submits login codes). Overflows increment `dropped` and log; capacity release in `WaitPool` wakes
+// the actor via `pool.wake_on_free`.
+let PENDING_SLACK_PRESS_MAX : Int = 128
+
+struct PendingSlackPress {
+  items : Mutex[Array[(SlackPressJob, Option[(SlackAnswered, String)])]]
+  dropped : AtomicInt
+}
+
+fn PendingSlackPress::new() -> PendingSlackPress {
+  PendingSlackPress::{ items: Mutex::new([]), dropped: AtomicInt::new(0) }
+}
+
+fn PendingSlackPress::dropped_count(self : PendingSlackPress) -> Int {
+  self.dropped.load()
+}
+
+fn PendingSlackPress::len(self : PendingSlackPress) -> Int {
+  self.items.with_lock(fn(q) { q.length() })
+}
+
+fn submit_slack_press_with_retry(pool : WaitPool, job : SlackPressJob, mark_answered : Option[(SlackAnswered, String)], w~ : Option[World] = None) -> Bool {
+  if pool.submit(SlackPress(job)) {
+    match mark_answered { Some((a, asked)) => a.add(asked); None => () }
+    return true
+  }
+  let overflowed = pool.pending_press.items.with_lock(fn(q) {
+    let mut ov = false
+    if q.length() >= PENDING_SLACK_PRESS_MAX {
+      let _ = q.remove(0)
+      ov = true
+    }
+    q.push((job, mark_answered))
+    ov
+  })
+  if overflowed {
+    let total = pool.pending_press.dropped.fetch_add(1) + 1
+    match w {
+      Some(world) => io_eprintln(world, "slack press retry queue overflow (dropped=" + total.to_string() + ", max=" + PENDING_SLACK_PRESS_MAX.to_string() + ")")
+      None => ()
+    }
+  }
+  let _ = pool.arm_wake_on_free()
+  false
+}
+
+fn drain_pending_slack_press(pool : WaitPool, w~ : Option[World] = None) -> Int {
+  let batch : ImmArray[(SlackPressJob, Option[(SlackAnswered, String)])] = pool.pending_press.items.with_lock(fn(q) {
+    if q.length() == 0 { return [].to_imm() }
+    let snap = q.to_imm()
+    q.clear()
+    snap
+  })
+  let mut sent = 0
+  let leftover : Array[(SlackPressJob, Option[(SlackAnswered, String)])] = []
+  let mut full = false
+  for item in batch {
+    if !full && pool.submit(SlackPress(item.0)) {
+      match item.1 { Some((a, asked)) => a.add(asked); None => () }
+      sent += 1
+    } else {
+      full = true
+      leftover.push(item)
+    }
+  }
+  if leftover.length() > 0 {
+    let dropped_now = pool.pending_press.items.with_lock(fn(q) {
+      let mut i = leftover.length() - 1
+      while i >= 0 {
+        q.insert(0, leftover[i])
+        i -= 1
+      }
+      let mut d = 0
+      while q.length() > PENDING_SLACK_PRESS_MAX {
+        let _ = q.remove(0)
+        d += 1
+      }
+      d
+    })
+    if dropped_now > 0 {
+      let total = pool.pending_press.dropped.fetch_add(dropped_now) + dropped_now
+      match w {
+        Some(world) => io_eprintln(world, "slack press retry queue overflow on requeue (dropped=" + total.to_string() + ", max=" + PENDING_SLACK_PRESS_MAX.to_string() + ")")
+        None => ()
+      }
+    }
+    // Arm capacity-release wakeup and re-check `has_room()` so a slot freed between submit failure and arming never loses a wakeup.
+    let _ = pool.arm_wake_on_free()
+  }
+  sent
 }
 
 // A post to Slack (surface.ts `post`): unified through `slack_call_post` (file upload + auto-zip + 3500-char split + cards).
@@ -831,7 +969,7 @@ fn slack_card_open(db : sql_db::Db, channel : String, thread : String, asked : S
 // SQL error retry backoff (200 ms) vs external-process `PRAGMA main.data_version` recheck window (15 s).
 let SLACK_DV_POLL_MS : Int64 = 200L
 let CARDS_EXT_DV_POLL_MS : Int64 = 15000L
-let SLACK_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'slack:%'"
+let SLACK_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%')"
 
 struct SlackCardsShown {
   mut after : Int64
@@ -916,6 +1054,8 @@ fn SlackCardsShown::look_with_limit(
   now_ms~ : Int64 = -1L,
   tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   self.dv_throttled = false
   if !self.looked {
@@ -1029,7 +1169,7 @@ fn SlackCardsShown::look_with_limit(
   let lim = if limit > 0 { limit } else { 1 }
   if tip > self.after {
     match db.all(
-      "SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.rowid<=?2 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'slack:%' ORDER BY e.rowid LIMIT ?3",
+      "SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.rowid<=?2 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') ORDER BY e.rowid LIMIT ?3",
       [sql_db::int64_to_json(self.after), sql_db::int64_to_json(tip), base_codec::json_int(lim)],
     ) {
       Ok(rows) => {
@@ -1076,8 +1216,12 @@ fn SlackCardsShown::look_with_limit(
       for id in self.open.keys() {
         let (thread, n) = self.open[id]
         if !waiting.contains(thread.to_string() + ":" + n.to_string()) {
-          gone.push(id)
-          slack_card_ended_opt(w, db, data, pool, answered, thread, n)
+          if slack_card_ended_opt(w, db, data, pool, answered, thread, n, plane=plane, stop=stop) {
+            gone.push(id)
+          } else {
+            let _ = pool.arm_wake_on_free()
+            all_ok = false
+          }
         }
       }
       for id in gone { let _ = self.open.remove(id) }
@@ -1107,16 +1251,16 @@ fn SlackCardsShown::look_with_limit(
   }
 }
 
-fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, author : String) -> Option[(String, String)] {
+fn resolve_card_ended_reason_with_ts(db : sql_db::Db, thread : Int64, n : Int64, author : String) -> Option[(String, String, String)] {
   let t = sql_db::int64_to_json(thread)
   let k = sql_db::int64_to_json(n)
   match closed_card_in_db(db, thread, n) {
-    Ok(Some((_, _, viewer))) => return Some((if viewer == author { "withdrawn" } else { "closed" }, ""))
+    Ok(Some((_, _, viewer))) => return Some((if viewer == author { "withdrawn" } else { "closed" }, "", ""))
     Ok(None) => ()
     Err(_) => return None
   }
-  let person = match db.first("SELECT n, author FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='person' ORDER BY n LIMIT 1", [t, k]) {
-    Ok(Some(r)) => Some((slack_int(r, "n"), text_column(r, "author")))
+  let person = match db.first("SELECT n, author, ts FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='person' ORDER BY n LIMIT 1", [t, k]) {
+    Ok(Some(r)) => Some((slack_int(r, "n"), text_column(r, "author"), text_column(r, "ts")))
     Ok(None) => None
     Err(_) => return None
   }
@@ -1125,42 +1269,216 @@ fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, a
     Ok(None) => None
     Err(_) => return None
   }
-  let check_person = fn(pn : Int64, who : String) -> Option[(String, String)] {
+  let check_person = fn(pn : Int64, who : String, by_ts : String) -> Option[(String, String, String)] {
     match station_store::card_ended_by_message(db, thread, pn) {
-      Ok(Some(ev)) if ev.n == n => Some(("message", who))
+      Ok(Some(ev)) if ev.n == n => Some(("message", who, by_ts))
       _ => None
     }
   }
-  let check_replaced = fn(cn : Int64) -> Option[(String, String)] {
+  let check_replaced = fn(cn : Int64) -> Option[(String, String, String)] {
     match station_store::card_replaced_by(db, thread, cn) {
-      Ok(Some(ev)) if ev.n == n => Some(("replaced", ""))
+      Ok(Some(ev)) if ev.n == n => Some(("replaced", "", ""))
       _ => None
     }
   }
   match (person, next_card) {
-    (Some((pn, who)), Some(cn)) => {
+    (Some((pn, who, by_ts)), Some(cn)) => {
       if pn < cn {
-        match check_person(pn, who) {
+        match check_person(pn, who, by_ts) {
           Some(res) => Some(res)
           None => check_replaced(cn)
         }
       } else {
         match check_replaced(cn) {
           Some(res) => Some(res)
-          None => check_person(pn, who)
+          None => check_person(pn, who, by_ts)
         }
       }
     }
-    (Some((pn, who)), None) => check_person(pn, who)
+    (Some((pn, who, by_ts)), None) => check_person(pn, who, by_ts)
     (None, Some(cn)) => check_replaced(cn)
     (None, None) => None
   }
 }
 
-fn build_slack_card_ended_job(db : sql_db::Db, data : String, home_ws : String, words : host_upkeep::Words, answered : SlackAnswered, thread : Int64, n : Int64) -> Option[SlackPressJob] {
+fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, author : String) -> Option[(String, String)] {
+  match resolve_card_ended_reason_with_ts(db, thread, n, author) {
+    Some((why, by, _)) => Some((why, by))
+    None => None
+  }
+}
+
+pub struct FeishuCardEndedJob {
+  pub data : String
+  pub connect_id : String
+  pub workspace : String
+  pub home_ws : String
+  pub channel : String
+  pub thread_ts : String
+  pub ts : String
+  pub said : String
+  pub card_raw : String
+  pub end_why : String
+  pub end_by : String
+  pub end_by_ts : String
+  pub words : host_upkeep::Words
+  pub plane : Option[host_mesh::PlaneInbox]
+  pub stop : Option[host_runtime::CancelToken]
+}
+
+fn build_feishu_remote_card_ended_request(
+  data : String,
+  connect_id : String,
+  route_ws : String,
+  channel : String,
+  thread_ts : String,
+  ts : String,
+  said : String,
+  card : base_codec::Json,
+  end_why : String,
+  end_by : String,
+  end_by_ts : String,
+) -> base_codec::Json {
+  let here = field(remote_connects_here(data), "station")
+  let (id, origin) = connect_known_of(connect_id, here)
+  let thread_obj = base_codec::json_obj([
+    ("channel", sj(channel)),
+    ("threadTs", sj(thread_ts)),
+  ])
+  let end_fields : Array[(String, base_codec::Json)] = [("why", sj(end_why))]
+  if end_why == "message" {
+    end_fields.push(("by", sj(end_by)))
+    end_fields.push(("byTs", sj(end_by_ts)))
+  }
+  let end_obj = base_codec::json_obj(end_fields)
+  base_codec::json_obj([
+    ("method", sj("connect.call")),
+    ("workspace", sj(route_ws)),
+    ("connect", base_codec::json_obj([("id", sj(id)), ("origin", sj(origin))])),
+    ("op", sj("cardEnded")),
+    ("args", base_codec::json_arr([thread_obj, sj(ts), sj(said), card, end_obj])),
+  ])
+}
+
+fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World) -> Unit {
+  let card = match base_codec::json_parse(self.card_raw) {
+    Ok(c) => c
+    Err(_) => return
+  }
+  match remote_connect_of(self.data, self.connect_id) {
+    Some((station, d)) => {
+      let p = match self.plane {
+        Some(p) => p
+        None => {
+          io_eprintln(w, "feishu remote cardEnded skipped (no plane) for " + self.connect_id + "/" + self.ts)
+          return
+        }
+      }
+      let route_ws = field(d, "workspace")
+      let want_ws = if self.workspace != "" { self.workspace } else { self.home_ws }
+      if route_ws == "" || (want_ws != "" && route_ws != want_ws) {
+        io_eprintln(w, "feishu remote cardEnded workspace mismatch for " + self.connect_id + "/" + self.ts)
+        return
+      }
+      let stop_tok = self.stop.unwrap_or(host_runtime::CancelToken::new())
+      let thread_obj = base_codec::json_obj([("channel", sj(self.channel)), ("threadTs", sj(self.thread_ts))])
+      let end_fields : Array[(String, base_codec::Json)] = [("why", sj(self.end_why))]
+      if self.end_why == "message" {
+        end_fields.push(("by", sj(self.end_by)))
+        end_fields.push(("byTs", sj(self.end_by_ts)))
+      }
+      let end_obj = base_codec::json_obj(end_fields)
+      let res = if station == station_mesh::HUB_PEER {
+        let req = base_codec::json_obj([
+          ("connectId", sj(remote_hub_wire_id(self.data, self.connect_id))),
+          ("method", sj("cardEnded")),
+          ("params", base_codec::json_arr([thread_obj, sj(self.ts), sj(self.said), card, end_obj])),
+        ])
+        match p.connector_ask(stop_tok, route_ws, "connect.call", req) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      } else {
+        let req = build_feishu_remote_card_ended_request(self.data, self.connect_id, route_ws, self.channel, self.thread_ts, self.ts, self.said, card, self.end_why, self.end_by, self.end_by_ts)
+        match p.ask_cancel(stop_tok, Some(route_ws), station, req, None) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      }
+      match res {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "feishu remote cardEnded failed (" + self.connect_id + "/" + self.ts + "): " + e)
+      }
+    }
+    None => {
+      match host_connects::feishu_card_ended(
+        w,
+        self.data,
+        self.connect_id,
+        self.workspace,
+        self.home_ws,
+        self.ts,
+        self.said,
+        card,
+        self.end_why,
+        end_by_ts=self.end_by_ts,
+        end_by=self.end_by,
+        words=Some(self.words),
+      ) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "feishu cardEnded failed (" + self.connect_id + "/" + self.ts + "): " + e)
+      }
+    }
+  }
+}
+
+fn build_feishu_card_ended_job(
+  db : sql_db::Db,
+  data : String,
+  home_ws : String,
+  words : host_upkeep::Words,
+  answered : SlackAnswered,
+  thread : Int64,
+  n : Int64,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Option[FeishuCardEndedJob] {
   let t = sql_db::int64_to_json(thread)
   let k = sql_db::int64_to_json(n)
-  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'slack:%' ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return None }
+  // Pick the thread's actual external connect (skipping internal `chat` sessions, matching Node `card-ends.ts:58`).
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'feishu:%' AND m.connect != 'chat' AND m.connect != '' ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return None }
+  let card_raw = text_column(row, "card")
+  let card = match base_codec::json_parse(card_raw) { Ok(c) => c; Err(_) => return None }
+  let ts = text_column(row, "ts")
+  if !slack_asks(card) || ts == "" || answered.has(ts) { return None }
+  let (why, by, by_ts) = match resolve_card_ended_reason_with_ts(db, thread, n, text_column(row, "author")) {
+    Some(triple) => triple
+    None => ("message", "", "")
+  }
+  if why == "message" && by_ts.starts_with("card-") { return None }
+  Some(FeishuCardEndedJob::{
+    data,
+    connect_id: text_column(row, "connect"),
+    workspace: text_column(row, "ws"),
+    home_ws,
+    channel: text_column(row, "channel"),
+    thread_ts: text_column(row, "thread_ts"),
+    ts,
+    said: text_column(row, "text"),
+    card_raw,
+    end_why: why,
+    end_by: by,
+    end_by_ts: by_ts,
+    words,
+    plane,
+    stop,
+  })
+}
+
+fn build_slack_card_ended_job(db : sql_db::Db, data : String, home_ws : String, words : host_upkeep::Words, answered : SlackAnswered, thread : Int64, n : Int64, mark_answered~ : Bool = true) -> Option[SlackPressJob] {
+  let t = sql_db::int64_to_json(thread)
+  let k = sql_db::int64_to_json(n)
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'slack:%' AND m.connect != 'chat' AND m.connect != '' ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return None }
   let card = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => c; Err(_) => return None }
   let ts = text_column(row, "ts")
   if !slack_asks(card) || ts == "" || answered.has(ts) { return None }
@@ -1168,26 +1486,57 @@ fn build_slack_card_ended_job(db : sql_db::Db, data : String, home_ws : String, 
     Some(pair) => pair
     None => ("message", "")
   }
-  answered.add(ts)
   // (what the card's own message says: the last part of words too long for it, as it was posted)
   let said = text_column(row, "text")
   let asking = if slack_points(said) <= SLACK_QUESTION_CHARS { said } else { let parts = station_connects::split_for_slack(said, 3500); if parts.length() > 0 { parts[parts.length() - 1] } else { "" } }
+  if mark_answered { answered.add(ts) }
   Some(SlackPressJob::{ data: data, connect_id: text_column(row, "connect"), workspace: text_column(row, "ws"), home_ws: home_ws, channel: text_column(row, "channel"), user: by, thread: text_column(row, "thread_ts"), asked: ts, tell: "", payload: "", said: "", words: words, ended: why, card_type: sfield(card, "type"), text: asking })
 }
 
-fn slack_card_ended_opt(w : Option[World], db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, thread : Int64, n : Int64) -> Unit {
+// Returns true if no job was needed or the job was accepted by `pool` (marking `answered` only on accept).
+// Returns false when `pool` is full so the caller keeps the card in `self.open` and retries on the next tick.
+fn slack_card_ended_opt(
+  w : Option[World],
+  db : sql_db::Db,
+  data : String,
+  pool : WaitPool,
+  answered : SlackAnswered,
+  thread : Int64,
+  n : Int64,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Bool {
   let (home_ws, words) = match w {
     Some(ww) => (home_workspace(ww, data).unwrap_or(""), host_upkeep::config_lang(ww, data))
     None => ("", host_upkeep::words_for("en"))
   }
-  match build_slack_card_ended_job(db, data, home_ws, words, answered, thread, n) {
-    Some(job) => { let _ = pool.submit(SlackPress(job)) }
-    None => ()
+  match build_slack_card_ended_job(db, data, home_ws, words, answered, thread, n, mark_answered=false) {
+    Some(job) => {
+      if pool.submit(SlackPress(job)) {
+        answered.add(job.asked)
+        true
+      } else {
+        match w { Some(ww) => io_eprintln(ww, "slack cardEnded deferred (pool full) for " + job.asked); None => () }
+        false
+      }
+    }
+    None => match build_feishu_card_ended_job(db, data, home_ws, words, answered, thread, n, plane=plane, stop=stop) {
+      Some(fjob) => {
+        if pool.submit(FeishuCardEnded(fjob)) {
+          answered.add(fjob.ts)
+          true
+        } else {
+          match w { Some(ww) => io_eprintln(ww, "feishu cardEnded deferred (pool full) for " + fjob.ts); None => () }
+          false
+        }
+      }
+      None => true
+    }
   }
 }
 
 fn slack_card_ended(w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, thread : Int64, n : Int64) -> Unit {
-  slack_card_ended_opt(Some(w), db, data, pool, answered, thread, n)
+  let _ = slack_card_ended_opt(Some(w), db, data, pool, answered, thread, n)
 }
 
 fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {

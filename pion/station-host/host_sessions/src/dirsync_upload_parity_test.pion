@@ -241,9 +241,9 @@ test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single 
     let q_part = ds_count_open_fds_matching("", spool_part_prefix)
     ds_must(q_src == 0 && q_part == 0, "0 batch FDs open while head is held (src=" + q_src.to_string() + " part=" + q_part.to_string() + ")")
   }
-  // Release head; pause each WaitPool job after chunk 0 to prove src==1, part==1, and peak across all 8 <= 2!
+  // Release head without draining `WaitPool`; pause each LocalUploadCopyJob after chunk 0 to prove src==1, part==1, and peak across all 8 <= 2!
   h.faults.hold_file_put = false
-  let _ = h.release_held()
+  let _ = h.release_held(drain=false)
   let mut peak_batch_fds = 0
   let mut saw_paused_both = false
   for _ in 0..<2000 {

@@ -32,6 +32,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 
 UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
+if [ "$UNAME_S" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"; fi
 case "$UNAME_M" in
   arm64|aarch64) ARCH="arm64" ;;
   x86_64|amd64) ARCH="x64" ;;
@@ -101,7 +102,7 @@ resolve_shell() {
     exit 1
   fi
   if [ "$UNAME_S" = "Darwin" ]; then
-    EXTRA_LIBS="$EXTRA_LIBS -Wl,-U,_mb_perf_on -Wl,-U,_mb_perf_note"
+    EXTRA_LIBS="$EXTRA_LIBS -Wl,-final_output,core_runtime_e2e_stdio -Wl,-U,_mb_perf_on -Wl,-U,_mb_perf_note"
   fi
 }
 

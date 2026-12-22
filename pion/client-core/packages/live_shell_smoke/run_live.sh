@@ -15,6 +15,10 @@ rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
 
 SHELL_LIB="${STILLFAIL_SHELL_LIB:-}"
 EXTRA_LIBS=""
+if [ "$(uname -s)" = Darwin ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  final_output=-Wl,-final_output,
+fi
 if [ -z "$SHELL_LIB" ]; then
   if [ -f "$LIB_DIR/libstillfail_shell.so" ]; then
     SHELL_LIB="$LIB_DIR/libstillfail_shell.so"
@@ -53,5 +57,5 @@ cc -O2 -Wall -Wextra -Werror -c "$ROOT/pion/base/packages/shell/native/shell_pio
 "$PIONC" build --emit-staticlib "$OUT_DIR/liblive_shell_smoke.a" "$ROOT/pion/client-core/packages/live_shell_smoke"
 cc -O2 -DPION_RT_WITH_MATH -c -I"$PION_RT_DIR" "$PION_RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
 # shellcheck disable=SC2086
-cc -O2 "$OUT_DIR/liblive_shell_smoke.a" "$OUT_DIR/shell_pion.o" "$OUT_DIR/pion_rt.o" "$SHELL_LIB" $EXTRA_LIBS -lpthread -lm -ldl -o "$OUT_DIR/live_shell_smoke"
+cc -O2 "$OUT_DIR/liblive_shell_smoke.a" "$OUT_DIR/shell_pion.o" "$OUT_DIR/pion_rt.o" "$SHELL_LIB" $EXTRA_LIBS -lpthread -lm -ldl ${final_output:+"${final_output}live_shell_smoke"} -o "$OUT_DIR/live_shell_smoke"
 DYLD_LIBRARY_PATH="$SHELL_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$SHELL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/live_shell_smoke"

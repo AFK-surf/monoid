@@ -59,6 +59,7 @@ on:
       - "web/vendor/invar-wasm-delta.mjs"
       - ".node-version"
       - ".github/actions/node/**"
+      - ".github/actions/linux-linker/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
@@ -124,6 +125,10 @@ jobs:
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
+      py_java_e2e: ${{ steps.py-java-e2e.outputs.py_java_e2e }}
+      py_plan: ${{ steps.py-plan.outputs.py_plan }}
+      py_sharded: ${{ steps.py-sharded.outputs.py_sharded }}
+      py_git_mq: ${{ steps.py-git-mq.outputs.py_git_mq }}
       host: ${{ steps.plan.outputs.host }}
       host_win: ${{ steps.plan.outputs.host_win }}
       client_core_test: ${{ steps.plan.outputs.client_core_test }}
@@ -209,11 +214,14 @@ jobs:
               exit 0
             fi
             changed_file="$RUNNER_TEMP/changed.z"
+            rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
             if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+              rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
               echo "::warning::git diff failed; failing open to full pion-ui run"
               emit_all | tee -a "$GITHUB_OUTPUT"
               exit 0
             fi
+            : > "$RUNNER_TEMP/changed.z.ok"
             count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
             if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
               ! validate_plan "$plan_out"; then
@@ -261,11 +269,14 @@ jobs:
             exit 0
           fi
           changed_file="$RUNNER_TEMP/changed.z"
+          rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
           if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+            rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
             echo "::warning::git diff failed; failing open to full pion-ui run"
             emit_all | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
+          : > "$RUNNER_TEMP/changed.z.ok"
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
           if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
             ! validate_plan "$plan_out"; then
@@ -274,6 +285,190 @@ jobs:
           fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+
+      - name: Classify whether test_check_android_java E2E needs to run
+        id: py-java-e2e
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "py_java_e2e: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "py_java_e2e: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/check-android-java.py",
+              "pion/app/scripts/test_check_android_java.py",
+              "pion/app/scripts/android-pion.sh",
+              "pion/app/scripts/env.sh",
+              "pion/app/pion.lock",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = ("pion/app/android/",)
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"py_java_e2e: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_java_e2e=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether test_ci_plan_pion_ui needs to run
+        id: py-plan
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_plan=true" >> "$GITHUB_OUTPUT"
+            echo "py_plan: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_plan=true" >> "$GITHUB_OUTPUT"
+            echo "py_plan: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              ".github/workflows/pion-ui.yml",
+              ".github/workflows/testflight.yml",
+              "pion/app/scripts/ci_plan_pion_ui.py",
+              "pion/app/scripts/test_ci_plan_pion_ui.py",
+              "pion/app/scripts/build-stillfail.sh",
+              "pion/app/scripts/check-toolchain.sh",
+              "scripts/native.ts",
+              "pion.toml",
+              "pion.lock",
+          }
+          PREFIXES = (".github/actions/", "pion/app/web/")
+          SUFFIXES = ("/pion.toml", "/pion.lock")
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) or p.endswith(SUFFIXES) for p in paths)
+          print(f"py_plan: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_plan=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_plan=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether test_ci_run_sharded_tests needs to run
+        id: py-sharded
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_sharded=true" >> "$GITHUB_OUTPUT"
+            echo "py_sharded: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_sharded=true" >> "$GITHUB_OUTPUT"
+            echo "py_sharded: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/ci_run_sharded_tests.py",
+              "pion/app/scripts/test_ci_run_sharded_tests.py",
+              "pion/app/scripts/replay-flows-weights.json",
+              "pion/app/TOOLCHAIN",
+              "pion/app/TOOLCHAIN_SEED",
+              "pion/app/scripts/check-toolchain.sh",
+              "pion/app/scripts/ci_build_pion_toolchain.sh",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = ("pion/app/packages/sfreplay_flows/", ".github/actions/linux-linker/")
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"py_sharded: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_sharded=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_sharded=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether test_ci_mq_artifact and test_ci_mac_reuse need to run
+        id: py-git-mq
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_git_mq=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_mq: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_git_mq=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_mq: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/ci_mq_artifact.py",
+              "pion/app/scripts/test_ci_mq_artifact.py",
+              "pion/app/scripts/ci_mac_reuse.py",
+              "pion/app/scripts/test_ci_mac_reuse.py",
+              "pion/app/scripts/ci_plan_pion_ui.py",
+              "scripts/git-sparse-expand.sh",
+              "scripts/with-timeout.sh",
+              ".github/workflows/pion-ui.yml",
+              ".github/workflows/pipeline.yml",
+              "client/Cargo.lock",
+              "pion/app/scripts/mac-icon.swift",
+              "pion/updater/pion.toml",
+              "pion/updater/pion.lock",
+              "pion/updater/scripts/build.sh",
+              "pion/station/TOOLCHAIN",
+              "pion/app/packages/core/src/no_engine_native_test.pion",
+              "pion/app/TOOLCHAIN",
+              "pion/app/variants.json",
+              "pion/app/macos/shipit.c",
+              "pion/app/scripts/mac-app.sh",
+              "pion/app/scripts/env.sh",
+              "pion/app/scripts/mac-info-plist.py",
+              "pion/app/scripts/check-zero-hermes.sh",
+              "pion/station/scripts/ensure-pionc.sh",
+          }
+          PREFIXES = (
+              "pion/updater/packages/",
+              "pion/base/packages/base_codec/",
+              ".github/actions/natives/",
+          )
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"py_git_mq: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_git_mq=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_git_mq=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -438,6 +633,8 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - uses: ./.github/actions/linux-linker
+
       # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
       # - runs win_warm, static gates, repo access, py_plan, py_android_java, and py_git (split 3 ways) immediately at T=0
@@ -451,6 +648,10 @@ jobs:
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
+          PY_JAVA_E2E: ${{ needs.plan.outputs.py_java_e2e }}
+          PY_PLAN: ${{ needs.plan.outputs.py_plan }}
+          PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
+          PY_GIT_MQ: ${{ needs.plan.outputs.py_git_mq }}
         run: |
           set -euo pipefail
           # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
@@ -462,17 +663,6 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           unset PION_TOKEN
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              export CC="$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              echo "Using fast linker: $ld_name"
-              break
-            fi
-          done
 
           PREFIX="$HOME/.cache/pion-ui-toolchain/$PION_SHA"
           PID_WIN_WARM=""
@@ -603,13 +793,18 @@ jobs:
               exit 1
             fi
             echo "toolchain_ready=true" >> "$GITHUB_OUTPUT"
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
-              echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
-            ) &
-            PID_PY_SHARDED=$!
-            PENDING=$((PENDING + 1))
+            if [ "${PY_SHARDED:-true}" = "false" ]; then
+              echo "py_sharded: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_sharded.log"
+              echo "py_sharded: skipped" > "$RUNNER_TEMP/t_py_sharded.txt"
+            else
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+              ) &
+              PID_PY_SHARDED=$!
+              PENDING=$((PENDING + 1))
+            fi
             "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
             PID_FMT=$!
             PENDING=$((PENDING + 1))
@@ -756,17 +951,26 @@ jobs:
 
           # Start script tests at nice -n 10 at T=0 so they overlap static/fetch/checks/Phase 2 instead of forming a late tail;
           # split the old serial py_git chain into 3 parallel workers. Each writes its own log and all exit codes are asserted below.
-          (
-            t="$(date +%s)"
-            nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
-            echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
-          ) &
-          PID_PY_PLAN=$!
-          PENDING=$((PENDING + 1))
+          if [ "${PY_PLAN:-true}" = "false" ]; then
+            echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
+            echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
+          else
+            (
+              t="$(date +%s)"
+              nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
+              echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
+            ) &
+            PID_PY_PLAN=$!
+            PENDING=$((PENDING + 1))
+          fi
 
           (
             t="$(date +%s)"
-            nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            if [ "${PY_JAVA_E2E:-true}" = "false" ]; then
+              nice -n 10 env STILLFAIL_SKIP_ANDROID_JAVA_E2E=1 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            else
+              nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            fi
             echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
           ) &
           PID_PY_JAVA=$!
@@ -788,13 +992,18 @@ jobs:
           PID_PY_GIT_SH=$!
           PENDING=$((PENDING + 1))
 
-          (
-            t="$(date +%s)"
-            nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
-            echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
-          ) &
-          PID_PY_GIT_MQ=$!
-          PENDING=$((PENDING + 1))
+          if [ "${PY_GIT_MQ:-true}" = "false" ]; then
+            echo "py_git_mq: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_mq.log"
+            echo "py_git_mq: skipped" > "$RUNNER_TEMP/t_py_git_mq.txt"
+          else
+            (
+              t="$(date +%s)"
+              nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
+              echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
+            ) &
+            PID_PY_GIT_MQ=$!
+            PENDING=$((PENDING + 1))
+          fi
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
           if [ -x "$PREFIX/bin/pionc" ] && [ -d "$PREFIX/share/pion/std/proc" ]; then
@@ -1164,9 +1373,9 @@ jobs:
           path: ~/.cache/pion/git
           key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
-      - name: Check cache save budget (main / workflow_dispatch)
+      - name: Check cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -1202,8 +1411,8 @@ jobs:
         if: steps.save-budget.outputs.skipped_budget == 'true'
         run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
-      - name: Save Pion CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+      - name: Save Pion CAS (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -1261,6 +1470,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
             !/pion/app/e2e/**
             !/pion/app/screens/**
         id: checkout
@@ -1301,17 +1511,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -1452,6 +1652,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1491,17 +1692,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -1597,7 +1788,7 @@ jobs:
 
       - name: Check sfpages cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -1629,7 +1820,7 @@ jobs:
         run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
       - name: Save sfpages CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -1777,7 +1968,7 @@ jobs:
           echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
 
       - name: Save web build tools (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-tools-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.web-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -1959,9 +2150,9 @@ jobs:
           retention-days: 1
           compression-level: 1
 
-      - name: Check web cache save budget (main / workflow_dispatch)
+      - name: Check web cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -1987,8 +2178,8 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save web CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+      - name: Save web CAS (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -2046,6 +2237,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2085,17 +2277,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -2177,9 +2359,9 @@ jobs:
           T1="$(date +%s)"
           echo "Phase sfapp_pages_test: $((T1 - T0))s"
 
-      - name: Check pages-test cache save budget (main / workflow_dispatch)
+      - name: Check pages-test cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -2190,11 +2372,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
-          min_left=45
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            min_left=25
-          fi
+          min_left=15
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -2210,23 +2388,14 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save pages-test CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+      - name: Save pages-test CAS (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      - name: Run sfreplay_flows suite (4/4)
-        if: github.event_name != 'schedule'
-        run: |
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "4/4" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2278,6 +2447,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2317,17 +2487,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -2458,7 +2618,7 @@ jobs:
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -2483,7 +2643,7 @@ jobs:
           fi
 
       - name: Save sfapp CAS (main / workflow_dispatch)
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -2545,6 +2705,7 @@ jobs:
             /pion/app/variants.json
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2576,17 +2737,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -2776,7 +2927,7 @@ jobs:
           [ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
 
       - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -2785,7 +2936,7 @@ jobs:
           key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
 
       - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -2847,6 +2998,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2886,17 +3038,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -3009,7 +3151,7 @@ jobs:
 
       - name: Check ui-motion cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -3037,7 +3179,7 @@ jobs:
           fi
 
       - name: Save ui-motion CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3095,6 +3237,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3134,17 +3277,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -3251,7 +3384,7 @@ jobs:
 
       - name: Check pages-motion cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -3280,7 +3413,7 @@ jobs:
           fi
 
       - name: Save pages-motion CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3338,6 +3471,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3377,17 +3511,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -3479,7 +3603,7 @@ jobs:
 
       - name: Check CAS save budget
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -3512,7 +3636,7 @@ jobs:
           fi
 
       - name: Save realsize CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3584,6 +3708,7 @@ jobs:
             /pion/station-main/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
             /.github/actions/ensure-sqlite-dev/**
         id: checkout
         timeout-minutes: 1
@@ -3626,17 +3751,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -3707,7 +3822,7 @@ jobs:
 
       - name: Check CAS save budget
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -3733,7 +3848,7 @@ jobs:
           fi
 
       - name: Save fullstack CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3796,6 +3911,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3835,17 +3951,7 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -3918,15 +4024,15 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
+      - name: Run replay tests (1,2,3,4/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
-          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3/4 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2
 
       - name: Check CAS save budget
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
@@ -3959,7 +4065,7 @@ jobs:
         run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
       - name: Save replay-flows CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4017,6 +4123,7 @@ jobs:
             /pion/plugin_sdk/pion.lock
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
             /.github/actions/apt/**
             /.github/actions/node/**
         id: checkout
@@ -4104,18 +4211,7 @@ jobs:
           restore-keys: |
             pion-ui-android-java-v1-
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              echo "Using fast linker: $ld_name"
-              break
-            fi
-          done
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure toolchain & start Android arm64 gate
         env:
@@ -4314,9 +4410,9 @@ jobs:
           retention-days: 1
           compression-level: 1
 
-      - name: Check host-build cache save budget (main / workflow_dispatch)
+      - name: Check host-build cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         env:
           CAS_HIT: ${{ steps.cas-cache.outputs.cache-hit }}
         run: |
@@ -4347,8 +4443,8 @@ jobs:
             echo "cas_ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save host-build CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.cas_ok == 'true'
+      - name: Save host-build CAS (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.cas_ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4356,8 +4452,8 @@ jobs:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
-      - name: Save Android Java apk.lock deps cache (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+      - name: Save Android Java apk.lock deps cache (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4617,7 +4713,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Save pinned Windows Pion toolchain (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4630,7 +4726,7 @@ jobs:
       # at the job's limit still keeps it)
       - name: Verify Pion git checkouts before saving (main / workflow_dispatch)
         id: git-verify
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.invar.outputs.cache-hit != 'true' || steps.git-cache.outputs.cache-hit != 'true')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.invar.outputs.cache-hit != 'true' || steps.git-cache.outputs.cache-hit != 'true')
         run: |
           if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock &&
             "$PIONC" fetch --locked --offline pion/app > /dev/null && "$PIONC" fetch --locked --offline pion/ui > /dev/null; then
@@ -4649,7 +4745,7 @@ jobs:
           fi
 
       - name: Save the locked Invar trees and WebView2 SDK
-        if: steps.git-verify.outputs.ok == 'true' && steps.invar.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-verify.outputs.ok == 'true' && steps.invar.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4658,7 +4754,7 @@ jobs:
           key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -4700,7 +4796,7 @@ jobs:
               ;;
           esac
           DEADLINE=170
-          if [ "${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
+          if [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
@@ -4753,7 +4849,7 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.build.outcome }}" != "success" ]; then
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
@@ -4804,7 +4900,7 @@ jobs:
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -5142,7 +5238,7 @@ jobs:
               ;;
           esac
           DEADLINE=170
-          if [ "${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
+          if [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
@@ -5202,7 +5298,7 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.build.outcome }}" != "success" ]; then
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM aarch64-pc-windows-msvc-clang.exe //IM aarch64-pc-windows-msvc-clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
@@ -5253,7 +5349,7 @@ jobs:
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -5340,6 +5436,7 @@ jobs:
             /pion/app/variants.json
             /.github/*
             !/.github/*/*
+            /.github/actions/linux-linker/**
             /.github/actions/node/**
         id: checkout
         timeout-minutes: 1
@@ -5373,6 +5470,8 @@ jobs:
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -5502,7 +5601,7 @@ jobs:
           # with-timeout.sh's 5 s from TERM to KILL, 1 s to stop what is left and start the next steps, the 7 s the
           # save budget asks (saves on 2026-12-10, compressed upload in decimal MB: 273.2 MB in 5.00 s and 303.9 MB in
           # 4.99 s cut, 105.0 MB in 3.34 s green) and 1 s)
-          if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
+          if [ -z "${CORE_TEST_DEADLINE:-}" ] && [ "$GITHUB_REF" = refs/heads/main ] && { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ]; }; then
             export CORE_TEST_DEADLINE="@$((JOB_END - 14))"
             run="$$-$(date +%s%N)"
             rc=0
@@ -5659,7 +5758,7 @@ jobs:
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.test.outcome }}" != success ] && { [ ! -f "$RUNNER_TEMP/cas-test-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-test-start" -print -quit 2>/dev/null)" ]; }; then
             echo "Skipping CAS save (the failed run wrote no new CAS entries)"
@@ -5701,7 +5800,7 @@ jobs:
           fi
 
       - name: Save client-core CAS (main / workflow_dispatch)
-        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -5752,7 +5851,7 @@ jobs:
       # Remove bare mirrors and stale dependencies before we save the Git cache.
       - name: Check client-core git checkouts save budget (main / workflow_dispatch)
         id: git-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true'
         run: |
           skip() {
             echo "$1"
@@ -5776,7 +5875,7 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -5940,6 +6039,8 @@ jobs:
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:

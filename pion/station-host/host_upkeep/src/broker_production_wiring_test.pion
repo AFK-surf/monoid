@@ -48,7 +48,8 @@ fn bpw_concat(a : Bytes, b : Bytes) -> Bytes {
   out
 }
 
-fn bpw_pack(b : Bytes) -> String { crypto::bytes_to_hex(b) }
+fn bpw_to_imm(b : Bytes) -> ImmBytes { b.to_imm() }
+fn bpw_from_imm(b : ImmBytes) -> Bytes { b.to_bytes() }
 fn bpw_unpack(s : String) -> Bytes {
   match crypto::hex_to_bytes(s) {
     Some(b) => b
@@ -108,13 +109,13 @@ struct BpwReq {
   path : String
   query_raw : String
   headers_raw : String
-  body_hex : String
+  body : ImmBytes
 }
 
 struct BpwRes {
   status : Int
   headers_raw : String
-  body_hex : String
+  body : ImmBytes
 }
 
 fn bpw_encode_kv(pairs : Array[(String, String)]) -> String {
@@ -254,7 +255,7 @@ fn bpw_reason(status : Int) -> String {
 }
 
 fn bpw_write_res(w : World, fd : Int, method_name : String, res : BpwRes) -> Unit {
-  let body = bpw_unpack(res.body_hex)
+  let body = bpw_from_imm(res.body)
   let sb = StringBuilder::new()
   sb.write_string("HTTP/1.1 " + res.status.to_string() + " " + bpw_reason(res.status) + "\r\n")
   let mut has_cl = false
@@ -276,7 +277,7 @@ fn bpw_res(status : Int, body : Bytes, etag : String = "", extra : Array[(String
   let h : Array[(String, String)] = [("content-encoding", "identity")]
   if etag != "" { h.push(("etag", etag)) }
   for p in extra { h.push(p) }
-  BpwRes::{ status: status, headers_raw: bpw_encode_kv(h), body_hex: bpw_pack(body) }
+  BpwRes::{ status: status, headers_raw: bpw_encode_kv(h), body: bpw_to_imm(body) }
 }
 
 fn bpw_http_send(w : World, method_name : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -330,7 +331,7 @@ fn bpw_parse_req(w : World, fd : Int) -> Result[BpwReq, String] {
     path: path,
     query_raw: bpw_parse_query(qraw),
     headers_raw: bpw_encode_kv(headers),
-    body_hex: bpw_pack(body),
+    body: bpw_to_imm(body),
   })
 }
 
@@ -421,9 +422,9 @@ struct BpwStats {
 
 enum BpwBrokerCmd {
   Http(BpwReq, Channel[BpwRes])
-  Seed(String, String, String, Channel[Bool])
-  MutateAfterFirstRange(String, String, String, Channel[Bool])
-  DumpAll(Channel[String])
+  Seed(String, ImmBytes, String, Channel[Bool])
+  MutateAfterFirstRange(String, ImmBytes, String, Channel[Bool])
+  DumpAll(Channel[ImmArray[(String, ImmBytes)]])
   GetStats(Channel[BpwStats])
   Stop
 }
@@ -441,22 +442,22 @@ fn BpwBrokerServer::endpoint(self : BpwBrokerServer) -> String {
 
 fn BpwBrokerServer::seed(self : BpwBrokerServer, key : String, body : Bytes, etag : String) -> Unit {
   let r : Channel[Bool] = Channel::new(1)
-  self.cmd_ch.send(BpwBrokerCmd::Seed(key, bpw_pack(body), etag, r))
+  self.cmd_ch.send(BpwBrokerCmd::Seed(key, bpw_to_imm(body), etag, r))
   let _ = bpw_recv(r, "broker seed")
 }
 
 fn BpwBrokerServer::mutate_after_first_range(self : BpwBrokerServer, key : String, new_body : Bytes, new_etag : String) -> Unit {
   let r : Channel[Bool] = Channel::new(1)
-  self.cmd_ch.send(BpwBrokerCmd::MutateAfterFirstRange(key, bpw_pack(new_body), new_etag, r))
+  self.cmd_ch.send(BpwBrokerCmd::MutateAfterFirstRange(key, bpw_to_imm(new_body), new_etag, r))
   let _ = bpw_recv(r, "broker mutate_after_first_range")
 }
 
 fn BpwBrokerServer::dump_all(self : BpwBrokerServer) -> Array[(String, Bytes)] {
-  let r : Channel[String] = Channel::new(1)
+  let r : Channel[ImmArray[(String, ImmBytes)]] = Channel::new(1)
   self.cmd_ch.send(BpwBrokerCmd::DumpAll(r))
   let raw = bpw_recv(r, "broker dump")
   let out : Array[(String, Bytes)] = []
-  for p in bpw_decode_kv(raw) { out.push((p.0, bpw_unpack(p.1))) }
+  for p in raw { out.push((p.0, bpw_from_imm(p.1))) }
   out
 }
 
@@ -501,7 +502,7 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
     let etags : Map[String, String] = Map::new()
     let fences : Map[String, BpwFenceMeta] = Map::new()
     let grants : Map[String, BpwGrantMeta] = Map::new()
-    let mutate_hooks : Map[String, (String, String)] = Map::new()
+    let mutate_hooks : Map[String, (ImmBytes, String)] = Map::new()
     let mut seq = 0
     let mut total = 0
     let mut broker_api = 0
@@ -521,21 +522,21 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
       match cmd_ch.recv() {
         None => break
         Some(BpwBrokerCmd::Stop) => break
-        Some(BpwBrokerCmd::Seed(k, hex, tag, reply)) => {
-          objects.set(k, bpw_unpack(hex))
+        Some(BpwBrokerCmd::Seed(k, data, tag, reply)) => {
+          objects.set(k, bpw_from_imm(data))
           etags.set(k, tag)
           reply.send(true)
         }
-        Some(BpwBrokerCmd::MutateAfterFirstRange(k, hex, tag, reply)) => {
-          mutate_hooks.set(k, (hex, tag))
+        Some(BpwBrokerCmd::MutateAfterFirstRange(k, data, tag, reply)) => {
+          mutate_hooks.set(k, (data, tag))
           reply.send(true)
         }
         Some(BpwBrokerCmd::DumpAll(reply)) => {
-          let pairs : Array[(String, String)] = []
+          let pairs : Array[(String, ImmBytes)] = []
           let keys = objects.keys()
           keys.sort()
-          for k in keys { pairs.push((k, bpw_pack(objects.get(k).unwrap_or(Bytes::new(0))))) }
-          reply.send(bpw_encode_kv(pairs))
+          for k in keys { pairs.push((k, bpw_to_imm(objects.get(k).unwrap_or(Bytes::new(0))))) }
+          reply.send(pairs.to_imm())
         }
         Some(BpwBrokerCmd::GetStats(reply)) => {
           reply.send(BpwStats::{
@@ -553,7 +554,7 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
         }
         Some(BpwBrokerCmd::Http(req, reply)) => {
           total += 1
-          let body = bpw_unpack(req.body_hex)
+          let body = bpw_from_imm(req.body)
           if req.path.contains(enc_key) || req.query_raw.contains(enc_key) || req.headers_raw.contains(enc_key) {
             key_leaked += 1
           }
@@ -784,8 +785,8 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
                         }
                         if st == 0 {
                           match mutate_hooks.get(key) {
-                            Some((new_hex, new_tag)) => {
-                              objects.set(key, bpw_unpack(new_hex))
+                            Some((new_data, new_tag)) => {
+                              objects.set(key, bpw_from_imm(new_data))
                               etags.set(key, new_tag)
                               let _ = mutate_hooks.remove(key)
                             }
@@ -841,8 +842,8 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
 
 enum BpwS3Cmd {
   Http(BpwReq, Channel[BpwRes])
-  Seed(String, String, String, Channel[Bool])
-  DumpAll(Channel[String])
+  Seed(String, ImmBytes, String, Channel[Bool])
+  DumpAll(Channel[ImmArray[(String, ImmBytes)]])
   Count(Channel[Int])
   Stop
 }
@@ -860,16 +861,16 @@ fn BpwS3Server::endpoint(self : BpwS3Server) -> String {
 
 fn BpwS3Server::seed(self : BpwS3Server, key : String, body : Bytes, etag : String) -> Unit {
   let r : Channel[Bool] = Channel::new(1)
-  self.cmd_ch.send(BpwS3Cmd::Seed(key, bpw_pack(body), etag, r))
+  self.cmd_ch.send(BpwS3Cmd::Seed(key, bpw_to_imm(body), etag, r))
   let _ = bpw_recv(r, "s3 seed")
 }
 
 fn BpwS3Server::dump_all(self : BpwS3Server) -> Array[(String, Bytes)] {
-  let r : Channel[String] = Channel::new(1)
+  let r : Channel[ImmArray[(String, ImmBytes)]] = Channel::new(1)
   self.cmd_ch.send(BpwS3Cmd::DumpAll(r))
   let raw = bpw_recv(r, "s3 dump")
   let out : Array[(String, Bytes)] = []
-  for p in bpw_decode_kv(raw) { out.push((p.0, bpw_unpack(p.1))) }
+  for p in raw { out.push((p.0, bpw_from_imm(p.1))) }
   out
 }
 
@@ -908,22 +909,22 @@ fn bpw_spawn_s3(w : World, s : Scope, bucket : String) -> BpwS3Server {
       match cmd_ch.recv() {
         None => break
         Some(BpwS3Cmd::Stop) => break
-        Some(BpwS3Cmd::Seed(k, hex, tag, reply)) => {
-          objects.set(k, bpw_unpack(hex))
+        Some(BpwS3Cmd::Seed(k, data, tag, reply)) => {
+          objects.set(k, bpw_from_imm(data))
           etags.set(k, tag)
           reply.send(true)
         }
         Some(BpwS3Cmd::DumpAll(reply)) => {
-          let pairs : Array[(String, String)] = []
+          let pairs : Array[(String, ImmBytes)] = []
           let keys = objects.keys()
           keys.sort()
-          for k in keys { pairs.push((k, bpw_pack(objects.get(k).unwrap_or(Bytes::new(0))))) }
-          reply.send(bpw_encode_kv(pairs))
+          for k in keys { pairs.push((k, bpw_to_imm(objects.get(k).unwrap_or(Bytes::new(0))))) }
+          reply.send(pairs.to_imm())
         }
         Some(BpwS3Cmd::Count(reply)) => reply.send(count)
         Some(BpwS3Cmd::Http(req, reply)) => {
           count += 1
-          let body = bpw_unpack(req.body_hex)
+          let body = bpw_from_imm(req.body)
           if (req.path == prefix || req.path == prefix + "/") && req.method_name == "GET" && bpw_kv_get(req.query_raw, "list-type") == Some("2") {
             reply.send(bpw_res(200, bpw_list_xml(objects, bpw_kv_get(req.query_raw, "prefix").unwrap_or(""), bpw_kv_get(req.query_raw, "start-after").unwrap_or("")), extra=[("content-type", "application/xml")]))
             continue

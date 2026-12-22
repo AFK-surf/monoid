@@ -226,6 +226,7 @@ struct TurnOwner {
   // Where a chat this station made is told as it is made (the plugins' `chat.created`: plugin_hooks_door.pion).
   mut chat_made : Option[(String, Int64) -> Unit]
   model_servers : ModelServersHub
+  device_tunnels : LocalDeviceTunnels
 }
 
 // Lets go of the hooks that reach remoting, the member events and the engine as the actor ends, so the owner they

@@ -1,0 +1,1065 @@
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "net"
+import "station_common"
+import "station_devices"
+import "station_sys"
+
+// Local loopback device tunnels (`127.0.0.1:<port>`) for whole-station devices on this station,
+// plus HTTP/1.1 control client over `127.0.0.1:<port>` for AirPlay and Android TV (`device_control`).
+
+struct LocalDeviceTunnelEntry {
+  session : String
+  device_id : String
+  device_name : String
+  port : Int
+  cancel : host_runtime::CancelToken
+}
+
+struct LocalDeviceTunnelState {
+  entries : Map[String, LocalDeviceTunnelEntry]
+  pending : Map[String, Array[(Int64, host_runtime::CancelToken)]]
+  session_gen : Map[String, Int64]
+  mut global_gen : Int64
+  mut next_id : Int64
+  mut next_whole_tok : Int64
+}
+
+struct LocalDeviceTunnels {
+  state : Mutex[LocalDeviceTunnelState]
+}
+
+fn LocalDeviceTunnels::new() -> LocalDeviceTunnels {
+  LocalDeviceTunnels::{
+    state: Mutex::new(LocalDeviceTunnelState::{
+      entries: Map::new(),
+      pending: Map::new(),
+      session_gen: Map::new(),
+      global_gen: 0L,
+      next_id: 1L,
+      next_whole_tok: -1L,
+    }),
+  }
+}
+
+fn LocalDeviceTunnels::session_generation(self : LocalDeviceTunnels, session : String) -> (Int64, Int64) {
+  let mut gen = (0L, 0L)
+  self.state.with_lock(fn(st) {
+    gen = (st.session_gen.get(session).unwrap_or(0L), st.global_gen)
+  })
+  gen
+}
+
+fn local_device_tunnel_key(session : String, device_id : String) -> String {
+  session + "\u{00}" + device_id
+}
+
+fn LocalDeviceTunnels::port(self : LocalDeviceTunnels, session : String, device_id : String) -> Option[Int] {
+  let k = local_device_tunnel_key(session, device_id)
+  let mut out : Option[Int] = None
+  self.state.with_lock(fn(st) {
+    match st.entries.get(k) {
+      Some(e) if !host_runtime::cancelled(e.cancel) => out = Some(e.port)
+      _ => ()
+    }
+  })
+  out
+}
+
+fn remove_pending_id(pending : Map[String, Array[(Int64, host_runtime::CancelToken)]], k : String, pid : Int64) -> Bool {
+  match pending.get(k) {
+    Some(list) => {
+      let kept : Array[(Int64, host_runtime::CancelToken)] = []
+      let mut found = false
+      for item in list {
+        if item.0 == pid {
+          found = true
+        } else {
+          kept.push(item)
+        }
+      }
+      if kept.length() == 0 {
+        let _ = pending.remove(k)
+      } else {
+        pending.set(k, kept)
+      }
+      found
+    }
+    None => false
+  }
+}
+
+fn LocalDeviceTunnels::close(self : LocalDeviceTunnels, session : String, device_id : Option[String]) -> Array[String] {
+  let names : Array[String] = []
+  let to_cancel : Array[host_runtime::CancelToken] = []
+  self.state.with_lock(fn(st) {
+    if device_id.is_none() {
+      let cur = st.session_gen.get(session).unwrap_or(0L)
+      st.session_gen.set(session, cur + 1L)
+    }
+    let drop_keys : Array[String] = []
+    for k in st.entries.keys() {
+      match st.entries.get(k) {
+        Some(e) if e.session == session => {
+          let matches = match device_id {
+            Some(did) => e.device_id == did
+            None => true
+          }
+          if matches {
+            drop_keys.push(k)
+            names.push(e.device_name)
+            to_cancel.push(e.cancel)
+          }
+        }
+        _ => ()
+      }
+    }
+    for k in drop_keys {
+      let _ = st.entries.remove(k)
+    }
+    let prefix = session + "\u{00}"
+    let drop_pending : Array[String] = []
+    for k in st.pending.keys() {
+      let matches = match device_id {
+        Some(did) => k == local_device_tunnel_key(session, did)
+        None => k.starts_with(prefix)
+      }
+      if matches {
+        match st.pending.get(k) {
+          Some(list) => {
+            for item in list { to_cancel.push(item.1) }
+          }
+          None => ()
+        }
+        drop_pending.push(k)
+      }
+    }
+    for k in drop_pending {
+      let _ = st.pending.remove(k)
+    }
+  })
+  for tok in to_cancel {
+    host_runtime::cancel(tok)
+  }
+  names
+}
+
+fn LocalDeviceTunnels::close_all(self : LocalDeviceTunnels) -> Unit {
+  let to_cancel : Array[host_runtime::CancelToken] = []
+  self.state.with_lock(fn(st) {
+    st.global_gen = st.global_gen + 1L
+    for k in st.entries.keys() {
+      match st.entries.get(k) {
+        Some(e) => to_cancel.push(e.cancel)
+        None => ()
+      }
+    }
+    st.entries.clear()
+    for k in st.pending.keys() {
+      match st.pending.get(k) {
+        Some(list) => {
+          for item in list { to_cancel.push(item.1) }
+        }
+        None => ()
+      }
+    }
+    st.pending.clear()
+  })
+  for tok in to_cancel {
+    host_runtime::cancel(tok)
+  }
+}
+
+fn local_adb_server_port(w : World) -> Int {
+  match env_get(w, "ADB_SERVER_PORT") {
+    Some(s) => {
+      let trimmed = s.trim()
+      if trimmed == "" {
+        5037
+      } else {
+        match base_codec::json_parse(trimmed) {
+          Ok(Num(n, _)) if n >= 1.0 && n <= 65535.0 => n.to_int()
+          _ => 5037
+        }
+      }
+    }
+    None => 5037
+  }
+}
+
+fn read_opening_socket_bytes(
+  w : World,
+  fd : Int,
+  cancel : host_runtime::CancelToken,
+  want : Int,
+  timeout_ms : Int64,
+) -> Result[Bytes, String] {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cancel)
+  let reactor = opened?
+  if !reactor.add(w, fd, 1, net::EV_READ) {
+    reactor.close(w)
+    return Err("cannot watch opening device bytes")
+  }
+  let chunks : Array[Bytes] = []
+  let mut got = 0
+  let deadline = clock_monotonic_us() + timeout_ms * 1000L
+  let mut err_msg = ""
+  while got < want && !host_runtime::cancelled(cancel) {
+    let rem_ms = (deadline - clock_monotonic_us()) / 1000L
+    if rem_ms <= 0L { break }
+    let wait_ms = if rem_ms > 250L { 250 } else { rem_ms.to_int() }
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => { err_msg = e; break }
+    }
+    let mut eof = false
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { err_msg = "cancelled"; eof = true }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(_, _) => {
+          while got < want {
+            match host_devices::read_bytes_nb(fd, want - got) {
+              Ok(Some(chunk)) => {
+                chunks.push(chunk)
+                got = got + chunk.length()
+              }
+              Ok(None) => { eof = true; break }
+              Err(-2) => break
+              Err(_) => { err_msg = "read failed"; eof = true; break }
+            }
+          }
+        }
+      }
+    }
+    if eof { break }
+  }
+  reactor.close(w)
+  if err_msg != "" { return Err(err_msg) }
+  Ok(station_common::bytes_concat_all(chunks))
+}
+
+fn serve_local_android_tv_conn(
+  w : World,
+  cancel : host_runtime::CancelToken,
+  data : String,
+  dev : host_devices::AndroidTvDevice,
+  client_fd : Int,
+) -> Unit {
+  if !dev.protocols.contains("adb") {
+    let routes = host_devices::android_tv_http_routes(w, cancel, data, dev)
+    let _ = host_http::serve_connected(w, client_fd, cancel, routes, 900000)
+    return
+  }
+  let initial = match read_opening_socket_bytes(w, client_fd, cancel, 4, 15000L) {
+    Ok(b) => b
+    Err(_) => {
+      tcp_close(w, client_fd)
+      return
+    }
+  }
+  let head = if initial.length() < 4 { initial } else { initial.slice(0, 4) }
+  match station_devices::classify_android_tv_stream(head, true) {
+    AdbRaw => {
+      let mut bridged = false
+      let _ = host_devices::with_android_tv_adb_socket(w, cancel, data, dev, fn(adb_fd : Int) -> Result[Unit, String] {
+        bridged = true
+        if initial.length() > 0 {
+          if host_devices::write_all_bytes_nosig(w, adb_fd, initial, cancel, 15000) is Err(e) {
+            tcp_close(w, client_fd)
+            tcp_close(w, adb_fd)
+            return Err(e)
+          }
+        }
+        host_devices::bridge_rig_device_tunnel(w, client_fd, adb_fd, cancel, 900000)
+      })
+      if !bridged {
+        tcp_close(w, client_fd)
+      }
+    }
+    HttpControl => {
+      let (pump_fd, app_fd) = match host_runtime::socketpair(nonblock=true) {
+        Ok(fds) => fds
+        Err(_) => {
+          tcp_close(w, client_fd)
+          return
+        }
+      }
+      if initial.length() > 0 {
+        if host_devices::write_all_bytes_nosig(w, pump_fd, initial, cancel, 15000).is_err() {
+          tcp_close(w, client_fd)
+          tcp_close(w, pump_fd)
+          tcp_close(w, app_fd)
+          return
+        }
+      }
+      let conn_stop = host_runtime::CancelToken::child(cancel)
+      let routes = host_devices::android_tv_http_routes(w, conn_stop, data, dev)
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          let _ = host_devices::bridge_rig_device_tunnel(w, client_fd, pump_fd, conn_stop, 900000, close_on_target_eof=true)
+          host_runtime::cancel(conn_stop)
+        })
+        let _ = host_http::serve_connected(w, app_fd, conn_stop, routes, 900000)
+      })
+    }
+  }
+}
+
+fn connect_local_tcp_device(
+  w : World,
+  cancel : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  host : String,
+  port : Int,
+) -> Result[Int, host_devices::RigTunnelError] {
+  let mut revision : Option[Int64] = None
+  let checked = fn(h : String, p : Int) -> Result[Option[String], host_devices::RigTunnelError] {
+    match station_sys::resolve_host_for_tunnel(h, true) {
+      station_sys::TunnelResolveResult::Allowed(ip) => Ok(Some(ip))
+      station_sys::TunnelResolveResult::NeedsAsyncDns => Ok(None)
+      station_sys::TunnelResolveResult::BlockedLoopback => {
+        match plane {
+          Some(pl) => match pl.device_port_revision(p, revision) {
+            Ok(now) => revision = Some(now)
+            Err(e) => return Err(host_devices::RigTunnelError::{ status: 403, message: e })
+          }
+          None => ()
+        }
+        match station_sys::resolve_host_for_tunnel(h, false) {
+          station_sys::TunnelResolveResult::Allowed(ip) => Ok(Some(ip))
+          _ => Err(host_devices::RigTunnelError::{ status: 502, message: "invalid loopback address" })
+        }
+      }
+      station_sys::TunnelResolveResult::Failed => Err(host_devices::RigTunnelError::{ status: 502, message: "invalid device target address" })
+    }
+  }
+  host_devices::connect_checked_device_tcp(w, host, port, cancel, checked)
+}
+
+fn lookup_live_whole_device(
+  db_path : String,
+  ws : String,
+  device_id : String,
+) -> Option[(String, String, Int, ImmArray[String])] {
+  let db = match sql_db::Db::attach(db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let res = match db.first(
+    "SELECT body FROM devices WHERE id=?1 AND ws=?2",
+    [base_codec::json_str(device_id), base_codec::json_str(ws)],
+  ) {
+    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "body")) {
+      Ok(doc) => {
+        let k = field(doc, "kind")
+        let t = field(doc, "target")
+        let b = match base_codec::json_get(doc, "baud") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+        let ps = string_items(prop(doc, "protocols")).to_imm()
+        if k != "" { Some((k, t, b, ps)) } else { None }
+      }
+      Err(_) => None
+    }
+    _ => None
+  }
+  db.close()
+  res
+}
+
+fn serve_local_device_conn(
+  w : World,
+  cancel : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  assets : String,
+  session : String,
+  ws : String,
+  device_id : String,
+  kind : String,
+  target : String,
+  baud : Int,
+  protocols : ImmArray[String],
+  client_fd : Int,
+  rig_id~ : String = "",
+  station_id~ : String = "",
+  svc~ : Option[host_devices::DevicesService] = None,
+  check_process_owner~ : Bool = true,
+) -> Unit {
+  if check_process_owner {
+    let runners = host_devices::session_runner_pids(data, session)
+    match host_devices::gate_check_session_fd(data + "/stillfail.db", host_devices::os_self_pid(), session, client_fd, runners=runners) {
+      Ok(_) => ()
+      Err(_) => {
+        tcp_close(w, client_fd)
+        return
+      }
+    }
+  }
+  let mut active_kind = kind
+  let mut active_target = target
+  let mut active_baud = baud
+  let mut active_protocols = protocols
+  let mut active_adb_port = -1
+  let mut rig_tid : Option[Int64] = None
+  if rig_id != "" {
+    let dev_svc = match svc {
+      Some(s) => s
+      None => {
+        tcp_close(w, client_fd)
+        return
+      }
+    }
+    match dev_svc.open_rig_device_tunnel(ws, rig_id, station_id, session, device_id, cancel) {
+      Err(_) => {
+        tcp_close(w, client_fd)
+        return
+      }
+      Ok(prep) => {
+        rig_tid = prep.tunnel_id
+        match prep.target {
+          host_devices::RigDeviceTarget::Airplay(ap) => {
+            active_kind = "airplay"
+            active_target = ap.target
+          }
+          host_devices::RigDeviceTarget::AndroidTv(tid, _, ttarget, tprotos) => {
+            let _ = tid
+            active_kind = "android_tv"
+            active_target = ttarget
+            active_protocols = tprotos
+          }
+          host_devices::RigDeviceTarget::Serial(path, sbaud) => {
+            active_kind = "serial"
+            active_target = path
+            active_baud = sbaud
+          }
+          host_devices::RigDeviceTarget::Tcp(host, port) => {
+            if kind == "adb" && host == "127.0.0.1" {
+              active_kind = "adb"
+              active_adb_port = port
+            } else {
+              active_kind = "tcp"
+              active_target = host + ":" + port.to_string()
+            }
+          }
+        }
+      }
+    }
+  } else if svc.is_some() {
+    // Re-verify whole-station device existence and identity on every accepted connection.
+    match lookup_live_whole_device(data + "/stillfail.db", ws, device_id) {
+      Some((live_k, live_t, live_b, live_p)) if live_k == kind && live_t == target && (kind != "serial" || baud <= 0 || live_b == baud) => {
+        active_kind = live_k
+        active_target = live_t
+        active_baud = live_b
+        active_protocols = live_p
+      }
+      _ => {
+        tcp_close(w, client_fd)
+        return
+      }
+    }
+  }
+  match active_kind {
+    "airplay" => {
+      let dev = host_devices::AirplayDevice::{ id: device_id, workspace: ws, target: active_target }
+      let routes = host_devices::airplay_http_routes(w, cancel, data, assets, dev)
+      let _ = host_http::serve_connected(w, client_fd, cancel, routes, 900000)
+    }
+    "android_tv" => {
+      let dev = host_devices::AndroidTvDevice::{ id: device_id, workspace: ws, target: active_target, protocols: active_protocols.to_array() }
+      serve_local_android_tv_conn(w, cancel, data, dev, client_fd)
+    }
+    "adb" => {
+      let adb_port = if active_adb_port > 0 { active_adb_port } else { local_adb_server_port(w) }
+      match host_devices::connect_cancellable(w, "127.0.0.1", adb_port, cancel, 5000) {
+        Ok(target_fd) => {
+          let _ = host_devices::bridge_rig_device_tunnel(w, client_fd, target_fd, cancel, 900000)
+        }
+        Err(_) => tcp_close(w, client_fd)
+      }
+    }
+    "serial" => {
+      match host_devices::open_serial_device_fd(w, cancel, active_target, active_baud) {
+        Ok(serial_fd) => {
+          let _ = host_devices::bridge_serial_socket(w, client_fd, serial_fd, cancel, 900000)
+        }
+        Err(_) => tcp_close(w, client_fd)
+      }
+    }
+    "tcp" => {
+      match station_devices::host_port(active_target) {
+        Some(hp) if hp.port >= 1 && hp.port <= 65535 => {
+          match connect_local_tcp_device(w, cancel, plane, hp.host, hp.port) {
+            Ok(target_fd) => {
+              let _ = host_devices::bridge_rig_device_tunnel(w, client_fd, target_fd, cancel, 900000)
+            }
+            Err(_) => tcp_close(w, client_fd)
+          }
+        }
+        _ => tcp_close(w, client_fd)
+      }
+    }
+    _ => tcp_close(w, client_fd)
+  }
+  match (svc, rig_tid) {
+    (Some(s), Some(tid)) => s.release_rig_tunnel(tid)
+    _ => ()
+  }
+}
+
+fn LocalDeviceTunnels::open(
+  self : LocalDeviceTunnels,
+  w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  assets : String,
+  session : String,
+  ws : String,
+  device_id : String,
+  device_name : String,
+  kind : String,
+  target : String,
+  baud : Int,
+  protocols : ImmArray[String],
+  rig_id~ : String = "",
+  station_id~ : String = "",
+  svc~ : Option[host_devices::DevicesService] = None,
+  check_process_owner~ : Bool = true,
+  expected_gen~ : Option[(Int64, Int64)] = None,
+  test_before_publish~ : Option[() -> Unit] = None,
+  test_close_fd_before_add~ : Bool = false,
+) -> Result[Int, String] {
+  if host_runtime::cancelled(stop) {
+    return Err("station stopping")
+  }
+  let k = local_device_tunnel_key(session, device_id)
+  let tun_cancel = host_runtime::CancelToken::new()
+  let mut existing_port : Option[Int] = None
+  let mut gen_mismatch = false
+  let mut my_gen = 0L
+  let mut my_global = 0L
+  let mut pending_id = 0L
+  let mut whole_tok = 0L
+  self.state.with_lock(fn(st) {
+    let cur_gen = st.session_gen.get(session).unwrap_or(0L)
+    match expected_gen {
+      Some((eg_s, eg_g)) if eg_s != cur_gen || eg_g != st.global_gen => {
+        gen_mismatch = true
+        return
+      }
+      _ => ()
+    }
+    match st.entries.get(k) {
+      Some(e) if !host_runtime::cancelled(e.cancel) => {
+        existing_port = Some(e.port)
+        return
+      }
+      _ => ()
+    }
+    my_gen = cur_gen
+    my_global = st.global_gen
+    pending_id = st.next_id
+    st.next_id = st.next_id + 1L
+    whole_tok = st.next_whole_tok
+    st.next_whole_tok = st.next_whole_tok - 1L
+    let list = match st.pending.get(k) { Some(xs) => xs; None => [] }
+    list.push((pending_id, tun_cancel))
+    st.pending.set(k, list)
+  })
+  if gen_mismatch {
+    return Err("device tunnel closed while opening")
+  }
+  match existing_port {
+    Some(existing) => return Ok(existing)
+    None => ()
+  }
+  let cleanup_pending = fn() -> Unit {
+    self.state.with_lock(fn(st) { let _ = remove_pending_id(st.pending, k, pending_id) })
+  }
+  let listen_fd = tcp_listen(w, "127.0.0.1", 0)
+  if listen_fd < 0 {
+    cleanup_pending()
+    host_runtime::cancel(tun_cancel)
+    return Err("no port could be had on 127.0.0.1")
+  }
+  let port = tcp_local_port(w, listen_fd)
+  if port <= 0 {
+    tcp_close(w, listen_fd)
+    cleanup_pending()
+    host_runtime::cancel(tun_cancel)
+    return Err("no port could be had on 127.0.0.1")
+  }
+  let _ = tcp_set_nonblock(w, listen_fd, true)
+  // For local whole-station devices, register with DevicesService::track_whole_stream BEFORE re-verifying
+  // the device row in SQLite so a concurrent delete_device cannot slip past without cancelling `tun_cancel`.
+  let tracked_whole = rig_id == "" && svc.is_some()
+  if tracked_whole {
+    match svc {
+      Some(s) => {
+        s.track_whole_stream(ws, device_id, whole_tok, tun_cancel)
+        let ok_live = match lookup_live_whole_device(data + "/stillfail.db", ws, device_id) {
+          Some((live_k, live_t, live_b, _)) => live_k == kind && live_t == target && (kind != "serial" || baud <= 0 || live_b == baud)
+          None => false
+        }
+        if !ok_live || host_runtime::cancelled(tun_cancel) {
+          s.untrack_whole_stream(whole_tok)
+          tcp_close(w, listen_fd)
+          cleanup_pending()
+          host_runtime::cancel(tun_cancel)
+          return Err("no such device on this station")
+        }
+      }
+      None => ()
+    }
+  }
+  let accept_stop = host_runtime::CancelToken::any(tun_cancel, stop)
+  let state_ref = self.state
+  let svc_loop = match svc { Some(s) => Some(s.clone()); None => None }
+  // Open and register the listener fd in the Reactor on the worker thread and wait for
+  // confirmation BEFORE publishing `port` into `self.state.entries`, so init failures never leave a dead port cached.
+  let whole_tok_val = whole_tok
+  let ready : Channel[Result[Unit, String]] = Channel::new(1)
+  spawn(workers, fn() -> Unit {
+    let svc_owned = move svc_loop
+    let untrack_whole = fn() -> Unit {
+      if tracked_whole {
+        match svc_owned { Some(s) => s.untrack_whole_stream(whole_tok_val); None => () }
+      }
+    }
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, accept_stop)
+    let reactor = match opened {
+      Ok(r) => r
+      Err(e) => {
+        tcp_close(w, listen_fd)
+        untrack_whole()
+        let _ = ready.send(Err("device tunnel reactor failed: " + e))
+        return
+      }
+    }
+    if test_close_fd_before_add {
+      tcp_close(w, listen_fd)
+    }
+    if !reactor.add(w, listen_fd, 1, net::EV_READ) {
+      reactor.close(w)
+      if !test_close_fd_before_add { tcp_close(w, listen_fd) }
+      untrack_whole()
+      let _ = ready.send(Err("device tunnel reactor add failed"))
+      return
+    }
+    let _ = ready.send(Ok(()))
+    scope(w, fn(conn_scope : Scope) -> Unit {
+      while !host_runtime::cancelled(accept_stop) {
+        let batch = match reactor.wait(w, 250) {
+          Ok(b) => b
+          Err(_) => break
+        }
+        let mut quit = false
+        for ev in batch {
+          match ev {
+            host_runtime::Ready::Cancelled => quit = true
+            host_runtime::Ready::Timeout => ()
+            host_runtime::Ready::Source(_, _) => {
+              while !host_runtime::cancelled(accept_stop) {
+                let cfd = tcp_accept(w, listen_fd)
+                if cfd < 0 { break }
+                let conn_tok = host_runtime::CancelToken::child(tun_cancel)
+                let d_plane = plane
+                let d_data = data
+                let d_assets = assets
+                let d_session = session
+                let d_ws = ws
+                let d_id = device_id
+                let d_kind = kind
+                let d_target = target
+                let d_baud = baud
+                let d_protos = protocols
+                let d_rig = rig_id
+                let d_station = station_id
+                let d_check = check_process_owner
+                let d_svc = match svc_owned { Some(s) => Some(s.clone()); None => None }
+                spawn(conn_scope, fn() -> Unit {
+                  serve_local_device_conn(w, conn_tok, d_plane, d_data, d_assets, d_session, d_ws, d_id, d_kind, d_target, d_baud, d_protos, cfd, rig_id=d_rig, station_id=d_station, svc=move d_svc, check_process_owner=d_check)
+                })
+              }
+            }
+          }
+        }
+        if quit { break }
+      }
+      host_runtime::cancel(tun_cancel)
+    })
+    reactor.close(w)
+    tcp_close(w, listen_fd)
+    untrack_whole()
+    state_ref.with_lock(fn(st) {
+      match st.entries.get(k) {
+        Some(e) if e.port == port => { let _ = st.entries.remove(k) }
+        _ => ()
+      }
+    })
+  })
+  match ready.recv() {
+    Some(Ok(())) => ()
+    Some(Err(e)) => {
+      cleanup_pending()
+      host_runtime::cancel(tun_cancel)
+      return Err(e)
+    }
+    None => {
+      cleanup_pending()
+      host_runtime::cancel(tun_cancel)
+      return Err("device tunnel worker exited before ready")
+    }
+  }
+  match test_before_publish { Some(f) => f(); None => () }
+  let mut reused : Option[Int] = None
+  let mut aborted = false
+  self.state.with_lock(fn(st) {
+    let was_pending = remove_pending_id(st.pending, k, pending_id)
+    let cur_gen = st.session_gen.get(session).unwrap_or(0L)
+    if !was_pending || host_runtime::cancelled(tun_cancel) || host_runtime::cancelled(stop) || cur_gen != my_gen || st.global_gen != my_global {
+      aborted = true
+      return
+    }
+    match st.entries.get(k) {
+      Some(e) if !host_runtime::cancelled(e.cancel) => reused = Some(e.port)
+      _ => st.entries.set(k, LocalDeviceTunnelEntry::{
+        session: session,
+        device_id: device_id,
+        device_name: device_name,
+        port: port,
+        cancel: tun_cancel,
+      })
+    }
+  })
+  if aborted {
+    host_runtime::cancel(tun_cancel)
+    return Err("device tunnel closed while opening")
+  }
+  match reused {
+    Some(existing) => {
+      host_runtime::cancel(tun_cancel)
+      return Ok(existing)
+    }
+    None => ()
+  }
+  Ok(port)
+}
+
+// ── Loopback HTTP/1.1 client for `device_control` over `127.0.0.1:<port>` ──
+
+fn find_header_end(buf : Bytes) -> Int {
+  let n = buf.length()
+  if n < 4 { return -1 }
+  for i in 0..<(n - 3) {
+    if buf[i].to_int() == 13 && buf[i + 1].to_int() == 10 && buf[i + 2].to_int() == 13 && buf[i + 3].to_int() == 10 {
+      return i
+    }
+  }
+  -1
+}
+
+fn parse_http_status_code(status_line : String) -> Int {
+  let parts = status_line.trim().split(" ")
+  if parts.length() < 2 { return 0 }
+  match base_codec::json_parse(parts[1]) {
+    Ok(Num(n, _)) => n.to_int()
+    _ => 0
+  }
+}
+
+fn parse_http_headers(raw_head : String) -> (Int, Map[String, String]) {
+  let headers : Map[String, String] = Map::new()
+  let lines = raw_head.split("\r\n")
+  if lines.length() == 0 { return (0, headers) }
+  let status = parse_http_status_code(lines[0])
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let key = station_common::ascii_lower(line.slice(0, colon).trim())
+      let hval = line.slice(colon + 1, line.length()).trim()
+      headers.set(key, hval)
+    }
+  }
+  (status, headers)
+}
+
+fn find_crlf_bytes(buf : Bytes, start : Int) -> Int {
+  let n = buf.length()
+  if start < 0 || n < start + 2 { return -1 }
+  for i in start..<(n - 1) {
+    if buf[i].to_int() == 13 && buf[i + 1].to_int() == 10 {
+      return i
+    }
+  }
+  -1
+}
+
+// Pure byte-level HTTP/1.1 chunked body decoder (preserves arbitrary non-UTF-8 and NUL bytes).
+fn decode_chunked_body(raw : Bytes) -> Bytes {
+  let out : Array[Bytes] = []
+  let mut pos = 0
+  let total = raw.length()
+  while pos < total {
+    let crlf = find_crlf_bytes(raw, pos)
+    if crlf < 0 { break }
+    let mut chunk_len = 0
+    let mut digits = 0
+    let mut valid = true
+    let mut i = pos
+    while i < crlf {
+      let b = raw[i].to_int()
+      if b == 59 { break } // ';' chunk extension
+      if b == 32 || b == 9 {
+        i = i + 1
+        continue
+      }
+      let d = if b >= 48 && b <= 57 {
+        b - 48
+      } else if b >= 97 && b <= 102 {
+        10 + b - 97
+      } else if b >= 65 && b <= 70 {
+        10 + b - 65
+      } else {
+        valid = false
+        0
+      }
+      if !valid { break }
+      chunk_len = chunk_len * 16 + d
+      digits = digits + 1
+      i = i + 1
+    }
+    if !valid || digits == 0 || chunk_len == 0 { break }
+    let data_start = crlf + 2
+    let data_end = data_start + chunk_len
+    if data_end > total { break }
+    out.push(raw.slice(data_start, data_end))
+    pos = data_end + 2
+  }
+  station_common::bytes_concat_all(out)
+}
+
+fn device_http_exchange(
+  w : World,
+  stop : host_runtime::CancelToken,
+  port : Int,
+  request : Bytes,
+  timeout_ms~ : Int64 = 30000L,
+) -> Result[(Int, Map[String, String], Bytes), String] {
+  let connect_timeout = if timeout_ms > 5000L { 5000 } else if timeout_ms < 500L { 500 } else { timeout_ms.to_int() }
+  let fd = match host_devices::connect_cancellable(w, "127.0.0.1", port, stop, connect_timeout) {
+    Ok(f) => f
+    Err(_) => return Err("cannot connect to device tunnel at 127.0.0.1:" + port.to_string())
+  }
+  let write_timeout = if timeout_ms > 30000L { 30000 } else { timeout_ms.to_int() }
+  if host_devices::write_all_bytes_nosig(w, fd, request, stop, write_timeout).is_err() {
+    tcp_close(w, fd)
+    return Err("failed to write request to device tunnel")
+  }
+  let _ = tcp_set_nonblock(w, fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, fd)
+      return Err("device http reactor failed: " + e)
+    }
+  }
+  if !reactor.add(w, fd, 1, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, fd)
+    return Err("device http reactor add failed")
+  }
+  let chunks : Array[Bytes] = []
+  let mut total_bytes = 0
+  let max_bytes = 16 * 1024 * 1024
+  let deadline = clock_monotonic_us() + timeout_ms * 1000L
+  let mut err_msg = ""
+  let mut done_reading = false
+  while !done_reading && !host_runtime::cancelled(stop) {
+    let rem_ms = (deadline - clock_monotonic_us()) / 1000L
+    if rem_ms <= 0L {
+      err_msg = "device control timed out"
+      break
+    }
+    let wait_ms = if rem_ms > 250L { 250 } else { rem_ms.to_int() }
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(_) => {
+        err_msg = "device control wait failed"
+        break
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          err_msg = "device control cancelled"
+          done_reading = true
+        }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(_, _) => {
+          while true {
+            match host_devices::read_bytes_nb(fd, 32768) {
+              Ok(Some(chunk)) => {
+                total_bytes = total_bytes + chunk.length()
+                if total_bytes > max_bytes {
+                  err_msg = "device control response too large"
+                  done_reading = true
+                  break
+                }
+                chunks.push(chunk)
+              }
+              Ok(None) => {
+                done_reading = true
+                break
+              }
+              Err(-2) => break
+              Err(_) => {
+                done_reading = true
+                break
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  tcp_close(w, fd)
+  if err_msg != "" {
+    return Err(err_msg)
+  }
+  let full = station_common::bytes_concat_all(chunks)
+  let sep = find_header_end(full)
+  if sep < 0 {
+    return Err("invalid HTTP response from device tunnel")
+  }
+  let head_str = full.slice(0, sep).to_string()
+  let raw_body = full.slice(sep + 4, full.length())
+  let (status, headers) = parse_http_headers(head_str)
+  let body = match headers.get("transfer-encoding") {
+    Some(te) if station_common::ascii_lower(te).contains("chunked") => decode_chunked_body(raw_body)
+    _ => raw_body
+  }
+  Ok((status, headers, body))
+}
+
+fn parse_device_http_json_reply(status : Int, body : Bytes) -> Result[String, String] {
+  let raw = body.to_string()
+  match base_codec::json_parse(raw) {
+    Ok(doc) => {
+      if prop(doc, "ok") is Bool(true) {
+        match base_codec::json_get(doc, "result") {
+          Some(res) => Ok(base_codec::json_stringify(res))
+          None => Ok(raw)
+        }
+      } else {
+        let msg = field(prop(doc, "error"), "message")
+        if msg != "" {
+          Err(msg)
+        } else {
+          Err("device control failed (" + status.to_string() + "): " + raw)
+        }
+      }
+    }
+    Err(_) => {
+      if status >= 200 && status < 300 {
+        Ok(raw)
+      } else {
+        Err("device control failed (" + status.to_string() + "): " + raw)
+      }
+    }
+  }
+}
+
+fn device_http_post_action(
+  w : World,
+  stop : host_runtime::CancelToken,
+  port : Int,
+  action : String,
+  args_json : String,
+) -> Result[String, String] {
+  let args_val = match base_codec::json_parse(args_json) {
+    Ok(Obj(fields)) => base_codec::json_obj(fields)
+    _ => base_codec::json_obj([])
+  }
+  let body_str = base_codec::json_stringify(base_codec::json_obj([
+    ("action", base_codec::json_str(action)),
+    ("args", args_val),
+  ]))
+  let body_bytes = body_str.to_bytes()
+  let req = "POST /action HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nContent-Type: application/json\r\nContent-Length: " + body_bytes.length().to_string() + "\r\nConnection: close\r\n\r\n" + body_str
+  let (status, _, resp_body) = device_http_exchange(w, stop, port, req.to_bytes())?
+  parse_device_http_json_reply(status, resp_body)
+}
+
+fn device_http_post_screenshot(
+  w : World,
+  stop : host_runtime::CancelToken,
+  port : Int,
+  data : String,
+  directory : String,
+  device_id : String,
+) -> Result[String, String] {
+  let req = "POST /screenshot HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  let (status, headers, resp_body) = device_http_exchange(w, stop, port, req.to_bytes())?
+  if status < 200 || status >= 300 {
+    return parse_device_http_json_reply(status, resp_body)
+  }
+  let dir = if directory == "" { data + "/run" } else { directory }
+  if !fs_mkdir_p(w, dir) {
+    return Err("cannot prepare the screenshot directory")
+  }
+  let path = dir + "/android-tv-" + device_id + "-" + clock_now_ms(w).to_string() + ".png"
+  if !station_sys::write_file_atomic(path, resp_body) {
+    return Err("cannot save the Android TV screenshot")
+  }
+  let width = match headers.get("x-image-width") {
+    Some(s) => match base_codec::json_parse(s) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  let height = match headers.get("x-image-height") {
+    Some(s) => match base_codec::json_parse(s) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("path", base_codec::json_str(path)),
+    ("bytes", base_codec::json_int(resp_body.length())),
+    ("width", base_codec::json_int(width)),
+    ("height", base_codec::json_int(height)),
+  ])))
+}
+
+fn audio_basename(path : String) -> String {
+  let parts = path.split("/")
+  if parts.length() == 0 { return "audio.bin" }
+  let last = parts[parts.length() - 1]
+  if last == "" { "audio.bin" } else { last }
+}
+
+fn device_http_post_stream_audio(
+  w : World,
+  stop : host_runtime::CancelToken,
+  port : Int,
+  audio_path : String,
+) -> Result[String, String] {
+  if audio_path.trim() == "" {
+    return Err("stream_audio requires audio_path (a local audio file path on this station)")
+  }
+  let audio_bytes = match station_sys::read_file_strict(audio_path) {
+    Ok(b) => b
+    Err(_) => return Err("cannot read audio_path: " + audio_path)
+  }
+  let head = "POST /stream-audio HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nContent-Type: application/octet-stream\r\nX-Filename: " + audio_basename(audio_path) + "\r\nContent-Length: " + audio_bytes.length().to_string() + "\r\nConnection: close\r\n\r\n"
+  let req = station_common::bytes_concat_all([head.to_bytes(), audio_bytes])
+  let (status, _, resp_body) = device_http_exchange(w, stop, port, req, timeout_ms=120000L)?
+  parse_device_http_json_reply(status, resp_body)
+}

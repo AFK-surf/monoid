@@ -131,6 +131,8 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
   let mut waits_moved = false
   // (a workspace's ways read once, however many of its stations are dialled)
   let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
+  let pending : Array[(sync::AutodialTarget, String, Array[String], Array[String], String)] = []
+  let addrs : Array[String] = []
   for i in 0..<targets.length() {
     let t = targets[i]
     let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
@@ -173,10 +175,18 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
       sess.autodial_waiting.remove(canon)
       waits_moved = true
     }
+    if !addrs.contains(canon) {
+      pending.push((t, canon, theirs, off, sig))
+      addrs.push(canon)
+    }
+  }
+  let last_seen = if pending.length() > 1 { sess.core.preload_contact_last_seen(addrs) } else { Map::new() }
+  for p in pending {
+    let (t, canon, theirs, off, sig) = p
     if sess.core.is_default_placeholder() && t.workspace == sess.core.workspace && canon != "st-local" {
       sess.core.rebind_default_station(canon, t.workspace)
     }
-    runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+    runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays, batched=true, ws_ways=Some((theirs, off)), kept_last_seen=last_seen.get(canon))
     sess.autodialed.set(canon, sig)
     dialled += 1
   }
@@ -193,6 +203,7 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
   }
   if dialled > 0 {
     let _ = sess.core.membership.persist_station_bindings(sess.db)
+    sess.core.host_wants_again_all()
     sess.desired_live_sync = true
     if !sess.live_sync_enabled {
       sess.live_sync_enabled = true
@@ -301,7 +312,7 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
 /// and the account it waited under stand and the cloud still lists it, as listed then. `batched`: one of several the
 /// caller dials together, its bindings kept and its drain made once by the caller after the last (`autodial_focus_moved`).
 /// Answers whether it dialed it.
-fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64, batched : Bool = false) -> Bool {
+fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64, batched : Bool = false, targets_opt : Option[Array[sync::AutodialTarget]] = None, ways_opt : Option[Map[String, (Array[String], Array[String])]] = None, kept_last_seen : Option[Option[Int64]] = None) -> Bool {
   if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
     return false
   }
@@ -316,7 +327,7 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     sess.core.dialed_changed()
     return false
   }
-  let targets = sess.core.autodial_targets()
+  let targets = match targets_opt { Some(ts) => ts; None => sess.core.autodial_targets() }
   let mut found : Option[sync::AutodialTarget] = None
   for i in 0..<targets.length() {
     match sess.core.membership.bind_station_checked(targets[i].workspace, targets[i].address) {
@@ -331,11 +342,11 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
       return false
     }
   }
-  let (theirs, off) = workspace_ways(sess, t.workspace)
+  let (theirs, off) = match ways_opt { Some(m) => match m.get(t.workspace) { Some(w) => w; None => { let w = workspace_ways(sess, t.workspace); m.set(t.workspace, w); w } }; None => workspace_ways(sess, t.workspace) }
   if sess.core.is_default_placeholder() && t.workspace == sess.core.workspace && canon != "st-local" {
     sess.core.rebind_default_station(canon, t.workspace)
   }
-  runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+  runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays, batched=batched, ws_ways=Some((theirs, off)), kept_last_seen=kept_last_seen)
   sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
   if !batched { let _ = sess.core.membership.persist_station_bindings(sess.db) }
   sess.desired_live_sync = true
@@ -363,22 +374,28 @@ fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
 /// after the last, what their links set going left to the wake after the message (`drain_frame_alone`).
 fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
   let waiting = sess.autodial_waiting.keys()
-  let mut dialed = 0
+  let ready : Array[(String, Int)] = []
   for canon in waiting {
     let slash = canon.index_of("/")
     let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
-    if sess.core.workspace_later(ws) {
-      continue
-    }
-    match sess.autodial_waiting.get(canon) {
-      Some(turn) => if autodial_waited(sess, canon, turn, sess.session_gen, sess.core.account_epoch, batched=frame_alone) {
-        dialed += 1
-      }
-      None => ()
+    if sess.core.workspace_later(ws) { continue }
+    match sess.autodial_waiting.get(canon) { Some(turn) => ready.push((canon, turn)); None => () }
+  }
+  if ready.length() == 0 { return }
+  let targets = sess.core.autodial_targets()
+  let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
+  let addrs : Array[String] = []
+  for r in ready { addrs.push(r.0) }
+  let last_seen = if frame_alone && ready.length() > 1 { sess.core.preload_contact_last_seen(addrs) } else { Map::new() }
+  let mut dialed = 0
+  for r in ready {
+    if autodial_waited(sess, r.0, r.1, sess.session_gen, sess.core.account_epoch, batched=frame_alone, targets_opt=Some(targets), ways_opt=Some(ways_of), kept_last_seen=last_seen.get(r.0)) {
+      dialed += 1
     }
   }
   if frame_alone && dialed > 0 {
     let _ = sess.core.membership.persist_station_bindings(sess.db)
+    sess.core.host_wants_again_all()
     drain_frame_alone(sess)
   }
 }

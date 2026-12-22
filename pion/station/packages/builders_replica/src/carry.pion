@@ -1144,15 +1144,8 @@ fn carry_gather_in(
   Ok(jval_obj(answer))
 }
 
-pub fn carry_sizes(
-  files : Files,
-  data : String,
-  db_path : String,
-  keys : Array[String],
-  most : Int,
-  places : Option[Array[(String, Option[String], Array[String])]],
-) -> Result[js_json::JValue, String] {
-  let g = Gathering::{
+fn carry_gathering(files : Files, data : String, most : Int) -> Gathering {
+  Gathering::{
     files: files,
     data: data,
     scratch: "",
@@ -1174,18 +1167,41 @@ pub fn carry_sizes(
     walked: 0,
     current_room: None,
   }
+}
+
+fn carry_sized_json(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {
+  jval_obj([
+    ("key", jval_str(key)),
+    ("room", jval_opt_str(room)),
+    ("transcripts", strs_jval(tplaces)),
+    ("bytes", jval_num(t.bytes)),
+    ("transcriptBytes", jval_num(tr_bytes)),
+    ("files", jval_num(t.files.to_double())),
+    ("complete", jval_bool(complete)),
+  ])
+}
+
+pub fn carry_sizes_with_db(
+  files : Files,
+  data : String,
+  db : sql_db::Db,
+  keys : Array[String],
+  most : Int,
+) -> Result[js_json::JValue, String] {
+  carry_sizes_in_db(files, db, carry_gathering(files, data, most), data, keys, carry_sized_json, [])
+}
+
+pub fn carry_sizes(
+  files : Files,
+  data : String,
+  db_path : String,
+  keys : Array[String],
+  most : Int,
+  places : Option[Array[(String, Option[String], Array[String])]],
+) -> Result[js_json::JValue, String] {
+  let g = carry_gathering(files, data, most)
   let out : Array[js_json::JValue] = []
-  let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {
-    jval_obj([
-      ("key", jval_str(key)),
-      ("room", jval_opt_str(room)),
-      ("transcripts", strs_jval(tplaces)),
-      ("bytes", jval_num(t.bytes)),
-      ("transcriptBytes", jval_num(tr_bytes)),
-      ("files", jval_num(t.files.to_double())),
-      ("complete", jval_bool(complete)),
-    ])
-  }
+  let sized = carry_sized_json
   match places {
     Some(ps) => {
       for pi in 0..<ps.length() {
@@ -1275,7 +1291,7 @@ pub fn carry_sizes(
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = carry_sizes_in_db(files, db, g, data, keys, sized, out)
+  let res = carry_sizes_with_db(files, data, db, keys, most)
   db.close()
   res
 }

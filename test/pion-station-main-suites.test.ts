@@ -30,11 +30,11 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
   assert.doesNotMatch(workflow, /grep -Fx\s+['"]?(?:# pass )?\d/);
   assert.doesNotMatch(e2e, /^\s*(?:pass|files):|matrix\.(?:pass|files)/m);
   const shards = [...e2e.matchAll(/- shard: (\S+)(?:\n +suites: (.+))?/g)];
-  assert.deepEqual(shards.map(m => m[1]), ["faults", "moves-0", "moves-1", "blackbox-0", "blackbox-1", "blackbox-2"]);
+  assert.deepEqual(shards.map(m => m[1]), ["faults", "moves", "blackbox-0", "blackbox-1", "blackbox-2"]);
   assert.ok(e2e.includes("SUITES: ${{ matrix.suites }}"));
   const names = shards.filter(m => !m[1]!.startsWith("blackbox-"))
     .flatMap(m => (m[2] ?? m[1]!).split(" ")).map(s => "e2e:" + s);
-  assert.deepEqual(names, ["e2e:faults-0", "e2e:faults-1", "e2e:moves-0", "e2e:moves-1"]);
+  assert.deepEqual(names, ["e2e:faults", "e2e:moves"]);
   const files = names.flatMap(name => suites[name]!.files);
   for (const name of names) assert.ok(suites[name]!.files.length > 0, name);
   assert.equal(new Set(files).size, files.length);
@@ -44,7 +44,7 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
     mkdirSync(join(legacy, dirname(path)), { recursive: true });
     symlinkSync(resolve(path), join(legacy, path), "dir");
   }
-  for (const name of names) {
+  for (const name of ["e2e:faults-0", "e2e:faults-1", "e2e:moves-0", "e2e:moves-1"]) {
     const original = runShell(legacy, legacy, 'load_suite "$1"; printf "%s\\n" "${suite_args[@]}"', name);
     assert.equal(original.status, 0, original.stderr);
     assert.match(original.stdout, /\.test\.ts$/m);
@@ -73,7 +73,7 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
 test("the CLI and Bash preserve each file and filter as one argument", t => {
   const dir = scratch(t);
   const cli = (...args: string[]) => execFileSync(process.execPath, [helper, ...args], { encoding: "utf8" });
-  for (const name of [engines.find(key => suites[key]!.namePattern) ?? engines[0]!, "e2e:faults-1"]) {
+  for (const name of [engines.find(key => suites[key]!.namePattern) ?? engines[0]!, "e2e:moves"]) {
     const { files, namePattern, skipPattern } = suites[name]!;
     const args = [];
     if (namePattern) args.push(`--test-name-pattern=${namePattern}`);

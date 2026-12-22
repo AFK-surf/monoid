@@ -3,9 +3,9 @@
 // or lazily on arrival without coupling `sf` to any platform or app.
 
 import "collections"
+import "flate"
 import "pixels"
 import "signals"
-import "zip"
 
 struct AssetState {
   mut code_face_provider : () -> Bytes
@@ -191,8 +191,8 @@ pub fn math_glyph_table() -> Option[Bytes] {
       if gz.length() == 0 {
         return None
       }
-      match zip::gunzip(gz) {
-        Some(t) => {
+      match flate::gzip_decompress(gz) {
+        Ok(t) => {
           if !valid_math_glyph_table(t) {
             return None
           }
@@ -201,7 +201,7 @@ pub fn math_glyph_table() -> Option[Bytes] {
           drop()
           Some(t)
         }
-        None => None
+        Err(_) => None
       }
     }
   }

@@ -149,6 +149,75 @@ fn codex_home_login_refusal_with(dst : String, look : (String) -> Result[String,
 // (codex.pion, codex_runner.pion): an allowance read on a pool's thread knows by it not to start another beside it.
 let CODEX_SERVING : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
+// Live `rate_limits` bounded channels of running Codex app-servers by `(data, profile)` and `slot`
+// so WaitPool quota probes can query `account/rateLimits/read` on the newest non-draining warm app-server first.
+let CODEX_RATE_LIMIT_CHANS : Mutex[Map[String, Array[(Int, host_runtime::BoundedChan[CodexRateLimitsAsk], AtomicInt)]]] = Mutex::new(Map::new())
+
+fn codex_rate_limits_register(data : String, key : String, slot : Int, ch : host_runtime::BoundedChan[CodexRateLimitsAsk], draining : AtomicInt) -> Unit {
+  let k = codex_serving_key(data, key)
+  CODEX_RATE_LIMIT_CHANS.with_lock(fn(m) {
+    let arr = match m.get(k) { Some(xs) => xs; None => { let xs : Array[(Int, host_runtime::BoundedChan[CodexRateLimitsAsk], AtomicInt)] = []; m.set(k, xs); xs } }
+    arr.push((slot, ch, draining))
+  })
+}
+
+fn codex_rate_limits_unregister(data : String, key : String, slot : Int) -> Unit {
+  let k = codex_serving_key(data, key)
+  CODEX_RATE_LIMIT_CHANS.with_lock(fn(m) {
+    match m.get(k) {
+      Some(xs) => {
+        let kept : Array[(Int, host_runtime::BoundedChan[CodexRateLimitsAsk], AtomicInt)] = []
+        for item in xs { if item.0 != slot { kept.push(item) } }
+        if kept.length() > 0 { m.set(k, kept) } else { let _ = m.remove(k) }
+      }
+      None => ()
+    }
+  })
+}
+
+fn codex_warm_rate_limits_chan(data : String, profile : String) -> Option[host_runtime::BoundedChan[CodexRateLimitsAsk]] {
+  let k = codex_serving_key(data, profile)
+  let found = CODEX_RATE_LIMIT_CHANS.with_lock(fn(m) {
+    let mut f : Option[host_runtime::BoundedChan[CodexRateLimitsAsk]] = None
+    match m.get(k) {
+      Some(xs) => {
+        let mut i = xs.length() - 1
+        while i >= 0 {
+          if xs[i].2.load() == 0 {
+            f = Some(xs[i].1)
+            break
+          }
+          i -= 1
+        }
+      }
+      None => ()
+    }
+    f
+  })
+  found
+}
+
+fn codex_warm_rate_limits(stop : host_runtime::CancelToken, data : String, profile : String, timeout_ms~ : Int64 = 10000L, poll_ms~ : Int64 = 50L, now_us~ : () -> Int64 = codex_now_us) -> Option[Result[base_codec::Json, String]] {
+  let ch = match codex_warm_rate_limits_chan(data, profile) { Some(c) => c; None => return None }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let deadline = now_us() + timeout_ms * 1000L
+  if !ch.try_send(CodexRateLimitsAsk::{ reply: reply, deadline_us: deadline }) {
+    return Some(Err("codex rateLimits/read queue busy"))
+  }
+  while !host_runtime::cancelled(stop) && now_us() < deadline {
+    match reply.recv_timeout(poll_ms) {
+      Ok(Some(Ok(raw))) => match base_codec::json_parse(raw) {
+        Ok(j) => return Some(Ok(j))
+        Err(_) => return Some(Err("invalid codex rateLimits/read reply"))
+      }
+      Ok(Some(Err(e))) => return Some(Err(e))
+      Ok(None) => return Some(Err("codex app-server closed"))
+      Err(_) => ()
+    }
+  }
+  Some(Err("codex rateLimits/read timed out"))
+}
+
 fn codex_account_profile(key : String) -> String {
   // (a draining one's key is its profile's, `codex_drain_key`)
   let at = key.index_of("\u{0}")
@@ -189,6 +258,43 @@ fn codex_renew_running(owner : TurnOwner, id : String, quota_text : String) -> U
     }
     _ => ()
   }
+}
+
+/// Codex subscription quota: prefers warm app-server `account/rateLimits/read` (quota.ts `checkQuota`),
+/// falling back to `wham/usage` + renewal (`codex_quota_renewing`) when no warm app-server is running or the RPC fails.
+fn codex_quota_with_warm(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, auth_file : String, words : host_upkeep::Words, now : Int64, direct_read~ : Option[() -> base_codec::Json] = None) -> base_codec::Json {
+  let pid = field(profile, "id")
+  match codex_warm_rate_limits(stop, data, pid) {
+    Some(Ok(result)) => {
+      let q = codex_rate_limits_of(result, words, now)
+      if field(q, "state") == "ok" {
+        let want_details = match (prop(q, "resetCount"), prop(q, "resetExpiries")) {
+          (Num(n, _), Arr(xs)) => n.to_int() > xs.length()
+          (Num(n, _), _) => n.to_int() > 0
+          _ => false
+        }
+        if want_details {
+          let direct = match direct_read {
+            Some(f) => f()
+            None => codex_usage_read(w, stop, data, auth_file, words, now, profile_id=pid)
+          }
+          if field(direct, "state") == "ok" {
+            let direct_count = match prop(direct, "resetCount") { Num(n, _) => Some(n.to_int()); _ => None }
+            let q_count = match prop(q, "resetCount") { Num(n, _) => n.to_int(); _ => 0 }
+            let direct_exp = match prop(direct, "resetExpiries") { Arr(xs) => xs.length(); _ => 0 }
+            let q_exp = match prop(q, "resetExpiries") { Arr(xs) => xs.length(); _ => 0 }
+            match direct_count {
+              Some(dc) if dc != q_count || direct_exp > q_exp => return direct
+              _ => ()
+            }
+          }
+        }
+        return q
+      }
+    }
+    _ => ()
+  }
+  codex_quota_renewing(w, stop, data, profile, auth_file, words, now)
 }
 
 /// A profile's ChatGPT allowance, its login renewed once where ChatGPT refused it (`auth_file`: the login read first).

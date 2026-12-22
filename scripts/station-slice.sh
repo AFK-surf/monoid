@@ -124,39 +124,46 @@ fi
 # (2026-12-21, 1,166 files). Use the five-run mean for listed files, with 2.5 s for each missing time.
 # Multiply the seven core_weighted means by 1.20 to keep the five largest models on separate slices.
 # Keep all 82 previous entries at 2 or more for isolation. Add 14 files that averaged at least 5 s.
+# Linux main runs 51186381332 and 51185142670 (2026-12-22, 1,175 files, 8 slices). Use the two-run mean for
+# reported files (>= 5 s or listed), counting an unreported run at the rest mean (0.73 s; 51186381332 0.721 s,
+# 51185142670 0.730 s), and change the default weight for unlisted files from 2 to 1. Multiply the seven
+# core_weighted means by 1.60 to keep all five heavy 4-worker models on separate slices (1.20 and 1.40 collided).
+# Keep all 96 previous entries at 2 or more for isolation. Add 6 files averaging >= 5 s.
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/memory-sync-random-2.test.ts:47 test/replica-heap-bounded.test.ts:45 test/chat-handover.test.ts:41"
-long="$long test/memory-sync-random.test.ts:41 test/move-accounts.test.ts:41 test/hub.test.ts:40"
-long="$long test/chat-handover-back.test.ts:39 test/cloud-archive.test.ts:36 test/replica-retire.test.ts:36"
-long="$long test/rules-fork.test.ts:36 test/mb-reader-search-chats.test.ts:34 test/lock-roster4.test.ts:33"
-long="$long test/mb-reader-timeline.test.ts:33 test/chat-handover-moves.test.ts:31 test/cloud-archive-upkeep.test.ts:29"
-long="$long test/replica-s3.test.ts:28 test/move-plan-bounded.test.ts:27 test/chat-handover-steps.test.ts:25"
-long="$long test/rules-fork-person-b.test.ts:25 test/scale-propagate.test.ts:23 test/rules-fork-person-a.test.ts:22"
-long="$long test/rules-fork-person-c.test.ts:22 test/lock-world-1.test.ts:21 test/replica-stations.test.ts:21"
-long="$long test/lock-world-3.test.ts:20 test/cas-image.test.ts:19 test/hub-tools.test.ts:19"
-long="$long test/override-replace.test.ts:19 test/chat-handover-told.test.ts:16 test/scale-reads.test.ts:16"
-long="$long test/codex.test.ts:15 test/dirsync.test.ts:15 test/replica-transcript.test.ts:14"
-long="$long test/builders-replica.test.ts:13 test/mb-dirsync.test.ts:13 test/mb-reader-threads.test.ts:13"
-long="$long test/mb-replica.test.ts:13 test/usage-cache.test.ts:13 test/vault-mine-authors-bounded.test.ts:13"
-long="$long test/agy-lifecycle.test.ts:12 test/lock-fork-choice.test.ts:12 test/lock-world-2.test.ts:12"
-long="$long test/thumbs.test.ts:12 test/repo-branch-cleanup.test.ts:11 test/store.test.ts:11"
-long="$long test/agy.test.ts:10 test/hub-e2e.test.ts:10 test/hub-routes.test.ts:10"
-long="$long test/mb-recent-chat.test.ts:10 test/mb-replica-fold.test.ts:10 test/chat-handover-pause.test.ts:9"
-long="$long test/chat-list-home-interleaved.test.ts:9 test/reader-serve.test.ts:9 test/share-pool-login.test.ts:9"
-long="$long test/card-answers-window.test.ts:8 test/cold-hub.test.ts:8 test/comma-router-once.test.ts:8"
-long="$long test/handover-bounded.test.ts:8 test/json-startup.test.ts:8 test/mb-packed.test.ts:8"
-long="$long test/mb-reader-shared-rows-perf.test.ts:8 test/new-account-cap.test.ts:8 test/projects-jsonl-and-sync.test.ts:8"
-long="$long test/reader-line.test.ts:8 test/usage-15m.test.ts:8 test/agent-start-errors.test.ts:7"
-long="$long test/comma-cmft-v2.test.ts:7 test/lock-moved-model.test.ts:7 test/reader-contract-packed.test.ts:7"
-long="$long test/subagent-hook.test.ts:7 test/workspace-connects.test.ts:7 test/browser-signin-revocation.test.ts:6"
-long="$long test/jobs-logs.test.ts:6 test/mb-reader-session-place.test.ts:6 test/p0-privacy-delete-archive.test.ts:6"
-long="$long test/reclaim-storage.test.ts:6 test/telegram.test.ts:6 test/updates.test.ts:6"
-long="$long test/w10-0-station-pion-guards.test.ts:6 test/accounts-routes.test.ts:5 test/builders-stateful.test.ts:5"
-long="$long test/chat-handover-usage.test.ts:5 test/chat-list-search-bounded.test.ts:5 test/comma-adaptive-page.test.ts:5"
-long="$long test/mb-reader-shared-chats.test.ts:5 test/remote.test.ts:5 test/signed.test.ts:5"
-long="$long test/transcripts.test.ts:5 test/mb-usage-counter.test.ts:4 test/move-sizes.test.ts:4"
-long="$long test/rules-lock.test.ts:4 test/legacy-said-write-bounded.test.ts:3 test/browser-headful-config.test.ts:2"
-long="$long test/claude-setup-token.test.ts:2 test/lock-roster.test.ts:2 test/mb-legacy.test.ts:2"
+long="test/rules-fork.test.ts:64 test/replica-heap-bounded.test.ts:50 test/chat-handover-back.test.ts:47"
+long="$long test/cloud-archive-upkeep.test.ts:46 test/memory-sync-random.test.ts:46 test/replica-stations.test.ts:46"
+long="$long test/lock-roster4.test.ts:45 test/hub.test.ts:41 test/chat-handover.test.ts:40"
+long="$long test/override-replace.test.ts:38 test/rules-fork-person-a.test.ts:33 test/rules-fork-person-b.test.ts:32"
+long="$long test/rules-fork-person-c.test.ts:31 test/move-accounts.test.ts:30 test/chat-handover-moves.test.ts:28"
+long="$long test/chat-handover-told.test.ts:28 test/cloud-archive.test.ts:28 test/mb-reader-timeline.test.ts:28"
+long="$long test/scale-propagate.test.ts:28 test/mb-reader-search-chats.test.ts:26 test/memory-sync-random-2.test.ts:26"
+long="$long test/replica-retire.test.ts:26 test/codex.test.ts:24 test/cas-image.test.ts:23"
+long="$long test/hub-tools.test.ts:20 test/dirsync.test.ts:18 test/move-plan-bounded.test.ts:18"
+long="$long test/repo-branch-cleanup.test.ts:17 test/builders-replica.test.ts:16 test/lock-world-2.test.ts:16"
+long="$long test/mb-dirsync.test.ts:16 test/replica-transcript.test.ts:16 test/chat-handover-steps.test.ts:15"
+long="$long test/scale-reads.test.ts:15 test/usage-cache.test.ts:14 test/vault-mine-authors-bounded.test.ts:14"
+long="$long test/lock-fork-choice.test.ts:13 test/mb-replica.test.ts:13 test/agy.test.ts:12"
+long="$long test/mb-packed.test.ts:12 test/mb-reader-threads.test.ts:12 test/thumbs.test.ts:12"
+long="$long test/chat-list-home-interleaved.test.ts:11 test/hub-routes.test.ts:11 test/lock-moved-model.test.ts:11"
+long="$long test/agy-lifecycle.test.ts:10 test/hub-e2e.test.ts:10 test/lock-world-1.test.ts:10"
+long="$long test/mb-recent-chat.test.ts:10 test/mb-replica-fold.test.ts:10 test/usage-15m.test.ts:10"
+long="$long test/cold-hub.test.ts:9 test/agent-start-errors.test.ts:8 test/chat-handover-pause.test.ts:8"
+long="$long test/comma-router-once.test.ts:8 test/delete-marks-bounded.test.ts:8 test/json-startup.test.ts:8"
+long="$long test/lock-world-3.test.ts:8 test/mb-reader-shared-chats.test.ts:8 test/projects-jsonl-and-sync.test.ts:8"
+long="$long test/reader-line.test.ts:8 test/reader-serve.test.ts:8 test/reclaim-storage.test.ts:8"
+long="$long test/replica-s3.test.ts:8 test/transcripts.test.ts:8 test/card-answers-window.test.ts:7"
+long="$long test/comma-cmft-v2.test.ts:7 test/mb-reader-session-place.test.ts:7 test/mb-replica-carry.test.ts:7"
+long="$long test/w10-0-station-pion-guards.test.ts:7 test/browser-signin-revocation.test.ts:6 test/chat-marks-bounded.test.ts:6"
+long="$long test/handover-bounded.test.ts:6 test/jobs-logs.test.ts:6 test/mb-session-backfill.test.ts:6"
+long="$long test/share-pool.test.ts:6 test/shared-upload-delete.test.ts:6 test/updates.test.ts:6"
+long="$long test/workspace-connects.test.ts:6 test/comma-adaptive-page.test.ts:5 test/new-account-cap.test.ts:5"
+long="$long test/store.test.ts:5 test/subagent-hook.test.ts:5 test/mb-reader-shared-rows-perf.test.ts:4"
+long="$long test/share-pool-login.test.ts:4 test/telegram.test.ts:4 test/accounts-routes.test.ts:3"
+long="$long test/builders-stateful.test.ts:3 test/chat-list-search-bounded.test.ts:3 test/mb-usage-counter.test.ts:3"
+long="$long test/move-sizes.test.ts:3 test/remote.test.ts:3 test/browser-headful-config.test.ts:2"
+long="$long test/chat-handover-usage.test.ts:2 test/claude-setup-token.test.ts:2 test/legacy-said-write-bounded.test.ts:2"
+long="$long test/lock-roster.test.ts:2 test/mb-legacy.test.ts:2 test/p0-privacy-delete-archive.test.ts:2"
+long="$long test/reader-contract-packed.test.ts:2 test/rules-lock.test.ts:2 test/signed.test.ts:2"
 ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
   function put(f, c,   g, b) { b = 0; for (g = 1; g < n; g++) if (load[g] < load[b]) b = g; load[b] += c; if (b == i) print f }
   BEGIN { k = split(long, l, " ") }
@@ -171,5 +178,5 @@ ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
       lf[b + 1] = f; lc[b + 1] = c
     }
     for (j = 1; j <= m; j++) put(lf[j], lc[j])
-    for (r = 1; r <= NR; r++) if (!(all[r] in want)) put(all[r], 2)
+    for (r = 1; r <= NR; r++) if (!(all[r] in want)) put(all[r], 1)
   }'

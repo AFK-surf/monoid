@@ -572,7 +572,7 @@ fn kept_parts_line() -> ui::Style {
 
 // origin: kept_node.mbt:353:1:34:34
 fn kept_part_room() -> ui::Style {
-  style_kept("kept_part_room", fn() { ui::css("gap=SPx").then(ui::style(w=sf::grow, p=sf::list_words_room)) })
+  style_kept("kept_part_room", fn() { ui::css("gap=SPx px=S2").then(ui::style(w=sf::grow, py=.S2)) })
 }
 
 // origin: kept_node.mbt:358:1:33:33
@@ -2209,8 +2209,6 @@ let words_keys : String =
 "android-settings.ways.setWhat\u{1e}" +
 "android-settings.ways.straight\u{1e}" +
 "android-settings.ways.title\u{1e}" +
-"android-settings.workspace.about\u{1e}" +
-"android-settings.workspace.aboutRename\u{1e}" +
 "android-settings.workspace.delete\u{1e}" +
 "android-settings.workspace.deleteText\u{1e}" +
 "android-settings.workspace.deleteTitle\u{1e}" +
@@ -4398,8 +4396,6 @@ let en_packed : String =
 "change relays\u{1e}" +
 "Direct\u{1e}" +
 "Relays\u{1e}" +
-"Role: {role} · {people} · {stations}\u{1e}" +
-"Role: {role} · {people} · {stations} · Tap name to rename\u{1e}" +
 "Delete workspace\u{1e}" +
 "All members lose access and {n} stations disconnect; local data stays.\u{1f}All members lose access and 1 station disconnects; local data stays.\u{1e}" +
 "Delete workspace\u{1e}" +
@@ -5376,7 +5372,7 @@ let en_packed : String =
 "Older client · identified by the address it used\u{1e}" +
 "Security mode is on\u{1e}" +
 "Adding members, devices, or stations requires local cryptographic approval from a trusted device, verified independently by each station\u{1e}" +
-"{signers} trusted devices · {stations} stations protected\u{1e}" +
+"{signers} trusted devices, {stations} stations protected\u{1e}" +
 "These members, devices and stations become trusted; any later change needs approval from a trusted device. Uncheck anything you don't recognize.\u{1e}" +
 "Turn on security mode\u{1e}" +
 "Org managed\u{1e}" +
@@ -6575,8 +6571,6 @@ let ja_packed : String =
 "リレーの変更\u{1e}" +
 "直接接続\u{1e}" +
 "リレー\u{1e}" +
-"役割：{role} · {people} · {stations}\u{1e}" +
-"役割：{role} · {people} · {stations} · 名前をタップして変更\u{1e}" +
 "ワークスペースを削除\u{1e}" +
 "すべてのメンバーがアクセス権を失い、{n} 台の station が切断されます。このマシンのデータには影響しません。\u{1e}" +
 "ワークスペースを削除\u{1e}" +
@@ -8752,8 +8746,6 @@ let ko_packed : String =
 "릴레이 변경\u{1e}" +
 "직접 연결\u{1e}" +
 "릴레이\u{1e}" +
-"역할: {role} · {people} · {stations}\u{1e}" +
-"역할: {role} · {people} · {stations} · 이름을 눌러 변경\u{1e}" +
 "워크스페이스 삭제\u{1e}" +
 "모든 멤버의 접근 권한이 사라지고 station {n}대의 연결이 해제됩니다. 로컬 데이터는 영향을 받지 않습니다.\u{1e}" +
 "워크스페이스 삭제\u{1e}" +
@@ -9730,7 +9722,7 @@ let ko_packed : String =
 "구버전 클라이언트 · 사용한 주소로 식별됨\u{1e}" +
 "보안 모드 켜짐\u{1e}" +
 "멤버, 기기 또는 station을 추가하려면 신뢰하는 기기에서 로컬 서명으로 승인해야 합니다. 각 station이 모든 변경 사항을 독립적으로 검증합니다\u{1e}" +
-"신뢰할 수 있는 기기 {signers}대 · 보호된 station {stations}대\u{1e}" +
+"신뢰할 수 있는 기기 {signers}대, 보호된 station {stations}대\u{1e}" +
 "다음 멤버, 기기, station을 신뢰할 수 있는 대상으로 등록하며, 이후 모든 변경에는 신뢰할 수 있는 기기의 승인이 필요합니다. 알 수 없는 항목은 선택을 해제하세요.\u{1e}" +
 "보안 모드 켜기\u{1e}" +
 "조직에서 관리\u{1e}" +
@@ -10929,8 +10921,6 @@ let zh_packed : String =
 "更改中继\u{1e}" +
 "直连\u{1e}" +
 "中继\u{1e}" +
-"你是{role} · {people} · {stations}\u{1e}" +
-"你是{role} · {people} · {stations} · 点击名称可重命名\u{1e}" +
 "删除 workspace\u{1e}" +
 "所有成员失去访问权限，{n} 台 station 将断开连接，本机数据不受影响。\u{1e}" +
 "删除工作区\u{1e}" +
@@ -11907,7 +11897,7 @@ let zh_packed : String =
 "旧版客户端 · 按其使用过的地址识别\u{1e}" +
 "安全模式已开启\u{1e}" +
 "添加成员、设备和 station 都需由受信任设备本地签名批准，station 独立校验每项变更\u{1e}" +
-"{signers} 台受信任设备 · {stations} 台 station 受保护\u{1e}" +
+"{signers} 台受信任设备，{stations} 台 station 受保护\u{1e}" +
 "以下成员、设备和 station 将被列为受信任，此后的任何变更都需受信任设备批准。请取消勾选不认识的项。\u{1e}" +
 "开启安全模式\u{1e}" +
 "已托管\u{1e}" +
@@ -13106,8 +13096,6 @@ let zh_tw_packed : String =
 "變更中繼\u{1e}" +
 "直連\u{1e}" +
 "中繼\u{1e}" +
-"你是{role} · {people} · {stations}\u{1e}" +
-"你是{role} · {people} · {stations} · 點擊名稱可重新命名\u{1e}" +
 "刪除 workspace\u{1e}" +
 "所有成員失去存取權限，{n} 台 station 將中斷連線，本機資料不受影響。\u{1e}" +
 "刪除工作區\u{1e}" +
@@ -14084,7 +14072,7 @@ let zh_tw_packed : String =
 "舊版用戶端 · 依其使用過的位址識別\u{1e}" +
 "安全模式已開啟\u{1e}" +
 "新增成員、裝置和 station 都需由受信任裝置在本機簽章核准，station 會獨立驗證每項變更\u{1e}" +
-"{signers} 台受信任裝置 · {stations} 台 station 受保護\u{1e}" +
+"{signers} 台受信任裝置，{stations} 台 station 受保護\u{1e}" +
 "以下成員、裝置和 station 將被列為受信任，此後的任何變更都需受信任裝置核准。請取消勾選不認識的項目。\u{1e}" +
 "開啟安全模式\u{1e}" +
 "已託管\u{1e}" +

@@ -647,6 +647,7 @@ fn handle_release_station_use_mcp(
     }
     _ => {
       let filter = match device_opt {
+        Some("*") => station_rig::DeviceFilter::AnyDevice
         Some(d) if d != "" => station_rig::DeviceFilter::SpecificDevice(d)
         _ => station_rig::DeviceFilter::RigOnly
       }

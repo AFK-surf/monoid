@@ -805,8 +805,9 @@ fn cloud_notify_station_warning(
 }
 
 /// Production hook called from `maybe_failover_before_turn_with_config` (`failover.pion`) on billed-per-use fallback.
-/// Aligns with Node `notifyBilledFallback`: only fires on the `stillfail` control plane when failing over FROM a
-/// non-billed profile TO a billed-per-use profile on a session that has not been handed over.
+/// Aligns with Node `hub.onBilledFallback` (`station/src/sessions/agents.ts`): enforces the 4h per-(workspace,
+/// runtime) cooldown once, sends the cloud push only on the `stillfail` control plane, and emits the live
+/// `billed-fallback` SSE event to workspace managers on every plane (including Comma).
 fn cloud_notify_billed_fallback_for(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -830,10 +831,35 @@ fn cloud_notify_billed_fallback_for(
     _ => ()
   }
   let cloud = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") { Ok(j) => j; Err(_) => return }
-  if !cloud_is_stillfail_plane(cloud) { return }
+  let eff_ws = match ws {
+    Some(w) if w != "" => w
+    _ => field(cloud, "workspace")
+  }
+  if eff_ws == "" || !cloud_has_membership(cloud, eff_ws) { return }
+  if !owner.failover.cloud_notifier.billed_cooldown.take(eff_ws, next_rt, now_ms) { return }
   let rt_title = runtime_title_of(next_rt)
   let prof_label = cloud_notify_profile_display_name(cfg, next_prof.id)
-  let _ = owner.failover.cloud_notifier.notify_billed_fallback(cloud, ws, next_rt, rt_title, prof_label, now_ms, now_ms)
+  let station_name = cloud_notifier_membership_name(cloud, eff_ws)
+  if cloud_is_stillfail_plane(cloud) {
+    let _ = owner.failover.cloud_notifier.notify_billed_fallback(cloud, ws, next_rt, rt_title, prof_label, now_ms, now_ms, cooled=true)
+  }
+  let payload = base_codec::json_obj([
+    ("runtime", base_codec::json_str(next_rt)),
+    ("runtimeTitle", base_codec::json_str(rt_title)),
+    ("profile", base_codec::json_str(prof_label)),
+    ("stationName", base_codec::json_str(station_name)),
+    ("at", sql_db::int64_to_json(now_ms)),
+  ])
+  let to = base_codec::json_obj([
+    ("managers", base_codec::json_bool(true)),
+    ("workspace", base_codec::json_str(eff_ws)),
+  ])
+  match owner.failover.tell_live {
+    Some(emit) => emit("billed-fallback", payload, to)
+    None => if owner.box.try_send(Request::TellLive("billed-fallback", base_codec::json_stringify(payload), base_codec::json_stringify(to))) {
+      wake()
+    }
+  }
 }
 
 /// Leave both the deadline and the head in place if the cloud file cannot be read.

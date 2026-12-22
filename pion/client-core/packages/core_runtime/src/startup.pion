@@ -313,9 +313,9 @@ fn start_runtime_on_shell(
   1
 }
 
-fn start_foreground_sync(sess : RuntimeSession) -> Unit {
+fn start_foreground_sync(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
-  let _ = reconcile_station_autodial(sess)
+  let _ = reconcile_station_autodial(sess, frame_alone=frame_alone)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
   sess.core.personal_read_soon(None)
   // (the accounts' pictures followed from here, `asks.follow`; what changed in still.fail read now, `changelog.read`)
@@ -325,7 +325,7 @@ fn start_foreground_sync(sess : RuntimeSession) -> Unit {
 
 /// The cold core retains its connection, storage and pending notice read.
 /// Bring up the same services a normal start would, once across all slots.
-fn promote_from_push_only(sess : RuntimeSession) -> Unit {
+fn promote_from_push_only(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
   let dev = slot_dev(sess)
   if !dev.core.push_only || dev.stopped { return }
   let slots = all_slots(dev)
@@ -342,9 +342,9 @@ fn promote_from_push_only(sess : RuntimeSession) -> Unit {
   if dev.core.db_account_sub.is_some() { open_startup_slots(dev, dev.push_primary_known) }
   for s in slots {
     if physical_equal(s, dev) {
-      start_foreground_sync(s)
+      start_foreground_sync(s, frame_alone=frame_alone)
     } else {
-      let _ = reconcile_station_autodial(s)
+      let _ = reconcile_station_autodial(s, frame_alone=frame_alone)
       s.core.personal_read_soon(None)
     }
     // Reconcile may have reused the only transport without dialing a new one.

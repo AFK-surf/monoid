@@ -12,7 +12,7 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
   let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
   let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
   let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
-  let data = station_sys::tmpdir()+"/android-answer-"+clock_monotonic_us().to_string()
+  let data = station_sys::tmpdir()+"/android-answer-"+getpid().to_string()+"-"+station_sys::random_hex(4).unwrap_or("0")+"-"+clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(data)
   use(ConnectsHandle::{
     box,
@@ -141,7 +141,7 @@ test "Android listeners: a view's device in the list is not waited for by the lo
   let _ = screens.start.try_recv()
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      let _ = screens.start.receive()
+      let _ = screens.start.recv_timeout(5000L)
       let look = screens.claim(stop,clock_monotonic_us())[0]
       let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
     })
@@ -157,7 +157,7 @@ test "Android listeners: a view's device in the list is not waited for by the lo
   let _ = screens.start.try_recv()
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      let _ = screens.start.receive()
+      let _ = screens.start.recv_timeout(5000L)
       screens.publish([])
       let look = android_follow_claimed(screens,["USB","SLOW"])[0]
       let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
@@ -257,15 +257,18 @@ test "Android answer: opened once more as its device is back, a view has the one
   android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
     let from = clock_monotonic_us()
     let mut at = 0L
+    let helper_stop = host_runtime::CancelToken::new()
     scope(w,fn(s : Scope) -> Unit {
       spawn(s,fn() -> Unit {
-        let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["cat",adb.dir+"/began"],60000)
+        let _ = host_upkeep::command(w,helper_stop,["cat",adb.dir+"/began"],60000)
+        if host_runtime::cancelled(helper_stop) { return }
         screens.heard([])
         let look = android_follow_claimed(screens,["WIFI"])[0]
         let _ = screens.take(AndroidScreen::{..android_test_screen("android:SER","WIFI"),adb:adb.bin},look.id)
-        let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["sh","-c","echo > \"$1\"","sh",adb.dir+"/broke"],60000)
+        let _ = host_upkeep::command(w,helper_stop,["sh","-c","echo > \"$1\"","sh",adb.dir+"/broke"],60000)
       })
       let said = android_answer_view(w,handle,android_looks_assets(w,adb),from-21000000L,fn() -> Unit { at = clock_monotonic_us() })
+      host_runtime::cancel(helper_stop)
       debug_assert(said.contains(ANDROID_LATE),"said so: "+said)
     })
     let pushed : Array[String] = []
@@ -281,7 +284,8 @@ test "Android answer: a capture that ends by itself is counted, and its stream e
   station_sys::set_world(w)
   let listener = tcp_listen(w,"127.0.0.1",0)
   debug_assert(listener >= 0,"tcp_listen")
-  let port = tcp_local_port(w,listener).to_string()
+  let port_num = tcp_local_port(w,listener)
+  let port = port_num.to_string()
   let adb = android_asked_adb(w,"case \"$1 $2\" in 'forward tcp:0') echo "+port+" ;; 'shell CLASSPATH='*) exec cat \"$dir/never\" ;; "+ANDROID_ANSWER_CLEANS+" esac")
   adb.hold(w)
   let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
@@ -290,19 +294,35 @@ test "Android answer: a capture that ends by itself is counted, and its stream e
   screens.publish([device])
   screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:true,settled:true} })
   android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    let done_srv = AtomicInt::new(0)
     scope(w,fn(s : Scope) -> Unit {
       spawn(s,fn() -> Unit {
         // scrcpy: a picture, then its video ends.
-        let video = tcp_accept(w,listener)
         let config = android_test_sample(64,0L,"\x00\x00\x00\x01\x67\x42\xc0\x1f\xda\x01\x00\x00\x01\x68\xce\x3c\x80".to_bytes())
-        for part in [android_test_hello(),android_test_session(1080L,1920L),config,android_test_sample(32,41L,"\x00\x00\x01\x65\x66".to_bytes())] {
-          let _ = tcp_write(w,video,part.to_string())
+        let parts = [android_test_hello(),android_test_session(1080L,1920L),config,android_test_sample(32,41L,"\x00\x00\x01\x65\x66".to_bytes())]
+        while done_srv.load() == 0 {
+          let video = tcp_accept(w,listener)
+          if video < 0 { break }
+          if done_srv.load() != 0 { tcp_close(w,video); break }
+          if hc_watch_wait_readable(video,0) != 0 { tcp_close(w,video); continue }
+          let mut wrote_all = true
+          for part in parts {
+            let wire = part.to_string()
+            if tcp_write(w,video,wire) != wire.length() {
+              wrote_all = false
+              break
+            }
+          }
+          if !wrote_all || hc_watch_wait_readable(video,0) != 0 { tcp_close(w,video); continue }
+          let control = tcp_accept(w,listener)
+          tcp_close(w,video)
+          if control < 0 { break }
+          if done_srv.load() != 0 { tcp_close(w,control); break }
+          // (the other end closes it as the capture is over)
+          while done_srv.load() == 0 && tcp_read(w,control,4096) != "" { }
+          tcp_close(w,control)
+          break
         }
-        let control = tcp_accept(w,listener)
-        tcp_close(w,video)
-        // (the other end closes it as the capture is over)
-        while tcp_read(w,control,4096) != "" { }
-        tcp_close(w,control)
       })
       let mut counted = 0
       let mut watched = true
@@ -315,6 +335,9 @@ test "Android answer: a capture that ends by itself is counted, and its stream e
         cleaned = adb.log(w).contains("cleaned")
         adb.release(w)
       })
+      done_srv.store(1)
+      let wake = tcp_connect(w,"127.0.0.1",port_num)
+      if wake >= 0 { tcp_close(w,wake) }
       debug_assert(said.starts_with("{\"status\":200,") && !said.contains("ended"),"ended with no word: its client opens it again")
       debug_assert(counted == 1 && !cleaned,"counted before the cleanup")
       debug_assert(!watched,"nobody is on it by then")

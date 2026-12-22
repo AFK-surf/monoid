@@ -238,6 +238,14 @@ fn rw14_sizes(files : builders_replica::Files, data : String, db_path : String, 
   }
 }
 
+fn rw14_sizes_with_db(files : builders_replica::Files, data : String, db : sql_db::Db, keys : Array[String]) -> Array[js_json::JValue] {
+  match builders_replica::carry_sizes_with_db(files, data, db, keys, 100000) {
+    Ok(js_json::JValue::Arr(xs)) => xs
+    Ok(_) => panic("carry_sizes_with_db: not an array")
+    Err(e) => panic("carry_sizes_with_db: " + e)
+  }
+}
+
 test "w14 builders-replica: carry reads runtime sessions 200 sessions a statement and finds each session's transcripts as one at a time" (w : World) {
   host_shim::set_world(w)
   let base_tmp = station_sys::tmpdir()
@@ -260,13 +268,18 @@ test "w14 builders-replica: carry reads runtime sessions 200 sessions a statemen
   let chunks = rw14_calls_with(by, "WHERE r.session_key IN (")
   debug_assert(chunks == 2, "230 sessions in 2 statements: " + chunks.to_string())
   debug_assert(all.length() == keys.length(), "a size a session")
+  let check_db = match sql_db::Db::attach(db_path, wait_ms=30000) {
+    Ok(d) => d
+    Err(e) => panic("attach check_db: " + e.message)
+  }
   for i in 0..<all.length() {
     let key = rw3_jstr(all[i], "key")
     let want = bytes.get(key).unwrap_or(-1.0)
     debug_assert(rw3_jnum(all[i], "transcriptBytes") == want, key + ": transcript bytes " + rw3_jnum(all[i], "transcriptBytes").to_string() + " vs " + want.to_string())
-    let alone = rw14_sizes(files, data, db_path, [key])
+    let alone = if i == 0 { rw14_sizes(files, data, db_path, [key]) } else { rw14_sizes_with_db(files, data, check_db, [key]) }
     debug_assert(alone.length() == 1 && js_json::stringify(alone[0]) == js_json::stringify(all[i]), key + ": as read alone")
   }
+  check_db.close()
 
   // Gathering: the same transcripts, in each session's list.
   let some : Array[String] = []

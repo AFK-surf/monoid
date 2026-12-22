@@ -25,7 +25,7 @@ export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
 
 pids=()
 for ex in $examples; do
-  "$pionc" build --release --target wasm32 --wasm-plugin "$here/examples/$ex" -o "$out/$ex.wasm" &
+  "$pionc" build --release --no-provenance --target wasm32 --wasm-plugin "$here/examples/$ex" -o "$out/$ex.wasm" &
   pids+=("$!")
 done
 for p in "${pids[@]}"; do

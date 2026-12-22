@@ -220,6 +220,15 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // (chats shared with other workspaces: api/routes/xshare.ts)
   let xparts = path.split("/")
   if ask.method == "PUT" && xparts.length() == 4 && xparts[1] == "sessions" && xparts[3] == "xshare" {
+    let xkey = http::url_decode(xparts[2].replace("+", "%2B"))
+    let xgone = match db.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(xkey)]) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Some(said(503, e.message))
+    }
+    if xgone || station_moving_here(owner, xkey) {
+      return Some(coded(409, "This chat is moving to another station. Try again when the move is complete.", "station.refused.chat.moving"))
+    }
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
   if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {

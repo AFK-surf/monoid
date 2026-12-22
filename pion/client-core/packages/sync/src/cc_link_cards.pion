@@ -308,6 +308,9 @@ fn ClientCore::card_held_in_mem(self : ClientCore, st : String, kept : String) -
   if !self.station_is_accounts(st) { return None }
   match self.link_cards.held.get(st + "\n" + kept) { Some(c) if c.gen == self.station_gen(st) => Some(c.said); _ => None }
 }
+fn ClientCore::card_held_stale(self : ClientCore, st : String, kept : String) -> Bool {
+  match self.link_cards.held.get(st + "\n" + kept) { Some(c) => c.gen != self.station_gen(st); None => false }
+}
 
 /// Station `st`'s card `kept` as it said it now: held, and kept in the account's database (`memory.set`; a Slack app's
 /// in `slack_app` at once, `data.set`).

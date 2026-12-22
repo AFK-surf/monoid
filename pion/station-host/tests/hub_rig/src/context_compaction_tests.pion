@@ -376,6 +376,9 @@ fn suite_context_compaction(w : World) -> Unit {
       "    *'\"method\":\"thread/resume\"'*)\n" +
       "      printf '{\"id\":%s,\"result\":{\"thread\":{\"id\":\"thr-live-1\"}}}\\n' \"$id\"\n" +
       "      ;;\n" +
+      "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+      "      printf '{\"id\":%s,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\\n' \"$id\"\n" +
+      "      ;;\n" +
       "    *'\"method\":\"turn/start\"'*)\n" +
       "      printf '{\"id\":%s,\"result\":{\"turn\":{\"id\":\"t-normal-1\"}}}\\n' \"$id\"\n" +
       "      printf '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-live-1\",\"turn\":{\"id\":\"t-normal-1\",\"status\":\"completed\"}}}\\n'\n" +

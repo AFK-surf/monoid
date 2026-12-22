@@ -352,6 +352,10 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     _ => 0L
   }
   let mem_total = if r.mem_total >= mem_used { r.mem_total } else { mem_used }
+  let swap_used_json = match base_codec::json_get(r.stats, "swapused") {
+    Some(Num(d, _)) if d >= 0.0 => sql_db::int64_to_json(d.to_int64())
+    _ => base_codec::json_null()
+  }
   let uptime = whole("uptime")
   let (disk_free, disk_total) = r.disk
   base_codec::json_obj([
@@ -367,7 +371,7 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     ("memory", base_codec::json_obj([
       ("totalBytes", sql_db::int64_to_json(mem_total)),
       ("usedBytes", sql_db::int64_to_json(mem_used)),
-      ("swapUsedBytes", base_codec::json_null()),
+      ("swapUsedBytes", swap_used_json),
     ])),
     ("disk", base_codec::json_obj([
       ("path", base_codec::json_str(r.data)),
@@ -376,7 +380,7 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     ])),
     ("memTotalBytes", sql_db::int64_to_json(mem_total)),
     ("memUsedBytes", sql_db::int64_to_json(mem_used)),
-    ("swapUsedBytes", base_codec::json_null()),
+    ("swapUsedBytes", swap_used_json),
     ("diskPath", base_codec::json_str(r.data)),
     ("diskTotalBytes", sql_db::int64_to_json(disk_total)),
     ("diskFreeBytes", sql_db::int64_to_json(disk_free)),

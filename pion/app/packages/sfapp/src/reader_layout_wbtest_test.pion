@@ -461,3 +461,141 @@ test "小屏 dark: the layout sheet hides inert daytime paper swatches and keeps
   t.assert_idle()
   sf::set_dark(Option::None)
 }
+
+///|
+fn phone_reader_bars_check(
+  label : String,
+  scale : Double,
+  dark : Bool,
+  expected_pct : String,
+  expected_chapter_prefix : String,
+  jump_end : Bool,
+  chapters_override : Option[Array[codec::Json]],
+  heads_override : Option[Array[codec::Json]],
+) -> Unit {
+  new_run()
+  let base = sffixture::fixture("reader-bars")
+  let src = match chapters_override {
+    Some(chs) => {
+      let hds = heads_override.unwrap_or([])
+      sfbase::Source::{
+        ..base,
+        call_bytes: fn(name, params, bytes, done) {
+          if name == "reader.book" {
+            (base.call_bytes)(name, params, bytes, fn(res) {
+              match res {
+                Ok(codec::Json::Object(m)) => {
+                  let o = collections::ordered_map_from_array(m.to_array())
+                  o.set("chapters", codec::Json::Array(chs))
+                  o.set("heads", codec::Json::Array(hds))
+                  done(Ok(codec::Json::Object(o)))
+                }
+                _ => done(res)
+              }
+            })
+          } else {
+            (base.call_bytes)(name, params, bytes, done)
+          }
+        },
+      }
+    }
+    Option::None => base
+  }
+  open_drive_fixture("reader-bars")
+  let env = [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")]
+  if dark { env.push(("STILLFAIL_DARK", "1")) }
+  let t = ui::Tester::new(
+    fn(c) { view(c, src) },
+    tree=app_tree(src),
+    w=360.0,
+    h=740.0,
+    platform=2,
+    window_corner=test_window_corner(2),
+    dark=dark,
+    corners_held=false,
+    env=env,
+    loc="src/sfapp/reader_layout_wbtest_test.pion@stillfail",
+  )
+  t.set_font_scale(scale)
+  t.run_for(squeeze_opening)
+  t.frame()
+  if jump_end {
+    let (sx, sy, sw, sh) = t.get(.Slider).rect
+    t.tap(sx + sw - 1.0, sy + sh / 2.0)
+    t.run_for(sf::reader_place_ms)
+    t.frame()
+  }
+  let wrong : Array[String] = []
+  let squeezes = t.squeeze_faults()
+  if !squeezes.is_empty() {
+    wrong.push("squeeze_faults: " + squeezes.join("; "))
+  }
+  let audits = t.audit()
+  if !audits.is_empty() {
+    wrong.push("audit: " + audits.join("; "))
+  }
+  let words = collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 })
+  let top_words = collections::arr_filter(words, fn(w) { w.2 < 100.0 })
+  let foot_words = collections::arr_filter(words, fn(w) { w.2 > 550.0 })
+  if expected_chapter_prefix != "" {
+    if !collections::arr_iter(top_words).any(fn(w) { w.0.starts_with(expected_chapter_prefix) }) {
+      wrong.push("top bar missing chapter prefix '" + expected_chapter_prefix + "'")
+    }
+    if !collections::arr_iter(top_words).any(fn(w) { w.0.ends_with(expected_pct) }) {
+      wrong.push("top bar missing full progress '" + expected_pct + "'")
+    }
+  } else {
+    if collections::arr_iter(top_words).any(fn(w) { w.0.contains(" · ") }) {
+      wrong.push("top bar must not show ' · ' without a chapter name")
+    }
+    match collections::arr_search_by(top_words, fn(w) { w.0 == expected_pct }) {
+      Some(i) => {
+        let w = top_words[i]
+        let cx = w.1 + w.3 / 2.0
+        if cx < 178.0 || cx > 182.0 {
+          wrong.push("top bar empty-chapter progress not centered: cx=\{dmath::format_double_shortest(cx)} (x=\{dmath::format_double_shortest(w.1)}, w=\{dmath::format_double_shortest(w.3)})")
+        }
+      }
+      Option::None => wrong.push("top bar missing centered '" + expected_pct + "'")
+    }
+  }
+  if !collections::arr_iter(foot_words).any(fn(w) { w.0 == expected_pct }) {
+    wrong.push("slider missing full progress '" + expected_pct + "'")
+  }
+  sf::set_dark(Option::None)
+  if !wrong.is_empty() {
+    let top_s = collections::arr_map(top_words, fn(w) { w.0 + "@" + dmath::format_double_shortest(w.1) + "+" + dmath::format_double_shortest(w.3) }).join(", ")
+    let foot_s = collections::arr_map(foot_words, fn(w) { w.0 + "@" + dmath::format_double_shortest(w.1) + "+" + dmath::format_double_shortest(w.3) }).join(", ")
+    panic(label + ": " + wrong.join(" | ") + " || top=[" + top_s + "] || foot=[" + foot_s + "]")
+  }
+}
+
+///|
+test "小屏: reader bars keep chapter prefix and full percentage at 1.3x and 1.6x (light, dark, 100%, empty chapters)" {
+  for scale in [words_large_scale, 1.6] {
+    phone_reader_bars_check("light \{dmath::format_double_shortest(scale)}x 43%", scale, false, "43%", "第三章", false, Option::None, Option::None)
+    phone_reader_bars_check("dark \{dmath::format_double_shortest(scale)}x 43%", scale, true, "43%", "第三章", false, Option::None, Option::None)
+    phone_reader_bars_check("light \{dmath::format_double_shortest(scale)}x 100%", scale, false, "100%", "尾声", true, Option::None, Option::None)
+    phone_reader_bars_check("light \{dmath::format_double_shortest(scale)}x 0-ch", scale, false, "43%", "", false, Some([]), Some([]))
+    let one_ch : Array[codec::Json] = [
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("唯一章")),
+        ("offset", codec::Json::Number(0.0, Option::None)),
+      ])),
+    ]
+    phone_reader_bars_check("light \{dmath::format_double_shortest(scale)}x 1-ch", scale, false, "43%", "", false, Some(one_ch), Some([codec::Json::Number(0.0, Option::None)]))
+  }
+}
+
+///|
+test "phone reader layout slider value stays readable at large system text sizes" {
+  let text = "170%"
+  for scale in [1.0, 2.0] {
+    let t = screen_in("reader-layout", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=scale)
+    let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+      f.contains("「170%") && (f.contains("cut short") || f.contains("cut off") || f.contains("cut to 0 characters"))
+    })
+    if !faults.is_empty() { panic(faults.join("\n")) }
+    if t.find(text) is Option::None { panic("The full label should be present") }
+  }
+}

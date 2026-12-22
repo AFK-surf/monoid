@@ -1,10 +1,10 @@
 import "codec"
 import "collections"
+import "crypto"
 import "dmath"
 import "sf"
 import "ui"
 import "utf16"
-import "zip"
 
 // Made-up settings in the core's shapes (WorkspaceView, StationView, LockView, VaultsView, ProfilesView, ConnectsView,
 // UsageView, ArchiveView, StationMemory…) for the app with no core (src/sffix): screenshots that are the same on every
@@ -5030,7 +5030,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         fx_memory_texts.set(path, fx_memory_text(path) + "- agent 刚补的一条：发版前先跑全量测试\n")
       }
       let base = text(p, "baseHash")
-      if base != "" && base != zip::sha256(utf16::encode_utf8(fx_memory_text(path))) {
+      if base != "" && base != crypto::sha256_hex(utf16::encode_utf8(fx_memory_text(path))) {
         return Some(Err(obj([("code", str("http_409")), ("status", codec::Json::Number(409.0, Option::None)), ("message", str("the file changed since it was read"))])))
       }
       fx_memory_texts.set(path, text(p, "text"))

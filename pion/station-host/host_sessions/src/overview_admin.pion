@@ -199,7 +199,7 @@ fn build_overview_fields(
 ) -> OverviewBuild {
   let _ = ws
   let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
-  if batch.is_none() { owner.borrow.drain_placed_statuses(w, db) }
+  if batch.is_none() { owner.borrow.drain_placed_statuses(w, db, owner=Some(owner)) }
   let arch_base = archiving_from_config(cfg)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
   base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.manages(); None => true }))
@@ -495,7 +495,7 @@ fn publish_overview(
         _ => ()
       }
     }
-    owner.borrow.drain_placed_statuses(w, db)
+    owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
     let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails))
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
       Ready(j) => j

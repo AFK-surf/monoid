@@ -85,7 +85,8 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     let (check,kept_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
-    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
+    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws,host_reachable=host_reachable),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
   match batch { Some(b) => b.profiles.set(key, out); None => () }
@@ -380,7 +381,7 @@ fn statuses_kept(db : sql_db::Db) -> Map[String,(base_codec::Json,base_codec::Js
 }
 
 // What the overview says of a profile's sharing (share/index.ts `profileView`; null: not shared).
-fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep::ShareSeen, ws : Option[String]) -> base_codec::Json {
+fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep::ShareSeen, ws : Option[String], host_reachable~ : (String) -> Bool = fn(_ : String) -> Bool { true }) -> base_codec::Json {
   let s = prop(p,"share")
   let id = field(s,"id")
   if id == "" { return base_codec::json_null() }
@@ -404,7 +405,7 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
         }
       }
     } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
-    out.push(("reachable",base_codec::json_bool(true)))
+    out.push(("reachable",base_codec::json_bool(host_reachable(field(s,"host")))))
     if off { out.push(("hostOff",base_codec::json_bool(true))) } else { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
   }

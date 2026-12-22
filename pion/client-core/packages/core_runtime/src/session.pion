@@ -473,6 +473,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.md_stores.clear()
   sess.station_online.clear()
   sess.core.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
+  clear_chat_stamps(sess)
   for sub in sess.runtime_subs.all() {
     sub.last_val = None
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
@@ -561,6 +562,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.core.auth.set_auth_epoch_bumper(None)
   sess.device_writes.on_conn_seq_floor_done = None
   sess.chat_emit_cache.clear()
+  clear_chat_stamps(sess)
   sess.router_typed.forget(None)
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
@@ -757,6 +759,7 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   // (nothing another account's chats were read as kept past it)
   sess.chat_emit_cache.clear()
+  clear_chat_stamps(sess)
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")
   emit_topic_refresh(sess, "vaults")

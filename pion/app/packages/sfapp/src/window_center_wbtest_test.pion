@@ -12,8 +12,8 @@ import "ui"
 // s-c5, s-w1 waiting and s-c4 done, three of the system's rows between them.
 
 /// The app with the notice of s-c1 pressed, its window `w` by `h`: the tester, its source, the window. `asks`: the
-/// approval the inbox lists (pa-1) still open to an answer. `refused`: the calls the core refuses while it names them.
-fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[String]) -> (ui::Tester, sfbase::Source, Int) {
+/// approval the inbox lists (pa-1) still open to an answer; `platform`: wsw_tester's. `refused`: the calls the core refuses while it names them.
+fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[String], platform? : Int) -> (ui::Tester, sfbase::Source, Int) {
   new_run()
   let base = sffixture::fixture("triage-phase2")
   let src = if asks == Some(true) {
@@ -42,7 +42,7 @@ fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[Strin
     }
     None => src
   }
-  let t = wsw_tester(src, 60.0)
+  let t = wsw_tester(src, 60.0, platform?=platform)
   t.set_window_beside_size(1, w.unwrap_or(560.0), h.unwrap_or(640.0))
   let wid = wn_notice(t, src, "s-c1")
   (t, src, wid)
@@ -322,6 +322,24 @@ test "notification center: ⌘⇧S puts the chat off, its composer focused" {
   })
   t.run_for(ui::move_most_ms)
   if wn_chat(wid) != "s-c5" { panic("shows " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: with no window's buttons at its left, its first key is as far in from the side as from the top, in the chat's bar and the end's" {
+  for comma in [true, false] {
+    let (t, _, wid) = wn_open(platform=3)
+    sf::set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let check = fn(what : String) {
+      guard cw_rect_of(t, wid, wn_prev()) is Some((x, y, _, _)) else { panic("\{what}: no key") }
+      if (x - y).abs() > 0.6 { panic("\{what}, comma=\{comma}: \{x.to_string()} in, \{y.to_string()} down") }
+    }
+    check("the chat")
+    for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+    if !wn_ended(t, wid) { panic("no end") }
+    check("the end")
+  }
+  sf::set_comma_look(false)
 }
 
 ///|

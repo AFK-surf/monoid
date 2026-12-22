@@ -32,6 +32,92 @@ pub fn feishu_tenant_of(connect : String) -> String {
   t
 }
 
+// Each Feishu connect's live tenant display name fetched from `/open-apis/tenant/v2/tenant/query` (Node `feishu/surface.ts:36`),
+// guarded by a monotonic generation token (`FEISHU_LIVE_TEAM_GEN`) in a single `(data, connect)` ownership table so a
+// late-writing or late-exiting old worker can never overwrite or clear a newer worker's live tenant name.
+let FEISHU_LIVE_TEAM_GEN : AtomicInt = AtomicInt::new(0)
+let FEISHU_LIVE_TEAMS : Mutex[Map[String, (Int, String, String, String)]] = Mutex::new(Map::new())
+
+fn feishu_live_team_norm_domain(domain : String) -> String {
+  if http::ascii_lower(domain.trim()) == "lark" { "lark" } else { "feishu" }
+}
+
+fn feishu_live_team_slot(data : String, connect : String) -> String {
+  data + "\u{0000}" + connect
+}
+
+pub fn feishu_live_team_claim(data : String, connect : String, app_id : String, domain : String) -> Int {
+  let run_id = FEISHU_LIVE_TEAM_GEN.fetch_add(1) + 1
+  if data == "" || connect == "" || app_id == "" { return run_id }
+  let slot = feishu_live_team_slot(data, connect)
+  let dom = feishu_live_team_norm_domain(domain)
+  FEISHU_LIVE_TEAMS.with_lock(fn(g) { g.set(slot, (run_id, app_id, dom, "")) })
+  run_id
+}
+
+pub fn feishu_live_team_set(data : String, connect : String, run_id : Int, app_id : String, domain : String, team : String) -> Bool {
+  if data == "" || connect == "" || app_id == "" || run_id <= 0 { return false }
+  let slot = feishu_live_team_slot(data, connect)
+  let dom = feishu_live_team_norm_domain(domain)
+  let t = team.trim()
+  FEISHU_LIVE_TEAMS.with_lock(fn(g) {
+    match g.get(slot) {
+      Some((owner, _, _, _)) if owner == run_id => {
+        g.set(slot, (run_id, app_id, dom, t))
+        true
+      }
+      _ => false
+    }
+  })
+}
+
+pub fn feishu_live_team_release(data : String, connect : String, run_id : Int) -> Bool {
+  if data == "" || connect == "" || run_id <= 0 { return false }
+  let slot = feishu_live_team_slot(data, connect)
+  FEISHU_LIVE_TEAMS.with_lock(fn(g) {
+    match g.get(slot) {
+      Some((owner, _, _, _)) if owner == run_id => {
+        let _ = g.remove(slot)
+        true
+      }
+      _ => false
+    }
+  })
+}
+
+pub fn feishu_live_team_of(data : String, connect : String, app_id : String, domain : String) -> String {
+  if data == "" || connect == "" || app_id == "" { return "" }
+  let slot = feishu_live_team_slot(data, connect)
+  let dom = feishu_live_team_norm_domain(domain)
+  FEISHU_LIVE_TEAMS.with_lock(fn(g) {
+    match g.get(slot) {
+      Some((_, cur_app, cur_dom, name)) if cur_app == app_id && cur_dom == dom => name
+      _ => ""
+    }
+  })
+}
+
+fn feishu_fetch_tenant_name(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  tenant_token : String,
+) -> String {
+  match http_request_cancel(w, stop, "GET", base + "/open-apis/tenant/v2/tenant/query", [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(tj) => {
+        let code_ok = match base_codec::json_get(tj, "code") { Some(Num(n, _)) => n == 0.0; _ => false }
+        if !code_ok { return "" }
+        let data = base_codec::json_get(tj, "data").unwrap_or(base_codec::json_null())
+        let tenant = base_codec::json_get(data, "tenant").unwrap_or(base_codec::json_null())
+        j_str(tenant, "name").trim()
+      }
+      Err(_) => ""
+    }
+    _ => ""
+  }
+}
+
 fn feishu_fetch_bot_open_id(
   w : World,
   stop : host_runtime::CancelToken,
@@ -127,11 +213,19 @@ fn feishu_heard(
   let hold = link.seen.taking(parsed.chat_id, parsed.message_id, parsed.create_time_ms)
   let msg_thread_id = parsed.topic.unwrap_or("")
   let root_id = parsed.root_id.unwrap_or("")
+  let mut learned_chat_name : Option[Option[String]] = if parsed.p2p { Some(None) } else { None }
   let is_topic_group = if msg_thread_id != "" && !parsed.p2p {
     let fallback = !cfg.feishu_threads && feishu_threads_topic_root(link.data_dir, cfg.id, root_id).is_none()
     feishu_chat_topic_cached(chat_topics, parsed.chat_id, fn() -> Option[base_codec::Json] {
       match http_request_cancel(w, stop, "GET", link.base + "/open-apis/im/v1/chats/" + url_encode_form_part(parsed.chat_id), [("Authorization", "Bearer " + link.tenant_token)], "", 10000) {
-        Ok((st, body, _)) if st >= 200 && st < 300 => feishu_parse_chat_info_ok(body)
+        Ok((st, body, _)) if st >= 200 && st < 300 => match feishu_parse_chat_info_ok(body) {
+          Some(info) => {
+            let nm = j_str(info, "name").trim()
+            if nm != "" { learned_chat_name = Some(Some(nm)) }
+            Some(info)
+          }
+          None => None
+        }
         _ => None
       }
     }, fallback)
@@ -143,12 +237,15 @@ fn feishu_heard(
     _ => ()
   }
   let asked_at = clock_monotonic_us()
-  feishu_learn_person(w, stop, link.people, link.base, link.tenant_token, cfg.id, ev_item.author)
+  feishu_learn_person(w, stop, link.people, link.base, link.tenant_token, cfg.id, ev_item.author, data=link.data_dir)
   // (answered only once the sessions actor or the station it went to took it: else Feishu gives it again, kept once
   // by its id)
   let taken = inbound_taken(link.inbound, ev_item, stop, wait_ms=inbound_taken_left(asked_at))
   if taken {
     link.seen.kept(hold)
+    if !host_runtime::cancelled(stop) {
+      feishu_learn_channel(w, stop, link.people, link.base, link.tenant_token, cfg.id, parsed.chat_id, data=link.data_dir, known_name=learned_chat_name)
+    }
   } else if !host_runtime::cancelled(stop) {
     io_eprintln(w, "feishu: a message not answered, not kept in time; Feishu gives it again: " + parsed.message_id)
   }
@@ -338,6 +435,7 @@ pub fn run_feishu_worker(
   let seen = FeishuSeenTracker::new(data_dir, cfg.id)
   let reads : Mutex[Map[String, FeishuCatchUpAt]] = Mutex::new(Map::new())
   let parts = FeishuParts::new()
+  let live_run_id = feishu_live_team_claim(data_dir, cfg.id, cfg.feishu_app_id, cfg.feishu_domain)
   while !host_runtime::cancelled(stop) {
     // 1. Fetch tenant_access_token
     let tenant_token = match feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret) {
@@ -350,7 +448,7 @@ pub fn run_feishu_worker(
         continue
       }
     }
-    // 1b. Resolve bot open_id if not already cached or persisted in config.json.
+    // 1b. Resolve bot open_id and live tenant name if not already cached.
     if FeishuBot::open_id_now(bot) == "" {
       let oid = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
       bot.with_lock(fn(g) {
@@ -358,6 +456,11 @@ pub fn run_feishu_worker(
         g.next_us = 0L
       })
       if host_runtime::cancelled(stop) { break }
+    }
+    if feishu_live_team_of(data_dir, cfg.id, cfg.feishu_app_id, cfg.feishu_domain) == "" {
+      let tname = feishu_fetch_tenant_name(w, stop, base, tenant_token)
+      if host_runtime::cancelled(stop) { break }
+      if tname != "" { let _ = feishu_live_team_set(data_dir, cfg.id, live_run_id, cfg.feishu_app_id, cfg.feishu_domain, tname) }
     }
     // 2. Request WS endpoint
     let ep_body = base_codec::json_stringify(base_codec::json_obj([
@@ -432,4 +535,5 @@ pub fn run_feishu_worker(
       sleep_cancellable(w, stop, backoff)
     }
   }
+  let _ = feishu_live_team_release(data_dir, cfg.id, live_run_id)
 }

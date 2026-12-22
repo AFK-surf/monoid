@@ -12,6 +12,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { codexHome, type Env, readClaudeCredentials } from "../agents/machine-logins.ts";
 import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
+import { type DesktopRuntime, resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -22,7 +23,7 @@ type Json = any;
 
 export type MachineLogin = {
   runtime: "claude" | "codex";
-  /// Its command is on the station's PATH.
+  /// Its command is on the station's PATH, or a desktop app brings one that can be run (agents/desktop-apps.ts).
   installed: boolean;
   /// Signed in with an account (a subscription or a key).
   loggedIn: boolean;
@@ -136,12 +137,20 @@ async function run(command: string, args: string[], env: Env): Promise<{ ok: boo
   }
 }
 
+/// `run`, or where no PATH has `command`, the one a desktop app brings.
+async function runMachine(command: DesktopRuntime, args: string[], env: Env): ReturnType<typeof run> {
+  const ran = await run(command, args, env);
+  if (ran !== undefined) return ran;
+  const bin = await resolveCommandOrDesktop(command, env);
+  return bin === command ? undefined : run(bin, args, env);
+}
+
 async function claudeLogin(env: Env, lang: Lang): Promise<MachineLogin> {
   const rt = "claude";
   const name = label(rt);
   const claudeEnv = machineEnv(env, CLAUDE_DROP);
   applyClaudePrivacyEnv(claudeEnv);
-  const ran = await run("claude", ["auth", "status"], claudeEnv);
+  const ran = await runMachine("claude", ["auth", "status"], claudeEnv);
   if (ran === undefined) return login(rt, false, false, tr(lang, "station.machine.notInstalled", { name }));
   if (ran instanceof Error) return login(rt, true, false, tr(lang, "station.machine.unreadableFor", { name }));
   // `auth status` exits non-zero when signed out, still printing its JSON.
@@ -176,7 +185,7 @@ async function codexLogin(env: Env, lang: Lang): Promise<MachineLogin> {
   const rt = "codex";
   const name = label(rt);
   const home = codexHome(env);
-  const ran = await run("codex", ["login", "status"], { ...machineEnv(env, ["OPENAI_API_KEY", "CODEX_API_KEY"]), CODEX_HOME: home });
+  const ran = await runMachine("codex", ["login", "status"], { ...machineEnv(env, ["OPENAI_API_KEY", "CODEX_API_KEY"]), CODEX_HOME: home });
   if (ran === undefined) return login(rt, false, false, tr(lang, "station.machine.notInstalled", { name }));
   // `login status` exits non-zero when signed out.
   const text = ran instanceof Error ? "" : `${ran.stdout}${ran.stderr}`;

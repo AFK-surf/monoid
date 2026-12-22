@@ -448,6 +448,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
   }
   watch_sub(watch, SUB_STOP_HANDOVER_MODELS)
   owner.model_servers.close()
+  owner.device_tunnels.close_all()
   handing_over && write_ok
 }
 

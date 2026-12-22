@@ -108,6 +108,50 @@ fn rgp_packs(repo : String) -> Array[String] {
 
 fn rgp_has(repo : String, name : String) -> Bool { station_sys::lstat_raw(rgp_pack_dir(repo) + "/" + name).is_some() }
 
+fn rgp_hex_nibble(n : Int) -> Byte {
+  (if n < 10 { 48 + n } else { 87 + n }).to_byte()
+}
+
+/// Read object IDs directly from a Git pack index v2 file (SHA-1). Returns `false` for other formats
+/// so the caller falls back to `git show-index`.
+fn rgp_read_idx_v2(path : String, out : Map[String, Bool]) -> Bool {
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b
+    Err(_) => return false
+  }
+  let n = raw.length()
+  if n < 1072 { return false }
+  if (raw[0].to_int() & 0xFF) != 0xFF ||
+  (raw[1].to_int() & 0xFF) != 0x74 ||
+  (raw[2].to_int() & 0xFF) != 0x4F ||
+  (raw[3].to_int() & 0xFF) != 0x63 ||
+  (raw[4].to_int() & 0xFF) != 0 ||
+  (raw[5].to_int() & 0xFF) != 0 ||
+  (raw[6].to_int() & 0xFF) != 0 ||
+  (raw[7].to_int() & 0xFF) != 2 {
+    return false
+  }
+  let b0 = raw[1028].to_int() & 0xFF
+  let b1 = raw[1029].to_int() & 0xFF
+  let b2 = raw[1030].to_int() & 0xFF
+  let b3 = raw[1031].to_int() & 0xFF
+  let count = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+  if count < 0 || count > (n - 1072) / 28 || n != 1032 + count * 28 + 40 {
+    return false
+  }
+  let hex = Bytes::new(40)
+  for i in 0..<count {
+    let base = 1032 + i * 20
+    for j in 0..<20 {
+      let v = raw[base + j].to_int() & 0xFF
+      hex[j * 2] = rgp_hex_nibble(v >> 4)
+      hex[j * 2 + 1] = rgp_hex_nibble(v & 0x0F)
+    }
+    out.set(hex.to_string(), true)
+  }
+  true
+}
+
 /// Every object of the clone, and those in a promisor pack.
 fn rgp_objects(home : String, repo : String) -> (Map[String, Bool], Map[String, Bool]) {
   let all : Map[String, Bool] = Map::new()
@@ -115,15 +159,18 @@ fn rgp_objects(home : String, repo : String) -> (Map[String, Bool], Map[String, 
   debug_assert(code == 0, "cat-file: " + out)
   for line in out.split("\n") { if line.trim() != "" { all.set(line.trim(), true) } }
   let promisor : Map[String, Bool] = Map::new()
-  let pidxs : Array[String] = []
+  let fallback : Array[String] = []
   for b in rgp_packs(repo) {
-    if rgp_has(repo, b + ".promisor") { pidxs.push(rgp_pack_dir(repo) + "/" + b + ".idx") }
+    if rgp_has(repo, b + ".promisor") {
+      let idx = rgp_pack_dir(repo) + "/" + b + ".idx"
+      if !rgp_read_idx_v2(idx, promisor) { fallback.push(idx) }
+    }
   }
-  if pidxs.length() > 0 {
+  if fallback.length() > 0 {
     let env = rgp_env(home)
     env.push("GIT_NO_LAZY_FETCH=1")
     let argv = ["-c", "repo=\"$1\"; shift; for idx in \"$@\"; do git -C \"$repo\" show-index <\"$idx\"; done", "_", repo]
-    for idx in pidxs { argv.push(idx) }
+    for idx in fallback { argv.push(idx) }
     let (_, listed) = wqu_run_sync("sh", argv, repo, Some(env))
     for line in listed.split("\n") {
       let parts = line.split(" ")

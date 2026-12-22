@@ -235,6 +235,9 @@ fn kept_parts_node(b : view::View, core : Core) -> Unit {
       // them a word or two); the drives' (let go when asked) and the files of no chat known (gone into) pressed
       k.box(fn(grid) {
         sf::style_node(grid, fn() { kept_parts_grid() }, loc="src/sfapp/settings/kept_node.pion@stillfail")
+        // (each part's own room out past the card's words, so its dot stands under the figure and the bar, and the last
+        // line's size as far from the card's foot as the figure from its top)
+        grid.margin(.Is((-ui::Space::S2.px(), 0.0, -ui::Space::S2.px(), -ui::Space::S2.px())), loc="src/sfapp/settings/kept_node.pion@stillfail") |> ignore
         // (by what once: each cell reads its own part, told only as that one changes)
         let by_what = grid.keyed_by(parts, fn(p) { p.1 })
         grid.each(fn() {

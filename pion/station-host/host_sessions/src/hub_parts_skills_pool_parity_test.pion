@@ -403,7 +403,7 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
 
   let cfg_json = "{\"agentHome\":\"custom-agent\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc-rel\"}]}"
   debug_assert(station_sys::write_file_mode(data + "/config.json", cfg_json.to_bytes(), 420, false), "write config")
-  let errs = sync_agent_home_skills_sys(data, assets, Some(site_dir), None)
+  let errs = sync_agent_home_skills_sys(data, assets, Some(site_dir), false)
   debug_assert(errs.length() == 0, "sync_agent_home_skills_sys succeeded")
   debug_assert(station_sys::lstat_raw(custom_agent + "/skills/stillfail-chats/SKILL.md").is_some(), "custom agentHome synced")
   debug_assert(station_sys::lstat_raw(joined_home + "/skills/stillfail-chats/SKILL.md").is_some(), "joined workspace agent home synced")

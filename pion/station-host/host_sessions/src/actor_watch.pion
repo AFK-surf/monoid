@@ -189,7 +189,7 @@ fn request_kind_of(req : Option[Request]) -> Int {
     Some(Http(_, _)) => REQ_HTTP
     Some(PublishOverview) => REQ_PUBLISH_OVERVIEW
     Some(Notified(_)) => REQ_NOTIFIED
-    Some(Told(_, _, _, _)) => REQ_TOLD
+    Some(Told(_, _, _, _)) | Some(TellLive(_, _, _)) | Some(RigsSnapshotDone(_, _)) => REQ_TOLD
     Some(Lease(_, _, _, _)) => REQ_LEASE
     Some(Hold(_, _)) => REQ_HOLD
     Some(Moved(_)) => REQ_MOVED

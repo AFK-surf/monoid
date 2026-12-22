@@ -94,8 +94,8 @@
 .mk { display: grid; place-items: center; flex: none; border-radius: 50%; background: var(--c-num); }
 .mk .lg { width: 12px; height: 12px; }
 .me { display: flex; justify-content: flex-end; padding-bottom: 9px; }
-.me > span { position: relative; max-width: 82%; padding: 8px 14px; border-radius: 18px; background: var(--c-blue); color: #fff; }
-.me > span::after { content: ""; position: absolute; right: 5px; bottom: -8px; width: 20px; height: 16px; background: var(--c-blue); clip-path: path("M0 0H17C17 7 18 12 20 16C13 15 7 12 3 6Z"); }
+.me > span { position: relative; isolation: isolate; max-width: 82%; padding: 10px 13px; border-radius: 20px; color: #fff; }
+.me > span::before { --bm: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' rx='20' fill='black'/%3E%3C/svg%3E"), url("data:image/svg+xml,%3Csvg width='24' height='14' viewBox='0 0 24 14' preserveAspectRatio='none' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M21.8078 0C20.0078 1 19.7594 6.40089 23.4997 12.4998C24.2565 13.7338 23.6023 13.9471 21.4402 13.7338C13.9997 12.9998 9.00268 3.99981 0 3.99981C0.00810194 3.99979 13.0078 0.499757 13.0078 0.499757C15.5075 1.01693 21.8078 0 21.8078 0Z' fill='black'/%3E%3C/svg%3E"); content: ""; position: absolute; z-index: -1; inset: 0 0 -7px; background: var(--c-blue); pointer-events: none; -webkit-mask-image: var(--bm); -webkit-mask-size: 100% calc(100% - 7px), 16px 10px; -webkit-mask-position: 0 0, calc(100% - 8px) 100%; -webkit-mask-repeat: no-repeat; -webkit-mask-composite: source-over; mask-image: var(--bm); mask-size: 100% calc(100% - 7px), 16px 10px; mask-position: 0 0, calc(100% - 8px) 100%; mask-repeat: no-repeat; mask-composite: add; }
 .sys { text-align: center; color: var(--c-sub); font-size: 13px; }
 .wt { padding-top: 6px; color: var(--c-sub); font-size: 13px; }
 .opts { margin-top: 8px; padding: 14px 16px; display: grid; gap: 12px; border: 1px solid var(--c-line); border-radius: 16px; background: var(--c-main); }

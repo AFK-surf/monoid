@@ -51,7 +51,7 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   }
   assert.match(restore, /id: dmg-bg/);
   assert.ok(save.includes("continue-on-error: true"));
-  assert.ok(save.includes("if: github.event_name != 'merge_group' && steps.dmg-bg.outputs.cache-hit != 'true'"));
+  assert.ok(save.includes("if: github.ref == 'refs/heads/main' && steps.dmg-bg.outputs.cache-hit != 'true'"));
   assert.ok(desktop.lastIndexOf("actions/checkout@") < desktop.indexOf(restore));
   assert.ok(desktop.indexOf(restore) < desktop.indexOf("mac_signing.py run") && desktop.indexOf(save) > desktop.indexOf("sh scripts/release.sh --beta desktop"));
 

@@ -413,6 +413,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   owner.accounts.set(key, account)
   let data = owner.data
   codex_serving_told(data, key, true)
+  codex_rate_limits_register(data, key, slot, account.rate_limits, account.draining)
   let sessions = owner.box
   let interrupted = interrupted.take_imm()
   spawn(s, fn() -> Unit {
@@ -425,12 +426,14 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
       Err(why) => {
         io_eprintln(w, "codex: its runner could not be followed: " + why)
         codex_follow_failed(account, state, followed, why)
+        codex_rate_limits_unregister(data, key, slot)
         codex_serving_told(data, key, false)
         if sessions.send(Request::AccountClosed(key, slot)) { wake() }
         return
       }
     }
     let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining, interrupts~))
+    codex_rate_limits_unregister(data, key, slot)
     codex_serving_told(data, key, false)
     if sessions.send(Request::AccountClosed(key, slot)) { wake() }
   })

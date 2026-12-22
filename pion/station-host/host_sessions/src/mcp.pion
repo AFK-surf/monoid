@@ -925,7 +925,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         Some(result) => result
         None => return None
       }
-      "device_control" => match device_control_mcp(w,db,owner,connect_pool,session,workspace,id,coerced,done) {
+      "device_control" => match device_control_mcp(w,db,owner,connect_pool,session,workspace,id,coerced,done,devices=devices,plane=plane,workers=Some(workers)) {
         Some(result) => result
         None => return None
       }

@@ -13,12 +13,6 @@ test "87-device-pages" {
     let f = sfreplay::Flow::start(sfreplay::trace("settings-device-pages"), seed=seed, loc="src/sfreplay/flows/settings_device_pages_test.mbt:7:13-7:83@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_device_pages_test.mbt:8:5-8:27@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_device_pages_test.mbt:9:5-9:27@stillfail")
-    // (to the list's end, wherever its headings and the host's text put the rows: 下方栏, of the device's part, in the
-    // window there; a wheel goes as far as the list is counted as it turns, the rows it brings counted for the next, so
-    // three: the list is three windows long at most)
-    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
-    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
-    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
     f.see("=下方栏", loc="src/sfreplay/flows/settings_device_pages_test.mbt:12:5-12:18@stillfail")
     f.tap("=下方栏", loc="src/sfreplay/flows/settings_device_pages_test.mbt:13:5-13:18@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_device_pages_test.mbt:14:5-14:27@stillfail")
@@ -35,7 +29,16 @@ test "87-device-pages" {
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/settings_device_pages_test.mbt:25:5-25:33@stillfail")
     f.back()
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_device_pages_test.mbt:27:5-27:27@stillfail")
-    // (the list still at its end, back from 下方栏's page: 本机缓存 in the window)
+    // (to the list's end, wherever its headings and the host's text put the rows: 本机缓存, of its last part, in the
+    // window there; a wheel goes as far as the list is counted as it turns, the rows it brings counted for the next, so
+    // three, each at rest before the next, so that a run and its replay draw the same rows on the way)
+    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
+    f.run_for(ui::move_most_ms)
+    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
+    f.run_for(ui::move_most_ms)
+    f.wheel_at("=设置", 5000.0, loc="src/sfreplay/flows/settings_device_pages_test.mbt:10:5-10:29@stillfail")
+    f.run_for(ui::move_most_ms)
+    // (本机缓存 in the window)
     f.see("=本机缓存", loc="src/sfreplay/flows/settings_device_pages_test.mbt:30:5-30:19@stillfail")
     f.tap("=本机缓存", loc="src/sfreplay/flows/settings_device_pages_test.mbt:31:5-31:19@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_device_pages_test.mbt:32:5-32:27@stillfail")

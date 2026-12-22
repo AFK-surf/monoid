@@ -67,7 +67,7 @@ base_empty() {
       *) return 1 ;;
     esac
   done <<< "$1"
-  selection=$(sh "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
+  selection=$(bash "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
 }
 
 # Use the unfiltered paths, including rules files. Only extend inline checks to known trees.
@@ -83,7 +83,7 @@ linux_plan() {
       *) inline=false; bounded=false ;;
     esac
   done <<< "$1"
-  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base sh "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
+  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base bash "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
   case "$selection" in
     inline|linux) check_linux_cache=false ;;
     cache) ;;
@@ -161,8 +161,8 @@ decide() {
   # The station in TypeScript, its native parts (vendor/: the mesh addon's iroh; the shell its Pion programs link, client/shell
   # and the Cargo files of its workspace), its Pion reader/builder
   # (pion/station and pion/base/packages/base_codec), its runner (pion/runner), launcher (pion/launcher) and jobs' stillfail-cli (pion/cli), its opt-in Pion station (pion/station-host, the pion/station-main packages it links, pion/rules/packages, pion/sched's sched_core and sched_plugin, pion/base's wire), the rules it checks the lock and
-  # vaults by (pion/rules/js), what it shares with the core (shared/: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts) and what signs it (scripts/release-sign.ts with the words of release-included.ts and changelog.ts).
-  if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(native|installers|release-sign|release-included|changelog|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$)'; then station=true; fi
+  # vaults by (pion/rules/js), what it shares with the core (shared/: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts) and what signs it (scripts/release-sign.ts with the words of release-included.ts and changelog.ts; its Mac programs, .github/sign-station.sh).
+  if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(native|installers|release-sign|release-included|changelog|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$|\.github/sign-station\.sh$)'; then station=true; fi
   if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/packages/wire/|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/tools/codecgen/packages/codecgen_rt/(.*/)?(AGENTS|CLAUDE)\.md$|^pion/station-host/(.*/)?(tests|integration)/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$)'; then station=true; fi
   # The TUI's standalone client, its local Pion dependencies (by path or inherited from a workspace's manifest:
   # scripts/plan-covers.ts walks both), Shell archives, toolchain and release scripts.
@@ -184,16 +184,16 @@ decide() {
   # built with (pion/app/TOOLCHAIN, .github/actions/pion-ui) are what both are made of too, and, as Android's, the Pion
   # core both carry (STILLFAIL_CORE=pion: pion/client-core and the workspaces it is built on).
   mac_beta=false
-  if has '^(pion/app/(macos|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
+  if has '^(pion/app/(macos|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
   # Prebuild the macOS Pion updater in its own job only when its inputs or station toolchain changed (<1% of commits);
   # otherwise desktop-build restores app-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
   mac_updater=false
-  if has '^pion/station/TOOLCHAIN$' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_updater=true; fi
+  if has '^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_updater=true; fi
   # The beta Windows app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop-win), released, as
   # the Mac one, for a change to what its Windows app is made of (its code, its Windows host, its installer, the
   # client's, media's, vendor's, the Pion core it carries) or to how it is built and released.
   win_beta=false
-  if has '^(pion/app/(windows|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
+  if has '^(pion/app/(windows|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
   # The app's Windows shell, prebuilt: fetched and its tests run (windows-natives), for a change to what it is made of.
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi

@@ -33,7 +33,7 @@ test "station_said_post attaches capChoice card JSON for feishu and slack, and o
   ).is_ok(), "seed threads")
 
   let poster = owner.poster()
-  let sayer = StationSayer::{ stop: owner.stop, pool: None, plane: None, stands: None }
+  let sayer = StationSayer::{ stop: owner.stop, pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
   // Feishu accountCapProtectionChoice -> card_raw with switch=true, turn=turn-f1.
   let job_f = match station_said_post(db, poster, sayer, "W1", 10L, 1L, "fs1:oc_1:om_1", words=Some(words), now_ms=1000L) {
     Some(j) => j

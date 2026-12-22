@@ -243,9 +243,9 @@ test "st50_autodial_cache: 50-station reconcile_station_autodial skips unchanged
   let d1 = reconcile_station_autodial(sess)
   st50c_must(d1 >= 50, "first reconcile dials at least 50 stations: " + d1.to_string())
   let bw_after_first = bindings_writes[0]
-  // `reconcile_station_autodial` binds all 51 targets at line 136 (50 dialed in ws1 + 1 deferred in ws2):
-  // the 50 cold attaches write via cc_stations.pion:124, and the trailing flush at line 192 writes the deferred ws2 binding.
-  st50c_must(bw_after_first == d1 + 1, "first reconcile persists 50 cold attaches + 1 deferred ws2 bind, got " + bw_after_first.to_string() + " for d1=" + d1.to_string())
+  // `reconcile_station_autodial` binds all 51 targets (50 dialed in ws1 + 1 deferred in ws2) in batch mode:
+  // all 51 bindings are flushed by the single trailing `persist_station_bindings` call.
+  st50c_must(bw_after_first == 1, "first reconcile batches 50 cold attaches + 1 deferred ws2 bind into 1 persist, got " + bw_after_first.to_string() + " for d1=" + d1.to_string())
   let ws1_doc_after = match sess.core.workspace_doc(IT_WS1) {
     sql::SqlResult::Ok(Some(v)) => v
     _ => panic("missing ws1 doc after reconcile")

@@ -605,7 +605,8 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
   env.push("STILLFAIL_LOGIN_OPENED="+opened)
   let opts = station_sys::SpawnOptions::{
-    program: prog, args: args, env: Some(env), cwd: cwd, new_pgid: true,
+    program: desktop_command(prog, path, os, fn(cli : String) -> Option[String] { host_upkeep::desktop_cli_here(cli) }).unwrap_or(prog),
+    args: args, env: Some(env), cwd: cwd, new_pgid: true,
     strip_malloc_space_efficient: true, pipe_stdin: true, pipe_stdout: true, pipe_stderr: true,
   }
   match station_sys::proc_spawn(ev_id, opts) {

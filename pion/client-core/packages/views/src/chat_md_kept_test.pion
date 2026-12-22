@@ -33,7 +33,7 @@ fn mk_md_one_reads(fake : ViewsFakeDb, from : Int) -> Int {
 fn mk_md_reads(fake : ViewsFakeDb, from : Int) -> Int {
   let mut n = 0
   for i in from..<fake.ran.length() {
-    if fake.ran[i] == store::sql_md_one() || fake.ran[i].starts_with(store::sql_md_many_head()) { n += 1 }
+    if fake.ran[i] == store::sql_md_one() || fake.ran[i] == store::sql_md_many() { n += 1 }
   }
   n
 }

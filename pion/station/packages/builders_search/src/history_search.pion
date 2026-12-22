@@ -1008,6 +1008,8 @@ pub fn ActiveQuery::new(
   words : Array[String],
   until_ms : Option[Int64] = None,
   now_ms : () -> Int64 = host_shim::now_ms,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
   let kinds : Option[Array[String]] = match builders_core::json_get_last(told, "kinds") {
@@ -1070,7 +1072,7 @@ pub fn ActiveQuery::new(
     wants_history: wants_history,
     until_ms: deadline,
     now_ms: now_ms,
-    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~),
+    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
     stage: QueryStage::Reading,
   }
@@ -1082,6 +1084,10 @@ pub fn ActiveQuery::truncated_threads(self : ActiveQuery) -> Bool {
 
 pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
   self.reading.truncated_jobs
+}
+
+pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {
+  self.reading.sidecar_telemetry()
 }
 
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {

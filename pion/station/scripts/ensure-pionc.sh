@@ -22,7 +22,30 @@
 #
 # Usage:
 #   sh pion/station/scripts/ensure-pionc.sh [--print-path | --print-env | --env]
+#   sh pion/station/scripts/ensure-pionc.sh --with-cc WRAPPER COMMAND [ARG...]
 set -eu
+
+# pionc keys C objects by CC. Keep the wrapper private, but give the same
+# compiler command the same name on every build, including cross builds.
+if [ "${1:-}" = --with-cc ]; then
+  wrapper=$2
+  shift 2
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$wrapper")
+  else
+    digest=$(shasum -a 256 < "$wrapper")
+  fi
+  driver="station-cc-${digest%% *}"
+  dir=${wrapper%/*}
+  # PATH cannot encode a colon in a directory name.
+  case "$dir" in
+    *:*) dir=$(mktemp -d /tmp/station-cc.XXXXXX); trap 'rm -rf "$dir"' EXIT ;;
+  esac
+  chmod +x "$wrapper"
+  mv "$wrapper" "$dir/$driver"
+  PATH="$dir:$PATH" CC="$driver" "$@"
+  exit 0
+fi
 
 MODE="summary"
 MODE_ARG=""
@@ -408,7 +431,7 @@ if [ "$PREBUILT" -ne 1 ]; then
 
   (
     cd "$SRC_DIR"
-    sh scripts/install.sh --prefix "$STAGE_DIR" >&2
+    PION_EMBED_GIT_REV=1 sh scripts/install.sh --prefix "$STAGE_DIR" >&2
   )
 fi
 

@@ -105,9 +105,9 @@ test "实验性功能's page: its switches, each off by default and on and off a
       if t.query(.Switch, label="Arc 风格侧栏") is Some(_) { panic("\{at}: the Arc sidebar is no switch, the one list") }
       if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     } else {
-      // On narrow 390x844, virtualized sections show 8 switches above the fold; scroll down to verify the remaining
-      // switch ("2026 圣诞回顾") is genuinely visible and toggleable on mobile too.
-      if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+      // On narrow 390x844 one card holds them all, its foot below the fold; scroll down to verify the last switch
+      // ("2026 圣诞回顾") is genuinely visible and toggleable on mobile too.
+      if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
       t.wheel(w / 2.0, h / 2.0, 600.0)
       t.run_for(ui::move_most_ms)
       for label in ["2026 圣诞回顾"] {
@@ -141,6 +141,11 @@ test "实验性功能's page: its switches, each off by default and on and off a
     t.run_for(ui::move_most_ms)
     if kept("board") { panic("assertion failed at experimental_wbtest.mbt:96: \{at}: 看板 off again") }
     // (点击 Agent 直接切换模型: what the capsule and a message's agent do follows it the frame it is pressed)
+    // (on a phone near the foot of the one card: brought up over the fold first)
+    if w < 700.0 {
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
+    }
     t.click(.Switch, label="点击 Agent 直接切换模型")
     t.run_for(ui::move_most_ms)
     if !(kept("agentClickModel") && signals::untracked(fn() { sfbase::agent_click_model_feature.get() })) { panic("\{at}: 点击 Agent 直接切换模型 on") }

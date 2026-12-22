@@ -74,10 +74,14 @@ pub fn StationTally::new() -> StationTally {
 }
 
 /// `ev` tallied where it is of a station (`s`) or of what asks its chats read again (`t`); whether it was.
-pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : ChatTally, ev : CoreEvent) -> Bool {
+pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : ChatTally, ev : CoreEvent, narrow_outbox : Bool = true) -> Bool {
   match ev {
     CoreEvent::OutboxQueued(st, th, _, _) => {
-      t.chats = true
+      if narrow_outbox {
+        t.outbox_chats = true
+      } else {
+        t.chats = true
+      }
       t.marks = true
       match store::get_chat_id_by_thread(self.db, st, th) {
         sql::SqlResult::Ok(Some(id)) => t.key(st, id)
@@ -318,7 +322,7 @@ pub fn ClientCore::station_tally_refresh(
   if s.feedback {
     all("chatFeedback")
   }
-  if (s.chats_head || s.lock) && !t.chats {
+  if (s.chats_head || s.lock) && !t.chats && !t.outbox_chats {
     out.push(ChatRefresh::ChatsHead)
   }
   let part_stations : Array[String] = []

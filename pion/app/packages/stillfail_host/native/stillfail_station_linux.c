@@ -163,7 +163,7 @@ static int local_moves(const char *data) {
   return moves;
 }
 
-// Where the station's release the app carries is: beside its program (station.tar.gz and station.build: beta.sh).
+// Where the station's release the app carries is: beside its program (station.tar* and station.build: beta.sh).
 static char *local_carried(void) {
   const char *given = getenv("STILLFAIL_CARRIED_STATION");
   if (given && *given) return g_strdup(given);

@@ -674,6 +674,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/mac-sign-station-tar.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/web-app.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/beta.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/window-globals-baseline.json", {"ui_check"}, {"ui_check"}),
@@ -1520,7 +1521,7 @@ class WorkflowTableTest(unittest.TestCase):
         steps = self.blocks["pion-app-ui-motion"].split("\n      - ")
         ui_motion = [s for s in steps if "uses: actions/cache/save@" in s]
         self.assertEqual(len(ui_motion), 1)
-        self.assertIn("if: (github.ref == 'refs/heads/main'", ui_motion[0])
+        self.assertIn("if: github.ref == 'refs/heads/main'", ui_motion[0])
         budget = [s for s in steps if s.startswith("name: Check ui-motion cache save budget")]
         self.assertEqual(len(budget), 1)
         for step in (budget[0], ui_motion[0]):
@@ -1550,19 +1551,16 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("min_left=15", pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
-        fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
+        fused = "ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
-        self.assertIn("if: github.event_name != 'schedule'", replay_step)
-        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "4/4"', replay_step)
-        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn("sfreplay_flows", pages_test)
+        self.assertNotIn('--shard "4/4"', self.text)
         self.assertNotIn('--shard "3,4/4"', self.text)
-        self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
-        self.assertIn("min_left=45", pages_test)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
+        self.assertIn("min_left=15", pages_test)
+        self.assertNotIn("min_left=45", pages_test)
+        self.assertNotIn("min_left=25", pages_test)
         realsize = self.blocks["pion-app-realsize"]
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
@@ -1944,7 +1942,7 @@ class MainPlanTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             wf_text = fh.read()
         used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
-        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "node"])
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node"])
         ignored_prefixes = set(m._MAIN_IGNORED_ACTION_PREFIXES)
         for name in used_actions:
             prefix = f".github/actions/{name}/"

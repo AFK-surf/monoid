@@ -140,6 +140,7 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
     None => return None
   }
   sess.core.runtime_chat_held(id, None)
+  drop_chat_stamp(sess, id)
   release_opening(removed)
   Some(removed)
 }

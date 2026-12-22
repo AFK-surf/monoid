@@ -41,10 +41,40 @@ struct JobSchedule {
   hooks : Option[HookFeed]
   // Where schedules' agents are told (job_schedules.pion).
   mut notices : Option[InboxNotices]
+  // Transient error capture active only during synchronous MCP `job_stop` (`jobs.stop` -> `on_job_changed` -> `persist_job_state`).
+  mut sync_stop_capture : Option[(String, Option[String])]
 }
 
 fn JobSchedule::new(hooks : Option[HookFeed] = None) -> JobSchedule {
-  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None }
+  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None, sync_stop_capture: None }
+}
+
+fn job_stop_already_persisted(db : sql_db::Db, j : station_jobs::JobRecord) -> Bool {
+  j.state is Stopped && job_store_state(db, j.id) == "stopped"
+}
+
+fn job_store_state(db : sql_db::Db, id : String) -> String {
+  if id == "" { return "" }
+  match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => text_column(r, "state")
+    _ => ""
+  }
+}
+
+fn note_job_committed(jobs : station_jobs::JobManager, id : String, prev_running~ : Option[Bool] = None) -> Unit {
+  if id == "" { return }
+  (jobs.on_notice_committed)(id)
+  (jobs.on_job_sse)(id, prev_running)
+}
+
+fn wire_job_sse(jobs : station_jobs::JobManager, events : MemberEvents, next~ : Option[(String) -> Unit] = None) -> Unit {
+  jobs.on_notice_committed = match next {
+    Some(f) => f
+    None => fn(_ : String) -> Unit {}
+  }
+  jobs.on_job_sse = fn(id : String, prev_opt : Option[Bool]) -> Unit {
+    events.job_committed(id, prev_running=prev_opt)
+  }
 }
 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
@@ -149,10 +179,12 @@ fn spawn_mcp_job_start(
 ) -> base_codec::Json {
   let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
   let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
-  match station_store::insert_job(db,saved_job(job)) {
+  let saved = saved_job(job)
+  match station_store::insert_job(db,saved) {
     Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
     Ok(_) => {
       if summary != "" { let _ = job_runs::job_set_summary(db,job.id,summary) }
+      note_job_committed(jobs, job.id, prev_running=Some(false))
       text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
     }
   }
@@ -221,8 +253,9 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
   }
 }
 
-fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
+fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord, jobs~ : Option[station_jobs::JobManager] = None) -> Option[String] {
   let saved = saved_job(j)
+  let was_running = job_store_state(db, j.id) == "running"
   let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms,queued=saved.queued,started_at=Some(saved.started_at)) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
@@ -232,6 +265,16 @@ fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::
   match (err, schedule.hooks) {
     (None, Some(h)) => h.job_kept(j)
     _ => ()
+  }
+  match schedule.sync_stop_capture {
+    Some((cid, _)) if cid == j.id => schedule.sync_stop_capture = Some((cid, err))
+    _ => ()
+  }
+  if err is None {
+    match jobs {
+      Some(jm) => (jm.on_job_sse)(j.id, Some(was_running))
+      None => ()
+    }
   }
   err
 }
@@ -354,7 +397,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     for deadline in [stop_due,restart_due,group_due] {
       if deadline>schedule.through { schedule.through=deadline }
     }
-    match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
+    match persist_job_state(db, schedule, j, jobs=Some(jobs)) { Some(e) => io_eprintln(w, e); None => () }
   }
   jobs.fence = fence
   if fence.is_some() { jobs.fence_resolved = true }
@@ -376,7 +419,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
         if jobs.adopt_from_store(j,clock_now_ms(w)) {
           if !j.queued { schedule.adopted.add(row.id); report.adopted.push(row.id) }
           // Older Pion hosts left queued=1 after spawning a process.
-          if row.queued == Some(1L) && row.pgid.is_some() { let _ = persist_job_state(db,schedule,j) }
+          if row.queued == Some(1L) && row.pgid.is_some() { let _ = persist_job_state(db, schedule, j, jobs=Some(jobs)) }
         }
       }
     }
@@ -617,7 +660,14 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
       None => match read_job_log_tail_ro(job.log_path, lines) { Ok(log) => Some(text_result(log,false)); Err(e) => Some(text_result(e,true)) }
     }
   } else {
-    match jobs.stop(job.id,now,true) {
+    schedule.sync_stop_capture = Some((job.id, None))
+    let stop_res = jobs.stop(job.id,now,true)
+    let captured_err = match schedule.sync_stop_capture {
+      Some((cid, e)) if cid == job.id => e
+      _ => None
+    }
+    schedule.sync_stop_capture = None
+    match stop_res {
       Ok(j) => match j.state {
         Stopping => {
           let entry = (base_codec::json_stringify(rpc_id), done)
@@ -628,9 +678,16 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
           if schedule.next_check > now + 50L { schedule.next_check = now + 50L }
           None
         }
-        _ => match persist_job_state(db, schedule, j) {
-          None => Some(text_result(job_named(j) + " is stopped.", false))
+        _ => match captured_err {
           Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+          None => if job_stop_already_persisted(db, j) {
+            Some(text_result(job_named(j) + " is stopped.", false))
+          } else {
+            match persist_job_state(db, schedule, j, jobs=Some(jobs)) {
+              None => Some(text_result(job_named(j) + " is stopped.", false))
+              Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+            }
+          }
         }
       }
       Err(e) => Some(text_result(e,true))
@@ -657,16 +714,20 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
     "report" => {
       let outcome = match field(args, "outcome") { "" => "changed"; o => o }
       if !job_runs::job_run_outcome_ok(outcome) { return text_result("outcome is changed, ok, noop or failed", true) }
+      let was_running = job_store_state(db, id) == "running"
       match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::job_run_report_in_tx(t, id, outcome, summary, now) }) {
-        Ok(true) => { (jobs.on_notice_committed)(id); text_result("Reported " + outcome + ".", false) }
+        Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Reported " + outcome + ".", false) }
         Ok(false) => text_result("unknown job", true)
         Err(e) => text_result(e.message, true)
       }
     }
-    "update" => match job_runs::job_set_summary(db, id, summary) {
-      Ok(true) => { (jobs.on_notice_committed)(id); text_result("Updated.", false) }
-      Ok(false) => text_result("unknown job", true)
-      Err(e) => text_result(e.message, true)
+    "update" => {
+      let was_running = job_store_state(db, id) == "running"
+      match job_runs::job_set_summary(db, id, summary) {
+        Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Updated.", false) }
+        Ok(false) => text_result("unknown job", true)
+        Err(e) => text_result(e.message, true)
+      }
     }
     _ => text_result("action is report, update, pause, resume or trigger", true)
   }
@@ -690,9 +751,10 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
   if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
   let id = text_column(row,"id")
+  let was_running = job_store_state(db, id) == "running"
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true) }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
-    Ok(_) => { (jobs.on_notice_committed)(id); told(text_column(row,"session_key")); reply(200,"{\"ok\":true}") }
+    Ok(_) => { note_job_committed(jobs, id, prev_running=Some(was_running)); told(text_column(row,"session_key")); reply(200,"{\"ok\":true}") }
     Err(e) => reply(409,e.message)
   }
 }
@@ -717,6 +779,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   }
   let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
+  let was_running = job_store_state(db, job_id) == "running"
   let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String),sql_db::SqlError] {
     let row = match t.first(
       "SELECT j.id,j.session_key FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL))",
@@ -739,7 +802,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
       }
       match notices { Some(n) => n.waking = ""; None => () }
       // (its run told as committed, a local job's as a remote one's)
-      if remote || run != "" { (jobs.on_notice_committed)(job_id) }
+      if remote || run != "" { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
       reply(200,"{\"ok\":true}")
     }
     Err(e) => reply(409,e.message)
@@ -751,6 +814,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
 fn record_remote_job_notice(db : sql_db::Db, jobs : station_jobs::JobManager, job_id : String, text : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
   if job_id == "" { return Ok(false) }
   let clean = station_store::job_notice_text(text)
+  let was_running = job_store_state(db, job_id) == "running"
   let committed = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let row = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
       Some(r) => r
@@ -765,7 +829,7 @@ fn record_remote_job_notice(db : sql_db::Db, jobs : station_jobs::JobManager, jo
       Some(j) => j.notices.push(station_jobs::JobNotice::{ at: now, text: clean })
       None => ()
     }
-    (jobs.on_notice_committed)(job_id)
+    note_job_committed(jobs, job_id, prev_running=Some(was_running))
   }
   Ok(committed)
 }

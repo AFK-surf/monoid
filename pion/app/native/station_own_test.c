@@ -138,6 +138,21 @@ int main(void) {
   assert(!station_own_release(data, carried, &why) && !strcmp(why, "unpack"));
   sh("[ ! -e \"$1/bundled/121\" ] && [ -z \"$(ls -A \"$1/bundled\" | grep part)\" ]", data, NULL);
 
+  // uncompressed station.tar: preferred over station.tar.gz, unpacked and runnable, truncated copy leaves nothing behind
+  sh("set -e; rm -f \"$1/go\" \"$1/run/app.json\"; echo 122 > \"$2/station.build\"; echo 122 > \"$1/s/stillfail/BUILD\"; tar -C \"$1/s\" -cf \"$2/station.tar\" stillfail", root, carried);
+  char *uncompressed = station_own_release(data, carried, &why);
+  assert(uncompressed && strstr(uncompressed, "/bundled/122/stillfail"));
+  assert(station_own_start(uncompressed, data, more, on_ended) == 0 && station_own_running());
+  assert(station_own_door_wait(data, 5000, 1) == 1);
+  sh(": > \"$1/go\"", data, NULL);
+  atomic_store(&ended, 0);
+  assert(until(has_ended) && !station_own_running());
+  free(uncompressed);
+  sh("echo 123 > \"$2/station.build\"; head -c 100 \"$2/station.tar\" > \"$2/cut\"; mv \"$2/cut\" \"$2/station.tar\"", root, carried);
+  sh("rm -r \"$1/bundled/122\"; rm -f \"$1/go\" \"$1/run/app.json\"; echo 119 > \"$1/app/BUILD\"", data, NULL);
+  assert(!station_own_release(data, carried, &why) && !strcmp(why, "unpack"));
+  sh("[ ! -e \"$1/bundled/123\" ] && [ -z \"$(ls -A \"$1/bundled\" | grep part)\" ]", data, NULL);
+
   assert(station_own_backoff_ms(0) == 0 && station_own_backoff_ms(1) == 1000 && station_own_backoff_ms(4) == 8000 && station_own_backoff_ms(40) == 30000);
   assert(station_own_shell_takes("PATH=/a") && station_own_shell_takes("https_proxy=x") && station_own_shell_takes("ALL_PROXY=x"));
   assert(!station_own_shell_takes("PATHS=/a") && !station_own_shell_takes("TOKEN=a_proxy=b") && !station_own_shell_takes("_proxy"));

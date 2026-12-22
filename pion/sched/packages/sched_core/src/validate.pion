@@ -41,7 +41,7 @@ let tier_keys : ImmArray[String] = [
 
 let resilience_keys : ImmArray[String] = [
   "neverMoveOnQuotaUnavailable", "neverMoveOnCrowdedShortWindow", "hostDisconnectGraceMs", "stickyMinMs",
-  "circuitOpenAfterFailures", "circuitHalfOpenAfterMs", "circuitCloseAfterSuccesses",
+  "circuitOpenAfterFailures", "circuitHalfOpenAfterMs", "circuitCloseAfterSuccesses", "maxCallsPerHour",
 ]
 
 let scorer_weight_max : Double = 1000.0
@@ -514,10 +514,31 @@ fn Checker::pools(self : Checker, v : form::Json) -> (form::Json, Array[String])
   (form::Json::Arr(out), names)
 }
 
+///| An optional finite integer >= 1 (absent or null is None).
+fn Checker::opt_pos_int_field(self : Checker, v : form::Json, path : String, key : String) -> Option[Int] {
+  match jget(v, key) {
+    None | Some(form::Json::Null) => None
+    Some(form::Json::Num(n)) =>
+    if !is_finite(n) {
+      self.err(at(path, key), "E_NUMBER", key + " is a finite number")
+      None
+    } else if n < 1.0 || n > 2147483647.0 || n.to_int().to_double() != n {
+      self.err(at(path, key), "E_NUMBER", key + " is a positive integer")
+      None
+    } else {
+      Some(n.to_int())
+    }
+    Some(_) => {
+      self.err(at(path, key), "E_TYPE", key + " is a number")
+      None
+    }
+  }
+}
+
 fn Checker::resilience(self : Checker, v : form::Json) -> form::Json {
   let p = "accountResilience"
   self.opt_object(v, p, "accountResilience", resilience_keys)
-  form::Json::Obj([
+  let out : Array[(String, form::Json)] = [
     ("neverMoveOnQuotaUnavailable", form::Json::Bool(self.bool_field(v, p, "neverMoveOnQuotaUnavailable", true))),
     ("neverMoveOnCrowdedShortWindow", form::Json::Bool(self.bool_field(v, p, "neverMoveOnCrowdedShortWindow", true))),
     ("hostDisconnectGraceMs", form::Json::Num(self.nonneg_field(v, p, "hostDisconnectGraceMs", 600000.0))),
@@ -525,7 +546,12 @@ fn Checker::resilience(self : Checker, v : form::Json) -> form::Json {
     ("circuitOpenAfterFailures", form::Json::Num(self.nonneg_field(v, p, "circuitOpenAfterFailures", 3.0))),
     ("circuitHalfOpenAfterMs", form::Json::Num(self.nonneg_field(v, p, "circuitHalfOpenAfterMs", 60000.0))),
     ("circuitCloseAfterSuccesses", form::Json::Num(self.nonneg_field(v, p, "circuitCloseAfterSuccesses", 2.0))),
-  ])
+  ]
+  match self.opt_pos_int_field(v, p, "maxCallsPerHour") {
+    Some(n) => out.push(("maxCallsPerHour", form::Json::Num(n.to_double())))
+    None => ()
+  }
+  form::Json::Obj(out)
 }
 
 fn Checker::fair_share(self : Checker, v : form::Json) -> form::Json {

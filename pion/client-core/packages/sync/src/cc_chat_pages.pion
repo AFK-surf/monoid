@@ -771,7 +771,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.page_md(st, th),
     self.lang,
     self.cloud_origin,
-    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts, older=false) }),
+    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts) }),
   )
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
 }
@@ -788,8 +788,8 @@ fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : Stri
 /// A chat's messages that say something besides words, as its page draws them (`#things`), with its title and whether
 /// all of it is here; none until its chat and its entries are. Of its entries alone (`page_things_merged`), never its
 /// letters.
-fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int, images : Bool) -> Option[(base_codec::Json, ThingsDrawn, Bool, base_codec::Json)] {
-  let view = match self.page_chat_head(id, st, th, images) {
+fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int, images : Bool, delivered_out~ : Option[Map[Int, String]] = None) -> Option[(base_codec::Json, ThingsDrawn, Bool, base_codec::Json)] {
+  let view = match self.page_chat_head(id, st, th, images, delivered_out~) {
     Some(v) => v
     None => return None
   }
@@ -823,7 +823,7 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
   for pr in things.values().3 {
     if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
       let kept_key = link_preview_key(u)
-      if self.card_held_in_mem(st, kept_key).is_none() && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
+      if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
     }
   }
   let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
@@ -843,7 +843,7 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     self.chat_page_reads.deps.read("cards:" + self.page_station(st))
     let live_opt = match self.card_held_in_mem(st, kept_key) {
       Some(c) => Some(c)
-      None => if self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
+      None => if self.card_held_stale(st, kept_key) || self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
     }
     let card_opt = match live_opt {
       Some(c) => {
@@ -908,12 +908,12 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
         Ok(c) => c
         Err(ev) => return Some(ev)
       }
-      let (_, drawn, _, view) = match self.page_things(id, st, th, true) {
+      let outgoing : Map[Int, String] = Map::new()
+      let (_, drawn, _, view) = match self.page_things(id, st, th, true, delivered_out=Some(outgoing)) {
         Some(t) => t
         None => return Some(protocol::CoreEvent::Waiting(id))
       }
       // (what of the outbox each was sent as, as the chat's page knows it)
-      let outgoing : Map[Int, String] = Map::new()
       for m in present::cj_arr(view, "messages") {
         match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
           (Some(n), Some(o)) => outgoing.set(n.to_int(), o)

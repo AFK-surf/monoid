@@ -26,8 +26,12 @@ fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
   match self {
     FeishuCard(ts) => host_connects::feishu_card_delivery_done(ts, ok)
     Press(pool, ok_job, err_job, answered) => {
-      if !ok { match answered { Some((a, asked)) => a.drop(asked); None => () } }
-      let _ = pool.submit(SlackPress(if ok { ok_job } else { err_job }))
+      if ok {
+        let _ = submit_slack_press_with_retry(pool, ok_job, answered)
+      } else {
+        match answered { Some((a, asked)) => a.drop(asked); None => () }
+        let _ = pool.submit(SlackPress(err_job))
+      }
     }
     Cap(_, _, _, _, _, _) | FeishuCap(_) => self.status(if ok { "ok" } else { "err" })
     Ack(ack) => slack_stop_send_ack(ack, ok)

@@ -472,10 +472,16 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   for j in jobs.list(None) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {
-        Ok(_) => {
+        Ok(stopped_j) => {
           match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
-          let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-          let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+          if !job_stop_already_persisted(db, stopped_j) {
+            let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+            let was_running = job_store_state(db, j.id) == "running"
+            match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+              Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+              _ => ()
+            }
+          }
           let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
           ids.push(base_codec::json_str(j.id))
         }

@@ -494,8 +494,34 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
   }
 }
 
-// Single-item move of a `connects` item: pauses ONLY that connect (not every connect in the workspace).
-// Qualified `<id>@<station>` items match strictly by exact full ID (never falling back to bare short ID).
+// Active movable session keys in workspace `ws` hosted here for connect `id`
+// (Node `station/src/store/store.ts:3891-3892` plus `bindings` and `thread_sessions`, restricted to
+// existing non-archived, non-`handed_over` sessions in `ws` so awaiting never deadlocks on archived,
+// cross-workspace, or dangling rows). Propagates DB open/query errors instead of silently returning empty.
+fn connect_session_keys(data : String, home : String, ws : String, id : String) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  }
+  let sql = "SELECT DISTINCT s.key AS k FROM sessions s WHERE s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND (s.connect = ?1 OR EXISTS (SELECT 1 FROM bindings b WHERE b.connect = ?1 AND b.session_key = s.key) OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect = ?1 AND ts.session = s.key)) ORDER BY s.key"
+  let rows_res = db.all(sql, [base_codec::json_str(id), base_codec::json_str(home), base_codec::json_str(ws)])
+  db.close()
+  let rows = match rows_res {
+    Ok(rs) => rs
+    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  }
+  for r in rows {
+    let k = text_column(r, "k")
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  Ok(out)
+}
+
 fn MoveHandle::move_single_connect(
   self : MoveHandle,
   w : World,
@@ -528,9 +554,7 @@ fn MoveHandle::move_single_connect(
   if matched is Null {
     return failed_item("connects", item, "connect " + item + " is not on this station")
   }
-  if !(prop(matched, "routed") is Bool(true)) {
-    return failed_item("connects", item, "this station does not move a " + field(matched, "kind") + " connect or a single-session one yet")
-  }
+  let routed = prop(matched, "routed") is Bool(true)
   let raw_entry = raw_connect_entry(w, data, matched_id)
   let is_bound = match raw_entry { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
   let mut eff_pa = peer_accounts
@@ -591,7 +615,19 @@ fn MoveHandle::move_single_connect(
     Map::new()
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws))
+  let awaiting_keys = if routed {
+    []
+  } else {
+    match connect_session_keys(data, home, ws, matched_id) {
+      Ok(ks) => ks
+      Err(e) => {
+        if box.send(Request::ConnectsResume) { wake() }
+        host_upkeep::connect_asking_end(data, matched_id)
+        return failed_item("connects", item, e)
+      }
+    }
+  }
+  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys)
   if box.send(Request::ConnectsChanged) { wake() }
   if box.send(Request::ConnectsResume) { wake() }
   host_upkeep::connect_asking_end(data, matched_id)

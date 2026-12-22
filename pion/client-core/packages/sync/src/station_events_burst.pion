@@ -286,6 +286,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.rows_told_unread = None
   self.untracked_kept.clear()
   self.untracked_kept_told = None
+  self.untracked_archived_keys = []
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -306,6 +307,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_unread = None
   self.untracked_kept.clear()
   self.untracked_kept_told = None
+  self.untracked_archived_keys = []
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false

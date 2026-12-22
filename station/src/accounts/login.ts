@@ -75,6 +75,7 @@ import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { hold as holdUpdates } from "../updates/holds.ts";
 import { platform } from "../platform/index.ts";
@@ -637,6 +638,7 @@ export class LoginManager {
       }
     }
     const foundEnv = await withShellCommand(pathCommand ?? command, env, sourceEnv);
+    const program = await resolveCommandOrDesktop(command, foundEnv);
     if (this.jobs.get(id) !== running) {
       await dropStage();
       return { ...job, state: "cancelled" };
@@ -645,7 +647,7 @@ export class LoginManager {
     if (foundEnv !== env) env = platform.prependPath(foundEnv, noBrowser) as Record<string, string>;
     let child: ChildProcess;
     try {
-      const r = await platform.runnableSoon(command, args, env);
+      const r = await platform.runnableSoon(program, args, env);
       if (this.jobs.get(id) !== running) {
         await dropStage();
         return { ...job, state: "cancelled" };

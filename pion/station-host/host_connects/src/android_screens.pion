@@ -414,30 +414,45 @@ fn AndroidScreens::follow(self : AndroidScreens, w : World, stop : host_runtime:
   let trace = AndroidTrace::new()
   let mut dropping = false
   let ran = host_runtime::with_child(w,[adb,"track-devices","-l"],android_adb_options(),fn(child : proc::Child) -> Result[Unit,String] {
-    proc::child_close_stdin(w,child)
-    let mut carry = Bytes::new(0)
-    while !host_runtime::cancelled(stop) && self.interested() {
-      let _ = self.start.try_recv()
-      // timer: check cancellation and the grace of devices that are away (at their end, at the latest).
-      match proc::child_read_stdout_timeout(w,child,16384,android_read_ms(self.entries(),clock_monotonic_us()))? {
-        Data(chunk) => {
-          let (lists,rest,junk,more) = android_track_blocks(station_common::bytes_concat_all([carry,chunk]),dropping)
-          carry = rest
-          dropping = more
-          if junk > 0 { host_upkeep::station_log_info(w,"screens","adb's device tracking said what is no list",[("lines",base_codec::json_int(junk))]) }
-          for serials in lists { self.heard(serials) }
+    let tree = host_runtime::child_tree(child)
+    let child_done = host_runtime::CancelToken::new()
+    let mut res : Result[Unit,String] = Ok(())
+    scope(w,fn(s : Scope) -> Unit {
+      // Wake immediately when `stop` is cancelled instead of blocking in `child_read_stdout_timeout` for up to 500 ms.
+      spawn(s,fn() -> Unit {
+        if !host_runtime::wait_for_done(w,child_done,stop) { tree.kill() }
+      })
+      proc::child_close_stdin(w,child)
+      let mut carry = Bytes::new(0)
+      while !host_runtime::cancelled(stop) && self.interested() {
+        let _ = self.start.try_recv()
+        // timer: check cancellation and the grace of devices that are away (at their end, at the latest).
+        match proc::child_read_stdout_timeout(w,child,16384,android_read_ms(self.entries(),clock_monotonic_us())) {
+          Ok(Data(chunk)) => {
+            let (lists,rest,junk,more) = android_track_blocks(station_common::bytes_concat_all([carry,chunk]),dropping)
+            carry = rest
+            dropping = more
+            if junk > 0 { host_upkeep::station_log_info(w,"screens","adb's device tracking said what is no list",[("lines",base_codec::json_int(junk))]) }
+            for serials in lists { self.heard(serials) }
+          }
+          Ok(Eof) => {
+            // (what it said as it ended)
+            if !host_runtime::cancelled(stop) { android_drain(w,child,trace,50,false) }
+            break
+          }
+          Ok(Timeout) => ()
+          Err(e) => {
+            if !host_runtime::cancelled(stop) { res = Err(e.to_string()) }
+            break
+          }
         }
-        Eof => {
-          // (what it said as it ended)
-          android_drain(w,child,trace,50,false)
-          break
-        }
-        Timeout => ()
+        android_drain(w,child,trace,0,false)
+        self.expire()
       }
-      android_drain(w,child,trace,0,false)
-      self.expire()
-    }
-    Ok(())
+      host_runtime::cancel(child_done)
+    })
+    tree.close()
+    res
   })
   if let Err(e) = ran { trace.hear(e.to_bytes()) }
   // Not a device gone: adb's server may be restarting. They are let go of if it does not come back in time.

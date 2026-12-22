@@ -276,8 +276,8 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     |> ignore
-    // QCC quick-control shortcut (macOS / Windows desktop only: 0 nodes on mobile/web/Linux)
-    r.show(at_once=true, fn() { settings::skydive_desktop_here() }, fn(qcc) {
+    // QCC quick-control shortcut (macOS / Windows desktop only, and only when enabled: 0 nodes by default or on mobile/web/Linux)
+    r.show(at_once=true, fn() { settings::skydive_desktop_here() && settings::skydive_state().hotkey_enabled }, fn(qcc) {
       qcc
       .gap(.Is(rail_gap), loc="src/sfdesk/rail_node.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfdesk/rail_node.pion@stillfail")

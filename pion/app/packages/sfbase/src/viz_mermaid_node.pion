@@ -1,10 +1,10 @@
 import "collections"
+import "crypto"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // The core makes a Mermaid chart as SVG in the theme's colours. Press the picture or the button below it to open
 // the viewer. While the core makes the chart, show a placeholder. If it refuses, show the code.
@@ -146,7 +146,7 @@ fn mermaid_ways_node(v : view::View, open : () -> Unit, subtle : () -> Int64, ti
 fn mermaid_full(station : String, svg : Bytes, w : Double, h : Double) -> Unit {
   let a : Attachment = Attachment::{
     name: MERMAID_FILE,
-    path: "draft:mermaid/" + utf16::exact_view(zip::sha256(svg), end=16),
+    path: "draft:mermaid/" + utf16::exact_view(crypto::sha256_hex(svg), end=16),
     size: svg.length().to_double(),
     width: w,
     height: h,

@@ -461,7 +461,7 @@ fn dispatch_routed_call(
   }
   if dev.core.push_only {
     if name == "client.focus" && base_codec::json_get(params, "visible") is Some(base_codec::Json::Bool(true)) {
-      promote_from_push_only(dev)
+      promote_from_push_only(dev, frame_alone=true)
     } else if name == "client.wake" || name == "notice.bring" {
       ensure_push_station_attached(s, opt_str_param(params, "station").unwrap_or(""))
     }

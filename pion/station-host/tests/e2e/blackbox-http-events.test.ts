@@ -543,7 +543,7 @@ test("blackbox HTTP: GET /events opening frames and follow headers, session/thre
     const takeover = await lin.sse(`/events?since=${encodeURIComponent(heard)}`);
     assert.equal(takeover.headers["stillfail-resumed"], "1");
     await takeover.waitFor((e) => e.event === "replay-end", "replay-end");
-    const after = (st: SseEvent[]) => st.filter((e) => e.id && e.event && e.event !== "overview" && seqOf(e.id) > seqOf(heard) && seqOf(e.id) <= seqOf(takeover.headers["stillfail-head"]!)).map((e) => `${e.id} ${e.event}`);
+    const after = (st: SseEvent[]) => st.filter((e) => e.id && e.event && e.event !== "overview" && e.event !== "overview-patch" && seqOf(e.id) > seqOf(heard) && seqOf(e.id) <= seqOf(takeover.headers["stillfail-head"]!)).map((e) => `${e.id} ${e.event}`);
     // (what says a thing whole, a session or a shared row, is kept as it was last told only: told again as the last of it)
     const whole = (x: string) => x.endsWith(" session") || x.endsWith(" chat-shared");
     assert.deepEqual(after(takeover.events).filter((x) => !whole(x)), after(sLin.events).filter((x) => !whole(x)), "told again as its predecessor was told");

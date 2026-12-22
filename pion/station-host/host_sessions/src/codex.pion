@@ -23,6 +23,11 @@ fn next_codex_account_slot() -> Int {
   CODEX_ACCOUNT_SLOT.fetch_add(1) + 1
 }
 
+pub struct CodexRateLimitsAsk {
+  pub reply : Channel[Result[String, String]]
+  pub deadline_us : Int64
+}
+
 struct AccountRunner {
   box : host_runtime::Mailbox[CodexTurn]
   stop : host_runtime::CancelToken
@@ -31,6 +36,8 @@ struct AccountRunner {
   // A renewal a quota read asked of it not yet taken (codex_refresh.pion `codex_renew_running`): one at a time, so the
   // sessions actor never waits on a full `renew`.
   renew_asked : AtomicInt
+  // Warm `account/rateLimits/read` queries from WaitPool quota probes (codex_refresh.pion `codex_warm_rate_limits`).
+  rate_limits : host_runtime::BoundedChan[CodexRateLimitsAsk]
   // Cancelled as the station stops (before `stop`): its app-server left running under its runner for the next process,
   // the turns whose prompts it was given handed over (`handed`: their sessions and turns, told once it let go).
   leave : host_runtime::CancelToken
@@ -50,7 +57,7 @@ struct AccountRunner {
 }
 
 fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "", assigned~ : Array[(String, String, String)] = [], digest~ : String = "", slot~ : Int = 0) -> AccountRunner {
-  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot }
+  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), rate_limits: host_runtime::BoundedChan::new(4), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot }
 }
 
 let CODEX_OVERLOAD_NOTIFY_RETRIES : Int = 2
@@ -165,6 +172,9 @@ fn codex_emit_live(turn : ThreadTurn, method : String, params : base_codec::Json
 
 enum Answer {
   Open(ThreadTurn)
+  OpenRetried(ThreadTurn)
+  CheckTools(ThreadTurn, String, String)
+  ReleaseForTools(ThreadTurn)
   Release(ThreadTurn)
   Started(ThreadTurn)
   // The RPC confirms that Codex accepted the steer. Its userMessage item
@@ -172,6 +182,7 @@ enum Answer {
   Steer(ThreadTurn, String, Bool)
   Accepted(ThreadTurn, String)
   Renew
+  RateLimits(Channel[Result[String, String]], Int64)
 }
 
 struct CodexState {
@@ -192,11 +203,43 @@ fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, metho
   write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
 }
 
-fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+fn codex_station_tools_failed(frame : base_codec::Json) -> Bool {
+  if !matches_null(prop(frame, "error")) { return false }
+  match prop(prop(frame, "result"), "data") {
+    Arr(items) => {
+      for s in items {
+        if field(s, "name") == "stillfail" && field(s, "runtimeStatus") == "failed" {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn codex_check_tools(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String) -> Result[Unit,String] {
+  let params = base_codec::json_obj([
+    ("threadId", base_codec::json_str(tid)),
+    ("serverName", base_codec::json_str("stillfail")),
+    ("detail", base_codec::json_str("toolsAndAuthOnly")),
+  ])
+  codex_send(write, state, "mcpServerStatus/list", params, Answer::CheckTools(turn, tid, rollout_path))
+}
+
+fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, retried~ : Bool = false, host_home~ : String = "") -> Result[Unit,String] {
   if turn.fresh { turn.thread_id = "" }
   let params = match base_codec::json_parse(turn.request.options) { Ok(Obj(fields)) => fields; _ => return Err("invalid Codex thread settings") }
-  let method = if turn.thread_id != "" { base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id)); "thread/resume" } else { "thread/start" }
-  codex_send(write,state,method,base_codec::json_obj(params),Answer::Open(turn))
+  let home_dir = if host_home != "" { host_home } else { station_sys::homedir() }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  codex_inject_host_skills_off(params, home_dir, sep=sep)
+  let method = if turn.thread_id != "" {
+    base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id))
+    base_codec::json_obj_set(params,"excludeTurns",base_codec::json_bool(true))
+    "thread/resume"
+  } else { "thread/start" }
+  let answer = if retried { Answer::OpenRetried(turn) } else { Answer::Open(turn) }
+  codex_send(write,state,method,base_codec::json_obj(params),answer)
 }
 
 fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Result[Unit,String] {
@@ -240,9 +283,9 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | Release(t) | Started(t) | Steer(t, _, _) | Accepted(t, _) =>
+      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _) | Accepted(t, _) =>
       if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }
-      Renew => ()
+      Renew | RateLimits(_, _) => ()
     }
   }
   let _ = state.turns.remove(input.key)
@@ -533,10 +576,15 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     // As for an RPC error, leave the message for the next turn.
     Steer(_, _, _) => ()
     Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
+    RateLimits(reply, _) => { let _ = reply.send(Err("oversized Codex reply")) }
     // A successful resume can include the whole history. We already know which thread we resumed.
     Open(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
+    return codex_check_tools(write,state,turn,turn.thread_id,"")
+    OpenRetried(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
     return codex_opened(write,state,turn,turn.thread_id,"",now_ms~)
-    Open(turn) | Release(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
+    CheckTools(turn, tid, rollout_path) =>
+    return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
+    Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
   }
   Ok(())
 }
@@ -585,14 +633,54 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       if state.sessions.send(Request::Renewed(state.profile,why)) { wake() }
       Ok(())
     }
+    RateLimits(reply, _) => {
+      if matches_null(prop(frame,"error")) {
+        let _ = reply.send(Ok(base_codec::json_stringify(prop(frame,"result"))))
+      } else {
+        let m = field(prop(frame,"error"),"message")
+        let _ = reply.send(Err(if m == "" { "Codex rateLimits/read failed" } else { m }))
+      }
+      Ok(())
+    }
     Release(turn) => {
       if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let _ = state.loaded.remove(turn.request.input.key)
       codex_open(write,state,turn)
     }
+    ReleaseForTools(turn) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+      let err_v = prop(frame, "error")
+      if !matches_null(err_v) {
+        let msg = field(err_v, "message")
+        let why = if msg != "" { msg } else { "Codex thread/unsubscribe failed" }
+        codex_finish(state, turn, Some(why))
+        return Ok(())
+      }
+      let _ = state.loaded.remove(turn.request.input.key)
+      codex_open(write,state,turn,retried=true)
+    }
     Open(turn) => {
       let thread = prop(prop(frame,"result"),"thread")
+      let tid = field(thread,"id")
+      let path = field(thread,"path")
+      if turn.thread_id != "" && tid != "" && !host_runtime::cancelled(turn.request.stop) {
+        codex_check_tools(write,state,turn,tid,path)
+      } else {
+        codex_opened(write,state,turn,tid,path,now_ms~)
+      }
+    }
+    OpenRetried(turn) => {
+      let thread = prop(prop(frame,"result"),"thread")
       codex_opened(write,state,turn,field(thread,"id"),field(thread,"path"),now_ms~)
+    }
+    CheckTools(turn, tid, rollout_path) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+      if codex_station_tools_failed(frame) {
+        on_log("WARN agents::codex: a thread's station tools had failed; loading it again profile=" + state.profile + " thread=" + tid)
+        turn.thread_id = tid
+        return codex_send(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))]),Answer::ReleaseForTools(turn))
+      }
+      codex_opened(write,state,turn,tid,rollout_path,now_ms~)
     }
     Started(turn) => {
       let tid = field(prop(prop(frame,"result"),"turn"),"id")
@@ -628,9 +716,13 @@ fn codex_actor_loop(io : AgentIo, account : AccountRunner, state : CodexState, f
   codex_actor_loop_on(io, account, state, Some(first), run, on_log~, now_ms~)
 }
 
+fn codex_now_us() -> Int64 {
+  clock_monotonic_us()
+}
+
 // Its app-server's lines read and answered while it is the profile's: a new one asked `initialize` first, one the process
 // before left (`run.taken`) ready already, the turns it left under way followed (codex_runner.pion).
-fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Result[Unit,String] {
+fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
@@ -652,6 +744,32 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
           if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
         }
         _ => ()
+      }
+      match account.rate_limits.try_recv() {
+        Ok(Some(ask)) => {
+          if ask.deadline_us > 0L && now_us() >= ask.deadline_us {
+            let _ = ask.reply.send(Err("codex rateLimits/read timed out"))
+          } else {
+            codex_send(io.write,state,"account/rateLimits/read",base_codec::json_obj([]),Answer::RateLimits(ask.reply, ask.deadline_us))?
+          }
+        }
+        _ => ()
+      }
+      // Sweep expired `RateLimits` RPCs from `state.pending` so unanswered/timed-out probes never leak.
+      let sweep_now = now_us()
+      let expired_rl : Array[Int] = []
+      for pid in state.pending.keys() {
+        match state.pending[pid] {
+          RateLimits(_, dl) if dl > 0L && sweep_now >= dl => expired_rl.push(pid)
+          _ => ()
+        }
+      }
+      for pid in expired_rl {
+        match state.pending.get(pid) {
+          Some(RateLimits(reply, _)) => { let _ = reply.send(Err("codex rateLimits/read timed out")) }
+          _ => ()
+        }
+        let _ = state.pending.remove(pid)
       }
       let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
       match req {
@@ -757,10 +875,14 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   account.box.stop()
   // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
   account.renew.close()
+  account.rate_limits.close()
   for id in state.pending.keys() {
     match state.pending[id] {
       Renew => {
         if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
+      }
+      RateLimits(reply, _) => {
+        let _ = reply.send(Err("Codex app-server stopped"))
       }
       _ => ()
     }
@@ -769,6 +891,14 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
     match account.renew.try_recv() {
       Ok(Some(_)) => {
         if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
+      }
+      _ => break
+    }
+  }
+  while true {
+    match account.rate_limits.try_recv() {
+      Ok(Some(ask)) => {
+        let _ = ask.reply.send(Err("Codex app-server stopped"))
       }
       _ => break
     }
@@ -894,6 +1024,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   owner.accounts.set(profile, account.assign(owner, request.input.key, request.input.turn))
   let data = owner.data
   codex_serving_told(data,profile,true)
+  codex_rate_limits_register(data,profile,slot,account.rate_limits,account.draining)
   let sessions = request.input.sessions
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
@@ -902,6 +1033,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
       None => codex_actor(w,account,move spec,state,request)
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
+    codex_rate_limits_unregister(data,profile,slot)
     codex_serving_told(data,profile,false)
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
   })
@@ -911,6 +1043,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
 fn drain_codex_account(accounts : Map[String, AccountRunner], profile : String, a : AccountRunner) -> Unit {
   a.draining.store(1)
   a.box.stop()
+  a.rate_limits.close()
   let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
   let drain_key = codex_drain_key(profile, drain_id)
   accounts.set(drain_key, a)

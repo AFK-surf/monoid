@@ -172,6 +172,12 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
   [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${skydive_sign[@]}" "$APPDIR/Contents/Helpers/SkydiveHost"
+  # (what the notary opens of its Resources: the station's own programs)
+  case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
+    [ ! -f "$APPDIR/Contents/Resources/station/station.tar" ] ||
+      bash "$D/mac-sign-station-tar.sh" "$APPDIR/Contents/Resources/station/station.tar"
+    ;;
+  esac
   # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风)
   codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${app[@]}" "$APPDIR"
   codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | sed 's/^/codesign: /'
@@ -319,26 +325,18 @@ else
   else
     UPDATER_HASH=$({
       printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
-      cat "$SF_SRC/pion/station/TOOLCHAIN" \
+      cat "$SF_SRC/pion/station/TOOLCHAIN" "$SF_SRC/pion/station/scripts/ensure-pionc.sh" \
         "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
         "$SF_SRC/pion/updater/scripts/build.sh" \
-        "$SF_SRC/pion/updater/packages/updater_core/pion.toml" \
-        "$SF_SRC/pion/updater/packages/updater_sys/pion.toml" \
         "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
         "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
     } | shasum -a 256 | cut -c1-12)
     UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
     if [ ! -x "$UPDATER_BIN" ]; then
       bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
         || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
-      strip -S -x "$UPDATER_BIN.tmp"
       mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
     fi
   fi

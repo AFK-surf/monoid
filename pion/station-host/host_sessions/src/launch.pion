@@ -366,6 +366,7 @@ fn spec_env_path(env : ImmArray[(String, String)], base_path : String, os : Stri
 /// Checks `spec.program` against `spec.env`'s `PATH` (or `base_path`) plus any installed station-owned Node bins
 /// (`<data>/node/node-v*`) behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime
 /// process finds both its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
+/// `desktop`: where a `claude` or `codex` on none of them is looked for last (desktop_launch.pion).
 fn apply_own_node_path_to_launch(
   spec : station_drivers::DriverLaunchSpec,
   runtime : String,
@@ -375,9 +376,11 @@ fn apply_own_node_path_to_launch(
   arch : String,
   words : host_upkeep::Words,
   failure~ : Array[TurnFailKind] = [],
+  desktop~ : Option[(String) -> Option[String]] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let path_for_check = spec_env_path(spec.env, base_path, os)
   let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
+  let spec = match desktop { Some(resolve) => desktop_launch(spec, effective_path, os, resolve); None => spec }
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(data, words, runtime, spec.program, failure~))
   }
@@ -538,7 +541,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
-  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
+  let host_home = {
+    let h = station_sys::env_homedir()
+    if h != "" { h } else { station_sys::homedir() }
+  }
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),host_home,fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
@@ -578,6 +585,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let ctok = if runtime == "copilot" { read_copilot_token(profile) } else { None }
   let raw_resume = optional(text_column(row,"runtime_session_id"))
   let resume_opt = match (runtime, raw_resume) {
+    // Claude transcript lookup/linking runs off-actor in `resolve_claude_resume_spec` right before spawn.
+    ("claude", Some(sid)) => Some(sid)
     ("dsh", Some(sid)) => if dsh_session_dir_exists(profile.home, sid) { Some(sid) } else { None }
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
@@ -633,7 +642,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
-    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~)?
+    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }))?
   } else { spec1 }
   let spec3 = if !in_process_runner {
     apply_vibe_bridge_to_launch(spec2, assets, base_path, os)
@@ -643,7 +652,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup)?
   if !in_process_runner && (((kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy") || (runtime == "claude" && spec.pty_mode)) {
-    let command = if runtime == "claude" { "claude" } else { "agy" }
+    // (Claude Code's as its bridge is told it: a desktop app's by its path)
+    let command = if runtime == "claude" { claude_tui_command(spec2) } else { "agy" }
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, command, os) {
       return Err(missing_runtime_error(data, words, runtime, command, failure~))
@@ -700,10 +710,13 @@ fn build_planned_launch_spec(
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)
   let context_cap = opts.context
+  // Host Codex skills (`~/.agents/skills`) are discovered off-actor in `codex_open` (never on the sessions actor).
+  let host_skills_off = opts.host_skills_off
   let launch = station_drivers::OpenOptions::{
     ..opts,
     instructions: instructions,
     skills: skills,
+    host_skills_off: host_skills_off,
     os_name: station_sys::os_name(),
     assets_dir: assets,
     data_dir: data,

@@ -96,8 +96,9 @@ PY="$(command -v python3 || command -v python || true)"
 WEAK=""
 case "$PLATFORM" in
   macos)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
     OS=macos TARGET=arm64_apple
-    CC_CMD="xcrun --sdk macosx clang -arch arm64${MACOSX_DEPLOYMENT_TARGET:+ -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET}"
+    CC_CMD="xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
     NM=nm
     # (MetricKit came in macOS 12: weak, so an older macOS the deployment target allows still loads the program)
     WEAK=MetricKit
@@ -528,6 +529,7 @@ echo "link-stillfail.sh: [link], [link.$OS] and [link.$TARGET] of $(basename "$H
 
 case "$PLATFORM" in
   macos|ios-sim|ios)
+    if [ "$PLATFORM" = macos ]; then set -- "$@" -Wl,-final_output,stillfail-macos; fi
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
     $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -lm -Wl,-dead_strip
     ;;

@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { after, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { childProcesses } from "../../../../station/test/child-processes.ts";
 import { freePort } from "../../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -145,13 +146,37 @@ async function tool(port: number, token: string, name: string, args: unknown = {
   return { text: said.result.content[0].text, error: said.result.isError === true };
 }
 
+async function stopped(s: Launched, label: string, ms = 15_000): Promise<number | null> {
+  const ac = new AbortController();
+  const race = await Promise.race([
+    s.ended.then((code) => ({ timedOut: false as const, code })),
+    delay(ms, undefined, { signal: ac.signal }).then(
+      () => ({ timedOut: true as const, code: null }),
+      () => ({ timedOut: false as const, code: null }),
+    ),
+  ]);
+  ac.abort();
+  if (race.timedOut) {
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    const acKill = new AbortController();
+    await Promise.race([s.ended, delay(3000, undefined, { signal: acKill.signal }).catch(() => {})]);
+    acKill.abort();
+    throw new Error(`${label} did not exit within ${ms}ms after stop; said=${JSON.stringify(s.said)}; stderr=${s.err()}`);
+  }
+  return race.code;
+}
+
 /// `clean` asked again while it answers pending, as an agent is told to: a removal answers `{ mirror, pending: true }`
 /// after CLEAN_ANSWER_MS (1 s) while its lane is still busy, and asking again joins the same run
 /// (station/test/dirsync-pair.ts `cleaned`).
-async function cleanedOn(port: number, station: string, mirror: string): Promise<any> {
+async function cleanedOn(port: number, station: string, mirror: string, ms = 30_000): Promise<any> {
+  const deadline = Date.now() + ms;
   for (;;) {
     const answer = JSON.parse((await tool(port, "t1", "station_task", { station, action: "clean", mirror })).text);
     if (answer?.pending !== true) return answer;
+    if (Date.now() > deadline) {
+      throw new Error(`clean on ${station} for mirror ${mirror} stayed pending after ${ms}ms: ${JSON.stringify(answer)}`);
+    }
   }
 }
 
@@ -268,7 +293,7 @@ async function jobs() {
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0);
+  assert.equal(await stopped(a, "station a"), 0);
   assert.equal(alive(a.child.pid!), false);
 }
 
@@ -292,7 +317,7 @@ async function restart() {
     pgid = await within("its group recorded", 5_000, () => store.getJob(job.id)?.pgid ?? null);
     assert.ok(alive(pgid, true));
     a.tell({ op: "stop" });
-    assert.equal(await a.ended, 0);
+    assert.equal(await stopped(a, "station a"), 0);
     assert.ok(alive(pgid, true), "a job goes on while the station is away");
 
     // The next station on the same data: the group is the job's still (its start as the system says it, against the
@@ -319,7 +344,7 @@ async function restart() {
     assert.equal((await tool(doorB, "t1", "job_stop", { id: job.id })).text, `Job "keeper" (${job.id}) is stopped.`);
     await within("its group ended", 10_000, () => (alive(pgid, true) ? null : true));
     b.tell({ op: "stop" });
-    assert.equal(await b.ended, 0);
+    assert.equal(await stopped(b, "station b"), 0);
   } finally {
     // (what is left of it where this failed: its group, and a copy started beside it)
     const now = jobId === "" ? null : store.getJob(jobId)?.pgid ?? null;
@@ -624,7 +649,7 @@ async function resources() {
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0);
+  assert.equal(await stopped(a, "station a"), 0);
 }
 
 /// A stand-in `ssh` in `dir` (side/sandbox.test.ts `fakeSsh`, as sh): to the front door (`_…`) it answers as l4es does
@@ -698,8 +723,8 @@ async function refusedTask() {
     store.close();
   }
   for (const s of [a, b]) s.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
-  assert.equal(await b.ended, 0, b.err());
+  assert.equal(await stopped(a, "station a"), 0, a.err());
+  assert.equal(await stopped(b, "station b"), 0, b.err());
 }
 
 async function remoteTasks() {
@@ -853,8 +878,8 @@ async function remoteTasks() {
     store.close();
   }
   for (const s of [a, b]) s.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
-  assert.equal(await b.ended, 0, b.err());
+  assert.equal(await stopped(a, "station a"), 0, a.err());
+  assert.equal(await stopped(b, "station b"), 0, b.err());
 }
 
 async function sandboxTask() {
@@ -973,7 +998,7 @@ async function sandboxTask() {
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0);
+  assert.equal(await stopped(a, "station a"), 0);
 }
 
 async function directoryWatch() {
@@ -1159,7 +1184,7 @@ async function search() {
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0);
+  assert.equal(await stopped(a, "station a"), 0);
 
   // 9. macOS Spotlight (`mdfind`) path: without STILLFAIL_SEARCH_WALK=1 and with an empty HOME,
   // searching for a system app ("Calculator") finds `/System/Applications/Calculator.app` via Spotlight.
@@ -1201,7 +1226,7 @@ async function search() {
       `macOS Spotlight should find /System/Applications/Calculator.app with empty HOME: ${JSON.stringify(spotPaths)}`,
     );
     s.tell({ op: "stop" });
-    assert.equal(await s.ended, 0);
+    assert.equal(await stopped(s, "station s"), 0);
   }
 }
 
@@ -1330,7 +1355,7 @@ async function profileModels() {
     assert.match(String(badLate.body?.error ?? ""), /「Late Anthropic」无法运行 claude-nonexistent/);
 
     a.tell({ op: "stop" });
-    assert.equal(await a.ended, 0);
+    assert.equal(await stopped(a, "station a"), 0);
   } finally {
     api.close();
   }
@@ -1443,7 +1468,7 @@ async function borrowedProfile() {
   assert.ok(Array.isArray(opened.body) && typeof opened.body[0] === "string", JSON.stringify(opened.body));
 
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0);
+  assert.equal(await stopped(a, "station a"), 0);
 }
 
 // Each case owns its stations, temporary directories and listening sockets.

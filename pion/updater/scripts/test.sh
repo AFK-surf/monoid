@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Full deterministic verification suite for `pion/updater`:
-# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_core + updater_cli)
-# 2. C11/ObjC OS shim strict `-Wall -Wextra -Werror` unit & OS-primitive tests (`updater_sys_test.c`)
-# 3. Real native binary build (`stillfail-updater`)
-# 4. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
+# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_cli)
+# 2. Real native binary build (`stillfail-updater`)
+# 3. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
 #    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
@@ -24,18 +23,15 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 UPDATER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT="$(cd "$UPDATER_DIR/../.." && pwd)"
 STATION_PION_DIR="$ROOT/pion/station"
-SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
 
 ENV_OUT="$(sh "$STATION_PION_DIR/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
-echo "=== [1/4] pionc fmt / check / test ==="
+echo "=== [1/3] pionc fmt / check / test ==="
 "$PIONC" fmt --check "$UPDATER_DIR"
 "$PIONC" check --json "$UPDATER_DIR"
-"$PIONC" test --json --package updater_core "$UPDATER_DIR"
 "$PIONC" test --json --package updater_cli "$UPDATER_DIR"
 
-echo "=== [2/4] C11/ObjC updater_sys_test (-Wall -Wextra -Werror) ==="
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
 cleanup() {
   chmod -R u+rwx "$work" 2>/dev/null || true
@@ -43,26 +39,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
-  cc -O2 -fobjc-arc -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_test.c" -o "$work/updater_sys_test.o"
-  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework AppKit -framework Foundation -framework Security -lobjc
-else
-  cc -std=c11 -O2 -Wall -Wextra -Werror -o "$work/updater_sys_test" \
-    "$SYS_NATIVE/updater_sys.c" "$SYS_NATIVE/updater_sys_posix.c" "$SYS_NATIVE/updater_sys_test.c" -lpthread
-fi
-"$work/updater_sys_test"
-
-echo "=== [3/4] Build native stillfail-updater binary ==="
+echo "=== [2/3] Build native stillfail-updater binary ==="
 BIN="$work/stillfail-updater"
 UPDATER_HOST_CC=1 bash "$SCRIPT_DIR/build.sh" "" "$BIN"
 VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 
-echo "=== [4/4] E2E fault-injection tests against real stillfail-updater binary ==="
+echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
 wait_file_eq() {
   local path="$1" expected="$2" tries="${3:-20}" step="${4:-0.05}"

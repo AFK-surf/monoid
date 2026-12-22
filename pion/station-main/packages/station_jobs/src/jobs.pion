@@ -280,6 +280,7 @@ pub struct JobManager {
   pub mut notify_url : String
   pub mut on_unfollowed : (String) -> Unit
   pub mut on_notice_committed : (String) -> Unit
+  pub mut on_job_sse : (String, Option[Bool]) -> Unit
   pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
@@ -364,6 +365,7 @@ pub fn JobManager::new(
     notify_url: notify_url,
     on_unfollowed: fn(_ : String) -> Unit {},
     on_notice_committed: fn(_ : String) -> Unit {},
+    on_job_sse: fn(_ : String, _ : Option[Bool]) -> Unit {},
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},

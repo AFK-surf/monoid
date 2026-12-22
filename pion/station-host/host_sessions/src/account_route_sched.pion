@@ -20,6 +20,7 @@ struct SchedRoutePolicy {
   policy : form::Json
   rules : Array[sched_core::Rule]
   account_policies : Array[sched_core::AccountPolicy]
+  max_calls_per_hour : Option[Int]
 }
 
 // Whether the policy's own words say anything of this pick: an account policy, or a rule the request matches (as
@@ -50,9 +51,13 @@ let SCHED_ROUTE_POLICIES : Map[String,SchedRouteKept] = Map::new()
 
 fn sched_route_policy_of(policy : base_codec::Json) -> SchedRoutePolicy {
   let taken = station_rules_bridge::base_to_form(policy)
-  let rules : Array[sched_core::Rule] = []
-  for r in sched_core::jarr(taken,"rules") { rules.push(sched_core::rule_of(r)) }
-  SchedRoutePolicy::{policy:taken,rules:rules,account_policies:sched_core::policy_of(taken).account_policies}
+  let parsed = sched_core::policy_of(taken)
+  SchedRoutePolicy::{
+    policy:taken,
+    rules:parsed.rules,
+    account_policies:parsed.account_policies,
+    max_calls_per_hour:parsed.resilience.max_calls_per_hour,
+  }
 }
 
 // What a pick reads of a policy `p` whose mark is `mark`.
@@ -127,6 +132,23 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
 // The policy in force for workspace `ws` (none: no policy kept, one off or only shadowed).
 fn sched_route_policy(db : sql_db::Db, ws : String) -> Result[Option[SchedRoutePolicy],String] {
   match sched_route_kept(db,ws)? { Some(k) => Ok(k.enforced); None => Ok(None) }
+}
+
+// The optional trailing-60m booked call cap (`accountResilience.maxCallsPerHour`) of workspace `ws`'s enforced policy.
+fn sched_hourly_cap(db : sql_db::Db, ws : String) -> Result[Option[Int],String] {
+  match sched_route_policy(db,ws)? { Some(p) => Ok(p.max_calls_per_hour); None => Ok(None) }
+}
+
+// Whether any workspace currently stores an enforced policy with `accountResilience.maxCallsPerHour`.
+fn sched_any_hourly_cap_configured(db : sql_db::Db) -> Result[Bool,String] {
+  let rows = match db.all("SELECT ws FROM scheduling_policy",[]) {
+    Ok(rs) => rs
+    Err(e) => return Err("cannot read scheduling policies: " + e.message)
+  }
+  for r in rows {
+    if sched_hourly_cap(db,text_column(r,"ws"))?.is_some() { return Ok(true) }
+  }
+  Ok(false)
 }
 
 // The account policies a station folds into what it says of its accounts in workspace `ws`: those of its policy

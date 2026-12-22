@@ -1363,22 +1363,40 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
           |> ignore
-          let small = fn() {
+          let chapter_name = fn() {
             match r.book.get() {
               Some(_) => {
                 let ch = chapter()
                 let all = chapters()
-                joined([if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }, pct()], " · ")
+                if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
               }
               Option::None => ""
             }
           }
-          title.show(fn() { small() != "" }, fn(s) {
-            s.clips(.Is(true), loc="src/controls/reader_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore
-            words_node(s, small, fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
-            .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
-            .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+          let small_look = fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }
+          title.show(fn() { r.book.get() is Some(_) && (chapter_name() != "" || pct() != "") }, fn(s) {
+            s
+            .row(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .width_share(.Is(1.0), loc="src/controls/reader_node.pion@ui")
             .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+            .clips(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+            .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+            |> ignore
+            s.show(at_once=true, fn() { chapter_name() != "" }, fn(ch_box) {
+              ch_box
+              .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
+              .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+              .clips(.Is(true), loc="src/controls/reader_node.pion@ui")
+              |> ignore
+              words_node(ch_box, chapter_name, small_look, loc="src/controls/reader_node.pion@ui")
+              .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
+              .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+              .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/reader_node.pion@ui")
+            words_node(s, fn() { if chapter_name() != "" && pct() != "" { " · " + pct() } else { pct() } }, small_look, loc="src/controls/reader_node.pion@ui")
+            .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
             |> ignore
           }, loc="src/controls/reader_node.pion@ui")
         }, loc="src/controls/reader_node.pion@ui")
@@ -1488,6 +1506,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
                 collections::opt_map(collections::arr_get(all, 0), fn(x) { x.0 }).unwrap_or("")
               }
             }, fn() { narrow_chapter_words.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
+            .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
             |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
@@ -1520,6 +1539,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           |> ignore
           tr.box(fn(p) {
             style_node(p, fn() { narrow_percent_box() }, loc="src/controls/reader_node.pion@ui")
+            p.shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui") |> ignore
             words_node(p, pct, fn() { narrow_percent_words.then(ui::text_style(color=.Data(paper().ink))) }, loc="src/controls/reader_node.pion@ui") |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore

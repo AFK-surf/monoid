@@ -234,7 +234,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       bar_room_node(bar, fn() {
         let least = (ends.start)(titled())
         // (its first keys at the window's own start, never the column's)
-        if bar.lent(sfbase::standalone_chat_lent) is Some(wid) && window_center_bar(src, wid) { return least }
+        if bar.lent(sfbase::standalone_chat_lent) is Some(wid) && window_center_bar(src, wid) { return window_center_start(ends) }
         let col = sfbase::column_laid(chat_id, bar)
         let side = if col.laid > 0.0 {
           sfpages::chat_row_side(col.laid) + col.across

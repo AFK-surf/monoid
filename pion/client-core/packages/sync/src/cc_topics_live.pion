@@ -446,8 +446,26 @@ fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped
   let now_ms = self.choose_now()
   // (kept as the session's own, `s:`, so a chat's cache let go of and a newer reading ahead both find them)
   let of_ = "s:" + key
-  self.history_md_preload(owner, memo, cached, md)
   let titles : Map[String, Option[String]] = Map::new()
+  let md_preload = Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(md, texts, older=false) })
+  let prefetch_chat_titles = Some(fn(links : Array[String]) -> Unit {
+    let missing : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    for link in links {
+      if !titles.contains(link) && !seen.contains(link) {
+        seen.set(link, true)
+        missing.push(link)
+      }
+    }
+    if missing.length() == 0 { return }
+    let found = self.chat_find_by_links(missing, here=st, columns_only=true, check_chats_key=true)
+    for link in missing {
+      match found.get(link) {
+        Some(row) => titles.set(link, Some(views::chat_title_or_new(row.title, self.lang)))
+        None => titles.set(link, None)
+      }
+    }
+  })
   let tree_of = fn(text : String) -> base_codec::Json {
     if raw_md_bus { views::md_of_kept(md, text, 0, now_ms, raw=true, exact=true, of_=of_).0 }
     else { views::md_for_origin(views::md_of_exact(md, text, of_, now_ms), self.cloud_origin) }
@@ -486,6 +504,8 @@ fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped
     slack_names=self.slack_names_of(st),
     memo=Some(memo),
     log=Some(cached.log),
+    md_preload=md_preload,
+    prefetch_chat_titles=prefetch_chat_titles,
   )
   if shaped { memo.shaped_history(value) } else { value }
 }
@@ -507,41 +527,6 @@ fn ClientCore::history_detail_value(self : ClientCore, st : String, key : String
   }
   if cache.is_current(self.db) { cache.put(owner, d) }
   d.unwrap_or(base_codec::Json::Null)
-}
-
-/// The kept trees of the words a history draws (its texts and thoughts) read in one statement before it is made, of
-/// the entries not read so for it yet alone: none on a refresh that brought no entry.
-fn ClientCore::history_md_preload(self : ClientCore, owner : String, memo : present::HistoryMemo, cached : LiveTimeline, md : store::MdStore) -> Unit {
-  let (lo, hi) = if memo.made == 0 { (cached.end, cached.end) } else { self.transcripts.history_md_span.get(owner).unwrap_or((cached.end, cached.end)) }
-  self.transcripts.history_md_span.set(owner, (cached.from, cached.end))
-  let hi = if hi > cached.from { hi } else { cached.from }
-  if cached.from >= lo && hi >= cached.end { return }
-  let texts : Array[String] = []
-  for i in 0..<cached.log.entry_count() {
-    let n = cached.from + i
-    if n >= lo && n < hi { continue }
-    let e = cached.log.entry_at(i)
-    match (base_codec::json_get(e, "kind"), base_codec::json_get(e, "text")) {
-      (Some(base_codec::Json::Str("text")), Some(base_codec::Json::Str(t))) => texts.push(t)
-      (Some(base_codec::Json::Str("thinking")), Some(base_codec::Json::Str(t))) => {
-        let c = present::clean_thought_text(t)
-        if c.length() > 0 { texts.push(c) }
-      }
-      (Some(base_codec::Json::Str("tool_call")), Some(base_codec::Json::Str(input))) => {
-        if base_codec::json_get(e, "subagent") is Some(base_codec::Json::Bool(true)) { continue }
-        guard base_codec::json_get(e, "tool") is Some(base_codec::Json::Str(tool)) else { continue }
-        let wrapped = tool.starts_with("MCP Tool ")
-        if !wrapped && present::tool_name(tool) != "chat_post" { continue }
-        let args = base_codec::json_parse_fields(input, if wrapped { ["ServerName", "ToolName", "Arguments", "text"] } else { ["text"] })
-        let (name, inner) = present::unwrap_mcp_call(tool, args)
-        if present::tool_name(name) == "chat_post" && inner is Some(obj) && base_codec::json_get(obj, "text") is Some(base_codec::Json::Str(t)) {
-          texts.push(t)
-        }
-      }
-      _ => ()
-    }
-  }
-  views::md_preload_texts(md, texts, older=false)
 }
 
 // ── calls ──

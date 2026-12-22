@@ -20,7 +20,11 @@ struct HandoffParkedRun {
 fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
   let conn = text_column(row, "connect")
   if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
-  if handoff_connect_is_routed(owner.data, conn) { return true }
+  let ws = {
+    let w = text_column(row, "ws")
+    if w != "" { w } else { failover_home_ws(None, owner.data).unwrap_or("") }
+  }
+  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here) { return true }
   session_is_native_connect(row) && session_stations_allow_auto(session_stations_read(db, text_column(row, "key")))
 }
 

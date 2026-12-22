@@ -238,7 +238,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   // profile.id)`, the helper sharing that host in Node, regenerate-title.ts)
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
   let built = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  let spec0 = match apply_own_node_path_to_launch(built, c.runtime, session_env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data)) {
+  let spec0 = match apply_own_node_path_to_launch(built, c.runtime, session_env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data), desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) })) {
     Ok(s) => s
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
