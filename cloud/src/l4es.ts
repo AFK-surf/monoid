@@ -501,6 +501,16 @@ function sandboxWhy(got: Awaited<ReturnType<typeof readSandbox>>, token: string,
   return leaks(why) ? null : why;
 }
 
+/**
+ * The sandbox of a station that can never join, stopped: it is made with `keep`, so L4ES would run it (and count its
+ * use) until its manager deletes it. Its disk and volume stay. Asked once, without `force`: L4ES refuses while someone
+ * is connected to it. Not stopped, it is said in the log, and the manager's delete ends it.
+ */
+async function stopSandbox(l4es: L4esAccess, managed: string): Promise<void> {
+  const answer = await l4esCall(l4es, "POST", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}/stop`).catch(() => null);
+  if (!answer || answer.status < 200 || answer.status > 299) console.warn(`serverless station not joined, its sandbox not stopped: L4ES answered ${answer?.status ?? "nothing"}`);
+}
+
 /** The stations still starting that one minute of the cron reads at L4ES. */
 const STARTING_READS = 16;
 /** The states of a sandbox L4ES starts again only as it is asked to: a station not joined by then never will. */
@@ -510,7 +520,8 @@ const ENDED = new Set(["stopped", "failed", "lost", "deleted"]);
  * The serverless stations still starting, each settled as `failed` with why once its sandbox ended at L4ES (no machine
  * for it in time, a boot that failed) or is gone there, or once its enrollment ran out: L4ES tells nobody, and nothing
  * else would ever end 启动中. Run by the cron's minute. Bound: at most `STARTING_READS` stations a minute, one read each
- * (two for a sandbox not found), none once a station joined or failed, which its enrollment's hour makes certain.
+ * (two for a sandbox not found) and one stop of a sandbox still there as its enrollment ran out, none once a station
+ * joined or failed, which its enrollment's hour makes certain.
  */
 export async function settleStarting(env: Env): Promise<void> {
   const dir = env.DIRECTORY.getByName("primary");
@@ -522,7 +533,9 @@ export async function settleStarting(env: Env): Promise<void> {
       code = "gone";
     }
     if (!code && late) code = "late";
-    if (code) await dir.managedUnstarted(workspace, managed, code, l4es && sandboxWhy(got, l4es.token));
+    if (!code) continue;
+    const failed = await dir.managedUnstarted(workspace, managed, code, l4es && sandboxWhy(got, l4es.token));
+    if (failed && code === "late" && l4es && got?.status !== 404) await stopSandbox(l4es, managed);
   }
 }
 

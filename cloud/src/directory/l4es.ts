@@ -225,13 +225,14 @@ export class DirectoryCompute {
     return out;
   }
 
-  /** Its sandbox ended, or its enrollment ran out, before it joined: `failed`, with which and L4ES's line of it. Joined meanwhile, it is not. */
-  managedUnstarted(workspace: string, id: string, code: Unstarted, why: string | null): void {
+  /** Its sandbox ended, or its enrollment ran out, before it joined: `failed`, with which and L4ES's line of it; whether it is now. Joined meanwhile, it is not. */
+  managedUnstarted(workspace: string, id: string, code: Unstarted, why: string | null): boolean {
     const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
-    if (!row) return;
+    if (!row) return false;
     if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
     this.#db.run("UPDATE managed_stations SET failed = 1, failed_code = ?, failed_why = ?, enrollment = NULL WHERE workspace = ? AND id = ?", code, why, workspace, id);
     this.#host.changed(workspace, false, [], null, "none");
+    return true;
   }
 
   /** What deleting a managed station asks of its provider: its names there and the binding's token. */

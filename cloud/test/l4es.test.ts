@@ -106,6 +106,7 @@ function fakeL4es() {
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
+    if (request.method === "POST" && /^\/api\/workspaces\/21\/sandboxes\/[^/]+\/stop$/.test(url.pathname)) return json(200, { ok: true });
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
     return json(404, { error: "not found" });
   };
@@ -633,6 +634,11 @@ test("A serverless station whose sandbox is gone from L4ES, or that did not join
   await cronMinute(h);
   assert.equal((await second()).failed, true);
   assert.equal((await second()).failed_code, "late");
+  // Its sandbox still runs and can bring no station any more: stopped once, unforced, its volume left to the delete.
+  const ends = () => l4es.calls.filter((c) => c.method === "DELETE" || c.path.endsWith("/stop") || c.path.includes("/stop?")).map((c) => `${c.method} ${c.path}`);
+  assert.deepEqual(ends(), [`POST /api/workspaces/21/sandboxes/monoid-${id}/stop`]);
+  await cronMinute(h);
+  assert.equal(ends().length, 1);
   assert.equal((await second()).failed_why, "L4ES sandbox state running");
 });
 
