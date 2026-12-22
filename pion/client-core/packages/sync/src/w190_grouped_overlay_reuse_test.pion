@@ -1,0 +1,1024 @@
+// Wave 190: grouped `subscribe:chats` reuse across optimistic overlays (`apart_threads` / `apart_sessions`)
+// and warm `MemoEntry` reuse for active `asked` decision-card rows.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn w190_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("w190: " + what) }
+}
+
+fn w190_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w190 " + what + ": " + e.message)
+  }
+}
+
+fn w190_exec(db : sql::Sql, stmt : String) -> Unit {
+  let _ = w190_ok(db.exec(stmt), stmt)
+}
+
+fn w190_run(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> Unit {
+  let _ = w190_ok(db.run(stmt, params=params), stmt)
+}
+
+fn w190_st(i : Int) -> String {
+  "ws/st" + i.to_string()
+}
+
+fn w190_group(i : Int) -> String {
+  if i < 10 { "p0" + i.to_string() } else { "p" + i.to_string() }
+}
+
+fn w190_brief(i : Int) -> views::StationBrief {
+  let addr = w190_st(i)
+  views::StationBrief::{
+    address: addr,
+    id: "st" + i.to_string(),
+    name: "Station " + i.to_string(),
+    emoji: None,
+    icon: None,
+    online: true,
+    updating: false,
+    offline_text: None,
+    reconnecting_text: None,
+    running: 0,
+  }
+}
+
+fn w190_briefs(n_stations : Int) -> Array[views::StationBrief] {
+  let out : Array[views::StationBrief] = []
+  for i in 0..<n_stations { out.push(w190_brief(i)) }
+  out
+}
+
+fn w190_open_db(name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account(name)
+  let opened = w190_ok(store::open_account_db(sh.sh, name), "open " + name)
+  (sh, opened.db)
+}
+
+fn w190_seed_grouped(db : sql::Sql, n_stations : Int, n_groups : Int, rows_per_group : Int, active_per_group : Int = 0) -> Unit {
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  let mut seq = 1
+  for g in 0..<n_groups {
+    let proj = w190_group(g)
+    for r in 0..<rows_per_group {
+      let s = (g * rows_per_group + r) % n_stations
+      let st = w190_st(s)
+      let id = "g" + g.to_string() + "r" + r.to_string()
+      let at = 1795400000000L - (r.to_int64() * 1000L) - g.to_int64()
+      let is_active = r < active_per_group
+      let state_sql = if is_active { "'running'" } else { "NULL" }
+      let agents_json = if is_active { "[{\"key\":\"" + id + "\",\"status\":\"running\"}]" } else { "[]" }
+      let raw = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + seq.to_string() +
+      ",\"title\":\"Chat " + id + "\",\"project\":\"" + proj + "\",\"lastActiveAt\":" + at.to_string() +
+      ",\"agents\":" + agents_json + "}"
+      sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,project,state,asks,mine,unread,led,json) VALUES('")
+      sb.write_string(st)
+      sb.write_string("',0,'")
+      sb.write_string(id)
+      sb.write_string("',")
+      sb.write_string(seq.to_string())
+      sb.write_string(",'")
+      sb.write_string(id)
+      sb.write_string("',")
+      sb.write_string(seq.to_string())
+      sb.write_string(",")
+      sb.write_string(at.to_string())
+      sb.write_string(",'")
+      sb.write_string(proj)
+      sb.write_string("',")
+      sb.write_string(state_sql)
+      sb.write_string(",0,0,0,0,'")
+      sb.write_string(raw)
+      sb.write_string("');")
+      seq += 1
+    }
+  }
+  sb.write_string("COMMIT;")
+  w190_exec(db, sb.to_string())
+}
+
+fn w190_group_rows_map(n_groups : Int, per_group : Int) -> Map[String, Int] {
+  let m : Map[String, Int] = Map::new()
+  for g in 0..<n_groups { m.set("project:" + w190_group(g), per_group) }
+  m
+}
+
+fn w190_read_grouped(
+  db : sql::Sql,
+  stations : Array[views::StationBrief],
+  memo : views::RowsMemo,
+  marks : views::ViewerMarks,
+  rows_map : Map[String, Int],
+  limit : Int,
+  folder_order : String = "",
+  expand_all : Bool = false,
+) -> base_codec::Json {
+  let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
+  let pg = views::group_paging_of("", None, rows_map, expand_all=expand_all, folder_order=folder_order)
+  w190_ok(
+    views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=limit, filter=filter, paging=Some(pg), lang="en"),
+    "project_chats grouped",
+  )
+}
+
+fn w190_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w190_group_sql_steps(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64) {
+  let q_stopped = store::sql_chat_window_groups()
+  let q_active = store::sql_chat_window_groups_active()
+  let q_folder = store::sql_chat_window_groups_folder()
+  let mut cnt = 0
+  let mut steps = 0L
+  for i in from..<sh.ran.length() {
+    let s = sh.ran[i]
+    if s == q_stopped || s == q_active || s == q_folder {
+      cnt += 1
+      steps += sh.ran_steps[i]
+    }
+  }
+  (cnt, steps)
+}
+
+fn w190_put_changing(db : sql::Sql, st : String, id : Int, json : String) -> Unit {
+  w190_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?) ON CONFLICT(station,id) DO UPDATE SET json=excluded.json",
+    [base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str(json)],
+  )
+}
+
+fn w190_seed_asking(db : sql::Sql, n_rows : Int) -> Unit {
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for i in 0..<n_rows {
+    let th = 100 + i
+    let id = "ask" + i.to_string()
+    let at = 1795400000000L - i.to_int64() * 1000L
+    let raw = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() +
+    ",\"title\":\"Ask " + i.to_string() + "\",\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"lastActiveAt\":" + at.to_string() +
+    ",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"status\":\"idle\",\"lastTurn\":{\"id\":\"t" + i.to_string() +
+    "\",\"kind\":\"input\",\"startedAt\":1,\"endedAt\":2,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"Go?\"}}]" +
+    ",\"card\":{\"seq\":10,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]},\"message\":{\"seq\":10,\"thread\":" + th.to_string() +
+    ",\"ts\":\"9.10\",\"authorKind\":\"agent\",\"author\":\"" + id + "\",\"text\":\"Go?\",\"createdAt\":1},\"before\":[]}}"
+    sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,asks,mine,unread,led,json) VALUES('ws/st0',0,'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(th.to_string())
+    sb.write_string(",'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(i.to_string())
+    sb.write_string(",")
+    sb.write_string(at.to_string())
+    sb.write_string(",1,1,0,0,'")
+    sb.write_string(raw)
+    sb.write_string("');")
+  }
+  // Extra row for toggling viewer pin mark without touching any asking row.
+  sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,asks,mine,unread,led,json) VALUES('ws/st0',0,'plain0',999,'plain0',999,1795399000000,0,0,0,0,'{\"id\":\"plain0\",\"session\":\"plain0\",\"thread\":999,\"title\":\"Plain\",\"lastActiveAt\":1795399000000}');")
+  sb.write_string("COMMIT;")
+  w190_exec(db, sb.to_string())
+}
+
+fn w190_ans_fn(answered_threads : Array[Int]) -> Option[(String, Int, Int) -> Bool] {
+  Some(fn(_st : String, th : Int, seq : Int) -> Bool {
+    if seq > 10 { return false }
+    for t in answered_threads { if t == th { return true } }
+    false
+  })
+}
+
+fn w190_count_wait_rows(v : base_codec::Json) -> Int {
+  let mut count = 0
+  match base_codec::json_get(v, "days") {
+    Some(base_codec::Json::Arr(days)) => {
+      for day in days {
+        match base_codec::json_get(day, "items") {
+          Some(base_codec::Json::Arr(items)) => {
+            for item in items {
+              match base_codec::json_get(item, "tone") {
+                Some(base_codec::Json::Str("wait")) => count += 1
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  count
+}
+
+// ── Unit tests (12) ──────────────────────────────────────────────────────────
+
+test "w190 grouped archive overlay unexhausted requeries only 1 group and matches cold" {
+  let (sh, db) = w190_open_db("w190-u1")
+  w190_seed_grouped(db, 10, 15, 20)
+  let stations = w190_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(15, 10)
+  let memo = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+
+  // Baseline full 15-group read steps (cold) for comparison.
+  let cold_at = sh.ran.length()
+  let _ = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 200)
+  let (cold_cnt, cold_steps) = w190_group_sql_steps(sh, cold_at)
+  w190_must(cold_cnt >= 1 && cold_steps > 0L, "cold baseline ran group query")
+
+  // Target g3r1 (group p03, rank 2 inside top-10): thread = 3*20 + 1 + 1 = 62, station = (61)%10 = st1.
+  let target_st = w190_st((3 * 20 + 1) % 10)
+  w190_put_changing(db, target_st, 1, "{\"kind\":\"chat.archive\",\"thread\":62,\"id\":\"g3r1\",\"method\":\"POST\"}")
+  memo.invalidate_overlay(target_st)
+  let at = sh.ran.length()
+  let got = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+  let (cnt, steps) = w190_group_sql_steps(sh, at)
+  let expected = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 200)
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "byte-identical to cold")
+  w190_must(cnt == 1, "only 1 group query, got " + cnt.to_string())
+  w190_must(steps * 4L < cold_steps, "1-group steps " + steps.to_string() + " must be << cold " + cold_steps.to_string())
+  sh.dispose()
+}
+
+test "w190 grouped archive overlay exhausted issues zero group window queries" {
+  let (sh, db) = w190_open_db("w190-u2")
+  w190_seed_grouped(db, 10, 15, 20)
+  let stations = w190_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(15, 25)
+  let memo = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 500)
+
+  let target_st = w190_st((3 * 20 + 1) % 10)
+  w190_put_changing(db, target_st, 1, "{\"kind\":\"chat.archive\",\"thread\":62,\"id\":\"g3r1\",\"method\":\"POST\"}")
+  memo.invalidate_overlay(target_st)
+  let at = sh.ran.length()
+  let got = w190_read_grouped(db, stations, memo, marks, rows_map, 500)
+  let (cnt, steps) = w190_group_sql_steps(sh, at)
+  let expected = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 500)
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "byte-identical to cold")
+  w190_must(cnt == 0 && steps == 0L, "exhausted archive overlay must issue 0 group SQL, got " + cnt.to_string())
+  sh.dispose()
+}
+
+test "w190 grouped archive overlay outside top prefix issues zero group window queries" {
+  let (sh, db) = w190_open_db("w190-u3")
+  w190_seed_grouped(db, 10, 15, 20)
+  let stations = w190_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(15, 10)
+  let memo = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+
+  // Target g3r15 (group p03, rank 16 outside top-10): thread = 3*20 + 15 + 1 = 76, station = 75%10 = st5.
+  let target_st = w190_st((3 * 20 + 15) % 10)
+  w190_put_changing(db, target_st, 1, "{\"kind\":\"chat.archive\",\"thread\":76,\"id\":\"g3r15\",\"method\":\"POST\"}")
+  memo.invalidate_overlay(target_st)
+  let at = sh.ran.length()
+  let got = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+  let (cnt, steps) = w190_group_sql_steps(sh, at)
+  let expected = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 200)
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "byte-identical to cold")
+  w190_must(cnt == 0 && steps == 0L, "outside-prefix archive overlay must issue 0 group SQL, got " + cnt.to_string())
+  sh.dispose()
+}
+
+test "w190 grouped pin and rename overlay apply update and rollback match cold" {
+  let (sh, db) = w190_open_db("w190-u4")
+  w190_seed_grouped(db, 4, 6, 12)
+  let stations = w190_briefs(4)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(6, 12)
+  let memo = views::RowsMemo::new()
+  let initial = w190_read_grouped(db, stations, memo, marks, rows_map, 120)
+
+  // Apply pin on g2r0 (thread=25, station=st0).
+  w190_put_changing(db, w190_st(0), 1, "{\"kind\":\"chat.pin\",\"thread\":25,\"id\":\"g2r0\",\"pinned\":true,\"pinnedAt\":1795400000999}")
+  memo.invalidate_overlay(w190_st(0))
+  let at_pin = sh.ran.length()
+  let pinned = w190_read_grouped(db, stations, memo, marks, rows_map, 120)
+  let (pin_cnt, _) = w190_group_sql_steps(sh, at_pin)
+  w190_must(pin_cnt == 0, "exhausted pin overlay uses 0 group SQL")
+  w190_must(base_codec::json_stringify(pinned) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 120)), "pin cold parity")
+
+  // Update same key in place to rename -> keeps list.window and GroupWindow with 0 group SQL and 0 chat_ids_for_apart.
+  w190_put_changing(db, w190_st(0), 1, "{\"kind\":\"chat.rename\",\"thread\":25,\"id\":\"g2r0\",\"title\":\"Renamed G2R0\"}")
+  memo.invalidate_overlay(w190_st(0))
+  let at_ren = sh.ran.length()
+  let renamed = w190_read_grouped(db, stations, memo, marks, rows_map, 120)
+  let (ren_cnt, _) = w190_group_sql_steps(sh, at_ren)
+  w190_must(ren_cnt == 0 && w190_count_sql(sh, at_ren, "INDEXED BY chat_thread") == 0, "in-place overlay update uses 0 group/apart SQL")
+  w190_must(base_codec::json_stringify(renamed).contains("Renamed G2R0"), "renamed title rendered")
+  w190_must(base_codec::json_stringify(renamed) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 120)), "rename cold parity")
+
+  // Rollback (delete changing while row is still live): chat_ids_for_apart returns ids -> fail-closed requery.
+  w190_run(db, "DELETE FROM changing WHERE station=?", [base_codec::json_str(w190_st(0))])
+  memo.invalidate_overlay(w190_st(0))
+  let at_rb = sh.ran.length()
+  let rolled = w190_read_grouped(db, stations, memo, marks, rows_map, 120)
+  let (rb_cnt, _) = w190_group_sql_steps(sh, at_rb)
+  let apart_sql = "SELECT station,chat.id FROM json_each(?1) k CROSS JOIN chat INDEXED BY chat_thread"
+  w190_must(w190_count_sql(sh, at_rb, apart_sql) == 1, "rollback checks chat_ids_for_apart before failing closed")
+  w190_must(rb_cnt >= 1, "rollback exposing live row must fail closed and requery groups")
+  w190_must(base_codec::json_stringify(rolled) == base_codec::json_stringify(initial), "rollback restores initial byte-for-byte")
+  sh.dispose()
+}
+
+test "w190 grouped archive overlay confirmed in db then removed reuses group window with zero sql" {
+  let rt = effect::Runtime::new()
+  let (core, sh) = ok_core(rt, [])
+  let db = core.db
+  w190_seed_grouped(db, 10, 15, 20)
+  let stations = w190_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(15, 10)
+  let memo = core.rows_memo
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+
+  let target_st = w190_st((3 * 20 + 1) % 10)
+  w190_put_changing(db, target_st, 1, "{\"kind\":\"chat.archive\",\"thread\":62,\"id\":\"g3r1\",\"method\":\"POST\"}")
+  memo.invalidate_overlay(target_st)
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+
+  // Server confirms archive: update chat archived=1, advance list span over archived-only write, and drop changing overlay.
+  core.ensure_search_chat_observer()
+  let gen_before = opened_chat_gen(db)
+  w190_run(db, "UPDATE chat SET archived=1 WHERE station=? AND id=?", [base_codec::json_str(target_st), base_codec::json_str("g3r1")])
+  let gen_after = opened_chat_gen(db)
+  memo.advance_over_archived_only(db, target_st, gen_before, gen_after, changed=false)
+  w190_run(db, "DELETE FROM changing WHERE station=?", [base_codec::json_str(target_st)])
+  memo.invalidate_overlay(target_st)
+  let at = sh.ran.length()
+  let got = w190_read_grouped(db, stations, memo, marks, rows_map, 200)
+  let (cnt, steps) = w190_group_sql_steps(sh, at)
+  let expected = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 200)
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "confirmed archive removal byte-identical")
+  w190_must(cnt == 0 && steps == 0L, "confirmed archive removal must issue 0 group SQL, got " + cnt.to_string())
+  sh.dispose()
+}
+
+test "w190 grouped unclassified NULL and empty buckets exhausted and unexhausted match cold" {
+  let (sh, db) = w190_open_db("w190-u6")
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for i in 0..<6 {
+    let proj_sql = if i % 2 == 0 { "NULL" } else { "''" }
+    let proj_json = if i % 2 == 0 { "" } else { ",\"project\":\"\"" }
+    let at = 1795400000000L - i.to_int64() * 1000L
+    let id = "u" + i.to_string()
+    let th = i + 1
+    sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,project,state,asks,mine,unread,led,json) VALUES('ws/st0',0,'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(th.to_string())
+    sb.write_string(",'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(i.to_string())
+    sb.write_string(",")
+    sb.write_string(at.to_string())
+    sb.write_string(",")
+    sb.write_string(proj_sql)
+    sb.write_string(",NULL,0,0,0,0,'{\"id\":\"")
+    sb.write_string(id)
+    sb.write_string("\",\"session\":\"")
+    sb.write_string(id)
+    sb.write_string("\",\"thread\":")
+    sb.write_string(th.to_string())
+    sb.write_string(",\"title\":\"U")
+    sb.write_string(i.to_string())
+    sb.write_string("\"")
+    sb.write_string(proj_json)
+    sb.write_string(",\"lastActiveAt\":")
+    sb.write_string(at.to_string())
+    sb.write_string("}');")
+  }
+  for i in 0..<6 {
+    let at = 1795400000000L - i.to_int64() * 1000L
+    let id = "a" + i.to_string()
+    let th = 20 + i
+    sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,project,state,asks,mine,unread,led,json) VALUES('ws/st0',0,'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(th.to_string())
+    sb.write_string(",'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(i.to_string())
+    sb.write_string(",")
+    sb.write_string(at.to_string())
+    sb.write_string(",'alpha',NULL,0,0,0,0,'{\"id\":\"")
+    sb.write_string(id)
+    sb.write_string("\",\"session\":\"")
+    sb.write_string(id)
+    sb.write_string("\",\"thread\":")
+    sb.write_string(th.to_string())
+    sb.write_string(",\"title\":\"A")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"project\":\"alpha\",\"lastActiveAt\":")
+    sb.write_string(at.to_string())
+    sb.write_string("}');")
+  }
+  sb.write_string("COMMIT;")
+  w190_exec(db, sb.to_string())
+  let stations = w190_briefs(1)
+  let marks = views::ViewerMarks::new("lin@example.com")
+
+  // Unexhausted unclassified (cap 3 of 6): archive u0 (NULL) and u1 ('').
+  let m_un = views::RowsMemo::new()
+  let r_un : Map[String, Int] = Map::new()
+  r_un.set("project:alpha", 3)
+  r_un.set("unclassified", 3)
+  let _ = w190_read_grouped(db, stations, m_un, marks, r_un, 20)
+  let cold_at = sh.ran.length()
+  let _ = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, r_un, 20)
+  let (_, cold_steps) = w190_group_sql_steps(sh, cold_at)
+  w190_put_changing(db, "ws/st0", 1, "{\"kind\":\"chat.archive\",\"thread\":1,\"id\":\"u0\",\"method\":\"POST\"}")
+  w190_put_changing(db, "ws/st0", 2, "{\"kind\":\"chat.archive\",\"thread\":2,\"id\":\"u1\",\"method\":\"POST\"}")
+  m_un.invalidate_overlay("ws/st0")
+  let at_un = sh.ran.length()
+  let got_un = w190_read_grouped(db, stations, m_un, marks, r_un, 20)
+  let (un_cnt, un_steps) = w190_group_sql_steps(sh, at_un)
+  w190_must(un_cnt == 1 && un_steps <= cold_steps, "unexhausted unclassified requeries only unclassified")
+  w190_must(base_codec::json_stringify(got_un) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, r_un, 20)), "unexhausted unclassified parity")
+
+  // Exhausted unclassified (cap 10 of 6): archive u2 (NULL).
+  w190_exec(db, "DELETE FROM changing")
+  let m_ex = views::RowsMemo::new()
+  let r_ex : Map[String, Int] = Map::new()
+  r_ex.set("project:alpha", 10)
+  r_ex.set("unclassified", 10)
+  let _ = w190_read_grouped(db, stations, m_ex, marks, r_ex, 30)
+  w190_put_changing(db, "ws/st0", 1, "{\"kind\":\"chat.archive\",\"thread\":3,\"id\":\"u2\",\"method\":\"POST\"}")
+  m_ex.invalidate_overlay("ws/st0")
+  let at_ex = sh.ran.length()
+  let got_ex = w190_read_grouped(db, stations, m_ex, marks, r_ex, 30)
+  let (ex_cnt, _) = w190_group_sql_steps(sh, at_ex)
+  w190_must(ex_cnt == 0, "exhausted unclassified issues 0 group SQL")
+  w190_must(base_codec::json_stringify(got_ex) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, r_ex, 30)), "exhausted unclassified parity")
+  sh.dispose()
+}
+
+test "w190 grouped manual folder exhausted and unexhausted archive overlay match cold" {
+  let (sh, db) = w190_open_db("w190-u7")
+  w190_seed_grouped(db, 1, 2, 8)
+  let stations = w190_briefs(1)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(2, 3)
+
+  // Unexhausted manual order: 5 keys, cap 3 (probed=3 < 5).
+  let order_un = "{\"p00\":[\"ws/st0/g0r7\",\"ws/st0/g0r6\",\"ws/st0/g0r5\",\"ws/st0/g0r4\",\"ws/st0/g0r3\"]}"
+  let m_un = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, m_un, marks, rows_map, 10, folder_order=order_un)
+  w190_put_changing(db, "ws/st0", 1, "{\"kind\":\"chat.archive\",\"thread\":7,\"id\":\"g0r6\",\"method\":\"POST\"}")
+  m_un.invalidate_overlay("ws/st0")
+  let at_un = sh.ran.length()
+  let got_un = w190_read_grouped(db, stations, m_un, marks, rows_map, 10, folder_order=order_un)
+  w190_must(w190_count_sql(sh, at_un, store::sql_chat_manual_rows()) >= 1, "unexhausted manual reprobes, got " + w190_count_sql(sh, at_un, store::sql_chat_manual_rows()).to_string())
+  w190_must(base_codec::json_stringify(got_un) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 10, folder_order=order_un)), "unexhausted manual parity")
+
+  // Exhausted manual order: 2 keys, cap 3 (probed=2 >= order.length()).
+  w190_exec(db, "DELETE FROM changing")
+  let order_ex = "{\"p00\":[\"ws/st0/g0r7\",\"ws/st0/g0r6\"]}"
+  let m_ex = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, m_ex, marks, rows_map, 10, folder_order=order_ex)
+  w190_put_changing(db, "ws/st0", 1, "{\"kind\":\"chat.archive\",\"thread\":7,\"id\":\"g0r6\",\"method\":\"POST\"}")
+  m_ex.invalidate_overlay("ws/st0")
+  let at_ex = sh.ran.length()
+  let got_ex = w190_read_grouped(db, stations, m_ex, marks, rows_map, 10, folder_order=order_ex)
+  w190_must(w190_count_sql(sh, at_ex, store::sql_chat_manual_rows()) == 0, "exhausted manual skips reprobing")
+  w190_must(base_codec::json_stringify(got_ex) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 10, folder_order=order_ex)), "exhausted manual parity")
+  sh.dispose()
+}
+
+test "w190 grouped overlay >8 keys mixed add+remove deferred index and sql error fail closed" {
+  let (sh, db) = w190_open_db("w190-u8")
+  w190_seed_grouped(db, 2, 4, 10)
+  let stations = w190_briefs(2)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(4, 10)
+
+  let apart_sql = "SELECT station,chat.id FROM json_each(?1) k CROSS JOIN chat INDEXED BY chat_thread"
+  // >8 added keys -> fail closed.
+  let m1 = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, m1, marks, rows_map, 50)
+  for k in 0..<9 {
+    let th = k + 1
+    let st = w190_st(k % 2)
+    w190_put_changing(db, st, th, "{\"kind\":\"chat.archive\",\"thread\":" + th.to_string() + ",\"id\":\"g0r" + k.to_string() + "\",\"method\":\"POST\"}")
+  }
+  m1.invalidate_overlay(w190_st(0))
+  m1.invalidate_overlay(w190_st(1))
+  let at1 = sh.ran.length()
+  let got1 = w190_read_grouped(db, stations, m1, marks, rows_map, 50)
+  w190_must(w190_count_sql(sh, at1, apart_sql) == 0, ">8 keys skips apart lookup")
+  let (c1, _) = w190_group_sql_steps(sh, at1)
+  w190_must(c1 >= 1, ">8 keys requeries groups")
+  w190_must(base_codec::json_stringify(got1) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 50)), ">8 keys parity")
+
+  // Mixed add+remove -> fail closed.
+  w190_exec(db, "DELETE FROM changing")
+  let m2 = views::RowsMemo::new()
+  w190_put_changing(db, w190_st(0), 1, "{\"kind\":\"chat.archive\",\"thread\":1,\"id\":\"g0r0\",\"method\":\"POST\"}")
+  let _ = w190_read_grouped(db, stations, m2, marks, rows_map, 50)
+  w190_exec(db, "DELETE FROM changing")
+  w190_put_changing(db, w190_st(1), 2, "{\"kind\":\"chat.archive\",\"thread\":2,\"id\":\"g0r1\",\"method\":\"POST\"}")
+  m2.invalidate_overlay(w190_st(0))
+  m2.invalidate_overlay(w190_st(1))
+  let at2 = sh.ran.length()
+  let got2 = w190_read_grouped(db, stations, m2, marks, rows_map, 50)
+  w190_must(w190_count_sql(sh, at2, apart_sql) == 0, "mixed add+remove skips apart lookup")
+  w190_must(base_codec::json_stringify(got2) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 50)), "mixed parity")
+
+  // Deferred index -> fail closed.
+  w190_exec(db, "DELETE FROM changing")
+  let m3 = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, m3, marks, rows_map, 50)
+  db.indexes_later.set("chat_thread", true)
+  w190_put_changing(db, w190_st(0), 1, "{\"kind\":\"chat.archive\",\"thread\":1,\"id\":\"g0r0\",\"method\":\"POST\"}")
+  m3.invalidate_overlay(w190_st(0))
+  let at3 = sh.ran.length()
+  let got3 = w190_read_grouped(db, stations, m3, marks, rows_map, 50)
+  w190_must(w190_count_sql(sh, at3, apart_sql) == 0, "deferred index skips apart lookup")
+  w190_must(base_codec::json_stringify(got3) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 50)), "deferred index parity")
+  db.indexes_later.remove("chat_thread")
+
+  // SQL error during apart lookup -> fail closed, returns Err or cold parity without corrupting state.
+  w190_exec(db, "DELETE FROM changing")
+  let m4 = views::RowsMemo::new()
+  let _ = w190_read_grouped(db, stations, m4, marks, rows_map, 50)
+  w190_put_changing(db, w190_st(0), 1, "{\"kind\":\"chat.archive\",\"thread\":1,\"id\":\"g0r0\",\"method\":\"POST\"}")
+  m4.invalidate_overlay(w190_st(0))
+  let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
+  let pg = views::group_paging_of("", None, rows_map)
+  sh.refuse.set("sql.all", "refused")
+  let err_res = views::project_chats(db, "ws", stations, 1795400001000L, m4, marks, window_limit=50, filter=filter, paging=Some(pg), lang="en")
+  sh.refuse.remove("sql.all")
+  w190_must(err_res is sql::SqlResult::Err(_), "sql error surfaces cleanly")
+  let after_err = w190_read_grouped(db, stations, m4, marks, rows_map, 50)
+  w190_must(base_codec::json_stringify(after_err) == base_codec::json_stringify(w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 50)), "after sql error parity")
+  sh.dispose()
+}
+
+test "w190 grouped active and tail buckets partial archive overlay matches cold" {
+  let (sh, db) = w190_open_db("w190-u9")
+  // 10 stations, 6 groups, 12 rows/group with 6 active rows/group -> exercises active + tail + stopped buckets.
+  w190_seed_grouped(db, 10, 6, 12, active_per_group=6)
+  let stations = w190_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map = w190_group_rows_map(6, 8)
+  let memo = views::RowsMemo::new()
+  // window_limit=28 cuts group p03 (tail bucket: 3*8=24, remaining 4 < cap 8).
+  let _ = w190_read_grouped(db, stations, memo, marks, rows_map, 28)
+
+  // Archive active row g1r0 (thread=13, station=st2) inside unexhausted active bucket of p01.
+  let target_st = w190_st(12 % 10)
+  w190_put_changing(db, target_st, 1, "{\"kind\":\"chat.archive\",\"thread\":13,\"id\":\"g1r0\",\"method\":\"POST\"}")
+  memo.invalidate_overlay(target_st)
+  let at = sh.ran.length()
+  let got = w190_read_grouped(db, stations, memo, marks, rows_map, 28)
+  let (cnt, _) = w190_group_sql_steps(sh, at)
+  let expected = w190_read_grouped(db, stations, views::RowsMemo::new(), marks, rows_map, 28)
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "active+tail archive parity")
+  w190_must(cnt >= 1, "unexhausted active row requeried its group")
+  sh.dispose()
+}
+
+test "w190 warm MemoEntry with 20 active asked rows reuses all rows and tracks asking" {
+  let (sh, db) = w190_open_db("w190-u10")
+  w190_seed_asking(db, 20)
+  let stations = w190_briefs(1)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let memo = views::RowsMemo::new()
+  let ans_none = w190_ans_fn([])
+
+  let v0 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "warm")
+  w190_must(w190_count_wait_rows(v0) == 20, "20 waiting rows initially")
+
+  // Force bypass of body_again by toggling pin on plain0; all 20 asking rows must hit warm kept_entries.
+  marks.set_pin("ws/st0", "plain0", Some(1795400002000L))
+  memo.reset_counters()
+  let at = sh.ran.length()
+  let v1 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "refresh")
+  let cold1 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_none), "cold1")
+  w190_must(base_codec::json_stringify(v1) == base_codec::json_stringify(cold1), "warm asking refresh matches cold")
+  w190_must(memo.rows_reused == 20 && memo.rows_made == 1 && memo.json_reads == 0,
+    "expected 20 reused (all asking) + 1 made (plain0), got reused=" + memo.rows_reused.to_string() + " made=" + memo.rows_made.to_string() + " json=" + memo.json_reads.to_string())
+  w190_must(w190_count_sql(sh, at, store::sql_chat_window_payloads()) == 0, "no payload SQL")
+
+  // Verify list.asking remained intact: answering thread 105 must invalidate body_again immediately.
+  memo.reset_counters()
+  let ans_105 = w190_ans_fn([105])
+  let v2 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_105), "answered 105")
+  w190_must(w190_count_wait_rows(v2) == 19, "list.asking caught thread 105 answer, wait rows=" + w190_count_wait_rows(v2).to_string())
+  sh.dispose()
+}
+
+test "w190 warm asking rows single decision.answer rebuilds 1 row with zero payload SQL" {
+  let (sh, db) = w190_open_db("w190-u11")
+  w190_seed_asking(db, 20)
+  let stations = w190_briefs(1)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let memo = views::RowsMemo::new()
+  let ans_none = w190_ans_fn([])
+
+  let _ = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "warm")
+  memo.reset_counters()
+  let at = sh.ran.length()
+  let ans_one = w190_ans_fn([107])
+  let got = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_one), "answer 107")
+  let cold = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_one), "cold")
+  w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(cold), "single answer parity")
+  w190_must(w190_count_wait_rows(got) == 19, "19 wait rows left")
+  w190_must(memo.rows_reused == 20 && memo.rows_made == 1 && memo.json_reads == 0,
+    "expected reused=20 (19 ask + plain0) made=1 json=0, got reused=" + memo.rows_reused.to_string() + " made=" + memo.rows_made.to_string() + " json=" + memo.json_reads.to_string())
+  w190_must(w190_count_sql(sh, at, store::sql_chat_window_payloads()) == 0, "warm raw_json reused with 0 payload SQL")
+  sh.dispose()
+}
+
+test "w190 optimistic decision.answer rollback fails closed and restores original card" {
+  let (sh, db) = w190_open_db("w190-u12")
+  w190_seed_asking(db, 4)
+  let stations = w190_briefs(1)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let memo = views::RowsMemo::new()
+
+  let initial = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "initial")
+  w190_must(w190_count_wait_rows(initial) == 4, "4 cards initially")
+
+  let answered_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([101])), "optimistic answer")
+  w190_must(w190_count_wait_rows(answered_v) == 3, "3 cards after optimistic answer")
+
+  // Optimistic answer rejected / rolled back: answered returns false again.
+  let rolled_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "rollback")
+  let cold_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "cold")
+  w190_must(w190_count_wait_rows(rolled_v) == 4, "card restored after rollback")
+  w190_must(base_codec::json_stringify(rolled_v) == base_codec::json_stringify(initial), "matches initial byte-for-byte")
+  w190_must(base_codec::json_stringify(rolled_v) == base_codec::json_stringify(cold_v), "matches cold byte-for-byte")
+  sh.dispose()
+}
+
+// ── W190_BENCH_START ──
+
+fn w190b_arm() -> String {
+  let p = cw_getenv(str_data_ptr("W190_BENCH_ARM\u{0}"))
+  if ptr_is_null(p) { "cand" } else { cstr_to_str(p) }
+}
+
+fn w190b_fnv_feed(h0 : UInt64, s : String) -> (UInt64, Int) {
+  let bytes = s.to_bytes()
+  let mut h = h0
+  for i in 0..<bytes.length() {
+    h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL
+  }
+  (h, bytes.length())
+}
+
+fn w190b_hex64(h : UInt64) -> String {
+  let digits : Array[String] = []
+  let mut x = h
+  for _ in 0..<16 {
+    let d = match x % 16UL {
+      0UL => "0"
+      1UL => "1"
+      2UL => "2"
+      3UL => "3"
+      4UL => "4"
+      5UL => "5"
+      6UL => "6"
+      7UL => "7"
+      8UL => "8"
+      9UL => "9"
+      10UL => "a"
+      11UL => "b"
+      12UL => "c"
+      13UL => "d"
+      14UL => "e"
+      _ => "f"
+    }
+    digits.push(d)
+    x = x / 16UL
+  }
+  let mut out = ""
+  let mut j = 15
+  while j >= 0 {
+    out += digits[j]
+    j -= 1
+  }
+  out
+}
+
+fn w190b_st(i : Int) -> String {
+  "ws/st" + i.to_string()
+}
+
+fn w190b_group(i : Int) -> String {
+  if i < 10 { "p0" + i.to_string() } else { "p" + i.to_string() }
+}
+
+fn w190b_briefs(n : Int) -> Array[views::StationBrief] {
+  let out : Array[views::StationBrief] = []
+  for i in 0..<n {
+    out.push(views::StationBrief::{
+      address: w190b_st(i),
+      id: "st" + i.to_string(),
+      name: "Station " + i.to_string(),
+      emoji: None,
+      icon: None,
+      online: true,
+      updating: false,
+      offline_text: None,
+      reconnecting_text: None,
+      running: 0,
+    })
+  }
+  out
+}
+
+fn w190b_open(name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account(name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(o) => o.db
+    sql::SqlResult::Err(e) => panic("w190b open: " + e.message)
+  }
+  (sh, db)
+}
+
+fn w190b_exec(db : sql::Sql, stmt : String) -> Unit {
+  match db.exec(stmt) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w190b exec: " + e.message)
+  }
+}
+
+fn w190b_seed_grouped_10x15x20(db : sql::Sql) -> Unit {
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  let mut seq = 1
+  for g in 0..<15 {
+    let proj = w190b_group(g)
+    for r in 0..<20 {
+      let s = (g * 20 + r) % 10
+      let id = "g" + g.to_string() + "r" + r.to_string()
+      let at = 1795400000000L - r.to_int64() * 1000L - g.to_int64()
+      let raw = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + seq.to_string() +
+      ",\"title\":\"Chat " + id + "\",\"project\":\"" + proj + "\",\"lastActiveAt\":" + at.to_string() + ",\"agents\":[]}"
+      sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,project,state,asks,mine,unread,led,json) VALUES('")
+      sb.write_string(w190b_st(s))
+      sb.write_string("',0,'")
+      sb.write_string(id)
+      sb.write_string("',")
+      sb.write_string(seq.to_string())
+      sb.write_string(",'")
+      sb.write_string(id)
+      sb.write_string("',")
+      sb.write_string(seq.to_string())
+      sb.write_string(",")
+      sb.write_string(at.to_string())
+      sb.write_string(",'")
+      sb.write_string(proj)
+      sb.write_string("',NULL,0,0,0,0,'")
+      sb.write_string(raw)
+      sb.write_string("');")
+      seq += 1
+    }
+  }
+  sb.write_string("COMMIT;")
+  w190b_exec(db, sb.to_string())
+}
+
+fn w190b_seed_asking_20(db : sql::Sql) -> Unit {
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for i in 0..<20 {
+    let th = 100 + i
+    let id = "ask" + i.to_string()
+    let at = 1795400000000L - i.to_int64() * 1000L
+    let raw = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() +
+    ",\"title\":\"Ask " + i.to_string() + "\",\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"lastActiveAt\":" + at.to_string() +
+    ",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"status\":\"idle\",\"lastTurn\":{\"id\":\"t" + i.to_string() +
+    "\",\"kind\":\"input\",\"startedAt\":1,\"endedAt\":2,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"Go?\"}}]" +
+    ",\"card\":{\"seq\":10,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]},\"message\":{\"seq\":10,\"thread\":" + th.to_string() +
+    ",\"ts\":\"9.10\",\"authorKind\":\"agent\",\"author\":\"" + id + "\",\"text\":\"Go?\",\"createdAt\":1},\"before\":[]}}"
+    sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,asks,mine,unread,led,json) VALUES('ws/st0',0,'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(th.to_string())
+    sb.write_string(",'")
+    sb.write_string(id)
+    sb.write_string("',")
+    sb.write_string(i.to_string())
+    sb.write_string(",")
+    sb.write_string(at.to_string())
+    sb.write_string(",1,1,0,0,'")
+    sb.write_string(raw)
+    sb.write_string("');")
+  }
+  sb.write_string("INSERT INTO chat(station,archived,id,thread,session,ord,last_active,asks,mine,unread,led,json) VALUES('ws/st0',0,'plain0',999,'plain0',999,1795399000000,0,0,0,0,'{\"id\":\"plain0\",\"session\":\"plain0\",\"thread\":999,\"title\":\"Plain\",\"lastActiveAt\":1795399000000}');")
+  sb.write_string("COMMIT;")
+  w190b_exec(db, sb.to_string())
+}
+
+fn w190b_stats(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int64) {
+  let q_groups = store::sql_chat_window_groups()
+  let q_active = store::sql_chat_window_groups_active()
+  let q_folder = store::sql_chat_window_groups_folder()
+  let q_payloads = store::sql_chat_window_payloads()
+  let mut g_cnt = 0
+  let mut p_cnt = 0
+  let mut vm = 0L
+  for i in from..<sh.ran.length() {
+    let s = sh.ran[i]
+    if s == q_groups || s == q_active || s == q_folder { g_cnt += 1 }
+    if s == q_payloads { p_cnt += 1 }
+    vm += sh.ran_steps[i]
+  }
+  (sh.ran.length() - from, g_cnt, p_cnt, vm)
+}
+
+fn w190b_emit(
+  arm : String,
+  scenario : String,
+  us : Int64,
+  sql_cnt : Int,
+  group_sql : Int,
+  payload_sql : Int,
+  vm : Int64,
+  made : Int,
+  reused : Int,
+  bytes : Int,
+  hash : UInt64,
+) -> Unit {
+  cw_say(
+    "W190_BENCH|arm=" + arm +
+    "|scenario=" + scenario +
+    "|us=" + us.to_string() +
+    "|sql=" + sql_cnt.to_string() +
+    "|group_sql=" + group_sql.to_string() +
+    "|payload_sql=" + payload_sql.to_string() +
+    "|vm_steps=" + vm.to_string() +
+    "|rows_made=" + made.to_string() +
+    "|rows_reused=" + reused.to_string() +
+    "|bytes=" + bytes.to_string() +
+    "|hash=" + w190b_hex64(hash),
+  )
+}
+
+fn w190b_run_grouped_archive(arm : String, scenario : String, per_group : Int, limit : Int) -> Unit {
+  let (sh, db) = w190b_open("w190b-" + scenario + "-" + arm)
+  w190b_seed_grouped_10x15x20(db)
+  let stations = w190b_briefs(10)
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let rows_map : Map[String, Int] = Map::new()
+  for g in 0..<15 { rows_map.set("project:" + w190b_group(g), per_group) }
+  let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
+  let memo = views::RowsMemo::new()
+  let read = fn() -> String {
+    let pg = views::group_paging_of("", None, rows_map)
+    match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=limit, filter=filter, paging=Some(pg), lang="en") {
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Err(e) => panic("w190b read: " + e.message)
+    }
+  }
+  let _ = read()
+  memo.reset_counters()
+  let sql0 = sh.ran.length()
+  let mut h = 0xcbf29ce484222325UL
+  let mut bytes = 0
+  let t0 = clock_monotonic_us()
+  // 8 sequential single-key archive overlays across distinct groups (stays within <=8 overlay keys).
+  for g in 0..<8 {
+    let st = w190b_st((g * 20 + 1) % 10)
+    let th = g * 20 + 2
+    let id = "g" + g.to_string() + "r1"
+    let json = "{\"kind\":\"chat.archive\",\"thread\":" + th.to_string() + ",\"id\":\"" + id + "\",\"method\":\"POST\"}"
+    match db.run("INSERT INTO changing(station,id,json) VALUES(?,?,?)", params=[base_codec::json_str(st), base_codec::json_int(g + 1), base_codec::json_str(json)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("w190b changing: " + e.message)
+    }
+    memo.invalidate_overlay(st)
+    let out = read()
+    let (h1, b1) = w190b_fnv_feed(h, out)
+    h = h1
+    bytes += b1
+  }
+  let us = clock_monotonic_us() - t0
+  let (sql_cnt, g_cnt, p_cnt, vm) = w190b_stats(sh, sql0)
+  w190b_emit(arm, scenario, us, sql_cnt, g_cnt, p_cnt, vm, memo.rows_made, memo.rows_reused, bytes, h)
+  sh.dispose()
+}
+
+test "w190 bench real sqlite (W190_BENCH=1)" {
+  let flag = cw_getenv(str_data_ptr("W190_BENCH\u{0}"))
+  if ptr_is_null(flag) || cstr_to_str(flag) != "1" {
+    return
+  }
+  let arm = w190b_arm()
+
+  // A: grouped_archive_overlay_unexhausted (10 stations x 15 groups x 20 rows, cap 10 per group)
+  w190b_run_grouped_archive(arm, "grouped_archive_overlay_unexhausted", 10, 200)
+
+  // B: grouped_archive_overlay_exhausted (10 stations x 15 groups x 20 rows, cap 25 per group)
+  w190b_run_grouped_archive(arm, "grouped_archive_overlay_exhausted", 25, 500)
+
+  // C: warm_asking_rows_20x_refresh (20 active asked rows, 20 refreshes bypassing body_again)
+  {
+    let (sh, db) = w190b_open("w190b-c-" + arm)
+    w190b_seed_asking_20(db)
+    let stations = w190b_briefs(1)
+    let marks = views::ViewerMarks::new("lin@example.com")
+    let memo = views::RowsMemo::new()
+    let ans = Some(fn(_st : String, _th : Int, _seq : Int) -> Bool { false })
+    let _ = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic("w190b c warm: " + e.message)
+    }
+    memo.reset_counters()
+    let sql0 = sh.ran.length()
+    let mut h = 0xcbf29ce484222325UL
+    let mut bytes = 0
+    let t0 = clock_monotonic_us()
+    for i in 0..<20 {
+      marks.set_pin("ws/st0", "plain0", Some(1795400002000L + i.to_int64()))
+      let out = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans) {
+        sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+        sql::SqlResult::Err(e) => panic("w190b c step: " + e.message)
+      }
+      let (h1, b1) = w190b_fnv_feed(h, out)
+      h = h1
+      bytes += b1
+    }
+    let us = clock_monotonic_us() - t0
+    let (sql_cnt, g_cnt, p_cnt, vm) = w190b_stats(sh, sql0)
+    w190b_emit(arm, "warm_asking_rows_20x_refresh", us, sql_cnt, g_cnt, p_cnt, vm, memo.rows_made, memo.rows_reused, bytes, h)
+    sh.dispose()
+  }
+
+  // D: warm_asking_decision_answer_1_of_20 (10 fresh warm cores, answer 1 of 20 cards each)
+  {
+    let stations = w190b_briefs(1)
+    let marks = views::ViewerMarks::new("lin@example.com")
+    let mut total_us = 0L
+    let mut total_sql = 0
+    let mut total_g = 0
+    let mut total_p = 0
+    let mut total_vm = 0L
+    let mut total_made = 0
+    let mut total_reused = 0
+    let mut h = 0xcbf29ce484222325UL
+    let mut bytes = 0
+    for i in 0..<10 {
+      let (sh, db) = w190b_open("w190b-d-" + arm + "-" + i.to_string())
+      w190b_seed_asking_20(db)
+      let memo = views::RowsMemo::new()
+      let ans0 = Some(fn(_st : String, _th : Int, _seq : Int) -> Bool { false })
+      let _ = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans0) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic("w190b d warm: " + e.message)
+      }
+      memo.reset_counters()
+      let target = 100 + i
+      let ans1 = Some(fn(_st : String, th : Int, seq : Int) -> Bool { th == target && seq <= 10 })
+      let sql0 = sh.ran.length()
+      let t0 = clock_monotonic_us()
+      let out = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans1) {
+        sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+        sql::SqlResult::Err(e) => panic("w190b d ans: " + e.message)
+      }
+      total_us += clock_monotonic_us() - t0
+      let (sql_cnt, g_cnt, p_cnt, vm) = w190b_stats(sh, sql0)
+      total_sql += sql_cnt
+      total_g += g_cnt
+      total_p += p_cnt
+      total_vm += vm
+      total_made += memo.rows_made
+      total_reused += memo.rows_reused
+      let (h1, b1) = w190b_fnv_feed(h, out)
+      h = h1
+      bytes += b1
+      sh.dispose()
+    }
+    w190b_emit(arm, "warm_asking_decision_answer_1_of_20", total_us, total_sql, total_g, total_p, total_vm, total_made, total_reused, bytes, h)
+  }
+}
+
+// ── W190_BENCH_END ──

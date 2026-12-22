@@ -190,17 +190,41 @@ fn MarksMemo::marked_answered(self : MarksMemo, db : sql::Sql, station : String,
 }
 
 /// The rows of a list taken as kept that ask (`kept_asking`: each row, its thread and the seq it asks at), read together:
-/// one whose ask was answered since is let go of as kept and read of its record (`need`) to be made again.
-fn kept_answered_since(kept_asking : Array[(store::ChatWindowRow, Int, Int)], kept : Map[String, MemoEntry], need : Array[store::ChatWindowRow],
-  answered : Option[(String, Int, Int) -> Bool], ahead : Option[(Array[(String, Int, Int)]) -> Unit]) -> Unit {
+/// one whose ask was answered since is let go of as kept; warm rows holding `raw_json` reuse it in `payloads`
+/// without re-reading SQLite, while cold rows are queued in `need`.
+fn kept_answered_since(
+  kept_asking : Array[(store::ChatWindowRow, Int, Int)],
+  kept : Map[String, MemoEntry],
+  need : Array[store::ChatWindowRow],
+  answered : Option[(String, Int, Int) -> Bool],
+  ahead : Option[(Array[(String, Int, Int)]) -> Unit],
+  payloads : Map[String, (String, Option[Int])],
+  fresh_rows : Map[String, Bool],
+  db : sql::Sql,
+  trusted : Bool,
+  row_gen : Int64,
+  memo : RowsMemo,
+) -> Unit {
   let f = match answered { Some(f) if kept_asking.length() > 0 => f; _ => return }
   let asked : Array[(String, Int, Int)] = []
   for k in kept_asking { asked.push((k.0.station, k.1, k.2)) }
   match ahead { Some(a) => a(asked); None => () }
   for k in kept_asking {
     if f(k.0.station, k.1, k.2) {
-      kept.remove(memo_key(k.0.station, k.0.id))
-      need.push(k.0)
+      let dk = memo_key(k.0.station, k.0.id)
+      match kept.get(dk) {
+        Some(e) => {
+          kept.remove(dk)
+          if memo.rows_reused > 0 { memo.rows_reused -= 1 }
+          if e.raw_json.length() > 0 {
+            payloads.set(dk, (e.raw_json, e.db_unread))
+            if memo_fresh(e, db, trusted, row_gen) { fresh_rows.set(dk, true) }
+          } else {
+            need.push(k.0)
+          }
+        }
+        None => need.push(k.0)
+      }
     }
   }
 }
