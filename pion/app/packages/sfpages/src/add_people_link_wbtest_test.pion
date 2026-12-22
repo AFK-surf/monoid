@@ -216,7 +216,7 @@ test "people added to an org's workspace: the sheet says it invites guests alone
 ///|
 /// Adding people as the only one in a workspace whose first station the desktop app carries; every call that lets someone
 /// in or takes a station out kept in `calls`, a taking out answered by `out`.
-fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int) -> ui::Tester {
+fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool) -> ui::Tester {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -229,7 +229,14 @@ fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, 
           first.set("overview", codec::Json::Object(over))
           first.set("name", settings::str("Willow"))
           first.set("id", settings::str("st1"))
-          sfbase::Topic::{ ..t, value: Some(codec::Json::Array([codec::Json::Object(first)])) }
+          sfbase::Topic::{ ..t, value: Some(codec::Json::Array(if two == Some(true) {
+            let second = first.copy()
+            second.set("name", settings::str("Oak"))
+            second.set("id", settings::str("st2"))
+            [codec::Json::Object(first), codec::Json::Object(second)]
+          } else {
+            [codec::Json::Object(first)]
+          })) }
         }
         _ => t
       }
@@ -304,4 +311,33 @@ test "a station that could not be taken out lets nobody in; one kept is asked ab
   let others = add_people_carried_tester(w, platform, theirs, fn() { Ok(settings::obj([])) }, members=2)
   add_people_carried_link(others, w)
   if theirs.length() != 1 || theirs[0].0 != "workspace.invite" { panic("asked with others in") }
+}
+
+///|
+test "several stations the app carries: which go said one by one, all at first, the button saying how many; one that went is not taken out twice" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let mut n = 0
+    let t = add_people_carried_tester(w, platform, calls, fn() {
+      n += 1
+      if n == 2 { Err(settings::obj([("message", settings::str("offline"))])) } else { Ok(settings::obj([])) }
+    }, two=true)
+    add_people_carried_link(t, w)
+    if !(t.find("要先移除哪些电脑？") is Some(_)) || !(t.find("移除 2 台并复制链接") is Some(_)) { panic("not asked of both: " + at) }
+    t.tap_text("Oak")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("移除 1 台并复制链接") is Some(_)) { panic("Oak not kept: " + at) }
+    t.tap_text("Oak")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="移除 2 台并复制链接")
+    t.run_for(ui::move_most_ms)
+    // the first out, the second not: nobody let in, the second alone left to say
+    if calls.length() != 2 || !(t.find("offline") is Some(_)) { panic("not stopped: " + at) }
+    t.click(.Button, label="移除 1 台并复制链接")
+    t.run_for(ui::move_most_ms)
+    let asked = collections::arr_map(calls, fn(c) { c.0 + " " + settings::text(Some(c.1), "station") })
+    if asked != ["workspace.removeStation st1", "workspace.removeStation st2", "workspace.removeStation st2", "workspace.invite "] { panic(asked.join(",") + ": " + at) }
+  }
 }
