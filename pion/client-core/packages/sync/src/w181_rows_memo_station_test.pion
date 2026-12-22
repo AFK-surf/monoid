@@ -5,7 +5,9 @@ import "base_codec"
 import "effect"
 import "sql"
 import "sqlite_shell"
+import "store"
 import "views"
+import "wire"
 
 fn rm181_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("w181-rows-memo: " + msg) }
@@ -74,12 +76,12 @@ fn rm181_read(
   }
 }
 
-fn rm181_count_sql(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
-  let mut n = 0
-  for i in from..<s.ran.length() {
-    if s.ran[i].contains(needle) { n += 1 }
-  }
-  n
+fn rm181_shared_json(id : String, thread : Int, last_active : Int64, title : String, archived : Bool, archived_at : Int64 = 0L) -> String {
+  let arch = if archived { ",\"archived\":true,\"archivedAt\":" + archived_at.to_string() } else { "" }
+  "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"" + title + "\",\"agents\":[{\"key\":\"" + id +
+  "\",\"runtime\":\"claude\"}],\"last\":{\"seq\":3,\"authorKind\":\"person\",\"text\":\"check status\"},\"lastActiveAt\":" +
+  last_active.to_string() + ",\"said\":{}" + arch + "}"
 }
 
 test "w181-rows-memo: untracked write on 1 of 20 stations rereads only that station and keeps below-window invalidation" {
@@ -106,12 +108,17 @@ test "w181-rows-memo: untracked write on 1 of 20 stations rereads only that stat
   let sql_from = s.ran.length()
   core.rows_memo.reset_counters()
   let got = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200)
+  let sql_end = s.ran.length()
   let cold = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200)
   rm181_must(got == cold, "matches cold read after station A untracked")
   rm181_must(got.contains("UpdatedA5"), "station A new raw_json visible")
   rm181_must(core.rows_memo.json_reads == 10, "only station A 10 visible rows reread: " + core.rows_memo.json_reads.to_string())
   rm181_must(core.rows_memo.rows_made == 1 && core.rows_memo.rows_reused == 199, "1 changed row remade, 199 reused (190 skipped + 9 unchanged A): " + core.rows_memo.rows_made.to_string() + "/" + core.rows_memo.rows_reused.to_string())
-  rm181_must(rm181_count_sql(s, sql_from, "ws/s01") == 0, "no SQL mentions untouched station B")
+  let mut join_sql = 0
+  for i in sql_from..<sql_end {
+    if s.ran[i].contains("LEFT JOIN chat_row") { join_sql += 1 }
+  }
+  rm181_must(join_sql == 1, "expected 1 LEFT JOIN chat_row read for station A: " + join_sql.to_string())
 
   // Sequential untracked write on station B: station A's freshly read 10 rows stay reused; c-0-0 (still chat_gen < g1) rereads on scroll.
   let g2 = db.table_generation("chat")
@@ -326,5 +333,187 @@ test "w181-rows-memo: archived.all and direct invalidate defaults and station_to
   cap_memo.reset_counters()
   let _ = rm181_read(db, stations, cap_memo, core.viewer_marks, 200)
   rm181_must(cap_memo.json_reads == 200 && cap_memo.rows_made == 1 && cap_memo.rows_reused == 199, "65th station breaks row_span: " + cap_memo.json_reads.to_string() + "/" + cap_memo.rows_made.to_string() + "/" + cap_memo.rows_reused.to_string())
+  s.dispose()
+}
+
+test "w181-rows-memo: real apply_sse_batch archive, delete, and cross-station opener invalidation" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "w181-sse-cross-opener")
+  let db = core.db
+  let stations = rm181_briefs(20)
+  rm181_seed_fleet(db, 20, 10)
+  let st_a = rm181_station(0)
+  core.attach_station_transport(st_a, SimStation::new(rt).transport(), workspace="ws")
+  let ev_a = match core.station_events(st_a) { Some(e) => e; None => panic("w181-rows-memo: missing station A events") }
+
+  // Seed archived opener on station A, referenced by active rows on station B (ws/s01).
+  rm181_put_row(db, st_a, "arch-op", 1, 9001, 40000L, "OldArchOpener")
+  let arch_op_title = ["OldArchOpener"]
+  let act_op_title = ["Init c-0-9"]
+  let del_op_title = ["Init c-0-5"]
+  let openers = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    for i in 0..<rows.length() {
+      match base_codec::json_get(rows[i], "id") {
+        Some(base_codec::Json::Str(id)) if id == "c-1-0" => rows[i] = base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("opener", base_codec::json_obj([
+            ("station", base_codec::json_str(st_a)),
+            ("session", base_codec::json_str("arch-op")),
+            ("title", base_codec::json_str(arch_op_title[0])),
+          ])),
+        ])
+        Some(base_codec::Json::Str(id)) if id == "c-1-1" => rows[i] = base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("opener", base_codec::json_obj([
+            ("station", base_codec::json_str(st_a)),
+            ("session", base_codec::json_str("c-0-9")),
+            ("title", base_codec::json_str(act_op_title[0])),
+          ])),
+        ])
+        Some(base_codec::Json::Str(id)) if id == "c-1-2" => rows[i] = base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("opener", base_codec::json_obj([
+            ("station", base_codec::json_str(st_a)),
+            ("session", base_codec::json_str("c-0-5")),
+            ("title", base_codec::json_str(del_op_title[0])),
+          ])),
+        ])
+        _ => ()
+      }
+    }
+    rows
+  }
+  let initial = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(initial.contains("OldArchOpener") && initial.contains("Init c-0-9") && initial.contains("Init c-0-5"), "initial cross-station openers")
+
+  // 1) Real chat-shared archived opener update on A -> refreshes B's c-1-0 opener while reusing all 200 active rows.
+  arch_op_title[0] = "NewArchOpener"
+  match ev_a.apply_sse_batch([wire::Event::{ id: Some("sse-1"), name: "chat-shared", data: rm181_shared_json("arch-op", 9001, 40001L, "NewArchOpener", true, archived_at=101L) }]) {
+    sql::SqlResult::Ok(n) => rm181_must(n == 1, "sse arch-op applied 1 event: " + n.to_string())
+    sql::SqlResult::Err(e) => panic("w181-rows-memo: sse arch-op: " + e.message)
+  }
+  core.rows_memo.reset_counters()
+  let after_arch_op = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  let cold_arch_op = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(after_arch_op == cold_arch_op, "sse archived opener matches cold")
+  rm181_must(after_arch_op.contains("NewArchOpener") && !after_arch_op.contains("OldArchOpener"), "B opener refreshed on A archived SSE")
+  rm181_must(core.rows_memo.json_reads == 0 && core.rows_memo.rows_reused == 200, "all 200 active rows reused on archived opener SSE: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+
+  // 2) Real chat-shared active opener update on A -> refreshes B's c-1-1 opener, rereads only A's c-0-9.
+  act_op_title[0] = "UpdatedActiveOpener"
+  match ev_a.apply_sse_batch([wire::Event::{ id: Some("sse-2"), name: "chat-shared", data: rm181_shared_json("c-0-9", 1009, 50900L, "UpdatedActiveOpener", false) }]) {
+    sql::SqlResult::Ok(n) => rm181_must(n == 1, "sse active-op applied 1 event: " + n.to_string())
+    sql::SqlResult::Err(e) => panic("w181-rows-memo: sse active-op: " + e.message)
+  }
+  core.rows_memo.reset_counters()
+  let after_act_op = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  let cold_act_op = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(after_act_op == cold_act_op, "sse active opener matches cold")
+  rm181_must(after_act_op.contains("UpdatedActiveOpener") && !after_act_op.contains("Init c-0-9"), "B opener refreshed on A active SSE")
+  rm181_must(core.rows_memo.json_reads == 1 && core.rows_memo.rows_reused == 199, "only updated A opener reread: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+
+  // 3) Real chat-shared-removed deletes active c-0-5 on A -> B's c-1-2 opener refreshes, 199 peers reused.
+  del_op_title[0] = "DeletedOpener"
+  match ev_a.apply_sse_batch([wire::Event::{ id: Some("sse-3"), name: "chat-shared-removed", data: "{\"id\":\"c-0-5\"}" }]) {
+    sql::SqlResult::Ok(n) => rm181_must(n == 1, "sse remove applied 1 event: " + n.to_string())
+    sql::SqlResult::Err(e) => panic("w181-rows-memo: sse remove: " + e.message)
+  }
+  core.rows_memo.reset_counters()
+  let after_del = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  let cold_del = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(after_del == cold_del, "sse delete matches cold")
+  rm181_must(!after_del.contains("Init c-0-5") && after_del.contains("DeletedOpener"), "deleted A row gone and B opener refreshed")
+  rm181_must(core.rows_memo.json_reads == 0 && core.rows_memo.rows_reused == 199, "199 remaining active rows reused after SSE delete: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+
+  // 4) Real chat-shared archive record for c-0-5 on A -> refreshes B's c-1-2 opener again, all 199 peers reused.
+  del_op_title[0] = "ArchivedAfterDelete"
+  match ev_a.apply_sse_batch([wire::Event::{ id: Some("sse-4"), name: "chat-shared", data: rm181_shared_json("c-0-5", 1005, 50501L, "ArchivedAfterDelete", true, archived_at=202L) }]) {
+    sql::SqlResult::Ok(n) => rm181_must(n == 1, "sse archive applied 1 event: " + n.to_string())
+    sql::SqlResult::Err(e) => panic("w181-rows-memo: sse archive: " + e.message)
+  }
+  core.rows_memo.reset_counters()
+  let after_arch = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  let cold_arch = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(after_arch == cold_arch, "sse archive matches cold")
+  rm181_must(after_arch.contains("ArchivedAfterDelete") && !after_arch.contains("DeletedOpener"), "B opener refreshed on A archive SSE")
+  rm181_must(core.rows_memo.json_reads == 0 && core.rows_memo.rows_reused == 199, "all 199 active rows reused after archive SSE: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+  s.dispose()
+}
+
+test "w181-rows-memo: row_touched > 512 breaks row_span mid-loop, db handle switch, and ROLLBACK fail closed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "w181-touch-cap-handle-rb")
+  let db = core.db
+  let stations = rm181_briefs(20)
+  rm181_seed_fleet(db, 20, 10)
+  let st_a = rm181_station(0)
+  let st_b = rm181_station(1)
+  let _ = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200)
+
+  // At exact cap (512 archived keys, including c-0-0) on a separate fresh memo: row_span stays intact and only c-0-0 rereads.
+  let memo_512 = views::RowsMemo::new()
+  let _ = rm181_read(db, stations, memo_512, core.viewer_marks, 200)
+  let keys_512 : Array[String] = ["c-0-0"]
+  for i in 1..<512 { keys_512.push("arch-cap-" + i.to_string()) }
+  let g0 = db.table_generation("chat")
+  rm181_put_row(db, st_a, "c-0-0", 0, 1000, 50000L, "At512A0")
+  let g1 = db.table_generation("chat")
+  memo_512.count_commit(Some((g0, g1)))
+  for k in keys_512 { memo_512.touch_row(st_a, k) }
+  memo_512.reset_counters()
+  let got_512 = rm181_read(db, stations, memo_512, core.viewer_marks, 200)
+  rm181_must(got_512 == rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200), "512 keys matches cold")
+  rm181_must(got_512.contains("At512A0"), "512 keys updates c-0-0")
+  rm181_must(memo_512.json_reads == 1 && memo_512.rows_reused == 199, "512 keys preserves row_span: " + memo_512.json_reads.to_string() + "/" + memo_512.rows_reused.to_string())
+
+  // Re-warm core.rows_memo with empty row_touched, then pass 513 distinct archived keys via on_opened_rows_committed
+  // so touch_row overflows row_touched_max = 512 on the 513th key mid-loop and fails closed across all 200 rows.
+  let _ = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200)
+  let keys_513 : Array[String] = []
+  for i in 0..<513 { keys_513.push("arch-ov-" + i.to_string()) }
+  let g2 = db.table_generation("chat")
+  let cg2 = core.station_searches.chat_table_gen.gen
+  rm181_put_row(db, st_a, "c-0-1", 0, 1001, 50100L, "OverflowA1")
+  let g3 = db.table_generation("chat")
+  let cg3 = core.station_searches.chat_table_gen.gen
+  (core.events.on_opened_rows_committed)(st_a, [], cg2, cg3, ArchivedTold::{ touched: true, all: false, keys: keys_513 }, (g2, g3))
+  core.rows_memo.reset_counters()
+  let got_513 = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200)
+  rm181_must(got_513 == rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200), "513 keys matches cold")
+  rm181_must(got_513.contains("OverflowA1"), "513 keys updates c-0-1")
+  rm181_must(core.rows_memo.json_reads == 200 && core.rows_memo.rows_reused == 199, "513 keys breaks row_span fail-closed: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+
+  // Switching the same RowsMemo to a new db handle never reuses the old DB's cached rows.
+  seed_empty_account(s, "w181-handle-2")
+  let db2 = match store::open_account_db(s.sh, "w181-handle-2") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w181-rows-memo: open db2: " + e.message)
+  }
+  rm181_seed_fleet(db2, 20, 10)
+  rm181_put_row(db2, st_a, "c-0-0", 0, 1000, 50000L, "DbHandle2A0")
+  rm181_put_row(db2, st_b, "c-1-0", 0, 1100, 50001L, "DbHandle2B0")
+  core.rows_memo.reset_counters()
+  let got_h2 = rm181_read(db2, stations, core.rows_memo, core.viewer_marks, 200)
+  let cold_h2 = rm181_read(db2, stations, views::RowsMemo::new(), core.viewer_marks, 200)
+  rm181_must(got_h2 == cold_h2, "db handle switch matches cold")
+  rm181_must(got_h2.contains("DbHandle2A0") && got_h2.contains("DbHandle2B0") && !got_h2.contains("At512A0"), "db handle switch serves new DB rows")
+  rm181_must(core.rows_memo.json_reads == 200, "db handle switch rereads all 200 rows: " + core.rows_memo.json_reads.to_string())
+
+  // BEGIN IMMEDIATE -> write -> ROLLBACK bumps any_table_gen and forces fail-closed reread with no dirty state.
+  let chat_before = db2.table_generation("chat")
+  let meta_before = db2.table_generation("meta")
+  match db2.exec("BEGIN IMMEDIATE") { sql::SqlResult::Err(e) => panic("begin: " + e.message); _ => () }
+  rm181_put_row(db2, st_a, "c-0-2", 0, 1002, 50200L, "RolledBackDirty")
+  match db2.exec("ROLLBACK") { sql::SqlResult::Err(e) => panic("rollback: " + e.message); _ => () }
+  rm181_must(db2.table_generation("chat") > chat_before && db2.table_generation("meta") > meta_before, "ROLLBACK bumps any_table_gen across tables")
+  core.rows_memo.reset_counters()
+  let after_rb = rm181_read(db2, stations, core.rows_memo, core.viewer_marks, 200)
+  let cold_rb = rm181_read(db2, stations, views::RowsMemo::new(), core.viewer_marks, 200)
+  rm181_must(after_rb == cold_rb, "after ROLLBACK matches cold")
+  rm181_must(after_rb.contains("Init c-0-2") && !after_rb.contains("RolledBackDirty"), "no dirty rolled-back row retained")
+  rm181_must(core.rows_memo.json_reads == 200, "ROLLBACK forces fail-closed full reread: " + core.rows_memo.json_reads.to_string())
+  db2.close()
   s.dispose()
 }
