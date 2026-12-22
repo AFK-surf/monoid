@@ -597,10 +597,15 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
     "threads" => {
       if action && !id.starts_with("+") && !id.starts_with("-") && sql_db::parse_int64_strict(id).is_none() { return None }
       if thread_in_workspace(db, viewer, parts[2]) { return None }
-      let n = sql_db::parse_int64_strict(parts[2]).unwrap_or(0L)
-      let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+      let digits = if parts[2].starts_with("+") { parts[2].slice(1, parts[2].length()) } else { parts[2] } // cap: strips leading '+' prefix only
       let keys : Array[String] = []
-      for m in members { keys.push(text_column(m, "session")) }
+      match sql_db::parse_int64_strict(digits) {
+        Some(n) if n > 0L => {
+          let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+          for m in members { keys.push(text_column(m, "session")) }
+        }
+        _ => ()
+      }
       (keys, "no such thread in this workspace")
     }
     "jobs" => {
@@ -609,7 +614,10 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
     }
     _ => return None
   }
-  if method == "GET" || method == "HEAD" { return Some(coded(404, why, "station.refused.chat.gone")) }
+  if method == "GET" || method == "HEAD" {
+    if handed_no_row_seen(db, viewer, keys) { return None }
+    return Some(coded(404, why, "station.refused.chat.gone"))
+  }
   for key in keys {
     match db.first(SEEN_HANDED_SQL, [base_codec::json_str(key)]) {
       Ok(Some(h)) if sees_ws(viewer, sql_db::row_val(h, "ws")) => {
@@ -620,6 +628,31 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
     }
   }
   Some(coded(404, why, "station.refused.chat.gone"))
+}
+
+// IM zero-file handovers move a connect without writing a `handed_over` row, leaving pre-handover history readable
+// only on the source station (`search_match.pion`). Allow GET/HEAD for the viewer's own `handed:<ws>` sessions only
+// when no `handed_over` row exists; phase-2 rows (with `handed_over`) and all writes stay gated.
+fn handed_no_row_seen(db : sql_db::Db, viewer : host_mesh::Viewer, keys : Array[String]) -> Bool {
+  for key in keys {
+    if key == "" { continue }
+    match db.first(SEEN_SESSION_SQL, [base_codec::json_str(key)]) {
+      Ok(Some(r)) => {
+        let raw_ws = match sql_db::row_val(r, "ws") {
+          Str(w) => Some(w)
+          _ => None
+        }
+        if !sql_db::handed_ws_matches(raw_ws, viewer.workspace) { continue }
+        match db.first(SEEN_HANDED_SQL, [base_codec::json_str(key)]) {
+          Ok(None) => return true
+          Err(e) if e.message.contains("no such table: handed_over") || e.message.contains("no such table: main.handed_over") => return true
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  false
 }
 
 // seen.ts `threadSeen`, of a thread here: one of its sessions is the viewer's (one with none: the home workspace's).
