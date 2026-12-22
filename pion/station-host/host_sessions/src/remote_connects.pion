@@ -985,7 +985,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     }
     let kind = field(desc,"kind")
     let team = field(desc,"team")
-    let surface = if kind == "slack" || team != "" { kind + ":" + team } else { kind }
+    let surface = connect_base_surface(kind, team)
     let bind = prop(desc,"bind")
     remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"))?
   } else if prop(request, "kept") is Bool(true) {
@@ -1012,7 +1012,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     }
     remote_connect_learn(data, local, peer, d, wire_id=if from_hub { id } else { "" })?
     let team = field(d, "team")
-    let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
+    let surface = connect_base_surface(kind, team)
     let bind = prop(d, "bind")
     let req_mention = !(prop(d, "requireMention") is Bool(false))
     remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"))?
@@ -1457,7 +1457,7 @@ fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -
 
 /// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
 /// made by that station (`connect.call` `post`, `begin`, or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "") -> Option[Result[RemotePostOut, String]] {
+fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[Result[RemotePostOut, String]] {
   // (`held_by`: a connect plugin's holder, as the directory says)
   let (station, d) = if held_by != "" {
     (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
@@ -1535,7 +1535,7 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     }
   }
   if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title, session~))
+    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title, session~, idempotency_key~))
   }
   let staged : Array[base_codec::Json] = []
   for rf in rel_files {
@@ -1576,7 +1576,7 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     return Some(match p.ask_cancel(stop, Some(route_ws), station, begin_req, None) {
       Ok(a) => decode_remote_begin_result(channel, prop(a.json(), "result"))
       Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
-        Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
+        Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~, idempotency_key~)
         None => Err(format_missing_connect_user_error(local, e))
       }
       Err(e) => Err(e)

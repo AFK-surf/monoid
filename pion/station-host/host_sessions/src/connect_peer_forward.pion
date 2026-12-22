@@ -1051,7 +1051,7 @@ fn connect_relay_via(data : String, local : String, kind : String, feishu_domain
       for c in cs {
         if field(c, "id") == local {
           let vkind = if kind == "feishu" && feishu_domain == "lark" { "lark" } else { kind }
-          return Some(RelayVia::{ id: local, kind: vkind, entry: c })
+          return Some(RelayVia::{ id: local, kind: vkind, entry: c, route: RelayRoute::Local, remote_error: "" })
         }
       }
       None

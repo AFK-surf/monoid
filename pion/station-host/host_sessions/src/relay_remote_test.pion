@@ -1,0 +1,619 @@
+// Adversarial unit tests for Phase 1 cross-station / Hub connect relay (`relay_remote.pion`,
+// `relay.pion`, `relay_opening.pion`, `cross_station_handoff_chat.pion`).
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn rr_test_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-rr-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir rr test dir")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(),
+      384,
+    ),
+    "seed rr profile config",
+  )
+  dir
+}
+
+fn rr_test_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(),
+    "install schema",
+  )
+  let _ = db.exec(
+    "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
+    "CREATE TABLE IF NOT EXISTS entry_proposals (thread INTEGER NOT NULL, n INTEGER NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY (thread, n));",
+  )
+  db
+}
+
+fn rr_noop_rpc() -> RelayRpc {
+  RelayRpc::{
+    peer_ask: fn(_stop, _ws, _st, _req, _ms) { Err("unexpected peer_ask") },
+    hub_ask: fn(_stop, _ws, _wire, _method, _args, _ms) { Err("unexpected hub_ask") },
+  }
+}
+
+fn rr_slack_desc(ws : String, team : String, name : String, url : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str(team)),
+    ("name", base_codec::json_str(name)),
+    ("has", base_codec::json_arr([
+      base_codec::json_str("places"),
+      base_codec::json_str("begin"),
+      base_codec::json_str("peopleIn"),
+      base_codec::json_str("userOf"),
+      base_codec::json_str("post"),
+    ])),
+    ("identity", base_codec::json_obj([
+      ("teamId", base_codec::json_str(team)),
+      ("teamName", base_codec::json_str(name)),
+      ("url", base_codec::json_str(url)),
+      ("botImage", base_codec::json_str("https://img.example.com/bot.png")),
+    ])),
+  ])
+}
+
+fn rr_feishu_desc(ws : String, tenant : String, platform : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("platform", base_codec::json_str(platform)),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str(tenant)),
+    ("name", base_codec::json_str("Feishu Bot")),
+    ("has", base_codec::json_arr([
+      base_codec::json_str("places"),
+      base_codec::json_str("begin"),
+      base_codec::json_str("peopleIn"),
+      base_codec::json_str("post"),
+    ])),
+  ])
+}
+
+// T1: Local has no connects + learned peer connect -> discovery, places, unified surface with inbound
+// connect.event (lands in same thread & session, never creates a new session), plus Feishu topic/group & @mention.
+test "T1 relay_remote: peer connect discovery, places, unified surface on inbound event, and Feishu topic/group" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t1")
+  let db = rr_test_db(data)
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+
+  let slack_desc = rr_slack_desc("ws_1", "T_PEER", "Peer Slack", "https://peer.slack.com/")
+  let feishu_desc = rr_feishu_desc("ws_1", "TEN_1", "feishu")
+  debug_assert(remote_connect_learn(data, "sl-peer@st-peer", "st-peer", slack_desc).is_ok(), "learn peer slack")
+  debug_assert(remote_connect_learn(data, "fs-peer@st-peer", "st-peer", feishu_desc).is_ok(), "learn peer feishu")
+
+  let kept = remote_connects_kept(data)
+  let empty_cfg = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let vias = relay_connects_with(empty_cfg, kept, data, "st-here", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
+  debug_assert(vias.length() == 2, "both peer connects discovered when local config has none")
+
+  // Places fetch via peer_ask returns channels for both connects.
+  let peer_calls : Array[(String, String)] = []
+  let rpc = RelayRpc::{
+    peer_ask: fn(_s, _ws, st, req, _ms) {
+      let op = field(req, "op")
+      let cid = field(prop(req, "connect"), "id")
+      peer_calls.push((st, cid + ":" + op))
+      if cid == "sl-peer" {
+        Ok(base_codec::json_obj([("result", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("C_GEN")), ("name", base_codec::json_str("general")), ("kind", base_codec::json_str("channel"))]),
+        ]))]))
+      } else {
+        Ok(base_codec::json_obj([("result", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("oc_topic_1")), ("name", base_codec::json_str("Topic Group")), ("kind", base_codec::json_str("topics"))]),
+          base_codec::json_obj([("id", base_codec::json_str("oc_normal_1")), ("name", base_codec::json_str("Normal Group")), ("kind", base_codec::json_str("group"))]),
+        ]))]))
+      }
+    },
+    hub_ask: fn(_s, _ws, _w, _m, _a, _ms) { Err("unexpected hub") },
+  }
+  let got = relay_places_collect(w, groups, vias, "ws_1", "st-here", stop, rpc)
+  debug_assert(got.length() == 2 && got[0].is_ok() && got[1].is_ok(), "both peer places fetched")
+  debug_assert(peer_calls.length() == 2, "two peer connect.call places RPCs")
+
+  // Relay write lands on unified surface `slack:T_PEER`; subsequent inbound connect.event lands in SAME thread & session.
+  let mut sl_via : Option[RelayVia] = None
+  let mut fs_via : Option[RelayVia] = None
+  for v in vias {
+    if v.id == "sl-peer@st-peer" { sl_via = Some(v) }
+    if v.id == "fs-peer@st-peer" { fs_via = Some(v) }
+  }
+  let sv = match sl_via { Some(v) => v; None => panic("missing sl_via") }
+  let fv = match fs_via { Some(v) => v; None => panic("missing fs_via") }
+  debug_assert(relay_surface(sv) == "slack:T_PEER", "unified slack surface")
+  debug_assert(relay_surface(fv) == "feishu:TEN_1", "unified feishu surface")
+  debug_assert(connect_base_surface("lark", "TEN_1") == "feishu:TEN_1", "lark normalizes to feishu base surface")
+  debug_assert(connect_base_surface("group", "grp-1") == "group:grp-1", "group base surface")
+
+  // Seed native session and commit relay via keep_relay.
+  let owner = wt_test_owner(data)
+  let sess = "c-t1-sess"
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'chat','thread','T1 Chat','lin@example.com','claude','cc',0,'claude-sonnet-4-6',?2,'tok1',1000,1000,'ws_1')",
+      [base_codec::json_str(sess), base_codec::json_str(data + "/w1")],
+    ).is_ok(),
+    "seed session",
+  )
+  let rwrite = RelayWrite::{
+    session: sess,
+    connect: sv.id,
+    surface: relay_surface(sv),
+    channel: "C_GEN",
+    thread_ts: "1700.001",
+    begun_ts: "1700.001",
+    by: "Lin",
+    opening: "Lin relayed chat",
+    opening_code: "{}",
+    from_thread: 0L,
+    from_posted: true,
+    from_ts: "",
+    from_text: "",
+    from_code: "{}",
+    origin_error: "",
+    notify: "relayed",
+    to: "C_GEN/1700.001",
+    place: "#general",
+    link: "https://peer.slack.com/archives/C_GEN/p1700001",
+    claim_key: "",
+    claim_token: "",
+  }
+  let keep_res = keep_relay(w, db, owner, "ws_1", rwrite)
+  debug_assert(keep_res.is_ok(), "keep_relay succeeds")
+  let relay_tid = match keep_res { Ok(j) => match prop(j, "thread") { Num(n, _) => n.to_int64(); _ => 0L }; Err(_) => 0L }
+  debug_assert(relay_tid > 0L, "relay thread id positive")
+
+  // Inject inbound connect.event on the relayed Slack thread: must land in SAME thread & SAME session.
+  let inbound_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-peer")), ("origin", base_codec::json_str("st-peer"))])),
+    ("described", slack_desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_GEN")),
+        ("ts", base_codec::json_str("1700.002")),
+        ("threadTs", base_codec::json_str("1700.001")),
+        ("user", base_codec::json_str("U_ALICE")),
+        ("text", base_codec::json_str("follow up in relayed thread")),
+        ("addressed", base_codec::json_bool(true)),
+      ])),
+    ])),
+  ])
+  let ev_res = handle_connect_event_db(db, data, "st-here", Some("ws_1"), 1700002000000L, "st-peer", "ws_1", inbound_req)
+  debug_assert(ev_res == Ok(true), "inbound connect.event accepted")
+  let sess_cnt = match db.first("SELECT COUNT(*) AS c FROM sessions", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(sess_cnt == 1L, "no duplicate session created on inbound connect.event")
+  let msg_in_same_tid = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND ts='1700.002'", [sql_db::int64_to_json(relay_tid)]) {
+    Ok(Some(r)) => int_column(r, "c")
+    _ => -1L
+  }
+  debug_assert(msg_in_same_tid == 1L, "inbound follow-up landed in the exact relayed thread")
+
+  // Feishu topic root (`omt_`) & normal group (`oc_`) decode_remote_begin_result + `<at id=...></at>` mention format.
+  let fs_topic = decode_remote_begin_result("oc_topic_1", base_codec::json_obj([
+    ("ts", base_codec::json_str("om_1")),
+    ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_topic_1")), ("threadTs", base_codec::json_str("omt_99"))])),
+    ("joined", base_codec::json_bool(true)),
+  ]))
+  debug_assert(match fs_topic { Ok(o) => match o.begun { Some(b) => b.channel == "oc_topic_1" && b.thread_ts == "omt_99" && b.joined; None => false }; Err(_) => false }, "feishu topic group begin")
+  let fs_group = decode_remote_begin_result("oc_normal_1", base_codec::json_obj([
+    ("ts", base_codec::json_str("om_2")),
+    ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_normal_1")), ("threadTs", base_codec::json_str("oc_normal_1"))])),
+    ("joined", base_codec::json_bool(false)),
+  ]))
+  debug_assert(match fs_group { Ok(o) => match o.begun { Some(b) => b.channel == "oc_normal_1" && b.thread_ts == "oc_normal_1" && b.joined; None => false }; Err(_) => false }, "feishu normal group begin")
+  let fs_dm = decode_remote_begin_result("ou_user_1", base_codec::json_obj([
+    ("ts", base_codec::json_str("om_3")),
+    ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_dm_1")), ("threadTs", base_codec::json_str("om_3"))])),
+    ("joined", base_codec::json_bool(false)),
+  ]))
+  debug_assert(match fs_dm { Ok(o) => match o.begun { Some(b) => !b.joined; None => false }; Err(_) => false }, "non-oc joined=false preserved")
+  let people = [base_codec::json_obj([("id", base_codec::json_str("ou_123")), ("name", base_codec::json_str("Alice"))])]
+  debug_assert(relay_mention(fv, "ou_123", people) == "<at id=ou_123></at>", "feishu mention uses canonical <at id=...></at>")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T2: Hub fallback record missing team/has triggers Hub `describe` refresh & persists; describe failure
+// surfaces error instead of swallowing; Hub begin sends idempotencyKey + connect.route expectedRev=0.
+test "T2 relay_remote: Hub fallback describe refresh, describe failure visibility, and idempotent begin+route" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t2")
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+
+  // Seed incomplete Hub fallback record (missing `team` and `has`) + another Hub record whose describe fails.
+  let fallback_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_1")),
+  ])
+  debug_assert(remote_connect_learn(data, "hub-sl@st-here", station_mesh::HUB_PEER, fallback_desc, wire_id="hub-sl").is_ok(), "learn fallback hub 1")
+  debug_assert(remote_connect_learn(data, "hub-broken@st-here", station_mesh::HUB_PEER, fallback_desc, wire_id="hub-broken").is_ok(), "learn fallback hub 2")
+
+  let describe_calls : Array[String] = []
+  let rpc = RelayRpc::{
+    peer_ask: fn(_s, _ws, _st, _req, _ms) { Err("unexpected peer") },
+    hub_ask: fn(_s, ws, wire_id, method, _args, _ms) {
+      describe_calls.push(wire_id + ":" + method)
+      if wire_id == "hub-sl" && method == "describe" {
+        Ok(base_codec::json_obj([("result", rr_slack_desc(ws, "T_HUB", "Hub Slack", "https://hub.slack.com/"))]))
+      } else {
+        Err("hub connector offline")
+      }
+    },
+  }
+  let empty_cfg = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let vias = relay_connects_with(empty_cfg, remote_connects_kept(data), data, "st-here", "ws_1", "ws_1", groups, stop, rpc)
+  debug_assert(describe_calls.length() == 2, "describe called for both incomplete hub records")
+  debug_assert(vias.length() == 2, "both refreshed hub and failed-describe hub surfaced")
+
+  let mut ok_hub : Option[RelayVia] = None
+  let mut err_hub : Option[RelayVia] = None
+  for v in vias {
+    if v.id == "hub-sl@st-here" { ok_hub = Some(v) }
+    if v.id == "hub-broken@st-here" { err_hub = Some(v) }
+  }
+  debug_assert(match ok_hub { Some(v) => v.remote_error == "" && relay_surface(v) == "slack:T_HUB"; None => false }, "hub-sl refreshed with team and has")
+  debug_assert(match err_hub { Some(v) => v.remote_error.contains("hub connector offline"); None => false }, "hub-broken surfaces describe error instead of swallowing")
+
+  // Verify refreshed description was persisted back to remote-connects.json.
+  let persisted = remote_connects_kept(data)
+  debug_assert(field(prop(prop(persisted, "hub-sl@st-here"), "described"), "team") == "T_HUB", "refreshed hub description persisted")
+
+  // Verify hub_connect_begin_and_route sends custom idempotencyKey and connect.route expectedRev=0.
+  let seen : Array[(String, base_codec::Json)] = []
+  let res = hub_connect_begin_and_route(
+    fn(kind, req) {
+      seen.push((kind, req))
+      if kind == "connect.call" {
+        Ok(base_codec::json_obj([("result", base_codec::json_obj([
+          ("ts", base_codec::json_str("200.1")),
+          ("thread", base_codec::json_obj([("channel", base_codec::json_str("C_HUB")), ("threadTs", base_codec::json_str("200.1"))])),
+        ]))]))
+      } else {
+        Ok(base_codec::json_obj([("rev", base_codec::json_int(1))]))
+      }
+    },
+    "st-here",
+    "hub-sl",
+    "C_HUB",
+    "Opening",
+    [],
+    base_codec::json_null(),
+    session="c-hub-1",
+    idempotency_key="relay-idem-fixed-1",
+  )
+  debug_assert(res.is_ok(), "hub begin+route ok")
+  debug_assert(seen.length() == 2 && seen[0].0 == "connect.call" && field(seen[0].1, "idempotencyKey") == "relay-idem-fixed-1", "custom idempotencyKey forwarded")
+  debug_assert(seen[1].0 == "connect.route" && prop(seen[1].1, "expectedRev") is Num(n, _) && n.to_int() == 0, "connect.route expectedRev=0")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T3: Workspace isolation: foreign-workspace and empty-workspace remote records are never listed,
+// and POST targeting them fails with 400-equivalent error and ZERO outbound RPC calls.
+test "T3 relay_remote: strict workspace isolation with zero outbound RPCs" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t3")
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+
+  let foreign_desc = rr_slack_desc("ws_other", "T_OTHER", "Other WS", "https://other.slack.com/")
+  let empty_ws_desc = rr_slack_desc("", "T_EMPTY", "Empty WS", "https://empty.slack.com/")
+  debug_assert(remote_connect_learn(data, "sl-other@st-p", "st-p", foreign_desc).is_ok(), "learn foreign")
+  debug_assert(remote_connect_learn(data, "sl-empty@st-p", "st-p", empty_ws_desc).is_ok(), "learn empty ws")
+
+  let rpc_count = AtomicInt::new(0)
+  let rpc = RelayRpc::{
+    peer_ask: fn(_s, _ws, _st, _req, _ms) { let _ = rpc_count.fetch_add(1); Err("must not be called") },
+    hub_ask: fn(_s, _ws, _w, _m, _a, _ms) { let _ = rpc_count.fetch_add(1); Err("must not be called") },
+  }
+  let empty_cfg = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let vias = relay_connects_with(empty_cfg, remote_connects_kept(data), data, "st-here", "ws_1", "ws_1", groups, stop, rpc)
+  debug_assert(vias.length() == 0, "foreign and empty-ws records excluded from GET")
+
+  let target_foreign = relay_target_with(
+    w, groups, vias, "ws_1", "st-here", stop, rpc,
+    base_codec::json_obj([("connect", base_codec::json_str("sl-other@st-p")), ("channel", base_codec::json_str("C1"))]),
+  )
+  let target_empty = relay_target_with(
+    w, groups, vias, "ws_1", "st-here", stop, rpc,
+    base_codec::json_obj([("connect", base_codec::json_str("sl-empty@st-p")), ("channel", base_codec::json_str("C1"))]),
+  )
+  debug_assert(target_foreign.is_err() && target_empty.is_err(), "POST targeting foreign/empty-ws rejected")
+  debug_assert(rpc_count.load() == 0, "zero outbound RPCs sent")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T4: Remote/Hub wins over local when the same connect id is enabled in both config.json and remote-connects.json.
+test "T4 relay_remote: remote/Hub wins over local config for same connect id" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t4")
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+
+  let hub_desc = rr_slack_desc("ws_1", "T_WIN", "Hub Wins", "https://win.slack.com/")
+  debug_assert(remote_connect_learn(data, "sl-dup", station_mesh::HUB_PEER, hub_desc, wire_id="sl-dup").is_ok(), "learn hub dup")
+
+  let cfg = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-dup")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("ws_1")),
+        ("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-local-must-not-win"))])),
+      ]),
+    ])),
+  ])
+  let vias = relay_connects_with(cfg, remote_connects_kept(data), data, "st-here", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
+  debug_assert(vias.length() == 1, "deduplicated to one connect")
+  debug_assert(match vias[0].route { Hub(w) => w == "sl-dup"; _ => false }, "Hub route wins over local botToken")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T5: Independent origin post-back resolution (not dependent on target vias); keep_relay stores real ts on
+// success and writes no phantom entry on failure while returning originNotified:false + originError.
+test "T5 relay_remote: independent origin resolution and no phantom entries on origin failure" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t5")
+  let db = rr_test_db(data)
+  let groups = host_connects::GroupBridge::new()
+
+  // Origin connect only has `post` (not `begin`/`places`), so it would NOT appear in target `vias`.
+  let origin_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_1")),
+    ("team", base_codec::json_str("T_ORIG")),
+    ("has", base_codec::json_arr([base_codec::json_str("post")])),
+  ])
+  debug_assert(remote_connect_learn(data, "sl-origin@st-a", "st-a", origin_desc).is_ok(), "learn origin peer")
+  let empty_cfg = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let kept = remote_connects_kept(data)
+
+  let orig = relay_origin_with(empty_cfg, kept, "st-here", "ws_1", "ws_1", "sl-origin@st-a", groups)
+  debug_assert(match orig { Some(o) => match o.route { Peer(st) => st == "st-a"; _ => false }; None => false }, "origin resolved independently")
+  // Foreign workspace origin must NOT resolve.
+  let bad_orig = relay_origin_with(empty_cfg, kept, "st-here", "ws_other", "ws_other", "sl-origin@st-a", groups)
+  debug_assert(bad_orig is None, "cross-workspace origin rejected")
+
+  // Seed origin thread + session.
+  let owner = wt_test_owner(data)
+  let sess = "c-t5-sess"
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'sl-origin@st-a','thread','T5','lin@example.com','claude','cc',0,'claude-sonnet-4-6',?2,'tok5',1000,1000,'ws_1')",
+      [base_codec::json_str(sess), base_codec::json_str(data + "/w5")],
+    ).is_ok(),
+    "seed t5 session",
+  )
+  let origin_tid = match station_store::open_thread(db, "slack:T_ORIG", "C_ORIG", "100.1", Some("T5"), 1000L) {
+    Ok(id) => id
+    Err(e) => panic(e.message)
+  }
+
+  // Case A: origin post-back failed (`from_posted = false`, `origin_error != ""`) -> NO phantom entry in origin_tid, 200 JSON has originNotified:false + originError.
+  let rw_fail = RelayWrite::{
+    session: sess, connect: "sl-target@st-b", surface: "slack:T_TGT", channel: "C_TGT", thread_ts: "200.1", begun_ts: "200.1",
+    by: "Lin", opening: "Opening", opening_code: "{}", from_thread: origin_tid,
+    from_posted: false, from_ts: "", from_text: "relayed", from_code: "{}", origin_error: "origin peer offline",
+    notify: "relayed", to: "C_TGT/200.1", place: "#tgt", link: "", claim_key: "", claim_token: "",
+  }
+  let res_fail = keep_relay(w, db, owner, "ws_1", rw_fail)
+  match res_fail {
+    Ok(j) => {
+      debug_assert(prop(j, "originNotified") is Bool(false), "originNotified=false on origin failure")
+      debug_assert(field(j, "originError") == "origin peer offline", "originError propagated")
+    }
+    Err(e) => panic("keep_relay fail case err: " + e)
+  }
+  let phantom_cnt = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(origin_tid)]) {
+    Ok(Some(r)) => int_column(r, "c")
+    _ => -1L
+  }
+  debug_assert(phantom_cnt == 0L, "no phantom entry written to origin thread on failure")
+
+  // Case B: origin post-back succeeded with real ts -> stores real ts, omits originError.
+  let rw_ok = RelayWrite::{
+    session: sess, connect: "sl-target@st-b", surface: "slack:T_TGT", channel: "C_TGT2", thread_ts: "200.2", begun_ts: "200.2",
+    by: "Lin", opening: "Opening 2", opening_code: "{}", from_thread: origin_tid,
+    from_posted: true, from_ts: "100.999", from_text: "relayed 2", from_code: "{}", origin_error: "",
+    notify: "relayed", to: "C_TGT2/200.2", place: "#tgt2", link: "", claim_key: "", claim_token: "",
+  }
+  let res_ok = keep_relay(w, db, owner, "ws_1", rw_ok)
+  match res_ok {
+    Ok(j) => debug_assert(field(j, "originError") == "", "no originError on success")
+    Err(e) => panic("keep_relay ok case err: " + e)
+  }
+  let stored_ts = match db.first("SELECT ts FROM entries WHERE thread=?1 LIMIT 1", [sql_db::int64_to_json(origin_tid)]) {
+    Ok(Some(r)) => text_column(r, "ts")
+    _ => ""
+  }
+  debug_assert(stored_ts == "100.999", "real platform ts stored on origin post-back success")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T6: Bounded concurrency & fault isolation: one failing host does not block or break other connects.
+test "T6 relay_remote: bounded concurrency isolates failing host from healthy connects" (w : World) {
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+  let vias : Array[RelayVia] = []
+  for i in 0..<6 {
+    let id = "sl-" + i.to_string() + "@st-" + i.to_string()
+    let desc = rr_slack_desc("ws_1", "T" + i.to_string(), "Team " + i.to_string(), "https://t.slack.com/")
+    vias.push(RelayVia::{ id: id, kind: "slack", entry: desc, route: RelayRoute::Peer("st-" + i.to_string()), remote_error: "" })
+  }
+  let rpc = RelayRpc::{
+    peer_ask: fn(_s, _ws, st, _req, _ms) {
+      if st == "st-2" {
+        Err("peer request timed out")
+      } else {
+        Ok(base_codec::json_obj([("result", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("C_" + st)), ("name", base_codec::json_str("chan-" + st)), ("kind", base_codec::json_str("channel"))]),
+        ]))]))
+      }
+    },
+    hub_ask: fn(_s, _ws, _w, _m, _a, _ms) { Err("unused") },
+  }
+  let res = relay_places_collect(w, groups, vias, "ws_1", "st-here", stop, rpc)
+  debug_assert(res.length() == 6, "all 6 connects accounted for")
+  for i in 0..<6 {
+    if i == 2 {
+      debug_assert(res[i].is_err(), "failing host st-2 returns Err")
+    } else {
+      debug_assert(res[i].is_ok(), "healthy host returns complete places")
+    }
+  }
+}
+
+// T7: Honest failure semantics: timeout/disconnect -> 504 outcome_unknown; keep_relay DB failure -> 500 local_commit_failed with coordinates.
+test "T7 relay_remote: honest 504 outcome_unknown and 500 local_commit_failed payloads" {
+  debug_assert(is_relay_outcome_unknown_err("peer request timed out"), "timeout is outcome_unknown")
+  debug_assert(is_relay_outcome_unknown_err("stream reset by peer"), "stream reset is outcome_unknown")
+  debug_assert(!is_relay_outcome_unknown_err("channel_not_found"), "business refusal is NOT outcome_unknown")
+  debug_assert(!is_relay_outcome_unknown_err("connect_refused: not_in_channel"), "connect_refused is NOT outcome_unknown")
+
+  let j504 = relay_outcome_unknown_json("peer request timed out")
+  debug_assert(field(j504, "code") == "outcome_unknown", "504 code")
+  debug_assert(field(j504, "stage") == "begin", "504 stage")
+  debug_assert(field(j504, "error") == "peer request timed out", "504 error")
+
+  let rw = RelayWrite::{
+    session: "s1", connect: "sl-peer@st-2", surface: "slack:T1", channel: "C1", thread_ts: "300.1", begun_ts: "300.1",
+    by: "Lin", opening: "hi", opening_code: "{}", from_thread: 0L, from_posted: true, from_ts: "", from_text: "",
+    from_code: "{}", origin_error: "", notify: "", to: "C1/300.1", place: "#general",
+    link: "https://t1.slack.com/archives/C1/p3001", claim_key: "", claim_token: "",
+  }
+  let j500 = relay_local_commit_failed_json(rw, "database is locked")
+  debug_assert(field(j500, "stage") == "local_commit_failed", "500 stage")
+  debug_assert(field(j500, "channel") == "C1" && field(j500, "threadTs") == "300.1", "500 coordinates")
+  debug_assert(field(j500, "to") == "C1/300.1" && field(j500, "place") == "#general", "500 to/place")
+  debug_assert(field(j500, "link") == "https://t1.slack.com/archives/C1/p3001", "500 link")
+}
+
+// T8: Explicit 400 rejection for unsupported Phase 1 remote operations: `link != ""` and `join == true`.
+test "T8 relay_remote: explicit rejection for remote link and remote join" (w : World) {
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+  let desc = rr_slack_desc("ws_1", "T_REM", "Remote Slack", "https://rem.slack.com/")
+  let vias = [RelayVia::{ id: "sl-rem@st-2", kind: "slack", entry: desc, route: RelayRoute::Peer("st-2"), remote_error: "" }]
+
+  let r_link_named = relay_target_with(
+    w, groups, vias, "ws_1", "st-here", stop, rr_noop_rpc(),
+    base_codec::json_obj([("connect", base_codec::json_str("sl-rem@st-2")), ("link", base_codec::json_str("https://rem.slack.com/archives/C1/p1700000000000100"))]),
+  )
+  debug_assert(match r_link_named { Err(e) => e.contains("not yet supported"); Ok(_) => false }, "named remote link rejected clearly")
+
+  let r_link_scan = relay_target_with(
+    w, groups, vias, "ws_1", "st-here", stop, rr_noop_rpc(),
+    base_codec::json_obj([("link", base_codec::json_str("https://rem.slack.com/archives/C1/p1700000000000100"))]),
+  )
+  debug_assert(match r_link_scan { Err(e) => e.contains("not yet supported"); Ok(_) => false }, "scanned remote link rejected clearly")
+
+  let r_join = relay_target_with(
+    w, groups, vias, "ws_1", "st-here", stop, rr_noop_rpc(),
+    base_codec::json_obj([("connect", base_codec::json_str("sl-rem@st-2")), ("channel", base_codec::json_str("C1")), ("join", base_codec::json_bool(true))]),
+  )
+  debug_assert(match r_join { Err(e) => e.contains("not yet supported"); Ok(_) => false }, "remote join=true rejected clearly")
+}
+
+// T9: `relay_opening` keys by `(tid, session)` so two sessions sharing one tid do not overwrite each other;
+// remote `edit` unknown outcome does NOT fall back to duplicate reply, while explicit refusal DOES fall back.
+test "T9 relay_opening: dual-session tid isolation and no double-post on unknown remote edit" {
+  let tid : Int64 = 987654321L
+  register_relay_opening(tid, "sess-a", "ts-a", "open A", "{}")
+  register_relay_opening(tid, "sess-b", "ts-b", "open B", "{}")
+
+  let ca = claim_relay_opening(tid, "sess-a")
+  let cb = claim_relay_opening(tid, "sess-b")
+  debug_assert(match ca { Some(p) => p.ts == "ts-a" && p.session == "sess-a"; None => false }, "sess-a claims its own opening")
+  debug_assert(match cb { Some(p) => p.ts == "ts-b" && p.session == "sess-b"; None => false }, "sess-b claims its own opening without clobbering sess-a")
+
+  // Second claim for sess-a while already claimed returns None and clears only sess-a.
+  debug_assert(claim_relay_opening(tid, "sess-a") is None, "second claim for sess-a returns None")
+  clear_relay_opening(tid, "sess-b", "ts-b")
+  debug_assert(claim_relay_opening(tid, "sess-b") is None, "sess-b cleared independently")
+
+  // Remote edit fallback policy.
+  debug_assert(!relay_opening_remote_edit_can_fallback("peer request timed out"), "timeout must NOT fall back and double-post")
+  debug_assert(!relay_opening_remote_edit_can_fallback("connection closed"), "disconnect must NOT fall back and double-post")
+  debug_assert(relay_opening_remote_edit_can_fallback("remote connect edit refused"), "explicit refusal may fall back")
+  debug_assert(relay_opening_remote_edit_can_fallback("cant_update_message"), "platform edit refusal may fall back")
+}
+
+// T10: Native chat with an active relayed external thread (`left_at IS NULL`, `surface NOT IN ('chat','stillfail','ember')`)
+// must be rejected by `handoff_check_native_chat_eligibility` so zero-file handoff never orphans the relayed thread.
+test "T10 handoff_check_native_chat_eligibility rejects native chat with active relayed external thread" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t10")
+  let db = rr_test_db(data)
+  let owner = wt_test_owner(data)
+  let key = "c-t10-relayed"
+  let ws_dir = data + "/sessions/chat/" + key + "/workspace"
+  let _ = station_sys::mkdir_p(ws_dir + "/uploads")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'chat','thread','Relayed Native','lin@example.com','claude','cc',0,'claude-sonnet-4-6',?2,'tok10',1000,1000,'ws_1')",
+      [base_codec::json_str(key), base_codec::json_str(ws_dir)],
+    ).is_ok(),
+    "seed native session",
+  )
+  let home_tid = match station_store::open_thread_of(db, "CHAT", "t-" + key, Some("Relayed Native"), Some("lin@example.com"), 1000L, key) {
+    Ok(id) => id
+    Err(e) => panic(e.message)
+  }
+  let _ = db.run(
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'chat',1000,NULL)",
+    [sql_db::int64_to_json(home_tid), base_codec::json_str(key)],
+  )
+  // Attach an active relayed external Slack thread to this native session.
+  let ext_tid = match station_store::open_thread(db, "slack:T_EXT", "C_EXT", "500.1", Some("Relayed"), 1001L) {
+    Ok(id) => id
+    Err(e) => panic(e.message)
+  }
+  let _ = db.run(
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'sl-peer@st-2',1001,NULL)",
+    [sql_db::int64_to_json(ext_tid), base_codec::json_str(key)],
+  )
+
+  let res = handoff_check_native_chat_eligibility(db, owner, data, key, "ws_1")
+  debug_assert(
+    match res {
+      Err(e) => e.contains("active relayed external thread")
+      Ok(_) => false
+    },
+    "native chat with active relayed external thread must be rejected from zero-file handoff",
+  )
+
+  // Once the external thread is left (`left_at IS NOT NULL`), zero-file handoff is allowed again.
+  let _ = db.run("UPDATE thread_sessions SET left_at=2000 WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(ext_tid), base_codec::json_str(key)])
+  let res2 = handoff_check_native_chat_eligibility(db, owner, data, key, "ws_1")
+  debug_assert(res2.is_ok(), "native chat becomes eligible once external relayed thread is left")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

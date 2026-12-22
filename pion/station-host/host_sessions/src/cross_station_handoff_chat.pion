@@ -218,6 +218,14 @@ fn handoff_check_native_chat_eligibility(
   if host_upkeep::handover_together(db, key).length() != 1 {
     return Err("multi-session or linked native chat cannot use zero-file handoff")
   }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => return Err("native chat has active relayed external thread(s) and cannot use zero-file handoff")
+    Err(e) => return Err(e.message)
+    Ok(None) => ()
+  }
   if host_upkeep::cloud_away(data, [key]) {
     return Err("cloud-archived session cannot use zero-file handoff")
   }

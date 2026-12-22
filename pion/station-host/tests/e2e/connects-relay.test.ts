@@ -366,10 +366,66 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     assert.equal(topicReplies[0]!.json?.reply_in_thread, true, "must pass reply_in_thread: true");
     assert.equal(rows("SELECT ts FROM entries WHERE thread = 9001 AND ts = 'om_reply_back1'").length, 1, "origin entry kept when reply succeeded");
 
-    // When origin post-back fails, relay still succeeds and does not insert a phantom origin entry.
+    // When origin post-back fails, relay still succeeds, does not insert a phantom origin entry, and reports originError.
     const fromFailTopic = await ask(owner, "POST", "/threads/9002/relay", { connect: "mock-bot", channel: "C1" });
     assert.equal(fromFailTopic.status, 200, fromFailTopic.text);
     assert.equal(rows("SELECT ts FROM entries WHERE thread = 9002").length, 0, "no phantom origin entry when reply failed");
+    assert.equal(fromFailTopic.json.originNotified, false, "originNotified=false when origin reply failed");
+    assert.ok(typeof fromFailTopic.json.originError === "string" && fromFailTopic.json.originError.length > 0, "originError surfaced");
+
+    // Cross-station / Hub remote-connects.json discovery, strict workspace isolation, fault isolation, and Phase 1 rejections.
+    writeFileSync(join(a.data, "remote-connects.json"), JSON.stringify({
+      "sl-peer@peer-offline": {
+        station: "peer-offline",
+        described: {
+          kind: "slack",
+          workspace: "w1",
+          team: "T_PEER",
+          name: "Peer Slack",
+          has: ["places", "begin", "peopleIn", "post"],
+          identity: { teamId: "T_PEER", teamName: "Peer Slack", url: "https://peer.slack.com/" },
+        },
+      },
+      "sl-foreign@peer-other": {
+        station: "peer-other",
+        described: {
+          kind: "slack",
+          workspace: "w_foreign",
+          team: "T_FOR",
+          name: "Foreign Slack",
+          has: ["places", "begin", "post"],
+        },
+      },
+      "sl-empty-ws@peer-other": {
+        station: "peer-other",
+        described: {
+          kind: "slack",
+          workspace: "",
+          team: "T_EMP",
+          name: "Empty WS Slack",
+          has: ["places", "begin", "post"],
+        },
+      },
+    }, null, 2));
+    const listedRemote = await ask(owner, "GET", `/threads/${thread}/relay`);
+    assert.equal(listedRemote.status, 200, listedRemote.text);
+    const ids = (listedRemote.json.connects as any[]).map((c: any) => c.id);
+    assert.ok(ids.includes("sl-peer@peer-offline"), "same-workspace remote connect listed");
+    assert.ok(!ids.includes("sl-foreign@peer-other"), "foreign-workspace remote connect excluded");
+    assert.ok(!ids.includes("sl-empty-ws@peer-other"), "empty-workspace remote connect excluded");
+    const peerItem = (listedRemote.json.connects as any[]).find((c: any) => c.id === "sl-peer@peer-offline");
+    assert.ok(typeof peerItem?.error === "string" && peerItem.error.length > 0, "offline peer reports error without blocking healthy connects");
+    const localItem = (listedRemote.json.connects as any[]).find((c: any) => c.id === "mock-bot");
+    assert.ok(Array.isArray(localItem?.places) && localItem.places.length >= 2, "healthy local connect still returns full places");
+
+    const foreignPost = await ask(owner, "POST", `/threads/${thread}/relay`, { connect: "sl-foreign@peer-other", channel: "C1" });
+    assert.equal(foreignPost.status, 400, foreignPost.text);
+    const remoteLinkPost = await ask(owner, "POST", `/threads/${thread}/relay`, { connect: "sl-peer@peer-offline", link: "https://peer.slack.com/archives/C1/p1700000000000100" });
+    assert.equal(remoteLinkPost.status, 400, remoteLinkPost.text);
+    assert.match(remoteLinkPost.text, /not yet supported/);
+    const remoteJoinPost = await ask(owner, "POST", `/threads/${thread}/relay`, { connect: "sl-peer@peer-offline", channel: "C1", join: true });
+    assert.equal(remoteJoinPost.status, 400, remoteJoinPost.text);
+    assert.match(remoteJoinPost.text, /not yet supported/);
   } finally {
     for (const ep of eps) ep.close?.();
     await station.stop();

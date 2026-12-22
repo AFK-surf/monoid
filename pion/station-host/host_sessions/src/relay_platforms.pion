@@ -9,11 +9,14 @@ import "station_connects"
 // group/surface.ts answer it: `places`, `openPlaces`, `join`, `peopleIn`, `userOf`, `mention`, `permalink`, `threadOf`,
 // `begin`, `post`), for a connect as config.json has it. Every call blocks: it runs on the wait pool.
 
-// A connect a chat may be relayed through: its id, how its platform is known, its config entry.
+// A connect a chat may be relayed through: its id, how its platform is known, its config entry (or remote `described`),
+// and whether it is hosted locally, on a peer station, or on Monoid Hub.
 struct RelayVia {
   id : String
   kind : String
   entry : base_codec::Json
+  route : RelayRoute
+  remote_error : String
 }
 
 fn RelayVia::own(self : RelayVia) -> base_codec::Json { prop(self.entry,if self.kind == "lark" { "feishu" } else { self.kind }) }
@@ -212,7 +215,14 @@ fn slack_home(w : World, v : RelayVia, stop : Option[host_runtime::CancelToken] 
 // The thread's link where the platform has one (`permalink`).
 fn relay_permalink(w : World, v : RelayVia, channel : String, ts : String, stop : Option[host_runtime::CancelToken] = None) -> Option[String] {
   match v.kind {
-    "slack" => { let url = station_common::trim_trailing_slashes(slack_home(w,v,stop=stop)); if url == "" { None } else { Some(url + "/archives/" + channel + "/p" + ts.replace(".","")) } }
+    "slack" => {
+      let raw_url = match v.route {
+        Local => slack_home(w,v,stop=stop)
+        Peer(_) | Hub(_) => field(prop(v.entry,"identity"),"url")
+      }
+      let url = station_common::trim_trailing_slashes(raw_url)
+      if url == "" { None } else { Some(url + "/archives/" + channel + "/p" + ts.replace(".","")) }
+    }
     "group" => None
     _ => Some((if v.kind == "lark" { "https://applink.larksuite.com" } else { "https://applink.feishu.cn" }) + "/client/chat/open?openChatId=" + station_common::encode_uri_component(channel))
   }

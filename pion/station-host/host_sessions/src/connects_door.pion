@@ -426,7 +426,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     Some(r) => {
       let res = keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r)
       release_relay_slot(self.relay_claims,r.claim_key,r.claim_token)
-      match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))]))) }
+      match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(relay_local_commit_failed_json(r,e))) }
       return true
     }
     None => ()

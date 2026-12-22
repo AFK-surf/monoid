@@ -138,7 +138,7 @@ struct RemotePostOut {
   begun : Option[BegunThread]
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "") -> Result[RemotePostOut, String] {
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -161,7 +161,7 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   if thread_ts != "" {
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
-    let idem = hub_idempotency_key("post", session)
+    let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("post", session) }
     let ts = decode_remote_post_ts(hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?)?
     return Ok(RemotePostOut::{ ts, begun: None })
   }
@@ -176,6 +176,7 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     title=title,
     session~,
     stop=Some(stop),
+    idempotency_key~,
   )
 }
 
