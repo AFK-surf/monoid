@@ -1051,7 +1051,7 @@ struct ThreadRowHeld {
 
 fn thread_row_held(b : sql::Burst, station : String, id : Int) -> sql::SqlResult[Option[ThreadRowHeld]] {
   store::row_typed(b.db, "SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(id)], fn(r : sql::SqlRow) -> ThreadRowHeld {
-    ThreadRowHeld::{ listed: r.col_int(0), json: r.col_text(1), last: r.col_opt_int64(2), read: r.col_opt_int64(3), unread: r.col_opt_int64(4) }
+    ThreadRowHeld::{ listed: r.col_int(0), json: store::thread_json_read(b.db, station, id, r.col_text(1)), last: r.col_opt_int64(2), read: r.col_opt_int64(3), unread: r.col_opt_int64(4) }
   })
 }
 

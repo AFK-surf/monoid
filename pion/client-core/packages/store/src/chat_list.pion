@@ -582,7 +582,7 @@ pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
       created_at: r.col_int64(5),
       surface: r.col_opt_text(6),
       first_member: r.col_opt_text(7),
-      json: r.col_text(8),
+      json: thread_json_read(db, station, thread, r.col_text(8)),
     }
   })
 }

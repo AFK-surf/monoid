@@ -295,7 +295,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
   } else if stmt_id == queries.q_update_session_set_listed_0_where_station_and {
     self.tr_listed.remove(k)
     changed = 1
-  } else if stmt.starts_with("SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t") {
+  } else if stmt.starts_with("SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CROSS JOIN thread AS t") {
     let st = p_str(p, 1)
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
@@ -306,7 +306,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
               match self.threads.get(st + ":" + tid.to_string()) {
                 Some(tj) => {
                   let marks = self.thread_marks.get(st + ":" + tid.to_string()).unwrap_or([base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null])
-                  rows.push(base_codec::json_arr([base_codec::json_str(tj), marks[0], marks[1], marks[2]]))
+                  rows.push(base_codec::json_arr([base_codec::json_str(tj), marks[0], marks[1], marks[2], base_codec::json_int(tid)]))
                 }
                 None => ()
               }
