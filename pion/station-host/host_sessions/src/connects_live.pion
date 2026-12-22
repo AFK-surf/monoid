@@ -47,6 +47,8 @@ fn resolve_connect_profile(
         for p in ps {
           if field(p, "id") == want_profile {
             if prop(p, "enabled") is Bool(false) { continue }
+            if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { continue }
+            if console_only && !is_pool_borrowed_profile(p) { continue }
             let prt = field(p, "runtime")
             if prt == "acp" { continue }
             let m = optional(field(p, "model"))
@@ -384,6 +386,7 @@ fn handle_connect_inbound_in_db(
   hub_inbox_key : Option[station_store::HubInboxScope] = None,
   hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
   hub_dup~ : Array[Bool] = [],
+  console_only~ : Option[Bool] = None,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -433,7 +436,7 @@ fn handle_connect_inbound_in_db(
       Err(e) => return Err(e.message)
     }
   }
-  let console_only = workspace_pool_console_only(data)
+  let console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
   // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
@@ -768,12 +771,13 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
       ("runtime", base_codec::json_str(rt)),
       ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
     ])
+    let console_only = effective_console_only(owner.borrow.share, data)
     match w {
       Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind, new_chat=true) {
         Some(r) => Some(r)
-        None => Some(tier_run(data, explicit_bind))
+        None => Some(tier_run(data, explicit_bind, ws=ws, home=home, console_only=console_only))
       }
-      None => Some(tier_run(data, explicit_bind))
+      None => Some(tier_run(data, explicit_bind, ws=ws, home=home, console_only=console_only))
     }
   } else {
     match auto {
@@ -782,7 +786,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
         None => None
       }
       None => match local_connect_bind(cfg, ev.connect_id) {
-        Some(bind) if bound_of(bind).length() > 0 || field(bind,"runtime") == "acp" => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime)
+        Some(bind) if bound_of(bind).length() > 0 || field(bind,"runtime") == "acp" => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime, console_only=effective_console_only(owner.borrow.share, data))
         _ => None
       }
     }
@@ -814,13 +818,14 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   // account run is not begun here: connect_account_sched.pion)
   // (its usual run read of the connect's own bind, so one that binds a model alone keeps it: as a chat handed to
   // another station reads the bind its station sends)
+  let console_only = effective_console_only(owner.borrow.share, data)
   let bind = if auto.is_some() { base_codec::json_null() } else { local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()) }
-  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner)) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only)) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
