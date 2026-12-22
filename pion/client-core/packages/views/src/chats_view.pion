@@ -149,6 +149,7 @@ pub struct RowsMemo {
   mut row_gen_from : Int64
   mut row_gen_to : Int64
   row_touched : Map[String, Int64]
+  station_touched : Map[String, Int64]
   pending_listed : Map[String, base_codec::Json]
   mut lru_keys : Array[(String, Int)]
   lru_gen : Map[String, Int]
@@ -169,7 +170,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
-    row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(),
+    row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(), station_touched: Map::new(),
     pending_listed: Map::new(),
     lru_keys: [], lru_gen: Map::new(), lru_clock: 0,
     lru_head: 0,
@@ -941,10 +942,10 @@ pub fn project_chats(
       }
     }
     match memo.rows.get(mk) {
-      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
+      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
-        station_map.get(wr.station) is Some(st) && memo.record_current(prev, dk, db, trusted, row_gen) &&
+        station_map.get(wr.station) is Some(st) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta(wr, st, prev.db_unread, prev.thread, empty_change_overlay(), marks,
           slack_keys.get(wr.station).unwrap_or(""), archive_hint, gone_at(fails_gone_by_station, wr.station, no_gone)) {
           memo_touch(memo, mk)

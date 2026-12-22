@@ -1168,8 +1168,8 @@ fn ClientCore::settle_missing_restore(
       self.opened_chats_committed(st, [row], observed, now, ArchivedTold::{ touched: false, all: false, keys: [] }, span)
     } else {
       self.advance_arc_over_untracked(st, Some(span))
-      self.rows_memo.count_commit(Some(span), rows_complete=false)
-      self.rows_memo.invalidate_station(st)
+      self.rows_memo.count_commit(Some(span), rows_complete=false, touched_station=Some(st))
+      self.rows_memo.invalidate_station(st, keep_row_span=true)
       self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], ArchivedTold::{ touched: true, all: true, keys: [] }, first, last)
       self.advance_untracked_chat_memos(st, None, span, (-1L, -1L, []), Some((observed, now)))
     }
