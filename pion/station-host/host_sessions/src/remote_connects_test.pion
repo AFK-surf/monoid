@@ -412,3 +412,105 @@ test "known Hub and remote bot notices are dropped and non-notices marked from_b
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "peer-forwarded connect.event preserves described bind model and effort without policy while kept replay ignores described" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("peer-desc")
+  let db = rc_test_db()
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"local-kept\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+
+  // 1. Peer-forwarded connect.event (account=None) carries model and effort from request.described.bind into sessions.
+  let bound_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("claude-ember")), ("origin", base_codec::json_str("origin-a"))])),
+    (
+      "described",
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws_a")),
+        ("team", base_codec::json_str("T1")),
+        ("mode", base_codec::json_str("multi-session")),
+        ("requireMention", base_codec::json_bool(true)),
+        (
+          "bind",
+          base_codec::json_obj([
+            ("runtime", base_codec::json_str("claude")),
+            ("model", base_codec::json_str("claude-opus-5-6")),
+            ("effort", base_codec::json_str("medium")),
+          ]),
+        ),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.1", "hello", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000000L, "peer-a", "ws_a", bound_req) == Ok(true), "peer-forwarded bound event accepted")
+  match db.first("SELECT model, effort, scope FROM sessions WHERE key='claude-ember@origin-a:C1:600.1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "model") == "claude-opus-5-6", "peer model persisted, got " + text_column(r, "model"))
+      debug_assert(text_column(r, "effort") == "medium", "peer effort persisted, got " + text_column(r, "effort"))
+      debug_assert(text_column(r, "scope") == "thread", "peer scope is thread")
+    }
+    _ => panic("peer-forwarded bound session missing")
+  }
+
+  // 2. Peer-forwarded connect.event without bind.model/bind.effort leaves both columns NULL.
+  let plain_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("claude-plain")), ("origin", base_codec::json_str("origin-a"))])),
+    (
+      "described",
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws_a")),
+        ("team", base_codec::json_str("T1")),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.2", "plain", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000100L, "peer-a", "ws_a", plain_req) == Ok(true), "peer-forwarded plain event accepted")
+  match db.first("SELECT model, effort FROM sessions WHERE key='claude-plain@origin-a:C1:600.2' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(matches_null(sql_db::row_val(r, "model")), "unset model stays NULL")
+      debug_assert(matches_null(sql_db::row_val(r, "effort")), "unset effort stays NULL")
+    }
+    _ => panic("peer-forwarded plain session missing")
+  }
+
+  // 3. kept: true keeps desc=null so request.described cannot override local bind or force single-session.
+  let kept_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("local-kept")), ("origin", base_codec::json_str("here-st"))])),
+    ("kept", base_codec::json_bool(true)),
+    (
+      "described",
+      base_codec::json_obj([
+        ("team", base_codec::json_str("T1")),
+        ("mode", base_codec::json_str("single-session")),
+        (
+          "bind",
+          base_codec::json_obj([
+            ("runtime", base_codec::json_str("claude")),
+            ("model", base_codec::json_str("claude-opus-5-6")),
+            ("effort", base_codec::json_str("high")),
+          ]),
+        ),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.3", "kept-replay", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000200L, "peer-a", "ws_a", kept_req) == Ok(true), "kept replay accepted")
+  match db.first("SELECT model, effort, scope FROM sessions WHERE connect='local-kept' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(matches_null(sql_db::row_val(r, "model")), "kept replay ignores described model")
+      debug_assert(matches_null(sql_db::row_val(r, "effort")), "kept replay ignores described effort")
+      debug_assert(text_column(r, "scope") == "thread", "kept replay ignores described single-session mode")
+    }
+    _ => panic("kept replay session missing")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM bindings WHERE connect='local-kept'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "kept replay writes no binding")
+    _ => panic("bindings count query failed")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
