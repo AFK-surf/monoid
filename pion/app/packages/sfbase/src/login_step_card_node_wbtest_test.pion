@@ -183,8 +183,8 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
         d.h >= 30.0 && d.h <= 34.0 && d.x == frame.x && d.y == frame.y
       })
       if comma {
-        if !(focused_boxes.length() == 1 && focused_boxes[0].ring.0 > 0.0 && focused_boxes[0].edge.0 == 2.0) {
-          panic("expected 2pt brand border and focus ring on click in Comma look (dark=\{dark})")
+        if !(focused_boxes.length() == 1 && focused_boxes[0].ring.0 == 0.0 && focused_boxes[0].edge.0 == 1.0 && focused_boxes[0].edge.1 != frame.edge.1) {
+          panic("expected crisp 1pt brand border without outer ring on click in Comma look (dark=\{dark})")
         }
       }
       t.type_text("xyz-789")
