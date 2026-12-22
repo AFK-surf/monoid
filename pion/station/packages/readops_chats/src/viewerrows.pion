@@ -548,7 +548,7 @@ fn viewer_chats(
       _ => { let _ = pin_folders.remove(anchor) }
     }
   }
-  let slack_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {
+  let slack_rows = match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(email)]) {
     Ok(v) => v
     Err(e) => return Err(readops_core::map_sql_err(e))
   }

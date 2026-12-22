@@ -155,6 +155,9 @@ pub enum Request {
   RemoteJobNotice(String,String)
   // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
   StopJobNow(String)
+  // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
+  // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
+  PlatformIdentityResolved(PlatformIdentityResolved)
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
   // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
   TracePayload(String)

@@ -106,7 +106,17 @@ fn run_starter_email_job(w : World, job : StarterEmailJob) -> Unit {
 
 fn starter_email_settle(job : StarterEmailJob, got : Option[String], now_ms : Int64) -> Unit {
   match got {
-    Some(email) => { let _ = remote_meta_cache_put_checked(job.connect, job.gen, "userEmail", job.user, email) }
+    Some(email) => {
+      let _ = remote_meta_cache_put_checked(job.connect, job.gen, "userEmail", job.user, email)
+      if job.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
+        ws: job.ws,
+        connect: job.connect,
+        user: job.user,
+        email: email,
+      })) {
+        wake()
+      }
+    }
     // (hub.ts: none, an error or no answer is a miss, not asked again for a while)
     None => remote_email_note_miss(job.connect, job.user, job.gen, now_ms)
   }

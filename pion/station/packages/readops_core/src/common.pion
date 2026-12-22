@@ -444,13 +444,21 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
     _ => ()
   }
   match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) => {
+    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) => {
       let tail = match str_rev_find_byte(pid, 58) {
         Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
         None => pid
       }
       for i in 0..<slack.length() {
         if slack[i] == tail {
+          return true
+        }
+      }
+      false
+    }
+    Some(base_codec::Json::Str("cloud")) if pid != "" && !pid.contains("@") => {
+      for i in 0..<slack.length() {
+        if slack[i] == pid {
           return true
         }
       }
