@@ -5,13 +5,17 @@ import "hostapi"
 
 test "a page goes past a hidden browser, else as the framework sends it" {
   let h = hostapi::host()
-  let (open_url, bl_open) = (h.open_url, h.bl_open)
+  let (open_url, open_tab, bl_open) = (h.open_url, h.open_tab, h.bl_open)
   let went : Array[String] = []
   let hidden = [false]
   let given = [false]
   h.open_url = fn(url) {
     went.push("system " + url)
     url != "nobody:"
+  }
+  h.open_tab = fn(url) {
+    went.push("tab " + url)
+    url != "notab:"
   }
   h.bl_open = fn(id, url) {
     went.push("login " + id.to_string() + " " + url)
@@ -25,20 +29,22 @@ test "a page goes past a hidden browser, else as the framework sends it" {
   }, fn() { given[0] })
   // none hidden: the framework's ways, and what they answer
   let plain = (hostapi::open_url("https://a/"), hostapi::open_url("nobody:"), (h.bl_open)(3, "https://b/"))
+  let plain_tab = (hostapi::open_tab("https://t/"), hostapi::open_tab("notab:"))
   // one hidden: past it, the framework's ways left alone
   hidden[0] = true
-  let past = (hostapi::open_url("https://c/"), (h.bl_open)(4, "https://d/"))
-  // a sign-in's browser given: that one, a link past the hidden one all the same
+  let past = (hostapi::open_url("https://c/"), hostapi::open_tab("https://u/"), (h.bl_open)(4, "https://d/"))
+  // a sign-in's browser given: that one, a link and a tab past the hidden one all the same
   given[0] = true
-  let kept = (hostapi::open_url("https://e/"), (h.bl_open)(5, "https://f/"))
+  let kept = (hostapi::open_url("https://e/"), hostapi::open_tab("https://v/"), (h.bl_open)(5, "https://f/"))
   h.open_url = open_url
+  h.open_tab = open_tab
   h.bl_open = bl_open
   let said = went.join(", ")
-  let want = "system https://a/, system nobody:, login 3 https://b/, past https://c/, past https://d/, past https://e/, login 5 https://f/"
+  let want = "system https://a/, system nobody:, login 3 https://b/, tab https://t/, tab notab:, past https://c/, past https://u/, past https://d/, past https://e/, past https://v/, login 5 https://f/"
   if said != want {
     panic("pages went: " + said)
   }
-  if plain != (true, false, 7) || past != (true, 1) || kept != (true, 7) {
+  if plain != (true, false, 7) || plain_tab != (true, false) || past != (true, true, 1) || kept != (true, true, 7) {
     panic("what the ways answered was not passed on")
   }
 }
