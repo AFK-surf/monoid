@@ -418,8 +418,22 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let menu_key_hint = fn(action : String) -> String {
     settings::key_label(act.topic("prefs", collections::ordered_map_new()).get().value, action)
   }
-  let menu_job_of = fn(job : String) -> Option[codec::Json] {
-    act.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().value
+  let menu_job_of = match action_src {
+    Some(outer) => {
+      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
+      fn(job : String) -> Option[codec::Json] {
+        let held = match collections::ordered_map_get_mapkey(menu_jobs_held, job) {
+          Some(c) => c
+          Option::None => {
+            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+            menu_jobs_held.set(job, c)
+            c
+          }
+        }
+        held.get()
+      }
+    }
+    Option::None => job_of
   }
   let menu_names = fn(tab : String) { side_tab_names(act, r, menu_view(), tab, job_of=menu_job_of) }
   // (off the tape the bar's room under its line: in Comma's look its window bar's, less that line)

@@ -8,11 +8,12 @@ import "sfdesk"
 import "sffixture"
 import "signals"
 import "ui"
-import "view"
 
 // Desktop side-panel passive-tab parking regression: closing an agent's execution history parks the panel
 // and its passive tab subtree (0 active history subscriptions, 0 extra timeline timers) instead of
 // destroying ~1,100 nodes on slide-out and rebuilding them synchronously on reopen.
+// Default `view::faults_stop.v == true` stays intact in every test so any UI fault (including
+// `parked-source-raw-read: *`) panics immediately instead of being filtered or deduplicated.
 
 ///|
 fn park_test_history_with_tail(base : codec::Json, tail_text : String) -> codec::Json {
@@ -39,20 +40,15 @@ fn park_test_history_with_tail(base : codec::Json, tail_text : String) -> codec:
 }
 
 ///|
+fn park_test_history_with_more(base : codec::Json) -> codec::Json {
+  guard base is codec::Json::Object(hm) else { return base }
+  let ho = hm.copy()
+  ho.set("more", codec::Json::True)
+  codec::Json::Object(ho)
+}
+
+///|
 test "desk 2560x1392: closing and reopening execution history parks passive subtree, drops parked reads/timers, and reflects updates on wake" {
-  let prev_stop = view::faults_stop.v
-  let prev_told = view::fault_told.v
-  let faults : Array[String] = []
-  let restore_faults = fn() {
-    view::faults_stop.v = prev_stop
-    view::fault_told.v = prev_told
-  }
-  let fail = fn(msg : String) {
-    restore_faults()
-    panic(msg)
-  }
-  view::faults_stop.v = false
-  view::fault_told.v = Some(fn(said) { faults.push(said) })
   sfapp::new_run()
   let base = sffixture::fixture("chat")
   let hist_base = fling_history(20)
@@ -109,11 +105,11 @@ test "desk 2560x1392: closing and reopening execution history parks passive subt
   let w_open1_1 = tree.work()
   let open1_f1_made = w_open1_1.made - w_open1_0.made
   if !(open1_f1_made > 200) {
-    fail("expected open1 first frame to mount history subtree, got made=\{open1_f1_made}")
+    panic("expected open1 first frame to mount history subtree, got made=\{open1_f1_made}")
   }
   t.run_for(ui::move_most_ms)
   if !(t.find("改动已经提交") is Some(_)) {
-    fail("expected history content visible after open1")
+    panic("expected history content visible after open1")
   }
 
   // 2. close1: panel slides out and parks the passive history subtree without destroying it.
@@ -123,13 +119,13 @@ test "desk 2560x1392: closing and reopening execution history parks passive subt
   let w_close_1 = tree.work()
   let close_let_go = w_close_1.let_go - w_close_0.let_go
   if !(close_let_go <= 60) {
-    fail("closing passive history panel must park rather than destroy subtree (let_go=\{close_let_go})")
+    panic("closing passive history panel must park rather than destroy subtree (let_go=\{close_let_go})")
   }
   if !(t.find("改动已经提交") is Option::None) {
-    fail("parked history content must not remain visible after close1")
+    panic("parked history content must not remain visible after close1")
   }
   if !(tree.due_count() == base_due) {
-    fail("parked history panel must leave 0 extra timeline timers (due=\{tree.due_count()}, base=\{base_due})")
+    panic("parked history panel must leave 0 extra timeline timers (due=\{tree.due_count()}, base=\{base_due})")
   }
 
   // 3. While parked: mutating the history topic triggers 0 reads while closed.
@@ -138,17 +134,17 @@ test "desk 2560x1392: closing and reopening execution history parks passive subt
   hist_sig.set((park_test_history_with_tail(hist_base, updated_marker), 2))
   t.run_for(ui::move_most_ms)
   if !(hist_reads.v == reads_before_park_mut) {
-    fail("parked history tab must hold 0 active history subscriptions (reads=\{hist_reads.v - reads_before_park_mut})")
+    panic("parked history tab must hold 0 active history subscriptions (reads=\{hist_reads.v - reads_before_park_mut})")
   }
   if !(t.find(updated_marker) is Option::None) {
-    fail("updated history content must stay hidden while panel is closed")
+    panic("updated history content must stay hidden while panel is closed")
   }
 
   // 4. open2 (with updated topic): wakes parked subtree, reflects new content immediately.
   sfdesk::side_change(src, r, "open", Some("s-c1"))
   t.run_for(ui::move_most_ms)
   if !(t.find(updated_marker) is Some(_)) {
-    fail("reopened history panel must reflect topic updates that arrived while parked")
+    panic("reopened history panel must reflect topic updates that arrived while parked")
   }
 
   // 5. close2 -> open3 (unchanged topic): verify open3 first frame reuses parked subtree with 0 text measurements.
@@ -162,50 +158,31 @@ test "desk 2560x1392: closing and reopening execution history parks passive subt
   let open3_laid = w_open3_1.laid - w_open3_0.laid
   let open3_meas = w_open3_1.measured - w_open3_0.measured
   if !(open3_made <= 60 && open3_laid <= 250 && open3_meas == 0) {
-    fail("open3 first frame must reuse parked history subtree (made=\{open3_made}, laid=\{open3_laid}, meas=\{open3_meas})")
+    panic("open3 first frame must reuse parked history subtree (made=\{open3_made}, laid=\{open3_laid}, meas=\{open3_meas})")
   }
   t.run_for(ui::move_most_ms)
 
   // 6. Post-reopen interaction & audit checks: wheel scrolling and UI craft faults stay clean.
   if !(t.find(updated_marker) is Some(_)) {
-    fail("expected updated marker visible after open3")
+    panic("expected updated marker visible after open3")
   }
   for _ in 0..<20 {
     t.wheel(2300.0, 700.0, -40.0)
   }
   t.run_for(ui::move_most_ms)
   if !(t.find(updated_marker) is Option::None) {
-    fail("wheel scrolling must work normally after waking parked history panel")
+    panic("wheel scrolling must work normally after waking parked history panel")
   }
   if !(t.corner_faults() == []) {
-    fail("unexpected corner faults after close/reopen")
+    panic("unexpected corner faults after close/reopen")
   }
   if !(t.lit_all_faults() == []) {
-    fail("unexpected lit_all faults after close/reopen")
-  }
-  let parked_faults = collections::arr_filter(faults, fn(s) { s.contains("parked-source-raw-read") })
-  restore_faults()
-  if !parked_faults.is_empty() {
-    let detail = parked_faults.join("; ")
-    panic("expected 0 parked-source-raw-read faults during close/reopen, got: \{detail}")
+    panic("unexpected lit_all faults after close/reopen")
   }
 }
 
 ///|
 test "desk 2560x1392: closing side panel while + menu is open produces 0 parked-source-raw-read faults on dismiss" {
-  let prev_stop = view::faults_stop.v
-  let prev_told = view::fault_told.v
-  let faults : Array[String] = []
-  let restore_faults = fn() {
-    view::faults_stop.v = prev_stop
-    view::fault_told.v = prev_told
-  }
-  let fail = fn(msg : String) {
-    restore_faults()
-    panic(msg)
-  }
-  view::faults_stop.v = false
-  view::fault_told.v = Some(fn(said) { faults.push(said) })
   sfapp::new_run()
   let base = sffixture::fixture("chat")
   let hist_base = fling_history(20)
@@ -249,6 +226,7 @@ test "desk 2560x1392: closing side panel while + menu is open produces 0 parked-
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
 
   // Open history panel, then open its + tab picker menu (mounted at window root).
   sfdesk::side_change(src, r, "open", Some("s-c1"))
@@ -256,24 +234,129 @@ test "desk 2560x1392: closing side panel while + menu is open produces 0 parked-
   t.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
   t.run_for(ui::move_most_ms)
   if !(t.find(sf::t("web-main.switcher.group.chat")) is Some(_)) {
-    fail("expected + menu open before closing panel")
+    panic("expected + menu open before closing panel")
   }
 
-  // Close the panel while the + menu stays open so `p` and `p_src` park.
+  // Close the panel while the + menu stays open so `p` and `p_src` park rather than destroy.
+  let w_close_0 = tree.work()
   sfdesk::side_change(src, r, "close", Some("s-c1"))
   t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing panel while + menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
 
   // Dismiss the menu via Escape while `p_src` is parked, forcing `hold()` -> `signals::untracked(req.entries)`.
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   if !(t.find(sf::t("web-main.switcher.group.chat")) is Option::None) {
-    fail("expected + menu dismissed after Escape")
+    panic("expected + menu dismissed after Escape")
   }
-  let parked_faults = collections::arr_filter(faults, fn(s) { s.contains("parked-source-raw-read") })
-  restore_faults()
-  sfdesk::side_slide_reset()
-  if !parked_faults.is_empty() {
-    let detail = parked_faults.join("; ")
-    panic("expected 0 parked-source-raw-read faults dismissing + menu after panel parked, got: \{detail}")
+}
+
+///|
+test "desk 2560x1392: history.older reply arriving while parked produces 0 parked-source-raw-read faults and 0 retry timers" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let hist_more = park_test_history_with_more(fling_history(20))
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let older_calls = signals::ref_new(0)
+  let older_reply : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "history" {
+      sfbase::Topic::{ value: Some(hist_more), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "history.older" {
+      older_calls.v = older_calls.v + 1
+      older_reply.v = Some(reply)
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let base_due = tree.due_count()
+  let step = 1000.0 / 144.0
+
+  // Open history with `more: true` and scroll near top until `history.older` is issued.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("改动已经提交") is Some(_)) {
+    panic("expected history content visible before scrolling")
+  }
+  for _ in 0..<80 {
+    if older_calls.v > 0 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v > 0) {
+    panic("expected scrolling near top to issue history.older")
+  }
+  guard older_reply.v is Some(reply) else {
+    panic("expected saved history.older reply callback")
+  }
+
+  // Close the side panel so history subtree and `q_src` park with `history.older` still in flight.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing panel with in-flight history.older must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(tree.due_count() == base_due) {
+    panic("parked panel must leave 0 extra timers before history.older reply (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Deliver `Ok({"more": true})` while parked; unpatched code raw-reads parked `q_src` and arms retry timers.
+  let answer = codec::Json::Object(collections::ordered_map_from_array([
+    ("more", codec::Json::True),
+  ]))
+  reply(Ok(answer))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("history.older reply while parked must arm 0 retry timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen the panel and verify the parked history subtree wakes cleanly.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("看看 CI 为什么慢") is Some(_)) {
+    panic("expected history content visible after reopening panel")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after parked history.older reply")
   }
 }
