@@ -2,6 +2,7 @@ import "base_codec"
 import "codec"
 import "collections"
 import "core_bus"
+import "signals"
 
 // The chats' list handed typed (chats_typed.pion) is the list its JSON makes, field for field: every field of a row, a
 // day, a project group and the list (its note, its stations' state put on their rows, those a restart cut off), each
@@ -271,4 +272,245 @@ test "typed chats distinguish duplicate keys and rebuild changed objects beyond 
   let (_, next) = chats_view_from_typed(read([row("one", "edited"), second, first]), old)
   if physical_equal(next[0].1, old[10].1) || next[0].1.title != "edited" { panic("stale chat") }
   if next[1].1.title != "second" || next[2].1.title != "first" || physical_equal(next[2].1, old[9].1) { panic("wrong duplicate") }
+}
+
+///|
+fn ct_list_json(rows : Array[base_codec::Json], stations : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("stations", base_codec::json_arr(stations)),
+    ("days", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(rows))])])),
+  ])
+}
+
+///|
+test "typed chats skip fallback map on in-place edit, full replace, and pagination append" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let make_row = fn(i : Int, title : String) {
+    base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("c" + i.to_string())), ("title", base_codec::json_str(title))])
+  }
+  // A: single-row in-place edit (N=50) at start, middle, and end.
+  for idx in [0, 25, 49] {
+    let memo_a : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<50 {
+      rows.push(make_row(i, "t" + i.to_string()))
+    }
+    let (_, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(rows, []), memo_a), [])
+    let edited : Array[base_codec::Json] = []
+    for i in 0..<50 {
+      edited.push(if i == idx { make_row(i, "edited-" + idx.to_string()) } else { rows[i] })
+    }
+    typed_fallback_map_builds.v = 0
+    let (v2, r2) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(edited, []), memo_a), r1)
+    if typed_fallback_map_builds.v != 0 {
+      panic("A fallback map built at idx=" + idx.to_string() + ": " + typed_fallback_map_builds.v.to_string())
+    }
+    if v2.days[0].items[idx].title != "edited-" + idx.to_string() || physical_equal(r2[idx].shown, r1[idx].shown) {
+      panic("A changed row not rebuilt at idx=" + idx.to_string())
+    }
+    for i in 0..<50 {
+      if i != idx && !physical_equal(r2[i].shown, r1[i].shown) {
+        panic("A unchanged row rebuilt at i=" + i.to_string())
+      }
+    }
+  }
+  // D_replace: full same-order replace (N=50).
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<50 {
+    rows.push(make_row(i, "t" + i.to_string()))
+  }
+  let (_, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(rows, []), memo), [])
+  let replaced : Array[base_codec::Json] = []
+  for i in 0..<50 {
+    replaced.push(make_row(i, "new-" + i.to_string()))
+  }
+  typed_fallback_map_builds.v = 0
+  let (vr, rr) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(replaced, []), memo), r1)
+  if typed_fallback_map_builds.v != 0 {
+    panic("D_replace fallback map built: " + typed_fallback_map_builds.v.to_string())
+  }
+  for i in 0..<50 {
+    if vr.days[0].items[i].title != "new-" + i.to_string() || physical_equal(rr[i].shown, r1[i].shown) {
+      panic("D_replace row mismatch at i=" + i.to_string())
+    }
+  }
+  // D_page: pagination append (20 -> 40).
+  let memo_p : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let p20 : Array[base_codec::Json] = []
+  for i in 0..<20 {
+    p20.push(make_row(i, "p" + i.to_string()))
+  }
+  let (_, rp1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(p20, []), memo_p), [])
+  let p40 : Array[base_codec::Json] = []
+  for i in 0..<20 {
+    p40.push(p20[i])
+  }
+  for i in 20..<40 {
+    p40.push(make_row(i, "p" + i.to_string()))
+  }
+  typed_fallback_map_builds.v = 0
+  let (_, rp2) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(p40, []), memo_p), rp1)
+  if typed_fallback_map_builds.v != 0 {
+    panic("D_page fallback map built: " + typed_fallback_map_builds.v.to_string())
+  }
+  if rp2.length() != 40 { panic("D_page length") }
+  for i in 0..<20 {
+    if !physical_equal(rp2[i].shown, rp1[i].shown) { panic("D_page rebuilt existing row " + i.to_string()) }
+  }
+}
+
+///|
+test "typed chats still hit physical_equal across adjacent duplicate keys in forward window" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let dup0 = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("dup")), ("title", base_codec::json_str("first"))])
+  let dup1 = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("dup")), ("title", base_codec::json_str("second"))])
+  let (_, old) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([dup0, dup1], []), memo), [])
+  typed_fallback_map_builds.v = 0
+  let (_, next) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([dup1], []), memo), old)
+  if typed_fallback_map_builds.v != 0 { panic("adjacent dup built fallback map") }
+  if !physical_equal(next[0].shown, old[1].shown) { panic("broke on same_key before hitting physical_equal") }
+}
+
+///|
+test "typed chats preserve physical_equal for offline, reconnecting, and updating stations" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let rows = [
+    ct_base("{\"id\":\"r0\",\"station\":\"ws/off\",\"title\":\"A\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"run\",\"stateText\":\"working\"}"),
+    ct_base("{\"id\":\"r1\",\"station\":\"ws/rec\",\"title\":\"B\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"run\",\"stateText\":\"working\"}"),
+    ct_base("{\"id\":\"r2\",\"station\":\"ws/upd\",\"title\":\"C\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"need\",\"stateLeadText\":\"Need\",\"stateRest\":\"reply\",\"stateText\":\"Need: reply\",\"stateAbout\":12}"),
+    ct_base("{\"id\":\"r3\",\"station\":\"ws/upd\",\"title\":\"D\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"run\",\"stateLeadText\":\"Run\",\"stateRest\":\"go\",\"stateText\":\"running\",\"stateAbout\":34}"),
+    ct_base("{\"id\":\"r4\",\"station\":\"ws/on\",\"title\":\"E\",\"swipeArchive\":true}"),
+  ]
+  let make_stations = fn() {
+    [
+      ct_base("{\"station\":\"ws/off\",\"offline\":\"Mac is off\"}"),
+      ct_base("{\"station\":\"ws/rec\",\"reconnecting\":\"Reconnecting\"}"),
+      ct_base("{\"station\":\"ws/upd\",\"offline\":\"Updating\",\"updating\":true}"),
+    ]
+  }
+  let snap1 = core_bus::typed_chats_from_base(ct_list_json(rows, make_stations()), memo)
+  let snap2 = core_bus::typed_chats_from_base(ct_list_json(rows, make_stations()), memo)
+  let (v1, r1) = chats_view_from_typed_memo(snap1, [])
+  let (v2, r2) = chats_view_from_typed_memo(snap2, r1)
+  for i in 0..<rows.length() {
+    if !physical_equal(v2.days[0].items[i], v1.days[0].items[i]) {
+      panic("memo path lost physical_equal at row " + i.to_string())
+    }
+    if !physical_equal(r2[i], r1[i]) {
+      panic("memo entry rebuilt at row " + i.to_string())
+    }
+  }
+  // Verify the same physical_equal guarantee through chats_of_query.
+  let h1 = ct_codec("{\"more\":0}")
+  let h2 = ct_codec("{\"more\":0}")
+  let head_sig = signals::signal_by(h1, same=signals::same_ref)
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, h1) {
+      Some(core_bus::TypedView::Chats(snap1))
+    } else if physical_equal(v, h2) {
+      Some(core_bus::TypedView::Chats(snap2))
+    } else {
+      None
+    }
+  }
+  let src = made_source(topic=fn(name, _) { if name == "chats" { Some(head_sig.get()) } else { None } })
+  let q = default_list_query("all")
+  chat_windows_reset()
+  let qv1 = match chats_of_query(src, "ws1", q) { (Some(v), None) => v, _ => panic("chats_of_query 1") }
+  head_sig.set(h2)
+  let qv2 = match chats_of_query(src, "ws1", q) { (Some(v), None) => v, _ => panic("chats_of_query 2") }
+  for i in 0..<rows.length() {
+    if !physical_equal(qv2.days[0].items[i], qv1.days[0].items[i]) {
+      panic("chats_of_query lost physical_equal at row " + i.to_string())
+    }
+  }
+  chat_windows_reset()
+  chats_typed_lookup.v = was
+}
+
+///|
+test "typed chats station transitions match JSON reference and reuse base" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let rows_json = "[{\"id\":\"n1\",\"station\":\"ws/s1\",\"title\":\"Need\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"need\",\"stateLeadText\":\"Need\",\"stateRest\":\"reply\",\"stateText\":\"Need: reply\",\"stateAbout\":10},{\"id\":\"r1\",\"station\":\"ws/s1\",\"title\":\"Run\",\"swipeArchive\":true,\"swipeAsk\":\"ask\",\"stateLead\":\"run\",\"stateLeadText\":\"Run\",\"stateRest\":\"work\",\"stateText\":\"working\",\"stateAbout\":20}]"
+  let row_items = match ct_base(rows_json) {
+    base_codec::Json::Arr(xs) => xs
+    _ => panic("rows_json")
+  }
+  let steps = [
+    "[]",
+    "[{\"station\":\"ws/s1\",\"offline\":\"Offline 1\"}]",
+    "[{\"station\":\"ws/s1\",\"offline\":\"Updating\",\"updating\":true}]",
+    "[{\"station\":\"ws/s1\",\"offline\":\"Offline 2\",\"updating\":true}]",
+    "[{\"station\":\"ws/s1\",\"reconnecting\":\"Reconnecting\"}]",
+    "[]",
+  ]
+  let mut prev : Array[TypedRowMemo] = []
+  let mut base0 : Option[ChatItem] = Option::None
+  let mut base1 : Option[ChatItem] = Option::None
+  for i, st in steps {
+    let text = "{\"stations\":" + st + ",\"days\":[{\"label\":\"Today\",\"items\":" + rows_json + "}]}"
+    let made = chats_view_made(ct_codec(text))
+    let st_items = match ct_base(st) {
+      base_codec::Json::Arr(xs) => xs
+      _ => panic("stations")
+    }
+    let snap = core_bus::typed_chats_from_base(ct_list_json(row_items, st_items), memo)
+    let (got, next) = chats_view_from_typed_memo(snap, prev)
+    ct_check_same(made, got, "transition step " + i.to_string())
+    match base0 {
+      Option::None => {
+        base0 = Some(next[0].base)
+        base1 = Some(next[1].base)
+      }
+      Some(b0) => {
+        if !physical_equal(next[0].base, b0) { panic("step " + i.to_string() + " rebuilt base 0") }
+        match base1 {
+          Some(b1) => if !physical_equal(next[1].base, b1) { panic("step " + i.to_string() + " rebuilt base 1") }
+          Option::None => ()
+        }
+        if i == steps.length() - 1 {
+          if !physical_equal(next[0].shown, b0) { panic("online return did not reuse base 0") }
+          match base1 {
+            Some(b1) => if !physical_equal(next[1].shown, b1) { panic("online return did not reuse base 1") }
+            Option::None => ()
+          }
+        }
+      }
+    }
+    prev = next
+  }
+}
+
+///|
+test "typed chats duplicate station entries follow last write wins for linear and map paths" {
+  // Linear path (stations_said.length() <= 4).
+  let linear_stations = "[{\"station\":\"ws/dup\",\"offline\":\"old\"},{\"station\":\"ws/dup\",\"offline\":\"new\",\"updating\":true},{\"station\":\"ws/clr\",\"offline\":\"off\"},{\"station\":\"ws/clr\",\"offline\":null,\"updating\":true}]"
+  let linear_rows = "[{\"id\":\"a\",\"station\":\"ws/dup\",\"stateLead\":\"run\",\"stateText\":\"go\",\"swipeArchive\":true,\"swipeAsk\":\"ask\"},{\"id\":\"b\",\"station\":\"ws/clr\",\"stateLead\":\"run\",\"stateText\":\"go\",\"swipeArchive\":true,\"swipeAsk\":\"ask\"}]"
+  let linear_text = "{\"stations\":" + linear_stations + ",\"days\":[{\"label\":\"Today\",\"items\":" + linear_rows + "}]}"
+  let l_row_items = match ct_base(linear_rows) { base_codec::Json::Arr(xs) => xs, _ => panic("linear_rows") }
+  let make_l_st = fn() { match ct_base(linear_stations) { base_codec::Json::Arr(xs) => xs, _ => panic("linear_stations") } }
+  let memo_l : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let (v_l1, r_l1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), [])
+  ct_check_same(chats_view_made(ct_codec(linear_text)), v_l1, "dup stations linear")
+  let (v_l2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), r_l1)
+  if !physical_equal(v_l2.days[0].items[0], v_l1.days[0].items[0]) || !physical_equal(v_l2.days[0].items[1], v_l1.days[0].items[1]) {
+    panic("dup stations linear lost physical_equal")
+  }
+  // Map path (stations_said.length() > 4).
+  let map_stations = "[{\"station\":\"ws/dup\",\"offline\":\"old\"},{\"station\":\"ws/m1\",\"offline\":\"m1\"},{\"station\":\"ws/m2\",\"offline\":\"m2\"},{\"station\":\"ws/m3\",\"reconnecting\":\"m3\"},{\"station\":\"ws/clr\",\"offline\":\"off\"},{\"station\":\"ws/dup\",\"reconnecting\":\"rec-new\"},{\"station\":\"ws/clr\",\"offline\":null,\"updating\":true}]"
+  let map_rows = "[{\"id\":\"a\",\"station\":\"ws/dup\",\"stateLead\":\"run\",\"stateText\":\"go\",\"swipeArchive\":true,\"swipeAsk\":\"ask\"},{\"id\":\"b\",\"station\":\"ws/clr\",\"stateLead\":\"run\",\"stateText\":\"go\",\"swipeArchive\":true,\"swipeAsk\":\"ask\"},{\"id\":\"c\",\"station\":\"ws/m2\",\"stateLead\":\"run\",\"stateText\":\"go\",\"swipeArchive\":true}]"
+  let map_text = "{\"stations\":" + map_stations + ",\"days\":[{\"label\":\"Today\",\"items\":" + map_rows + "}]}"
+  let m_row_items = match ct_base(map_rows) { base_codec::Json::Arr(xs) => xs, _ => panic("map_rows") }
+  let make_m_st = fn() { match ct_base(map_stations) { base_codec::Json::Arr(xs) => xs, _ => panic("map_stations") } }
+  let memo_m : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let (v_m1, r_m1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), [])
+  ct_check_same(chats_view_made(ct_codec(map_text)), v_m1, "dup stations map")
+  let (v_m2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), r_m1)
+  for i in 0..<3 {
+    if !physical_equal(v_m2.days[0].items[i], v_m1.days[0].items[i]) {
+      panic("dup stations map lost physical_equal at " + i.to_string())
+    }
+  }
 }

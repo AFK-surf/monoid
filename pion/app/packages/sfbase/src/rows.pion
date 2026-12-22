@@ -464,8 +464,8 @@ pub fn chat_windows_reset() -> Unit {
 struct ChatsRead {
   view : ChatsView
   read : Array[(codec::Json, ChatItem)]
-  /// Its rows as handed typed, each with what was made of it (chats_view_from_typed), where it came so.
-  typed : Array[(core_bus::TypedChatItem, ChatItem)]
+  /// Its rows as handed typed, each with what was made of it (chats_view_from_typed_memo), where it came so.
+  typed : Array[TypedRowMemo]
   /// The value it was made of where it came typed (none: of JSON).
   from_val : Option[codec::Json]
 }
@@ -482,7 +482,7 @@ fn chats_read_work(v : codec::Json, was : Option[ChatsRead]) -> ChatsRead {
   // (handed typed, its rows read on the core's thread: made of those, never of JSON)
   match chats_typed_of(v) {
     Some(snap) => {
-      let (view, typed) = chats_view_from_typed(snap, match was {
+      let (view, typed) = chats_view_from_typed_memo(snap, match was {
         Some(w) => w.typed
         Option::None => chats_typed_last.v
       })

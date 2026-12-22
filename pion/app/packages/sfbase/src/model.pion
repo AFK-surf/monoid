@@ -523,21 +523,42 @@ fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Opt
   if offline is Option::None && reconnecting is Option::None {
     return item
   }
-  let item = match offline {
-    Some(_) => ChatItem::{ ..item, offline, swipe_archive: false, swipe_ask: Option::None }
-    Option::None => item
-  }
-  let item = match reconnecting {
-    Some(_) => ChatItem::{ ..item, reconnecting }
-    Option::None => item
-  }
+  let next_offline = if offline is Some(_) { offline } else { item.offline }
+  let next_swipe_archive = if offline is Some(_) { false } else { item.swipe_archive }
+  let next_swipe_ask = if offline is Some(_) { Option::None } else { item.swipe_ask }
+  let next_reconnecting = if reconnecting is Some(_) { reconnecting } else { item.reconnecting }
   if !updating {
-    return item
+    return ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+    }
   }
   if item.state_lead == "need" {
-    ChatItem::{ ..item, updating: true }
+    ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+      updating: true,
+    }
   } else {
-    ChatItem::{ ..item, updating: true, state_text: offline, state_lead: "", state_lead_text: "", state_rest: "", state_about: Option::None }
+    ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+      updating: true,
+      state_text: offline,
+      state_lead: "",
+      state_lead_text: "",
+      state_rest: "",
+      state_about: Option::None,
+    }
   }
 }
 

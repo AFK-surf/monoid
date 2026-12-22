@@ -2507,7 +2507,7 @@ let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", chats_read_work)
 
 /// The rows chats_read made last of a list handed typed, of whichever list: what a list asked anew is made from.
 // monoid-process-global: rows made of the core's rows, the same whichever window reads them (as chats_read_last)
-let chats_typed_last : signals::Ref[Array[(core_bus::TypedChatItem, ChatItem)]] = signals::ref_new([])
+let chats_typed_last : signals::Ref[Array[TypedRowMemo]] = signals::ref_new([])
 
 /// The typed view a `chats` value came with (the app's host: `core::typed_of`); none where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads
